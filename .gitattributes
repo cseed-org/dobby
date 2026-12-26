@@ -1,6 +1,4 @@
-*.sh text eol=lf
-*.service text eol=lf
-*.timer text eol=lf
-Dockerfile text eol=lf
-*.yaml text eol=lf
-*.yml text eol=lf
+# LF everywhere, also in a Windows checkout: the files run in Linux containers,
+# and embedded SQL must be the same bytes on every machine.
+* text=auto eol=lf
+*.png binary

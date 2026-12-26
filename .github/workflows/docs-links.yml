@@ -1,0 +1,34 @@
+name: Docs links
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-links-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  docs-links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install lychee
+        env:
+          VERSION: 0.24.2
+          SHA256: 73657a111819a30c47c08352896796f23d64e4eb2b3ed39b6d32149241566fc5
+        run: |
+          curl -fsSL "https://github.com/lycheeverse/lychee/releases/download/lychee-v$VERSION/lychee-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/lychee.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/lychee.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/lychee"
+          tar -xzf "$RUNNER_TEMP/lychee.tar.gz" -C "$RUNNER_TEMP/lychee" --strip-components=1
+      # Offline: relative links and #headings only. Web links are not checked, so another site can't fail a pull request.
+      - name: Check relative links and headings
+        run: git ls-files -z '*.md' | xargs -0 "$RUNNER_TEMP/lychee/lychee" --offline --include-fragments --no-progress

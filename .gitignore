@@ -1,24 +1,31 @@
-.env
-.env.*
+# Rust build output
+/target/
+
+# Secrets and settings; only the examples are tracked
+.env*
 !.env.example
-secrets/
-data/
-*credentials*.json
-*token*.json
+/secrets/
 *.pem
 *.key
-.venv/
-.venv-dashboard/
-__pycache__/
-.pytest_cache/
+
+# Dobby's data, backups and recordings must never be published
+/data/
+/backups/
+*.db
+*.db-*
+*.sqlite*
+*.wav
+*.webm
+*.m4a
+
+# Logs, editors and operating systems
 *.log
-.coverage
-gha-creds-*.json
-.ruff_cache/
-.docker-test/
-frontend/node_modules/
-/evals/
-frontend/.next/
-frontend/next-env.d.ts
-frontend/tsconfig.tsbuildinfo
-test_regression/artifacts/
+.DS_Store
+.idea/
+
+# Left over in checkouts that ran the Python version
+.venv*/
+__pycache__/
+node_modules/
+.next/
+.*_cache/

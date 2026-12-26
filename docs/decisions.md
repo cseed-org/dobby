@@ -1,0 +1,95 @@
+# Decisions
+
+Why Dobby is built the way it is, and what would reopen each choice. "(proposed)" marks a trigger nobody has confirmed yet.
+How it fits together is in [Architecture](architecture.md).
+
+## One Rust program and one SQLite file
+
+**Chosen:** one container instead of the Python version's five (bot, API, web site, migrations and Postgres).
+
+- The club wants something small that installs in minutes on a Raspberry Pi 5 and is easy to maintain.
+- One club on one machine doesn't need a database server. The officer dashboard made
+  [the same choice](https://github.com/cseed-org/officer-dashboard/blob/main/docs/decisions.md).
+
+**Reopen when** (proposed) Dobby has to run on more than one machine at once.
+
+## Five crates
+
+**Chosen:** `dobby-core`, `dobby-store`, `dobby-app`, `dobby` and `dobby-transcribe`. The first plan had nine.
+
+- Each boundary costs upkeep, so features are modules in one crate.
+- The speech libraries are heavy. In their own program they stay out of everyone's build.
+
+**Reopen when** (proposed) builds of `dobby-app` become slow enough to hold people up.
+
+## twilight for Discord
+
+**Chosen:** twilight 0.18 with twilight-interactions, instead of serenity with poise.
+
+- serenity 0.12.5 drops newer message components, and its TLS libraries have open security advisories.
+- The club's other bot uses twilight.
+
+## SQLite settings
+
+**Chosen:** rusqlite, with one thread that writes and one or two that read.
+
+- `synchronous=FULL`, because a Pi can lose power at any moment.
+- `BEGIN IMMEDIATE`, so a write takes its lock at the start instead of failing halfway.
+- FTS5 with `secure-delete`, so deleted text doesn't stay behind in the search index.
+- Tests use a real SQLite database, because a fake one lets tests pass that shouldn't.
+
+## Full-text search before embeddings
+
+**Chosen:** SQLite's own search over messages and summaries.
+
+**Reopen when** the evals show that it misses answers.
+
+## Three model lanes
+
+**Chosen:** a router with a selector, an extractor and a chat lane, instead of one loop with every tool.
+
+- People can hide instructions in a message or a document. The lane that reads transcripts and documents has no tools, so it
+  can't act on them.
+
+## Confirmations are stored and used once
+
+**Chosen:** a confirmation holds the exact action, and one database step claims it.
+
+- Dobby can restart, or the data can change, between the preview and the click.
+- A second click can't post twice. If the result of a public post is unknown, Dobby doesn't try again, because that could
+  post twice.
+
+## Summaries never summarize summaries
+
+**Chosen:** each one is built from the messages and lists its sources.
+
+- Repeated summarizing drifts from what people said.
+- The list of sources makes it possible to remove a deleted message, and to check each reader's access.
+
+## Audio stays in locked memory
+
+**Chosen:** process memory that can't be swapped, instead of a memory-backed folder.
+
+- Raspberry Pi OS moves idle memory to disk by default, and that includes such a folder.
+- `doctor` fails when swap is on a disk.
+
+## The organizer announces the recording
+
+**Chosen:** the organizer confirms consent, and also says it aloud at the start of the recording and for late arrivals.
+
+- A ticked box can't show that anyone was asked.
+- RCW 9.73.030 accepts an announcement to everyone, if the announcement is recorded too.
+
+**Reopen when** (proposed) the university's own recording rules ask for more. Nobody has checked them yet.
+
+## The calendar goes through the dashboard
+
+**Chosen:** Dobby changes club calendars through the officer dashboard.
+
+- The cost is that Dobby no longer sees officers' personal free and busy times, as the Python version can.
+
+## Fewer, quieter DMs
+
+**Chosen:** one combined reminder a day, none from 21:00 to 09:00, with snooze and mute.
+
+- Discord requires permission to contact people. Accepting a task gives it.
