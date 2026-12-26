@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a reproducible problem with Dobby.
+title: "Bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "This repository is public. Remove tokens, names, emails, Discord IDs, message text and transcripts from everything you paste. For security or privacy problems, follow [SECURITY.md](https://github.com/cseed-org/dobby/blob/main/SECURITY.md) instead."
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Memory (catch-up, answers)
+        - Meetings and notes
+        - Tasks, reminders and digest
+        - Events and calendar
+        - Requests and onboarding
+        - Connections (dashboard, Notion, Drive, Instagram, LinkedIn, Luma)
+        - Install, doctor, backup and settings
+        - Access, confirmations and everything else
+    validations:
+      required: false
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      placeholder: Tell us what you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. In a channel, type /catchup..."
+  - type: textarea
+    id: environment
+    attributes:
+      label: Version and doctor output
+      description: The Dobby version, the machine it runs on, and what `docker compose run --rm dobby doctor` prints. Check the output for private details first.

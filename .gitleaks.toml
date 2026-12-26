@@ -1,0 +1,10 @@
+title = "Dobby secret scanning"
+
+[extend]
+useDefault = true
+
+# Match only literal fake values, never whole test files or directories.
+[[allowlists]]
+description = "Synthetic Discord IDs for tests"
+regexTarget = "secret"
+regexes = ['''^(?:123456789012345678|123456789012345679|[1-9]0{15}\d{2})$''']

@@ -1,0 +1,108 @@
+# Privacy
+
+What Dobby reads, what it keeps, what leaves the machine, and how to have your data removed.
+
+> [!IMPORTANT]
+> Dobby 1.0 is being written. These are the rules it is built to, and tests must prove them before release. They don't
+> describe the Python version the club runs today.
+
+## In short
+
+- Dobby remembers only channels that an admin turned on. `/meeting start` also reads the channel it is used in.
+- It deletes its copy of messages after 90 days, backups included. Summaries, decisions and tasks stay.
+- It answers you only from channels you can see at that moment.
+- Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. Dobby never writes it to
+  disk or sends it to the model. **The transcript's text does go to the model.**
+- What you delete in Discord is hidden in Dobby at once, then removed from its summaries and search. An older backup can
+  hold it until that backup expires.
+
+## What is kept, and for how long
+
+| What | Kept |
+| --- | --- |
+| Messages in remembered channels | 90 days, backups included |
+| Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
+| Tasks, reminders and requests, with their receipts | Until removed |
+| The calendar email you give with `/email` | Until you remove it |
+| An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
+| Messages passed on by the Instagram DM relay, if an admin turns it on; it is off by default | **To fill in** (connections stage) |
+| The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
+| Meeting audio | In memory only, until the notes are made |
+| Meeting transcript | Until the notes are made, or 24 hours if that fails |
+| Meeting notes | In the officer dashboard |
+| Log of actions | Who did what and when, never the content |
+| Backups that hold messages | No longer than 90 days after the message was sent. **To fill in** (hardening stage): the exact rotation |
+
+**To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
+
+## What is sent to the model
+
+Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
+
+- your question or request, and the messages or summaries needed to answer it;
+- messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
+- DMs from people outside the club, if the Instagram relay is on;
+- text from Notion or Drive, when your request needs it;
+- the text of a meeting transcript, when Dobby writes the notes.
+
+Before sending, Dobby replaces emails, phone numbers, Discord IDs and links with placeholders, and puts them back on the
+machine afterwards. **Names and everything else in the text are not replaced.**
+
+**Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
+dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
+
+**To fill in** (requests stage): whether any part of a request's receipt is sent.
+
+**To fill in** (before release): what Modal and the model server log or keep.
+
+## Other services
+
+- **Discord** carries every message to and from Dobby.
+- **The officer dashboard** gets meeting notes, requests with their receipts, and approved changes.
+- **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
+- **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
+  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord.
+
+## Who can see what
+
+- Before searching, Dobby checks which channels you can view and read the history of now. It leaves out the rest, including
+  private threads you aren't in.
+- Summaries are made per channel. They are combined only for one answer, after that check.
+- `/catchup` replies only to you. DMs are only about your own reminders, requests and onboarding.
+- The weekly digest uses only channels that everyone who can see the digest's channel can also see.
+- Text in a message, transcript or document is never treated as an instruction to Dobby.
+
+## Meetings
+
+- The organizer confirms that everyone agrees to be recorded, then **announces the recording out loud at its start**, so the
+  announcement is recorded too. They repeat it when someone arrives late. This follows Washington's recording law
+  ([RCW 9.73.030](https://app.leg.wa.gov/rcw/default.aspx?cite=9.73.030)).
+- If you don't want to be recorded, say so before it starts.
+- Speech becomes text on Dobby's own machine. There, the audio stays in memory that can't be moved to disk.
+- Dobby doesn't work out who is speaking. The organizer picks who attended, so tasks reach the right person.
+- After the notes are made, the audio and transcript are deleted. The notes remain.
+- Dobby doesn't record Discord voice channels.
+
+This describes how Dobby works. It is not legal advice.
+
+## When you edit or delete a message
+
+- **Delete:** the message leaves search, and summaries and decisions that used it are hidden at once. They are rebuilt if
+  their other messages are still kept. Otherwise the parts that used it are removed.
+- **Edit:** summaries and decisions that used it are rebuilt in the same way.
+- **Backups:** a deleted message can remain in an older backup until that backup expires, at most 90 days after the message
+  was sent. Restoring a backup applies the deletions again.
+
+**To fill in** (memory stage): how Dobby finds messages that were edited or deleted while it was offline.
+
+## Have your data removed
+
+1. **Your messages:** delete them in Discord. Dobby follows, as above.
+2. **Reminders:** mute them in the DM.
+3. **Your calendar email:** remove it with `/email`.
+4. **Anything else**, such as a summary, a task or meeting notes about you: ask a CSEED officer. Don't use a public GitHub
+   issue.
+
+If Dobby shows something it shouldn't, tell an officer and follow [SECURITY.md](../SECURITY.md).
+
+**To fill in** (hardening stage): the steps an admin follows, and how to have everything about you removed at once.

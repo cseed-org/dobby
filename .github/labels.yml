@@ -1,0 +1,41 @@
+# Suggested labels for manual setup; this file does not sync GitHub labels.
+- name: bug
+  color: d73a4a
+  description: Reproducible incorrect behavior
+- name: enhancement
+  color: a2eeef
+  description: New or improved behavior
+- name: documentation
+  color: 0075ca
+  description: Documentation corrections and additions
+- name: good first issue
+  color: 7057ff
+  description: Scoped task with clear guidance for a new contributor
+- name: help wanted
+  color: 008672
+  description: Maintainer would welcome a contribution
+# Areas follow features, not crates. Keep them the same as in ISSUE_TEMPLATE/bug_report.yml.
+- name: 'area: memory'
+  color: 1d76db
+  description: Remembered channels, catch-up and answers with links
+- name: 'area: meetings'
+  color: 5319e7
+  description: Recording, transcription and meeting notes
+- name: 'area: tasks'
+  color: 0e8a16
+  description: Task capture, reminders and the weekly digest
+- name: 'area: events'
+  color: c5def5
+  description: Event countdown and calendar proposals
+- name: 'area: requests'
+  color: fbca04
+  description: Purchase and design requests, and officer onboarding
+- name: 'area: connections'
+  color: bfd4f2
+  description: Officer dashboard, Notion, Drive, Instagram, LinkedIn and Luma
+- name: 'area: setup'
+  color: d4c5f9
+  description: Install, doctor, backup and Dobby's settings page
+- name: 'area: core'
+  color: e99695
+  description: Access checks, confirmations, storage, jobs and the model lanes

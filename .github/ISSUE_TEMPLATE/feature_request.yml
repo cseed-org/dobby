@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement to Dobby.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: If Dobby would read, store or send something new, say what.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Alternatives and additional context
+    validations:
+      required: false
