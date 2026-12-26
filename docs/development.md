@@ -56,26 +56,53 @@ To check where an image came from:
 
 ```sh
 gh attestation verify oci://ghcr.io/cseed-org/dobby:X.Y.Z --repo cseed-org/dobby \
-  --signer-workflow cseed-org/dobby/.github/workflows/release-image.yml
+  --signer-workflow cseed-org/dobby/.github/workflows/release-image.yml \
+  --source-ref refs/tags/vX.Y.Z
 ```
 
 ### Set up releases
 
-Repository admins do this once. Until then `release-please.yml` fails and says what is missing.
+Do this once, **before 1.0 reaches `main`**. A repository admin does all steps except 2 and 3, which need an organization
+owner. Until then `release-please.yml` fails and says what is missing.
 
-1. In **Settings > Environments**, create `release`. Under **Deployment branches and tags**, allow only the branch `main`.
+1. In **Settings > Environments**, create `release`, or open it if it exists: GitHub
+   creates it without protection when a workflow names it. Under **Deployment branches and tags**, allow only the branch `main`.
    Add no reviewers.
 2. [Create a GitHub App](https://github.com/organizations/cseed-org/settings/apps/new) for this repository, for example
    `cseed-release-dobby`. Turn the webhook off. Give it **Contents** and **Pull requests**, both read and write.
 3. Install the App on this repository only, and generate a private key.
-4. Save both values in the environment. The first command asks for the App ID:
+4. Save the App's client ID and key in the environment. The first command asks for the client ID:
 
    ```sh
-   gh secret set RELEASE_APP_ID --env release --repo cseed-org/dobby
+   gh secret set RELEASE_APP_CLIENT_ID --env release --repo cseed-org/dobby
    gh secret set RELEASE_APP_PRIVATE_KEY --env release --repo cseed-org/dobby < /path/to/private-key.pem
    ```
 
 5. In **Settings > Rules > Rulesets**, make two tag rulesets for `v*`: one that blocks updating and deleting for everyone,
-   and one that blocks creating, with this App on its bypass list.
+   and one that blocks creating, with this App on its bypass list. They matter for security: a release runs the workflow
+   that is in its tag, so nobody else may create one.
+6. In **Settings > General > Pull Requests**, allow only squash merging and set the default commit message to the pull
+   request title. `pr-title` checks only that title, and the commit decides the version.
+7. In the [`dobby` package's settings](https://github.com/orgs/cseed-org/packages/container/dobby/settings), make it
+   **Public**, or a new machine can't download the image. Under **Manage Actions access**, give this repository **Write**.
 
 The officer dashboard has its own App. Don't reuse its key here: a leak in one repository would reach the other.
+
+## Switch-over to 1.0
+
+A person does these in order. Delete this section afterwards.
+
+1. **On the Pi, turn off the old update timer first**, then stop the Python bot: [the steps](install.md#move-from-the-python-version).
+   The old setup would otherwise load the new image.
+2. Finish [Set up releases](#set-up-releases).
+3. In the repository settings, turn on private vulnerability reporting, Discussions, secret scanning with push protection,
+   and Dependabot alerts and security updates. `SECURITY.md`, `SUPPORT.md` and the issue menu link to the first two. Turn
+   the wiki off and delete merged branches automatically.
+4. Allow only GitHub's own actions and `docker/setup-buildx-action@*`, `docker/login-action@*`, `docker/build-push-action@*`,
+   `googleapis/release-please-action@*` and any others `ci.yml` uses. Require full commit hashes.
+5. Add the labels in `.github/labels.yml`, and topics.
+6. Protect `main`, for admins too: no force pushes or deletion, up-to-date branches, and these required checks: `pr-title`,
+   `docs-links`, `CodeQL`, `CodeQL (rust)`, `CodeQL (actions)` and every job in `ci.yml`.
+7. Tag the Python version `python-final`.
+8. Remove the "in progress" notes and `rewrite/rust` from the docs, `CONTRIBUTING.md` and `codeql.yml`.
+9. Merge `rewrite/rust` into `main` with a title that starts with `feat!:`. Then merge the release pull request.

@@ -19,6 +19,7 @@ Dobby runs as one container. You download a ready-made image, for a Raspberry Pi
 | A Discord server where you may add bots | `setup` prints the link that invites Dobby to it |
 | The address and key of a model endpoint | The club's language model runs on [Modal](https://modal.com), a hosting service; ask a maintainer. Any other OpenAI-compatible endpoint works too |
 | A Dobby token for the officer dashboard | An admin creates it in the [officer dashboard](https://github.com/cseed-org/officer-dashboard) |
+| Optional: a [Composio](https://composio.dev) key and a Luma key | Only for the [connections](configuration.md#connections) that use them. You can add them later |
 
 To record meetings in person, you also need an HTTPS address for Dobby's site, because browsers allow the microphone only
 over HTTPS. A subdomain on the dashboard's Cloudflare Tunnel is the simplest.
@@ -35,7 +36,8 @@ docker compose up -d
 ```
 
 `setup` asks for the values above and checks each one as you enter it. It writes the secrets to files, not to environment
-variables. If you stop halfway, run it again and it continues where you were.
+variables. If you stop halfway, run it again and it continues where you were. Run it again too when you want to
+add or change a key. Never enter a key on Dobby's page.
 
 Then open **Dobby** in the officer dashboard's sidebar. Choose the channels Dobby may remember and where the weekly digest
 goes. Until you choose a channel, Dobby remembers none. [Configuration](configuration.md) covers the rest. In Discord,

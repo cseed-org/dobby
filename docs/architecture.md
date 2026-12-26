@@ -50,19 +50,24 @@ inserts only links that code knows.
   one replaces it. Each claim lists the messages it came from.
 - A decision is a record. A later one marks it as superseded instead of overwriting it.
 - Search is SQLite full-text search. The permission check comes first, before the search and before any model call.
-- Deleting a message hides what was built from it at once. The rebuild follows, in summaries, search and backups.
+- Deleting a message removes it from search and hides what was built from it at once. The rebuild follows. If the other
+  messages are gone, only the parts that used it are removed.
+- Backups that hold messages last at most 90 days after the message. A restore applies the deletions again.
 
 ## Confirmations
 
-Calendar changes, Notion pages, public posts, and changes to a date, venue, owner or money wait for approval. A confirmation
-is tied to one person, tool, target and exact content. It expires, works once and survives a restart.
+Calendar changes, Notion pages, public posts, and changes to a date, venue, owner or money wait for approval. The requester
+confirms. For an Instagram or LinkedIn post, **a different officer must then approve** the same content.
+
+A confirmation is tied to its approvers, tool, target and exact content. It expires, works once and survives a restart.
 
 Its state is pending, executing, done, failed or unknown. Unknown means that Dobby can't tell whether the action happened. A
 public post in that state is never retried.
 
 ## Jobs
 
-Reminders, the digest and the 90-day cleanup are stored in SQLite, so a restart neither loses nor repeats them. Times are
+Reminders, the digest and the 90-day cleanup are stored in SQLite, so a restart neither loses nor repeats them. The
+digest uses only channels that everyone who can see its channel can also see. Times are
 stored in UTC. Schedules also keep their time zone and local time, so 9:00 stays 9:00 when the clocks change.
 
 ## Meetings

@@ -39,7 +39,9 @@ questions about them, keeps track of tasks and events, and turns meetings into s
 | Event countdown | `/event` shows design, purchases, RSVPs and hosts, and warns only when something is late |
 | Requests | Send purchase and design requests by DM, with receipts and status updates |
 | Onboarding | One DM with a checklist and links for each new officer |
-| Calendar and posting | Calendar changes, Notion pages, and Instagram and LinkedIn posts, each after you confirm |
+| Calendar | Calendar changes after you confirm; `/email` saves the address for your invitations |
+| Notion, Drive and Luma | Find and use the club's pages, files and events |
+| Instagram and LinkedIn | Posts, once you confirm and a second officer approves; an Instagram DM relay, off by default |
 
 Dobby asks before it posts in public or changes a date, venue, owner or money. Nobody can use it to send DMs to other people.
 [Privacy](docs/privacy.md) says what it reads, what it keeps and for how long.
@@ -53,8 +55,9 @@ docker compose run --rm dobby setup   # asks for the Discord token, server, mode
 docker compose up -d
 ```
 
-`setup` checks each value as you enter it and prints the link that invites Dobby to your server. Everything else is set on
-Dobby's page in the officer dashboard, which Dobby needs. **[Install](docs/install.md)** lists what to have ready.
+`setup` checks each value as you enter it and prints the link that invites Dobby to your server. It also takes the
+optional keys for other services, now or later. Everything else is set on Dobby's page in the officer dashboard, which
+Dobby needs. **[Install](docs/install.md)** lists what to have ready.
 
 ## Develop
 

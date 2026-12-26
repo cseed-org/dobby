@@ -1,15 +1,21 @@
 # Rust build output
-/target/
+target/
+*.profraw
+lcov.info
 
 # Secrets and settings; only the examples are tracked
 .env*
 !.env.example
-/secrets/
+secrets/
+*credentials*.json
+*token*.json
+gha-creds-*.json
 *.pem
 *.key
+/dobby.toml
 
 # Dobby's data, backups and recordings must never be published
-/data/
+data/
 /backups/
 *.db
 *.db-*
@@ -28,4 +34,5 @@
 __pycache__/
 node_modules/
 .next/
+next-env.d.ts
 .*_cache/

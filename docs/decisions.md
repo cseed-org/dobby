@@ -59,6 +59,13 @@ How it fits together is in [Architecture](architecture.md).
 - A second click can't post twice. If the result of a public post is unknown, Dobby doesn't try again, because that could
   post twice.
 
+## A second officer approves public posts
+
+**Chosen:** the requester confirms an Instagram or LinkedIn post, and then a different officer approves it. Everything else
+needs only the requester.
+
+- A post speaks for the whole club and can't be fully taken back, and one person can be misled by a bad draft.
+
 ## Summaries never summarize summaries
 
 **Chosen:** each one is built from the messages and lists its sources.

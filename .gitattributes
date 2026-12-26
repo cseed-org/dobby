@@ -1,4 +1,1 @@
-# LF everywhere, also in a Windows checkout: the files run in Linux containers,
-# and embedded SQL must be the same bytes on every machine.
 * text=auto eol=lf
-*.png binary

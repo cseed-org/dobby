@@ -24,11 +24,11 @@ jobs:
     steps:
       - name: Require the release GitHub App
         env:
-          APP_ID: ${{ secrets.RELEASE_APP_ID }}
+          CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
           APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
-          if [[ -z "$APP_ID" || -z "$APP_PRIVATE_KEY" ]]; then
-            echo '::error::No release was made: RELEASE_APP_ID and RELEASE_APP_PRIVATE_KEY are missing from the "release" environment. See "Set up releases" in docs/development.md.'
+          if [[ -z "$CLIENT_ID" || -z "$APP_PRIVATE_KEY" ]]; then
+            echo '::error::No release was made: RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY are missing from the "release" environment. See "Set up releases" in docs/development.md.'
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write

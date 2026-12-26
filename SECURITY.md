@@ -8,8 +8,8 @@ Only the latest release and the `main` branch receive security fixes. Forks are 
 
 Use [GitHub private vulnerability reporting](https://github.com/cseed-org/dobby/security/advisories/new).
 Do not publish exploit details, credentials or personal data in public issues.
-If private reporting is unavailable, ask a maintainer for a private channel
-without disclosing the vulnerability publicly.
+If private reporting is unavailable, use the contact channels on [cseed.co](https://cseed.co)
+to ask for a private channel, without giving any details of the vulnerability.
 
 Include the affected version or commit, impact, reproduction steps and any relevant
 redacted logs. Avoid collecting other people's data: use a test server and made-up messages.
@@ -25,9 +25,11 @@ Report vulnerabilities in Dobby and its supported install, including:
 
 - An answer, summary, link or notification that shows someone a channel they can't see.
 - Messages, summaries, recordings or transcripts that outlive [what the privacy page promises](docs/privacy.md).
-- Personal data, Discord IDs or finance data reaching the model endpoint, logs or the audit log.
+- Emails, phone numbers, Discord IDs, or the dashboard's finance and contact records reaching the model endpoint.
+- Message content or secrets reaching the logs or the audit log.
 - Messages, transcripts or documents that make Dobby act as if they were instructions.
 - A write without its permission check or confirmation, or a confirmation used twice, by someone else or for changed content.
+- An Instagram or LinkedIn post published without a second officer's approval.
 - Dobby's settings site and recorder: sign-in, the dashboard's sign-in handoff, sessions and framing.
 - The officer dashboard token, and Dobby acting with more access than the officer who asked.
 - Secret files, backups and the container's isolation.
