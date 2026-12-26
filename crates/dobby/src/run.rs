@@ -1,0 +1,96 @@
+use crate::{config::Config, health, wiring};
+use dobby_app::jobs::JobRunner;
+use dobby_core::{Error, Result};
+use dobby_store::Store;
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// How long work in progress may take after the signal to stop. Compose waits 30 seconds.
+const LAST_WORK: Duration = Duration::from_secs(20);
+
+/// Runs one future to its end, for commands that are not async.
+pub fn block_on<T>(future: impl Future<Output = T>) -> Result<T> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|error| Error::internal("starting").caused_by(error))?;
+    Ok(runtime.block_on(future))
+}
+
+pub fn run(config: &Config) -> Result<()> {
+    block_on(serve(config))?
+}
+
+async fn serve(config: &Config) -> Result<()> {
+    // Before anything else, so a signal during startup is not lost.
+    let signal = stop_signal()?;
+    let store = Store::open(&config.database())?;
+    let app = wiring::app(store.clone(), config.clock()?)?;
+    for what in config.simulated() {
+        tracing::warn!("{what}: for tests only");
+    }
+    let interrupted = store.actions().recover(app.now()).await?;
+    if !interrupted.is_empty() {
+        tracing::warn!(count = interrupted.len(), "actions were cut off and may have happened");
+    }
+
+    let listener = tokio::net::TcpListener::bind(config.listen)
+        .await
+        .map_err(|error| Error::internal("opening the listen address").caused_by(error))?;
+    let (stop, stopping) = watch::channel(false);
+    let mut stopped = stopping.clone();
+    let server = axum::serve(listener, health::routes(store, stopping.clone()))
+        .with_graceful_shutdown(async move {
+            let _ = stopped.wait_for(|stop| *stop).await;
+        });
+    // Simulated time can jump, so look again soon.
+    let pause = match config.simulation.clock_file {
+        Some(_) => Duration::from_millis(20),
+        None => Duration::from_secs(5),
+    };
+    let runner = JobRunner::new(pause)?;
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Dobby is running");
+    tracing::warn!("the Discord connection is not built yet: only jobs and health checks run");
+
+    let work = async {
+        let (served, ()) = tokio::join!(server, runner.run(&app, stopping));
+        served.map_err(|error| Error::internal("serving the site").caused_by(error))
+    };
+    tokio::pin!(work);
+    tokio::select! {
+        ended = &mut work => return ended,
+        () = signal => tracing::info!("stopping"),
+    }
+    stop.send_replace(true);
+    match tokio::time::timeout(LAST_WORK, work).await {
+        Ok(ended) => ended,
+        Err(_) => {
+            tracing::warn!("stopped with work unfinished");
+            Ok(())
+        }
+    }
+}
+
+#[cfg(unix)]
+fn stop_signal() -> Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let listen = |kind| {
+        signal(kind).map_err(|error| Error::internal("listening for signals").caused_by(error))
+    };
+    let (mut terminate, mut interrupt) =
+        (listen(SignalKind::terminate())?, listen(SignalKind::interrupt())?);
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn stop_signal() -> Result<impl Future<Output = ()>> {
+    Ok(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+}

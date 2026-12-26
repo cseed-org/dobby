@@ -1,0 +1,75 @@
+use crate::{Store, from_db, from_ms, to_db, to_ms};
+use dobby_core::{Result, ids::UserId};
+use jiff::Timestamp;
+use rusqlite::{Connection, params};
+
+/// Metadata only: never put message text, names or parameters in `subject`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub at: Timestamp,
+    /// `None` when Dobby acted by itself.
+    pub actor: Option<UserId>,
+    /// For example `setting.change`.
+    pub action: String,
+    /// The kind and ID of the thing, for example `event:42`.
+    pub subject: String,
+    pub outcome: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct Audit<'a>(pub(crate) &'a Store);
+
+impl Audit<'_> {
+    pub async fn record(
+        self,
+        at: Timestamp,
+        actor: Option<UserId>,
+        action: &'static str,
+        subject: String,
+        outcome: &'static str,
+    ) -> Result<()> {
+        self.0
+            .write("writing the audit log", move |db| {
+                insert(db, at, actor, action, &subject, outcome)
+            })
+            .await
+    }
+
+    /// Newest first.
+    pub async fn latest(self, limit: u32) -> Result<Vec<AuditEntry>> {
+        self.0
+            .read("reading the audit log", move |db| {
+                db.prepare_cached(
+                    "SELECT at, actor_id, action, subject, outcome FROM audit_log
+                     ORDER BY id DESC LIMIT ?1",
+                )?
+                .query_map([limit], |row| {
+                    Ok(AuditEntry {
+                        at: from_ms(row.get(0)?)?,
+                        actor: row.get::<_, Option<i64>>(1)?.map(|id| UserId::new(from_db(id))),
+                        action: row.get(2)?,
+                        subject: row.get(3)?,
+                        outcome: row.get(4)?,
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+}
+
+/// For writes that record themselves in their own transaction.
+pub(crate) fn insert(
+    db: &Connection,
+    at: Timestamp,
+    actor: Option<UserId>,
+    action: &str,
+    subject: &str,
+    outcome: &str,
+) -> rusqlite::Result<()> {
+    db.prepare_cached(
+        "INSERT INTO audit_log (at, actor_id, action, subject, outcome) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?
+    .execute(params![to_ms(at), actor.map(|id| to_db(id.get())), action, subject, outcome])?;
+    Ok(())
+}

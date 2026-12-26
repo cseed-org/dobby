@@ -1,0 +1,65 @@
+use crate::Registry;
+use dobby_core::{
+    Result,
+    access::{AccessLevel, AccessPolicy},
+    clock::Clock,
+    ids::{ChannelId, GuildId, RoleId, UserId},
+    ports::{Connectors, Dashboard, Discord, Model, Transcriber},
+    redaction::Redactor,
+};
+use dobby_store::{Setting, Store};
+use jiff::Timestamp;
+use std::{collections::BTreeSet, sync::Arc};
+
+/// Which Discord roles give which access.
+pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
+
+/// The world outside the features. Tests put fakes and a temporary database here.
+#[derive(Clone)]
+pub struct Services {
+    pub store: Store,
+    pub clock: Arc<dyn Clock>,
+    pub redactor: Arc<dyn Redactor>,
+    pub discord: Arc<dyn Discord>,
+    pub model: Arc<dyn Model>,
+    pub dashboard: Arc<dyn Dashboard>,
+    pub connectors: Arc<dyn Connectors>,
+    pub transcriber: Arc<dyn Transcriber>,
+}
+
+/// What every handler gets.
+pub struct App {
+    pub services: Services,
+    pub registry: Registry,
+}
+
+/// Who is asking, and from where. Code fills it in from Discord; the model never does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub user: UserId,
+    pub level: AccessLevel,
+    pub channel: ChannelId,
+    /// `None` in a DM.
+    pub guild: Option<GuildId>,
+}
+
+impl App {
+    pub fn now(&self) -> Timestamp {
+        self.services.clock.now()
+    }
+
+    /// The person's level now. Pass the roles if Discord just sent them, as it does with a command
+    /// used in the server; otherwise they are looked up. Someone who left is a guest.
+    pub async fn access_level(
+        &self,
+        user: UserId,
+        roles: Option<&BTreeSet<RoleId>>,
+    ) -> Result<AccessLevel> {
+        let policy = self.services.store.settings().get(&ACCESS_POLICY).await?.unwrap_or_default();
+        if let Some(roles) = roles {
+            return Ok(policy.level(roles));
+        }
+        let member = self.services.discord.member(user).await?;
+        Ok(member.map_or(AccessLevel::Guest, |member| policy.level(&member.roles)))
+    }
+}

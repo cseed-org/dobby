@@ -1,0 +1,16 @@
+[package]
+name = "dobby-transcribe"
+description = "Turns meeting audio on stdin into text on stdout, in its own process"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dobby-core.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

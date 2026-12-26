@@ -12,10 +12,21 @@ checks also use [cargo-nextest](https://nexte.st) and [cargo-deny](https://embar
 The commands are in [CONTRIBUTING.md](../CONTRIBUTING.md#checks). `AGENTS.md` in the repository root has the conventions and
 shows how to add a feature.
 
-**To fill in** (foundation stage): how to build in Docker, and how to run Dobby locally against the fakes.
+Without Rust on your computer, run the checks in Docker: [AGENTS.md](../AGENTS.md#checks) has the command.
+
+To try the program, build the image and start it. It needs no accounts yet:
+
+```sh
+docker build -t dobby:local .
+DOBBY_IMAGE=dobby:local docker compose up
+```
+
+Tests run the same program against simulated services and a simulated clock, set in `dobby.toml`. `run` and `doctor` warn
+when a simulated setting is on.
 
 ## Tests
 
+- [AGENTS.md](../AGENTS.md#tests) lists the suites, one CI job each.
 - Store tests use a real SQLite database.
 - Discord, the model, the dashboard, the connections and the transcriber have in-memory fakes, so tests need no accounts
   and no network.
@@ -99,7 +110,7 @@ A person does these in order. Delete this section afterwards.
    and Dependabot alerts and security updates. `SECURITY.md`, `SUPPORT.md` and the issue menu link to the first two. Turn
    the wiki off and delete merged branches automatically.
 4. Allow only GitHub's own actions and `docker/setup-buildx-action@*`, `docker/login-action@*`, `docker/build-push-action@*`,
-   `googleapis/release-please-action@*` and any others `ci.yml` uses. Require full commit hashes.
+   `Swatinem/rust-cache@*`, `googleapis/release-please-action@*` and any others `ci.yml` uses. Require full commit hashes.
 5. Add the labels in `.github/labels.yml`, and topics.
 6. Protect `main`, for admins too: no force pushes or deletion, up-to-date branches, and these required checks: `pr-title`,
    `docs-links`, `CodeQL`, `CodeQL (rust)`, `CodeQL (actions)` and every job in `ci.yml`.

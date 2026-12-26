@@ -1,28 +1,25 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim AS base
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-WORKDIR /app
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt && useradd --uid 10001 --create-home bot
-COPY bot ./bot
+# The Rust version is the one in rust-toolchain.toml; a test compares them.
+FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS build
+WORKDIR /src
+COPY . .
+# The toolchain file asks for clippy and rustfmt, which a build does not need.
+ENV RUSTUP_TOOLCHAIN=1.100.0
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked --bin dobby --bin dobby-transcribe \
+    && mkdir -p /out/data \
+    && cp target/release/dobby target/release/dobby-transcribe /out/
 
-# Migration stage: runs alembic upgrade head before the bot starts.
-FROM base AS migrate
-COPY migrations/ ./migrations/
-CMD ["alembic", "-c", "migrations/alembic.ini", "upgrade", "head"]
-
-# Test image: adds the suite and its config. Never the deployed stage.
-FROM base AS test
-COPY migrations/ ./migrations/
-COPY pyproject.toml ./
-COPY scripts ./scripts
-COPY tests ./tests
-COPY test_regression/ci.env ./test_regression/ci.env
-ENV PYTHONDONTWRITEBYTECODE=1 TMPDIR=/tmp
-USER 10001
-CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp=/tmp/pytest"]
-
-# Deployed stage stays last so a plain `docker build .` selects it.
-FROM base AS runtime
-USER 10001
-CMD ["python", "-m", "bot.main"]
+# No shell and no package manager.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+COPY --from=build /out/dobby /out/dobby-transcribe /usr/local/bin/
+# A new volume takes this folder's owner.
+COPY --from=build --chown=10001:10001 --chmod=0700 /out/data /data
+USER 10001:10001
+EXPOSE 8080
+VOLUME /data
+HEALTHCHECK --interval=30s --timeout=8s --start-period=20s --retries=3 \
+    CMD ["/usr/local/bin/dobby", "health", "ready"]
+ENTRYPOINT ["/usr/local/bin/dobby"]
+CMD ["run"]

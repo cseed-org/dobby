@@ -1,0 +1,21 @@
+[package]
+name = "dobby-testkit"
+description = "Stand-ins and harnesses for Dobby's tests"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+dobby-app.workspace = true
+dobby-core.workspace = true
+dobby-store.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+{
+  "overall": 85,
+  "files": {
+    "crates/dobby-core/src/access.rs": 95,
+    "crates/dobby-core/src/action.rs": 95,
+    "crates/dobby-core/src/redaction.rs": 95,
+    "crates/dobby-core/src/visibility.rs": 95,
+    "crates/dobby-store/src/actions.rs": 95
+  }
+}

@@ -23,6 +23,7 @@ flowchart LR
 | `dobby-app` | Features, model lanes, connections, dashboard client and meetings, as modules |
 | `dobby` | The program: Discord, the web site, `run`, `setup`, `doctor` and `backup`, and the wiring |
 | `dobby-transcribe` | A separate small program for speech to text, so the speech libraries stay out of the rest |
+| `dobby-testkit` | Stand-ins and harnesses for the tests. Never part of the program |
 
 A feature is one module in `dobby-app` with its commands, tools, jobs and help text, plus one line that registers it.
 
@@ -52,7 +53,8 @@ inserts only links that code knows.
 - Search is SQLite full-text search. The permission check comes first, before the search and before any model call.
 - Deleting a message removes it from search and hides what was built from it at once. The rebuild follows. If the other
   messages are gone, only the parts that used it are removed.
-- Backups that hold messages last at most 90 days after the message. A restore applies the deletions again.
+- Backups leave out messages and their search index, and keep the IDs of deleted messages. After a restore, Dobby reads
+  recent messages again and checks its summaries.
 
 ## Confirmations
 

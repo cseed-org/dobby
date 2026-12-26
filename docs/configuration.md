@@ -9,7 +9,23 @@ Settings live in two places:
 
 Secrets are kept in files, not in environment variables, and Dobby never prints them. Dobby's page never asks for one.
 
-**To fill in** (setup stage): the name and place of each file.
+In the container, everything is in the `data` volume, at `/data`:
+
+| File | Holds |
+| --- | --- |
+| `secrets/discord-token` | Discord bot token |
+| `secrets/model-api-key` | Key of the model endpoint |
+| `secrets/dashboard-token` | Dobby's token for the officer dashboard |
+| `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
+| `dobby.toml` | What isn't secret: the server's ID and the addresses of the model and the dashboard |
+| `dobby.sqlite3` | The database |
+| `backups/` | Backups made without naming a file |
+
+## Backups
+
+`docker compose run --rm dobby backup` copies the database while Dobby runs, and never replaces a file. A backup leaves out
+messages and their search index: after a restore, Dobby reads recent messages from Discord again. It doesn't hold the
+secrets or `dobby.toml` either. Keep it private all the same, because it has summaries, decisions and tasks.
 
 ## On Dobby's page
 

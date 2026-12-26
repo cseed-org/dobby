@@ -1,0 +1,242 @@
+//! Settings from a TOML file, and secrets from files named by `*_FILE` variables. Errors name the
+//! setting or line, never a value.
+
+use dobby_app::clock::{FileClock, SystemClock};
+use dobby_core::{SecretString, clock::Clock, ids::GuildId};
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const DEFAULT_FILE: &str = "/data/dobby.toml";
+
+/// The variables that name a secret's file, and what the secret is.
+pub const SECRET_FILES: [(&str, &str); 5] = [
+    ("DISCORD_TOKEN_FILE", "Discord bot token"),
+    ("MODEL_API_KEY_FILE", "model key"),
+    ("DASHBOARD_TOKEN_FILE", "dashboard token"),
+    ("COMPOSIO_API_KEY_FILE", "Composio key"),
+    ("LUMA_API_KEY_FILE", "Luma key"),
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// Holds the database.
+    pub data_dir: PathBuf,
+    /// Where the site and the health checks listen.
+    pub listen: SocketAddr,
+    pub discord: DiscordConfig,
+    pub model: ModelConfig,
+    pub dashboard: DashboardConfig,
+    pub connectors: ConnectorsConfig,
+    pub simulation: SimulationConfig,
+    #[serde(skip)]
+    pub secrets: Secrets,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiscordConfig {
+    pub guild_id: Option<GuildId>,
+    /// In place of Discord's own addresses, for tests.
+    pub api_url: Option<String>,
+    pub gateway_url: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelConfig {
+    /// Of the OpenAI-compatible API, for example `https://model.example.org/v1`.
+    pub base_url: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DashboardConfig {
+    pub url: Option<String>,
+}
+
+/// In place of the services' own addresses, for tests.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectorsConfig {
+    pub composio_url: Option<String>,
+    pub luma_url: Option<String>,
+}
+
+/// For tests only. `dobby run` and `dobby doctor` warn when anything here is set.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SimulationConfig {
+    /// Holds the time, such as `2026-12-26T12:00:00Z`; Dobby follows it instead of the real one.
+    pub clock_file: Option<PathBuf>,
+}
+
+/// By variable name.
+#[derive(Debug, Default)]
+pub struct Secrets(BTreeMap<&'static str, SecretString>);
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            data_dir: "/data".into(),
+            listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            discord: DiscordConfig::default(),
+            model: ModelConfig::default(),
+            dashboard: DashboardConfig::default(),
+            connectors: ConnectorsConfig::default(),
+            simulation: SimulationConfig::default(),
+            secrets: Secrets::default(),
+        }
+    }
+}
+
+impl Config {
+    /// Reads `file`, or the default file if it exists, and the secrets the environment points to.
+    pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
+        let path = file.unwrap_or(Path::new(DEFAULT_FILE));
+        let mut config = match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text)?,
+            Err(error) if file.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+                Self::default()
+            }
+            Err(_) => return Err(ConfigError::Unreadable(path.to_owned())),
+        };
+        config.secrets = Secrets::read(|name| std::env::var_os(name).map(PathBuf::from))?;
+        Ok(config)
+    }
+
+    fn parse(text: &str) -> Result<Self, ConfigError> {
+        toml::from_str(text).map_err(|error| {
+            // The error's own text quotes the line, which may hold a pasted secret.
+            let start = error.span().map_or(0, |span| span.start);
+            let before = text.as_bytes().iter().take(start);
+            ConfigError::Invalid { line: before.filter(|byte| **byte == b'\n').count() + 1 }
+        })
+    }
+
+    pub fn clock(&self) -> dobby_core::Result<Arc<dyn Clock>> {
+        Ok(match &self.simulation.clock_file {
+            Some(file) => Arc::new(FileClock::open(file.clone())?),
+            None => Arc::new(SystemClock),
+        })
+    }
+
+    /// What is not the real thing. Empty in every real installation.
+    pub fn simulated(&self) -> Vec<&'static str> {
+        [
+            (self.simulation.clock_file.is_some(), "the time is simulated"),
+            (self.discord.api_url.is_some(), "Discord's API is at another address"),
+            (self.discord.gateway_url.is_some(), "Discord's gateway is at another address"),
+            (self.connectors.composio_url.is_some(), "Composio is at another address"),
+            (self.connectors.luma_url.is_some(), "Luma is at another address"),
+        ]
+        .into_iter()
+        .filter_map(|(is_set, what)| is_set.then_some(what))
+        .collect()
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.data_dir.join("dobby.sqlite3")
+    }
+}
+
+impl Secrets {
+    /// A variable that is not set, or whose file does not exist yet, leaves its secret unset.
+    fn read(variable: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, ConfigError> {
+        let mut secrets = BTreeMap::new();
+        for (name, _) in SECRET_FILES {
+            let Some(path) = variable(name) else { continue };
+            match std::fs::read_to_string(path) {
+                Ok(text) if text.trim().is_empty() => return Err(ConfigError::EmptySecret(name)),
+                Ok(text) => {
+                    secrets.insert(name, SecretString::from(text.trim()));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(ConfigError::UnreadableSecret(name)),
+            }
+        }
+        Ok(Self(secrets))
+    }
+
+    pub fn is_set(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    Unreadable(PathBuf),
+    Invalid { line: usize },
+    EmptySecret(&'static str),
+    UnreadableSecret(&'static str),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable(path) => write!(f, "can't read the settings file {}", path.display()),
+            Self::Invalid { line } => write!(
+                f,
+                "line {line} of the settings file has an unknown setting or a value of the wrong kind"
+            ),
+            Self::EmptySecret(name) => write!(f, "the file that {name} names is empty"),
+            Self::UnreadableSecret(name) => {
+                write!(f, "can't read the file that {name} names: check its owner and permissions")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dobby_core::ExposeSecret;
+
+    #[test]
+    fn a_short_file_keeps_the_other_defaults() {
+        let config = Config::parse("[discord]\nguild_id = \"42\"\n").unwrap();
+        assert_eq!(config.discord.guild_id, Some(GuildId::new(42)));
+        assert_eq!(config.database(), Path::new("/data").join("dobby.sqlite3"));
+    }
+
+    #[test]
+    fn errors_say_where_and_never_what() {
+        for text in ["\n[model]\ntoken = \"synthetic-secret\"", "\n\nlisten = \"synthetic-secret\""]
+        {
+            let error = Config::parse(text).unwrap_err();
+            assert_eq!(error, ConfigError::Invalid { line: 3 });
+            assert!(!format!("{error} {error:?}").contains("synthetic"));
+        }
+        let missing = Config::load(Some(Path::new("no-such-file.toml")));
+        assert!(matches!(missing, Err(ConfigError::Unreadable(_))));
+    }
+
+    #[test]
+    fn secrets_come_from_files_and_stay_hidden() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("token");
+        std::fs::write(&file, "synthetic-token\n").unwrap();
+        let variable = |name: &str| match name {
+            "DISCORD_TOKEN_FILE" => Some(file.clone()),
+            "LUMA_API_KEY_FILE" => Some(folder.path().join("not-there")),
+            _ => None,
+        };
+        let secrets = Secrets::read(variable).unwrap();
+        assert_eq!(secrets.0["DISCORD_TOKEN_FILE"].expose_secret(), "synthetic-token");
+        assert!(!secrets.is_set("LUMA_API_KEY_FILE") && !secrets.is_set("MODEL_API_KEY_FILE"));
+        assert!(!format!("{secrets:?}").contains("synthetic"));
+
+        std::fs::write(&file, " \n").unwrap();
+        assert_eq!(
+            Secrets::read(variable).unwrap_err(),
+            ConfigError::EmptySecret("DISCORD_TOKEN_FILE")
+        );
+    }
+}
