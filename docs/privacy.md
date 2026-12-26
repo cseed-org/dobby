@@ -13,7 +13,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 - It answers you only from channels you can see at that moment.
 - Meeting audio never leaves the machine and is never written to disk. **The transcript's text does leave it**, for the
   club's model endpoint.
-- What you delete in Discord is hidden in Dobby at once, then removed everywhere.
+- What you delete in Discord is hidden in Dobby at once, then removed from its summaries, search and backups.
 
 ## What is kept, and for how long
 

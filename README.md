@@ -24,6 +24,7 @@ questions about them, keeps track of tasks and events, and turns meetings into s
 > [!IMPORTANT]
 > **Dobby 1.0 is being written and can't be installed yet.** This page and the docs describe what 1.0 will do. The bot
 > the club runs today is the older Python version, [kept here](https://github.com/cseed-org/dobby/tree/cfb123fe7808bc71cc5411240d3e486dafb353e9).
+> It needs five containers and remembers nothing between requests; 1.0 is one small program with a memory.
 
 ## What 1.0 will do
 
@@ -40,7 +41,7 @@ questions about them, keeps track of tasks and events, and turns meetings into s
 | Onboarding | One DM with a checklist and links for each new officer |
 | Calendar and posting | Calendar changes, Notion pages, and Instagram and LinkedIn posts, each after you confirm |
 
-Dobby asks before it changes anything that matters, and nobody can use it to message other people.
+Dobby asks before it posts in public or changes a date, venue, owner or money. Nobody can use it to send DMs to other people.
 [Privacy](docs/privacy.md) says what it reads, what it keeps and for how long.
 
 ## Install
@@ -53,7 +54,7 @@ docker compose up -d
 ```
 
 `setup` checks each value as you enter it and prints the link that invites Dobby to your server. Everything else is set on
-Dobby's page in the officer dashboard. **[Install](docs/install.md)** lists what to have ready.
+Dobby's page in the officer dashboard, which Dobby needs. **[Install](docs/install.md)** lists what to have ready.
 
 ## Develop
 
@@ -62,8 +63,8 @@ Dobby is one Rust program with one SQLite file in one container.
 | Path | What |
 | --- | --- |
 | `crates/dobby` | The program: Discord, the settings site and the command line |
-| `crates/dobby-app` | The features, the model lanes, the connections and the dashboard client |
-| `crates/dobby-core` | Rules without I/O: access, redaction, confirmations, schedules |
+| `crates/dobby-app` | The features, the use of the language model, and the connections to other services |
+| `crates/dobby-core` | The rules: access, redaction, confirmations, schedules |
 | `crates/dobby-store` | SQLite: migrations and all SQL |
 | `crates/dobby-transcribe` | A separate small program that turns speech into text on the machine itself |
 | [docs/](docs/README.md) | The guides, [architecture](docs/architecture.md) and [decisions](docs/decisions.md) |
