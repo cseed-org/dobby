@@ -187,6 +187,25 @@ async fn an_offer_is_sent_again_only_if_it_certainly_was_not_sent() {
 }
 
 #[tokio::test]
+async fn a_long_offer_is_not_repeated_when_a_part_of_it_may_have_arrived() {
+    let world = World::new().await;
+    for person in [SAM, ADA] {
+        for number in 0..10 {
+            let title = format!("{number} {}", "word ".repeat(15));
+            let reply = world.propose(person, ROBIN, &title, "tomorrow").await;
+            assert!(reply.contains("Robin"), "{reply}");
+        }
+    }
+    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::RateLimited));
+    world.work().await;
+    world.set("2026-12-26T18:01:00Z");
+    world.work().await;
+    assert!(world.dms(ROBIN).is_empty(), "the first part may be there already");
+    let list = world.task(ROBIN, "list", &[]).await;
+    assert!(list.split().len() > 1 && list.text().contains("#20"), "{}", list.text());
+}
+
+#[tokio::test]
 async fn an_offer_from_before_a_restore_is_not_sent_again() {
     let world = World::new().await;
     world.propose(SAM, ROBIN, "Book the room", "tomorrow").await;
