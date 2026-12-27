@@ -32,9 +32,9 @@ fn no_command_prints_a_secret_even_at_the_most_detailed_log_level() {
     let doctor = dobby.command(&["doctor"]);
     assert_hidden(&doctor);
     let report = String::from_utf8_lossy(&doctor.stdout).into_owned();
-    for name in names {
-        let line = report.lines().find(|line| line.contains(name)).unwrap();
-        assert!(line.starts_with("set "), "{line}");
+    // It names them, because other users could read these files.
+    for secret in ["bot token", "model key", "dashboard token", "client secret", "Luma key"] {
+        assert!(report.contains(secret), "it saw all of them: {report}");
     }
     for command in [&["backup"][..], &["setup"], &["health", "ready"]] {
         assert_hidden(&dobby.command(command));
@@ -54,4 +54,18 @@ fn a_secret_pasted_into_the_settings_is_not_echoed() {
         assert!(!output.status.success());
         assert_hidden(&output);
     }
+}
+
+#[test]
+fn a_bug_in_the_running_program_is_logged_without_its_words() {
+    let mut dobby = DobbyProcess::new(env!("CARGO_BIN_EXE_dobby"), "");
+    // `[simulation]` is the last section of the file.
+    let file = dobby.folder().join("dobby.toml");
+    let settings = std::fs::read_to_string(&file).unwrap() + &format!("panic = '{VALUE}'\n");
+    std::fs::write(file, settings).unwrap();
+    dobby.start();
+    assert!(dobby.stop().success());
+    let log = dobby.log();
+    assert!(log.contains("a bug: the program panicked"), "{log}");
+    assert!(!log.contains(VALUE), "{log}");
 }
