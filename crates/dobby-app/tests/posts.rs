@@ -43,6 +43,7 @@ async fn world(answers: impl IntoIterator<Item = Value>) -> TestApp {
         state.statuses.insert(Service::LinkedIn, ConnectionStatus::Connected);
         state.answers.extend(answers);
     });
+    test.close_channel();
     test
 }
 

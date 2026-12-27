@@ -1,9 +1,10 @@
 //! Looking at a database file without changing it, and putting a backup in the place of the live one.
 
-use crate::{DbContext, Store, backup::RESTORED, connection, file_error, migrations};
+use crate::{DbContext, Setting, Store, backup::RESTORED, connection, file_error, migrations};
 use dobby_core::{Error, ErrorKind, Result, ids::ChannelId};
 use jiff::Timestamp;
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
+use serde::de::DeserializeOwned;
 use std::{
     collections::BTreeSet,
     io::Read,
@@ -39,6 +40,20 @@ impl Store {
             .and_then(|mut find| find.exists([RESTORED]))
             .context(CHECKING)?;
         Ok(Checked { is_backup })
+    }
+
+    /// One setting in a database file, for when the program itself may be running on it.
+    pub fn setting_in<T: DeserializeOwned>(path: &Path, setting: &Setting<T>) -> Result<Option<T>> {
+        let context = "reading a setting";
+        let db =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).context(context)?;
+        db.busy_timeout(std::time::Duration::from_secs(5)).context(context)?;
+        let find = "SELECT value FROM settings WHERE key = ?1";
+        let text: Option<String> =
+            db.query_row(find, [setting.key], |row| row.get(0)).optional().context(context)?;
+        text.map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|error| Error::internal(context).caused_by(error))
     }
 
     /// Whether SQLite itself says that this file is broken. Any other trouble, such as a full disk, a

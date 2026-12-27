@@ -1,5 +1,6 @@
 use super::*;
 use crate::setup::live::tests::model_answers;
+use dobby_core::ids::ChannelId;
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -187,6 +188,24 @@ async fn a_damaged_database_is_found_and_left_alone() {
     std::fs::write(folder.path().join("dobby.sqlite3"), "damaged").unwrap();
     assert!(matches!(look(Check::Database, &config).await, Finding::Broken(_)));
     assert_eq!(std::fs::read(config.database()).unwrap(), b"damaged");
+}
+
+#[tokio::test]
+async fn it_says_whether_a_channel_for_approvals_is_chosen() {
+    let (_folder, _services, config) = healthy().await;
+    let warns = async || matches!(look(Check::Approvals, &config).await, Finding::Warning(_));
+    assert!(warns().await, "before the first start");
+    let store = Store::open(&config.database()).unwrap();
+    assert!(warns().await);
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    for (channel, expected) in [(Some(ChannelId::new(7)), false), (None, true)] {
+        store.settings().set(&APPROVALS_CHANNEL, &channel, None, now).await.unwrap();
+        assert_eq!(warns().await, expected, "also while Dobby runs");
+    }
+    drop(store);
+    std::fs::write(config.database(), "damaged").unwrap();
+    let line = look(Check::Approvals, &config).await.line(Check::Approvals);
+    assert!(line.contains("can't tell") && line.contains("doctor database"), "{line}");
 }
 
 #[cfg(unix)]
