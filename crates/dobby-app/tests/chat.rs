@@ -359,13 +359,16 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     while test.messages_sent() == 0 {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    app.receive(DiscordEvent::Posted(mention(2, "hi?"))).await.unwrap().await.unwrap();
+    for id in [2, 3] {
+        app.receive(DiscordEvent::Posted(mention(id, "hi?"))).await.unwrap().await.unwrap();
+    }
     model.0.notify_one();
     first.await.unwrap();
     let sent = test
         .discord
         .edit(|state| state.sent.iter().map(|sent| sent.message.text()).collect::<Vec<_>>());
-    assert_eq!(sent.len(), 3, "{sent:?}");
-    assert!(sent[0].contains("waking up") && sent[1].contains("One moment"), "{sent:?}");
-    assert_eq!(sent[2], "Awake now.");
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert!(sent[0].contains("waking up"), "{sent:?}");
+    assert!(sent[1].contains("One moment") && sent[2].contains("One moment"), "{sent:?}");
+    assert_eq!(sent[3], "Awake now.");
 }

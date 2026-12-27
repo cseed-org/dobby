@@ -403,7 +403,9 @@ struct Busy<'a>(&'a Mutex<BTreeSet<UserId>>, UserId);
 
 impl<'a> Busy<'a> {
     fn start(busy: &'a Mutex<BTreeSet<UserId>>, person: UserId) -> Option<Self> {
-        lock(busy).insert(person).then_some(Self(busy, person))
+        // `then_some` would make the guard even when refused, and dropping it would let them in.
+        let is_new = lock(busy).insert(person);
+        is_new.then(|| Self(busy, person))
     }
 }
 
