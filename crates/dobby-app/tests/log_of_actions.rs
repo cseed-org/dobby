@@ -8,7 +8,10 @@ use dobby_core::{
     ids::{ChannelId, GuildId, UserId},
     ports::discord::{ChannelInfo, DiscordEvent, MessageRef},
 };
-use dobby_store::{Approval, NewTask, Setting, TaskKey};
+use dobby_store::{
+    Approval, Setting,
+    tasks::{NewTask, TaskKey},
+};
 use dobby_testkit::TestApp;
 use jiff::SignedDuration;
 use serde_json::json;
@@ -47,7 +50,7 @@ async fn do_everything(test: &TestApp) {
         store.tasks().add(task, today, app.now()).await.unwrap().unwrap()
     };
     let (own, offered, declined) = (add(sam).await, add(ROBIN).await, add(ROBIN).await);
-    store.tasks().hand_over(own, sam, ROBIN, today, app.now()).await.unwrap();
+    store.tasks().hand_over(own, sam, ROBIN, app.now()).await.unwrap();
     store.tasks().answer(offered, ROBIN, true, today, app.now()).await.unwrap();
     store.tasks().answer(declined, ROBIN, false, today, app.now()).await.unwrap();
     store.tasks().finish(offered, ROBIN, app.now()).await.unwrap();

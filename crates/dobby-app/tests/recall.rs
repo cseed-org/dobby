@@ -651,7 +651,8 @@ async fn an_order_in_a_message_is_only_something_that_was_said() {
     let answer = ask(&test, "What about the mixer?").await;
     let shown = command(&test, "catchup", vec![]).await;
     for text in [answer, shown] {
-        assert!(!text.contains("evil.example") && !text.contains("<@&50>"), "{text}");
+        // That a mention pings nobody is up to the sending, and tested there.
+        assert!(text.contains("(link removed)") && !text.contains("evil.example"), "{text}");
     }
 
     let requests = test.model.edit(|state| state.requests.clone());
