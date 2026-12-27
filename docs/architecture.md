@@ -51,8 +51,12 @@ inserts only links that code knows.
 - Messages are grouped by thread, then replies, then time. They are summarized in batches once a channel goes quiet, or
   after a maximum wait.
 - A summary covers one channel and is built from the messages themselves. It is never edited: when a source changes, a new
-  one replaces it. Each claim lists the messages it came from.
+  one replaces it. Each claim lists the messages it came from, and the summary lists every message the model read for it.
 - A decision is a record. A later one marks it as superseded instead of overwriting it.
+- Every statement in a summary or answer needs an exact quote from a message that the model was really given. Code checks
+  the quotes and adds the links. An answer with one unproven sentence is dropped: Dobby then says that it doesn't know and
+  shows the closest messages.
+- `/catchup` asks no model. It puts together what is stored.
 - Search is SQLite full-text search. The permission check comes first, before the search and before any model call.
 - Deleting a message removes it from search and hides what was built from it at once. The rebuild follows. If the other
   messages are gone, only the parts that used it are removed.

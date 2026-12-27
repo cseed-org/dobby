@@ -81,9 +81,9 @@ dashboard.
 | The club's time zone, for due dates, quiet hours and the digest. It has to be the same as the club's time zone in the officer dashboard. Otherwise events at the edge of a week can be missing from the digest | `America/Los_Angeles` |
 | Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can see its channel is an officer. Drafts and events without a time are left out |
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
-| Channel for what a second officer has to approve, such as public posts | The channel where someone asked. Best choose one: a second officer easily misses a request inside someone's thread. Only a channel that nobody but officers can read can be chosen. If others can read it later, Dobby posts no card and says so |
+| Channel for what a second officer has to approve, such as public posts | The channel where someone asked. Best choose one: a second officer easily misses a request inside someone's thread. Only a channel that nobody but officers can read, and where Dobby can write, can be chosen. If others can read it later, Dobby posts no card and says so |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
-| Where Dobby says that something for an event is late | Nowhere. Only a channel that just officers can read can be chosen. Each late thing is posted once, between 9:00 and 20:00. Dobby checks before each post that only officers can see the channel, and posts nothing if others can or if it can't tell. Drafts are never named |
+| Where Dobby says that something for an event is late | Nowhere. Only a channel that just officers can read, and where Dobby can write, can be chosen. Each late thing is posted once, between 9:00 and 20:00. Dobby checks before each post that only officers can see the channel, and posts nothing if others can or if it can't tell. Drafts are never named |
 | Welcome for new officers: what to do first, and links. This can't be changed on the page yet | A short list, and no links. Sent once by DM to officers who are added to the dashboard after Dobby's first start |
 | Instagram DM relay | Off. Dobby never remembers its channel, so turn that channel's memory off first |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
@@ -114,7 +114,8 @@ knows what you two said in the last 30 minutes. A new mention in the channel sta
 
 In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every
 question costs time on the endpoint. A question that never went to the model doesn't count, and a restart starts the count
-again. Commands still work after that. An answer that isn't there within ten minutes is given up.
+again. Questions with `/ask` count too, and other commands still work after that. An answer that isn't there within ten
+minutes is given up.
 
 ## What each officer may do
 

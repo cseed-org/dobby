@@ -10,9 +10,12 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 
 - Dobby remembers only channels that an admin turned on, with their threads. It then also reads what was posted there in the
   last 90 days. That includes private threads that Dobby can read. Only people who can read such a thread get answers from it.
+  Threads that Dobby itself started, for its answers or for Instagram DMs, are not remembered. Neither are messages that
+  mention Dobby.
   `/meeting start` also reads the channel it is used in.
 - It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
-- It answers you only from channels you can see at that moment.
+- It answers you only from channels you can see at that moment. If you ask in a channel, everyone there can read the
+  answer, so it uses only what all of them can see.
 - Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. Dobby never writes it to
   disk or sends it to the model. **The transcript's text does go to the model.**
 - What you delete in Discord is hidden in Dobby at once, then removed from its summaries and search. An older backup
@@ -24,7 +27,9 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | --- | --- |
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages, channels and threads were deleted | Only their IDs and when, so that nothing late brings them back and a restored summary can be checked. For the whole server |
+| Which messages in remembered channels got a mention of Dobby by an edit | Only their IDs and when, about 90 days, so that nothing late brings the words before the edit back |
 | Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and the time of the last edit, without quotes or a hash. This list has every message the model read for a summary, not only the quoted ones |
+| Which messages held a decision that a later one replaced | Only their IDs and the time of their last edit, so that an outdated decision doesn't come back. Until their channel is turned off or deleted |
 | Tasks: a title of at most 80 characters, who proposed it, whom it was offered to and what they answered, its dates, event and channel | Until its owner deletes it with `/task remove`, or whoever proposed it does while nobody has it. Finished and declined ones: 30 days |
 | Who offered a deleted task to whom, without its title | About a day, for the daily limit |
 | Whether you turned Dobby's DMs about tasks off, or your DMs were closed, the day of your last reminder, and when you were last asked to take a task | Until removed |
@@ -44,7 +49,8 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Who is signed in to Dobby's page | Their Discord ID, until when they count as an admin, a fingerprint (hash) of their cookie, a random key for the page's forms, and the ID of the sign-in code. It counts for one hour, and is deleted when they sign out or at the next sign-in after that. Never in a backup |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
 
-**To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
+**In a channel that isn't remembered**, Dobby answers from memory only with your question itself. It doesn't keep the
+question, and memory reads nothing else there.
 
 ## Where Dobby answers
 
@@ -57,11 +63,14 @@ your message. Discord archives it after a day without messages. In a DM, Dobby a
 
 Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
 
-- your question or request, and the messages or summaries needed to answer it;
+- your question or request, and the messages, summaries and decisions needed to answer it, with their dates and the
+  authors' names;
 - when you mention Dobby or write it a DM: that message, and your own last exchanges with it in that thread or DM, at most six from the
   last 30 minutes. If you delete or edit one of those messages, it is left out, and so is every answer made from it. Nobody
   else's messages go along. What a tool answered is left out: the model only learns which tool it was;
-- messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
+- messages from remembered channels with their authors' names and times, when Dobby summarizes them, and the messages of a
+  `/meeting`;
+- decisions of one channel, when Dobby checks whether a new one replaces an earlier one;
 - text from Notion or Drive, when your request needs it;
 - the text of a meeting transcript, when Dobby writes the notes.
 
@@ -101,7 +110,11 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
 - Before searching, Dobby checks which channels you can view and read the history of now. It leaves out the rest, including
   private threads you aren't in.
 - Summaries are made per channel. They are combined only for one answer, after that check.
-- `/catchup` replies only to you. DMs are only about your own reminders, requests and onboarding.
+- `/catchup` and `/ask` reply only to you, from what you can see. When you ask Dobby in a channel, it uses only what
+  everyone who can read that channel can also see.
+- Dobby checks again right before it answers. If a source was deleted or hidden from you meanwhile, it shows nothing of it.
+- Something you can't see gets the same reply as something that doesn't exist.
+- DMs are only about your own reminders, requests and onboarding.
 - Officers can propose a task to another officer. The DM shows who proposed it and the task's title, date and event, nothing
   else they wrote. One person can offer another at most 5 tasks a day, also if they delete some. Nobody gets more than one
   such DM in 3 hours, and nobody is asked again about a task they declined.
@@ -134,7 +147,8 @@ This describes how Dobby works. It is not legal advice.
 ## When you edit or delete a message
 
 - **Delete:** the message leaves search, and summaries and decisions that used it are hidden at once. They are rebuilt if
-  their other messages are still kept. Otherwise the parts that used it are removed.
+  their other messages are still kept. Otherwise, after 90 days, the sentences and decisions that point to it are removed.
+  The other sentences of that summary stay, though the model had read the message when it wrote them.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
 - **Tasks:** one that was found in the message and that nobody accepted yet is deleted, also after an edit,
   and when an admin turns off its channel. An accepted task

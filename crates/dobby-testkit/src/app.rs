@@ -81,6 +81,7 @@ impl TestApp {
             author_roles: Some([Self::OFFICER_ROLE].into()),
             author_is_bot: false,
             is_system: false,
+            in_dobbys_thread: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: "2026-12-26T12:00:00Z".parse().unwrap(),

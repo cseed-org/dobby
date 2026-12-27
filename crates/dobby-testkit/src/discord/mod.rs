@@ -241,6 +241,7 @@ impl SimulatedDiscord {
                 overwrites,
                 members: BTreeSet::new(),
                 archived: false,
+                is_dobbys: false,
                 made: world.now,
             };
             world.channels.insert(id, channel);
@@ -303,7 +304,7 @@ impl SimulatedDiscord {
         let members: Vec<_> = members.iter().map(|member| member.get()).collect();
         ChannelId::new(self.change(|world| {
             let id = world.new_id();
-            world.add_thread(id, channel.get(), kind, name, &members);
+            world.add_thread(id, channel.get(), kind, name, &members, false);
             id
         }))
     }

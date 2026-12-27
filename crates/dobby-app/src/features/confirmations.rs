@@ -88,7 +88,7 @@ impl App {
     ) -> Result<Message> {
         let to = card_place(self, tool, caller).await?;
         let proposed = self.propose_with(tool, caller, arguments, files).await?;
-        let sent = send_card(self, &proposed.action, proposed.card, to, caller).await?;
+        let sent = send_card(self, &proposed.action, proposed.card, to, caller, None).await?;
         Ok(match (to, caller.guild) {
             (Destination::Person(_), Some(_)) => Message::new("I sent you a DM to confirm it."),
             // Where it is, not where it was meant to go: a thread may have taken no messages.
@@ -106,7 +106,8 @@ impl App {
     }
 
     /// Chooses where cards go that a second person has to approve, or with `None` the channel where
-    /// someone asked. Refuses a channel that others than officers can read, because cards show drafts.
+    /// someone asked. Refuses a channel that others than officers can read, because cards show drafts,
+    /// and one that Dobby can't write in.
     /// The caller checks that `by` is an admin.
     pub async fn set_approvals_channel(
         &self,
@@ -118,6 +119,13 @@ impl App {
         {
             return Err(Error::new(ErrorKind::NotAllowed, "choosing the approvals channel").told(
                 "Not everyone who can read that channel is an officer. Choose one for officers only.",
+            ));
+        }
+        if let Some(channel) = channel
+            && !self.can_write_in(channel).await?
+        {
+            return Err(Error::new(ErrorKind::NotAllowed, "choosing the approvals channel").told(
+                "Dobby can't use that channel. It must see it, read its history, and send messages and files there.",
             ));
         }
         self.services.store.settings().set(&APPROVALS_CHANNEL, &channel, Some(by), self.now()).await
@@ -175,29 +183,51 @@ async fn check_readers(app: &App, channel: ChannelId) -> Result<()> {
     ))
 }
 
+/// The card that an edit replaces.
+struct Old {
+    id: ActionId,
+    nonce: Nonce,
+    requester: UserId,
+    is_closed: bool,
+}
+
 /// Sends the card and remembers where it is. If that fails, the action is cancelled: nobody could
 /// approve it.
+///
+/// The old card is closed when all of the new content is there, and before the new buttons are. So a
+/// place that takes no messages costs nobody the old card, and never can both be approved.
 async fn send_card(
     app: &App,
     action: &ProposedAction,
     content: Message,
     to: Destination,
     caller: Caller,
+    old: Option<&mut Old>,
 ) -> Result<MessageRef> {
     let actions = app.services.store.actions();
     let send = async {
         let stored = actions.pending(action.id, action.nonce.clone(), app.now()).await?;
         // The number shows which content the buttons belong to.
         let buttons = waiting(app, &stored, &action.nonce)?;
-        let card = about(action.id, content).apart().append(buttons);
+        let mut parts = about(action.id, content).apart().append(buttons).split();
+        let buttons = parts.pop().ok_or(Error::internal("sending a card"))?;
         let _alone = app.sending_card.lock().await;
-        let sent = match to {
-            Destination::Person(_) => app.send_dm(caller, &card).await?,
-            Destination::Channel(channel) if channel == caller.answered_in() => {
-                app.answer_in(caller.channel, caller.thread, &card).await?
+        let mut place = None;
+        for part in &parts {
+            place = Some(send_part(app, to, place, part, caller).await?.channel);
+        }
+        if let Some(old) = old {
+            if let Err(error) = withdraw(app, old.id, old.nonce.clone(), old.requester).await {
+                let news = Message::new("The old card was handled first, so this one is closed.");
+                let news = about(action.id, news);
+                if let Err(error) = send_part(app, to, place, &news, caller).await {
+                    tracing::warn!(%error, "a card without buttons was not explained");
+                }
+                return Err(error);
             }
-            Destination::Channel(_) => app.services.discord.send(to, &card).await?,
-        };
+            old.is_closed = true;
+        }
+        let sent = send_part(app, to, place, &buttons, caller).await?;
         actions.sent(action.id, sent).await?;
         Ok(sent)
     };
@@ -206,6 +236,33 @@ async fn send_card(
         withdraw(app, action.id, action.nonce.clone(), caller.user).await?;
     }
     sent
+}
+
+/// One message of a card. `place` is where the ones before it went.
+async fn send_part(
+    app: &App,
+    to: Destination,
+    place: Option<ChannelId>,
+    part: &Message,
+    caller: Caller,
+) -> Result<MessageRef> {
+    let discord = &app.services.discord;
+    let sent = match (to, place) {
+        (Destination::Person(_), _) => return app.send_dm(caller, part).await,
+        (Destination::Channel(_), Some(place)) => {
+            discord.send(Destination::Channel(place), part).await
+        }
+        (Destination::Channel(channel), None) if channel == caller.answered_in() => {
+            app.answer_in(caller.channel, caller.thread, part).await
+        }
+        (Destination::Channel(_), None) => discord.send(to, part).await,
+    };
+    let Err(error) = sent else { return sent };
+    let is_refused = matches!(error.kind(), ErrorKind::NotAllowed | ErrorKind::NotFound);
+    if is_refused && approvals_channel(app).await?.map(Destination::Channel) == Some(to) {
+        return Err(error.told("Dobby can't write in the approvals channel. Ask an admin."));
+    }
+    Err(error)
 }
 
 /// Cancels it for its requester, who is told by the caller of this.
@@ -333,33 +390,34 @@ impl ButtonHandler for Card {
         let old = editable(app, &call.id, call.caller).await?;
         let spec = app.registry.tool(&old.tool).ok_or_else(unknown_card)?;
         let Effect::Write(_, tool) = &spec.effect else { return Err(unknown_card()) };
-        let to = match old.approval {
-            ApprovalRule::Requester => Destination::Person(old.requester),
-            ApprovalRule::RequesterAndSecond(_) => {
-                let channel = call.caller.channel;
-                if approvals_channel(app).await? == Some(channel) {
-                    check_readers(app, channel).await?;
-                }
-                Destination::Channel(channel)
-            }
-        };
+        // Where such cards go now: an admin may have chosen another channel since the old one.
+        let to = card_place(app, &old.tool, call.caller).await?;
         let arguments = tool.edited(old.parameters.value()?, &call.answers)?;
         // Refuses a bad change while the old card still works.
         let files = app.files_on_card(&old).await?;
         let new = app.propose_with(&old.tool, call.caller, arguments, files).await?;
         let (_, nonce) = read(&call.id)?;
-        if let Err(error) = withdraw(app, old.id, nonce, old.requester).await {
-            // Someone approved the old one meanwhile.
-            withdraw(app, new.action.id, new.action.nonce, old.requester).await?;
-            return Err(error);
-        }
-        match send_card(app, &new.action, new.card, to, call.caller).await {
-            Ok(_) => Ok(about(old.id, Message::new("Edited. The new card is below.")).into()),
+        let mut old = Old { id: old.id, nonce, requester: old.requester, is_closed: false };
+        let sent = send_card(app, &new.action, new.card, to, call.caller, Some(&mut old)).await;
+        match sent {
+            Ok(sent) if sent.channel == call.caller.channel => {
+                Ok(about(old.id, Message::new("Edited. The new card is below.")).into())
+            }
+            Ok(sent) => {
+                let text = format!("Edited. The new card is in <#{}>.", sent.channel);
+                let edited = about(old.id, Message::new(text));
+                Ok(match call.caller.guild {
+                    Some(guild) => edited.link(link(guild, sent)?),
+                    None => edited,
+                }
+                .into())
+            }
             // Its buttons don't work any more, so it must not keep them.
-            Err(error) => {
+            Err(error) if old.is_closed => {
                 let closed = Message::error(&error).then("\nThis card is closed: ask again.");
                 Ok(about(old.id, closed).into())
             }
+            Err(error) => Err(error),
         }
     }
 }

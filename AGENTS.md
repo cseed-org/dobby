@@ -108,7 +108,7 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
 | --- | --- | --- |
 | `unit` | beside the code, and other crates' `tests/` | Rules, properties (`proptest`), features on `TestApp`, architecture |
 | `store` | `dobby-store` | Queries, migrations, reopening and backup, on real SQLite |
-| `contract` | `dobby-app/tests/contract/` | `dobby_testkit::contract` on each fake and on each real client in front of a mock server |
+| `contract` | `dobby-app/tests/contract/`; for the Discord client `dobby/src/discord/tests.rs`, in `unit` | `dobby_testkit::contract` on each fake and on each real client in front of a mock server or a simulated service |
 | `e2e` | `tests/e2e/` | The real program against simulated services |
 | `unit` | `tests/evals/` | How Dobby behaves in chat, with a scripted model |
 | `privacy` | `tests/privacy/` | Promises to people: a failure blocks every merge |
