@@ -25,6 +25,7 @@ services:
       - "127.0.0.1:${DOBBY_PORT:-8080}:8080"
     volumes:
       - data:/data
+      - tunnel:/tunnel
     # Files, never values. A file that is not there yet leaves its secret unset.
     environment:
       DISCORD_TOKEN_FILE: /data/secrets/discord-token
@@ -34,7 +35,43 @@ services:
       DASHBOARD_ACCESS_CLIENT_SECRET_FILE: /data/secrets/dashboard-access-client-secret
       COMPOSIO_API_KEY_FILE: /data/secrets/composio-api-key
       LUMA_API_KEY_FILE: /data/secrets/luma-api-key
+      TUNNEL_TOKEN_FILE: /tunnel/token
       DOBBY_LOG: ${DOBBY_LOG:-info}
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"
+
+  # Optional: gives Dobby's page its address on the internet. ./dobby setup turns it on. It opens no port, and
+  # sees of Dobby only its page and this one token.
+  tunnel:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    command: tunnel run
+    # Dobby's user, who alone can read the token.
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 100
+    ulimits:
+      core: 0
+    mem_limit: 128m
+    cpus: 0.5
+    volumes:
+      - tunnel:/tunnel:ro
+    environment:
+      TUNNEL_TOKEN_FILE: /tunnel/token
+      # Whether it is connected, for doctor. Whatever is on Dobby's network can ask it. It holds no secret.
+      TUNNEL_METRICS: 0.0.0.0:20241
+      NO_AUTOUPDATE: "true"
+    healthcheck:
+      test: [CMD, cloudflared, tunnel, ready]
+      interval: 30s
+      timeout: 8s
+      start_period: 20s
     logging:
       driver: json-file
       options:
@@ -43,3 +80,5 @@ services:
 
 volumes:
   data:
+  # The tunnel's token.
+  tunnel:
