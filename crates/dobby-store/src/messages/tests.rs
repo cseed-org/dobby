@@ -3,7 +3,7 @@ use crate::{
     MessageChange, Setting,
     testing::{at, store},
 };
-use dobby_core::ports::discord::MessageRef;
+use dobby_core::{ids::UserId, ports::discord::MessageRef};
 
 const CHANNEL: ChannelId = ChannelId::new(2);
 const THREAD: ChannelId = ChannelId::new(21);
@@ -128,14 +128,15 @@ async fn only_chosen_channels_and_their_threads_are_remembered() {
                 elsewhere(message(2, "other channel")),
                 in_thread(message(3, "kept thread"), Some(CHANNEL)),
                 in_thread(message(4, "second in thread"), Some(CHANNEL)),
-                in_thread(message(5, "parent not told"), None),
+                in_thread(message(5, "parent known from before"), None),
                 PostedMessage { author_is_bot: true, ..message(6, "bot") },
             ],
             at(10),
         )
         .await
         .unwrap();
-    assert_eq!(words(&store).await, ["kept", "kept thread", "second in thread"]);
+    let stored = ["kept", "kept thread", "second in thread", "parent known from before"];
+    assert_eq!(words(&store).await, stored);
     let thread = ChannelPlace { id: THREAD, parent: Some(CHANNEL) };
     assert_eq!(new, [thread], "a new thread is told once");
     let places = store.messages().places().await.unwrap();

@@ -12,7 +12,7 @@ pub use find::{Quiet, StoredMessage, Unsummarized};
 use crate::{Reindex, Store, channels, from_db, to_db, to_ms};
 use dobby_core::{
     Result,
-    ids::{ChannelId, MessageId, UserId},
+    ids::{ChannelId, MessageId},
     ports::discord::{ChannelPlace, PostedMessage},
 };
 use jiff::{SignedDuration, Timestamp};
