@@ -106,6 +106,15 @@ pub fn renewing() -> Markup {
     frame("One moment", None, &content)
 }
 
+/// Someone else is saving, and Discord may be slow. Their form is kept meanwhile.
+pub fn busy() -> Markup {
+    let content = html! {
+        p { "Someone else is saving. Your change isn't saved yet." }
+        p { a href="/settings" { "Try again" } }
+    };
+    frame("Try again", None, &content)
+}
+
 pub fn sign_in_problem(text: &str) -> Markup {
     let content = html! {
         p { (text) }
@@ -271,7 +280,10 @@ fn roles(current: &Current) -> Markup {
 fn memory(current: &Current) -> Markup {
     let unknown = current.remembered.iter().copied().filter(|on| !current.channels.has(*on));
     html! {
-        p { "Dobby keeps messages from the ticked channels for up to 90 days, and summaries of them." }
+        p {
+            "Dobby keeps messages from the ticked channels and their threads for up to 90 days. Summaries and \
+             decisions made from them stay until the channel is turned off."
+        }
         fieldset {
             @for channel in current.channels.ids().chain(unknown) {
                 label class="tick" {

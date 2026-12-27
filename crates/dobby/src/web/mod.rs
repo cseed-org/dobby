@@ -48,8 +48,8 @@ const COOKIE: &str = "Path=/; Secure; HttpOnly; SameSite=None; Partitioned";
 /// The settings page of a big server sends a few kilobytes.
 const LONGEST_FORM: usize = 64 * 1024;
 /// Anyone on the internet can ask for a page, and Dobby's memory is small. More than this at once get
-/// told to try again. Headers that never end aren't counted here: axum has no limit for them, and they
-/// hold little memory.
+/// told to try again. Headers that never end aren't counted here, and axum has no limit for them: a
+/// proxy has to keep those away.
 const REQUESTS_AT_ONCE: usize = 64;
 /// How long a form waits for the dashboard to say again that its sender is an admin.
 const FORM_KEPT: SignedDuration = SignedDuration::from_mins(5);
@@ -69,6 +69,8 @@ pub struct Site {
     /// Held from looking at the settings until one is saved, so that two admins can't overwrite each
     /// other.
     saving: Mutex<()>,
+    /// How long to wait for someone else's saving.
+    wait_to_save: Duration,
     kept: std::sync::Mutex<BTreeMap<UserId, KeptForm>>,
 }
 
@@ -108,6 +110,7 @@ impl Site {
             wait_for_form: Duration::from_secs(10),
             wait_for_names: Duration::from_secs(5),
             saving: Mutex::new(()),
+            wait_to_save: Duration::from_secs(10),
             kept: std::sync::Mutex::default(),
         }))
     }

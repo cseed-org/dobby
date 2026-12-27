@@ -136,7 +136,7 @@ pub async fn show(State(site): Shared, headers: HeaderMap) -> Response {
             Err(instead) => return Ok(instead),
         };
         if let Some(form) = site.take_form(visitor.session.user) {
-            return apply(&site, &visitor, &form.what, &form.fields).await;
+            return apply(&site, &visitor, form.what, form.fields).await;
         }
         let current = Current::read(&site).await?;
         Ok(page(StatusCode::OK, pages::settings(&visitor, &current, None)))
@@ -211,16 +211,21 @@ pub async fn save(
                 response.headers_mut().insert(HeaderName::from_static("refresh"), to_settings);
                 Ok(response)
             }
-            Some(_) => apply(&site, &visitor, &what, &fields).await,
+            Some(_) => apply(&site, &visitor, what, fields).await,
         }
     };
     saved.await.unwrap_or_else(|error| failed(&error))
 }
 
 /// Saves one setting for an admin and shows the page again.
-async fn apply(site: &Site, visitor: &Visitor, what: &str, fields: &Fields) -> Result<Response> {
-    let _alone = site.saving.lock().await;
+async fn apply(site: &Site, visitor: &Visitor, what: String, fields: Fields) -> Result<Response> {
     let by = visitor.session.user;
+    let Ok(_alone) = timeout(site.wait_to_save, site.saving.lock()).await else {
+        // Trying again opens Settings, which saves it then.
+        site.keep_form(by, what, fields);
+        return Ok(page(StatusCode::SERVICE_UNAVAILABLE, pages::busy()));
+    };
+    let (what, fields) = (what.as_str(), &fields);
     let current = Current::read(site).await?;
     let answer = |status, current: &Current, text: &str| {
         page(status, pages::settings(visitor, current, Some(text)))
@@ -244,7 +249,7 @@ async fn apply(site: &Site, visitor: &Visitor, what: &str, fields: &Fields) -> R
             },
             Err(text) => Outcome::refused(text),
         },
-        "relay" => match chosen_channel(&current, fields, current.relay) {
+        "relay" => match channel_to_post_in(site, &current, fields, current.relay).await? {
             // Everything remembered from it would go, and only turning it off asks first.
             Ok(Some(channel)) if current.remembered.contains(&channel) => {
                 Outcome::refused(REMEMBERED)
@@ -298,6 +303,8 @@ const NOT_ONLY_OFFICERS: &str = "People who aren't officers can read that channe
      What is late for an event would show there, so nothing was saved.";
 const REMEMBERED: &str = "Dobby remembers that channel, and may never remember what people outside the \
      club write. Turn its memory off first, or choose another channel. Nothing was saved.";
+const NO_WRITING: &str = "Dobby can't use that channel. It must see it, read its history, and send \
+     messages and files there. Nothing was saved.";
 const NO_CHANNEL: &str = "Dobby can't see that channel. Nothing was saved.";
 
 fn chosen_channel(
@@ -314,6 +321,24 @@ fn chosen_channel(
     if is_known && chosen.is_some() { Ok(chosen) } else { Err(current.no_channel()) }
 }
 
+/// The same for a channel that Dobby will post in.
+async fn channel_to_post_in(
+    site: &Site,
+    current: &Current,
+    fields: &Fields,
+    before: Option<ChannelId>,
+) -> Result<std::result::Result<Option<ChannelId>, &'static str>> {
+    let Ok(Some(channel)) = chosen_channel(current, fields, before) else {
+        return Ok(chosen_channel(current, fields, before));
+    };
+    match site.app.can_write_in(channel).await {
+        Ok(true) => Ok(Ok(Some(channel))),
+        Ok(false) => Ok(Err(NO_WRITING)),
+        Err(error) if no_answer(&error) => Ok(Err(AWAY)),
+        Err(error) => Err(error),
+    }
+}
+
 /// What to save, or why not. Only what Discord has now can be chosen, or what was chosen before.
 async fn change(
     site: &Site,
@@ -322,9 +347,9 @@ async fn change(
     fields: &Fields,
 ) -> Result<std::result::Result<Vec<SettingChange>, &'static str>> {
     let store = &site.app.services.store;
-    let channel = |before| chosen_channel(current, fields, before);
+    let channel = |before| channel_to_post_in(site, current, fields, before);
     match what {
-        "late-events" => match channel(current.late_events) {
+        "late-events" => match channel(current.late_events).await? {
             Ok(Some(chosen)) => match site.app.only_officers_see(chosen).await {
                 Ok(true) => Ok(Ok(vec![SettingChange::set(&LATE_EVENT_CHANNEL, &chosen)?])),
                 Ok(false) => Ok(Err(NOT_ONLY_OFFICERS)),
@@ -346,7 +371,7 @@ async fn change(
             DigestPlan::changes_for_zone(store, zone).await.map(Ok)
         }
         "digest" => {
-            let channel = match channel(current.digest.map(|plan| plan.channel)) {
+            let channel = match channel(current.digest.map(|plan| plan.channel)).await? {
                 Ok(channel) => channel,
                 Err(text) => return Ok(Err(text)),
             };

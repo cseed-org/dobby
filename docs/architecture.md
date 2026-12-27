@@ -125,7 +125,8 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
   `allow-popups-to-escape-sandbox`. Without them, Dobby refuses every form and the recorder doesn't open.
 
 **Limits:** Dobby reads forms only from people who are signed in, up to 64 KB and for up to 10 seconds, and answers at most 64
-requests at once. A connection that never finishes its headers isn't cut off by Dobby. It holds little memory.
+requests at once. It doesn't cut off a connection that never finishes its headers, and enough of those would fill its memory.
+A tunnel or proxy normally keeps them away. **Never open Dobby's port to the internet without a proxy.**
 
 ## Jobs
 

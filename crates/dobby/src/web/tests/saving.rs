@@ -192,3 +192,64 @@ async fn while_discord_is_away_nobody_reads_that_a_channel_or_role_is_wrong() {
         assert!(refused.text.contains("Discord doesn't answer Dobby, so nothing was saved"));
     }
 }
+
+#[tokio::test]
+async fn a_channel_where_dobby_cannot_write_is_not_chosen_for_posts() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    let board = ("channel", "8");
+    let all = [
+        ("relay", vec![board]),
+        ("late-events", vec![board]),
+        ("approvals", vec![board]),
+        ("digest", vec![board, ("day", "Friday"), ("time", "16:30")]),
+    ];
+    browser.test.discord.edit(|state| state.unwritable = [ChannelId::new(8)].into());
+    for (what, fields) in &all {
+        let refused = browser.save(what, fields).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{what}");
+        assert!(refused.text.contains("send messages and files there"), "{what}: {}", refused.text);
+    }
+    browser.test.discord.edit(|state| state.unwritable.clear());
+    for (what, fields) in &all {
+        assert_eq!(browser.save(what, fields).await.status, StatusCode::OK, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn whoever_waited_for_another_admin_sees_their_change_before_saving() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    let (key, was) = form(&browser.get("/settings").await.text, "relay");
+    let site = Arc::clone(&browser.site);
+    let other = site.saving.lock().await;
+    let fields = [("key", &*key), ("was", &*was), ("channel", "7")];
+    let app = Arc::clone(&browser.test.app);
+    let other_saves = async {
+        // Long enough for the form to be read. It must wait before it looks at the settings.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        app.set_dm_relay(Some(ChannelId::new(8)), UserId::new(2)).await.unwrap();
+        drop(other);
+    };
+    let (answer, ()) = tokio::join!(browser.post("/settings/relay", &fields), other_saves);
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    assert_eq!(app.dm_relay().await.unwrap(), Some(ChannelId::new(8)));
+}
+
+#[tokio::test]
+async fn nobody_waits_long_for_another_admin_or_types_it_again() {
+    let mut browser =
+        Browser::with(None, |site| site.wait_to_save = Duration::from_millis(20)).await;
+    browser.sign_in(true).await;
+    let site = Arc::clone(&browser.site);
+    let other = site.saving.lock().await;
+    let busy = browser.save("relay", &[("channel", "7")]).await;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(busy.text.contains("Someone else is saving."), "{}", busy.text);
+    assert_eq!(browser.get("/settings").await.status, StatusCode::SERVICE_UNAVAILABLE, "still");
+    assert_eq!(browser.test.app.dm_relay().await.unwrap(), None);
+    drop(other);
+    let saved = browser.get("/settings").await;
+    assert!(saved.text.contains("Saved."), "{}", saved.text);
+    assert_eq!(browser.test.app.dm_relay().await.unwrap(), Some(GENERAL));
+}

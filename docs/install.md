@@ -117,7 +117,8 @@ Choose an admin who
 
 ### Give Dobby's page an address
 
-Dobby listens on port 8080 of its own machine only. A tunnel or proxy gives it an HTTPS address. If the dashboard uses a
+Dobby listens on port 8080 of its own machine only. A tunnel or proxy gives it an HTTPS address. Never open Dobby's port to
+the internet without a proxy. If the dashboard uses a
 Cloudflare Tunnel, add a subdomain **of the same domain**, such as `dobby.example.org` next to `dashboard.example.org`: browsers
 then treat the two as one site, and the sign-in works inside the dashboard.
 
