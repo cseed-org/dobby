@@ -15,7 +15,7 @@ mod digests;
 mod dms;
 mod jobs;
 pub mod meetings;
-pub mod messages;
+mod messages;
 mod migrations;
 mod restore;
 mod settings;
@@ -33,6 +33,7 @@ pub use connector_health::{ConnectorHealth, HealthHour};
 pub use digests::{DigestEnd, Digests, LastDigest};
 pub use dms::{DmConversation, DmThread, Dms, SeenDm};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
+pub use messages::{Fingerprint, KnownMessage, MESSAGES_KEPT, Messages};
 pub use restore::{Checked, Restore};
 pub use settings::{Setting, SettingChange, Settings};
 
@@ -65,11 +66,10 @@ struct Threads {
 /// When [`Store::purge`] makes the search indexes again, which reads everything that is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reindex {
-    /// For large and rare deletions: a forgotten channel, and what is 90 days old.
+    /// For large and rare deletions: a forgotten channel.
     Now,
-    /// With the next [`Store::sweep`]. For single deletions, which can come many at a time.
-    // For the memory lane; its tests hold the promise until then.
-    #[allow(dead_code)]
+    /// With the next [`Store::sweep`]. For what comes often: edits, single deletions, which can be many
+    /// at a time, and what is 90 days old.
     Soon,
 }
 
@@ -79,6 +79,11 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let mut writer = connection::open_writer(path)?;
         migrations::apply(&mut writer)?;
+        // A crash in the middle of `purge` can leave removed words in the log.
+        if !empty_log(&writer).context("opening the database")? {
+            // Something still reads the file, such as `dobby backup`. The first sweep tries again.
+            tracing::warn!("deleted words may stay in the database's log for some minutes");
+        }
         let readers = [connection::open_reader(path)?, connection::open_reader(path)?];
         let [first, second] = readers;
         Ok(Self(Arc::new(Threads {
@@ -112,6 +117,10 @@ impl Store {
 
     pub fn changes(&self) -> Changes<'_> {
         Changes(self)
+    }
+
+    pub fn messages(&self) -> Messages<'_> {
+        Messages(self)
     }
 
     pub fn tasks(&self) -> tasks::Tasks<'_> {
@@ -158,6 +167,29 @@ impl Store {
         self.sweep().await?;
         self.write("deleting messages", |db| {
             db.execute("DELETE FROM messages WHERE id % 2 = 1", []).map(drop)
+        })
+        .await
+    }
+
+    /// A summary that rests on these messages of a channel.
+    #[cfg(feature = "testing")]
+    pub async fn add_summary_from(
+        &self,
+        channel: dobby_core::ids::ChannelId,
+        messages: Vec<(dobby_core::ids::MessageId, Fingerprint)>,
+    ) -> Result<()> {
+        self.write("adding a test's summary", move |db| {
+            db.execute(
+                "INSERT INTO topics (channel_id, title, summary, first_message_at, last_message_at,
+                     created_at) VALUES (?1, 'chairs', 'chairs', 0, 0, 0)",
+                [to_db(channel.get())],
+            )?;
+            let topic = db.last_insert_rowid();
+            let mut add = db.prepare("INSERT INTO topic_messages VALUES (?1, ?2, ?3)")?;
+            messages.into_iter().try_for_each(|(id, version)| {
+                add.execute(rusqlite::params![topic, to_db(id.get()), version.into_bytes()])
+                    .map(drop)
+            })
         })
         .await
     }
@@ -276,15 +308,8 @@ impl Store {
 
     /// Fails when someone reads for so long that the write-ahead log can't be emptied.
     async fn empty_log(&self, context: &'static str) -> Result<()> {
-        self.0
-            .writer
-            .run(context, move |db| {
-                let busy: i64 = db
-                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
-                    .context(context)?;
-                if busy == 0 { Ok(()) } else { Err(Error::internal(context)) }
-            })
-            .await
+        let is_empty = self.0.writer.run(context, move |db| empty_log(db).context(context)).await?;
+        if is_empty { Ok(()) } else { Err(Error::internal(context)) }
     }
 
     pub(crate) async fn read<T: Send + 'static>(
@@ -297,6 +322,12 @@ impl Store {
             .run(context, move |db| work(db).context(context))
             .await
     }
+}
+
+/// Moves the write-ahead log into the database and empties it. Returns whether nobody was reading.
+fn empty_log(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0))
+        .map(|busy| busy == 0)
 }
 
 /// Turns a database error into Dobby's own.
@@ -445,6 +476,47 @@ mod tests {
             .await
             .unwrap();
         assert!(!found());
+    }
+
+    #[tokio::test]
+    async fn words_a_crash_left_in_the_log_are_gone_after_the_next_start() {
+        let (store, folder) = store();
+        let add = "INSERT INTO messages (id, channel_id, author_id, author_name, content,
+                 content_hash, sent_at, expires_at)
+             VALUES (1, 2, 3, 'Sam', 'zanzibar', x'00', 0, 1)";
+        store.write("filling the test database", |db| db.execute(add, [])).await.unwrap();
+        // The deletion is stored, and the log is not emptied.
+        store.write("deleting", |db| db.execute("DELETE FROM messages", [])).await.unwrap();
+        // As a crash leaves the files.
+        let crashed = tempfile::tempdir().unwrap();
+        for name in ["dobby.sqlite3", "dobby.sqlite3-wal"] {
+            std::fs::copy(folder.path().join(name), crashed.path().join(name)).unwrap();
+        }
+        let found = || {
+            std::fs::read_dir(crashed.path()).unwrap().any(|entry| {
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+                bytes.windows(8).any(|part| part == b"zanzibar")
+            })
+        };
+        assert!(found());
+        let _open = crate::Store::open(&crashed.path().join("dobby.sqlite3")).unwrap();
+        assert!(!found());
+    }
+
+    #[tokio::test]
+    async fn it_opens_while_a_backup_reads() {
+        let (store, folder) = store();
+        let path = folder.path().join("dobby.sqlite3");
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        reader.execute_batch("BEGIN; SELECT count(*) FROM messages;").unwrap();
+        let add = "INSERT INTO deleted_channels VALUES (1, 0)";
+        store.write("filling the log", |db| db.execute(add, [])).await.unwrap();
+        drop(store);
+        let store = crate::Store::open(&path).unwrap();
+        assert!(store.sweep().await.is_err(), "it still reads");
+        drop(reader);
+        store.sweep().await.unwrap();
+        assert_eq!(std::fs::metadata(folder.path().join("dobby.sqlite3-wal")).unwrap().len(), 0);
     }
 
     #[tokio::test]
