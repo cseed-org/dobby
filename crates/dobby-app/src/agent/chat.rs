@@ -4,7 +4,7 @@
 //! messages, and of a tool's answer only that there was one: finance and contacts stay out.
 
 use super::{
-    ASLEEP, ask,
+    ASLEEP, ask, in_voice,
     lanes::{Lane, Selection, route, select},
     limits::Questions,
     no_answer, redaction_scope,
@@ -54,7 +54,9 @@ const SENT_PRIVATELY: &str = "Dobby has sent you the answer in a DM.";
 const CUT_OFF: &str = "… (Dobby ran out of breath there.)";
 /// Stands before every question about a request, because the model may word it as if it had acted.
 const FIRST: &str = "Nothing is done yet. Dobby needs to know first:\n";
-const ONLY_TALK: &str = "\n(That was only talk: Dobby has changed nothing.)";
+/// Always true, also after an approved card, because chat itself changes nothing.
+const ONLY_TALK: &str =
+    "\n(This answer changed nothing. Whether something was done is on its card.)";
 const TOO_LONG: &str = "That is too long for Dobby. Please ask with fewer words.";
 
 const PERSONA: &str = "You are Dobby, a free house-elf who chose to serve a student club's Discord \
@@ -150,7 +152,7 @@ impl Turn<'_> {
         self.scope.redact(&*self.app.services.redactor, text, &seen_by)
     }
 
-    /// The answer as people see it, after `intro`, and its text for the next question. A link in it is one they
+    /// The answer as people see it, after `intro`, and the model's part as text. A link in it is one they
     /// wrote or pasted here; the model can't add another. Its site stands beside it, because the words
     /// around it are the model's.
     fn show(&self, intro: &str, answer: &FromModel) -> Result<(Message, Sensitive)> {
@@ -201,6 +203,8 @@ impl Conversation for Talk {
         let Some(_busy) = Busy::start(&self.busy, caller.user) else {
             return Ok(Some(Message::new(STILL_BUSY)));
         };
+        // Before counting: nobody pays for a question that is not sent.
+        app.services.model.ready().map_err(in_voice)?;
         if let Some(refusal) = self.questions.count(caller.user, app.now()) {
             return Ok(Some(Message::new(refusal)));
         }
@@ -357,7 +361,8 @@ async fn use_tool(
         Selection::Tool(name, arguments) => (name, arguments),
         Selection::Question(question) => {
             let message = Message::new(FIRST).then(&question);
-            return Ok((message, Some(Answered::Talk(question.into()))));
+            let said = format!("{FIRST}{question}");
+            return Ok((message, Some(Answered::Talk(said.into()))));
         }
         Selection::Several => return Ok((Message::new(SEVERAL), None)),
     };
@@ -442,19 +447,23 @@ async fn talk(
     let reply = ask(turn.app, &request).await?;
     let intro = if lane == Lane::Clarify { FIRST } else { "" };
     let (mut message, said) = turn.show(intro, &reply.text)?;
+    let mut outro = String::new();
     if reply.cut_off {
-        message = message.then(CUT_OFF);
+        outro.push_str(CUT_OFF);
     }
     if lane == Lane::Chat && claims_a_change(said.expose()) {
-        message = message.then(ONLY_TALK);
+        outro.push_str(ONLY_TALK);
     }
-    Ok((message, Some(Answered::Talk(said))))
+    message = message.then(&outro);
+    // Remembered as people saw it. Otherwise the model would take its own claim for a fact.
+    let said = format!("{intro}{}{outro}", said.expose());
+    Ok((message, Some(Answered::Talk(said.into()))))
 }
 
 /// Whether this sounds as if Dobby had done something. Here he only talks, so it isn't true. A wrong
 /// hit does no harm: what is added is always right.
 fn claims_a_change(text: &str) -> bool {
-    const CHANGES: [&str; 28] = [
+    const CHANGES: [&str; 31] = [
         "added",
         "approved",
         "booked",
@@ -464,6 +473,9 @@ fn claims_a_change(text: &str) -> bool {
         "created",
         "deleted",
         "done",
+        "gone",
+        "put",
+        "set",
         "edited",
         "emailed",
         "finished",
@@ -484,7 +496,10 @@ fn claims_a_change(text: &str) -> bool {
         "taken",
         "updated",
     ];
-    const BY: [&str; 9] = ["dobby", "dobby's", "i", "i've", "he", "been", "is", "are", "now"];
+    const BY: [&str; 13] = [
+        "dobby", "dobby's", "i", "i've", "he", "been", "is", "are", "now", "has", "have", "was",
+        "were",
+    ];
     let is_change = |word: &String| CHANGES.contains(&word.as_str());
     text.replace('’', "'").to_lowercase().split(['.', ',', '!', '?', '\n', ':', ';']).any(
         |sentence| {
@@ -553,12 +568,15 @@ mod tests {
             "I've sent it to Maya.",
             "Your event is now on the calendar. Officer meeting removed",
             "The page has been created",
+            "Dobby has gone ahead and deleted the officer meeting.",
+            "The officer meeting was deleted from the calendar.",
+            "All set! The room is yours.",
+            "Dobby put it on the calendar for Friday.",
         ] {
             assert!(claims_a_change(text), "{text}");
         }
         for text in [
             "Dobby can't delete events here. Ask him to delete one.",
-            "Python was created by Guido van Rossum in 1991.",
             "Dobby doesn't know. Try /help.",
             "What should Dobby call it?",
         ] {

@@ -17,7 +17,7 @@ In the container, everything is in the `data` volume, at `/data`:
 | `secrets/discord-token` | Discord bot token |
 | `secrets/model-api-key` | Key of the model endpoint |
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
-| `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access |
+| `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access. Dobby doesn't start with only one of the two |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
 | `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page, and the public key that checks the dashboard's sign-in codes |
 | `dobby.sqlite3` | The database |
@@ -57,9 +57,9 @@ sent on the day of the restore.
 | `"on"` | A model whose thinking can't be switched off. Dobby leaves room for it, and answers take longer |
 | `"never"` | A server that refuses the switch as an unknown setting, with a model that doesn't think |
 
-In chat, Dobby answers 20 questions an hour for each person and 300 a day for the whole club, because every question costs
-time on the endpoint. A restart starts the count again. Commands still work after that. An answer that isn't there within ten
-minutes is given up.
+In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every
+question costs time on the endpoint. A question that never went to the model doesn't count, and a restart starts the count
+again. Commands still work after that. An answer that isn't there within ten minutes is given up.
 
 ## What each officer may do
 
