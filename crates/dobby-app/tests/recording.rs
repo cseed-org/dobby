@@ -276,7 +276,7 @@ async fn a_restart_of_dobby_costs_only_unfinished_words() {
 
     // It stops again right after the end: the job finishes what is there.
     let id = world.app.recording_of(TOKEN).await.unwrap().unwrap().id;
-    world.app.services.store.recordings().stop(id, None, world.test.clock.now()).await.unwrap();
+    world.app.services.store.recordings().stop(id, None, world.app.now()).await.unwrap();
     let services = world.app.services.clone();
     let mut restarted =
         App::new(services, dobby_app::Registry::new(&[Box::new(Recordings)]).unwrap());

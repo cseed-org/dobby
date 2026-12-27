@@ -191,16 +191,16 @@ async fn protect(State(site): Shared, request: Request, next: Next) -> Response 
     let is_recorder = request.uri().path() == recorder::PLACE;
     let (frame, microphone) =
         if is_recorder { ("'none'", "(self)") } else { (site.dashboard.as_str(), "()") };
-    let mut policy = format!(
-        "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; \
+    let own = &site.checker.origin;
+    let scripts = if is_recorder {
+        format!("script-src {own}/recorder.js {own}/recorder-microphone.js; connect-src 'self'; ")
+    } else {
+        String::new()
+    };
+    let policy = format!(
+        "default-src 'none'; {scripts}style-src 'self'; form-action 'self'; base-uri 'none'; \
          frame-ancestors {frame}"
     );
-    if is_recorder {
-        let own = &site.checker.origin;
-        policy.push_str(&format!(
-            "; script-src {own}/recorder.js {own}/recorder-microphone.js; connect-src 'self'"
-        ));
-    }
     let permissions = format!("camera=(), geolocation=(), microphone={microphone}");
     let mut response = match site.requests.try_acquire() {
         Ok(_one) => next.run(request).await,

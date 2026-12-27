@@ -314,7 +314,9 @@ impl App {
             // Dobby was started again in the meantime, or no sound came at all.
             let heard_ms = recording.heard_ms;
             let lost = RecordingGap { from_ms: heard_ms, to_ms: heard_ms, why: GapReason::Lost };
-            return self.finish_recording(&recording, Vec::new(), (heard_ms > 0).then_some(lost)).await;
+            return self
+                .finish_recording(&recording, Vec::new(), (heard_ms > 0).then_some(lost))
+                .await;
         };
         let mut lost = live.gaps.pop();
         if let Some(session) = live.session.take() {
