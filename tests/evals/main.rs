@@ -66,7 +66,7 @@ async fn run(case: &Case, model: Arc<dyn Model>) -> Vec<String> {
         model: model.clone(),
         ..test.app.services.clone()
     };
-    let app = Arc::new(App { services, registry: Registry::new(&features).unwrap() });
+    let app = Arc::new(App::new(services, Registry::new(&features).unwrap()));
 
     let mut before = 0;
     for (id, said) in (1..).zip(&case.turns) {

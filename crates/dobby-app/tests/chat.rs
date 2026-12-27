@@ -110,7 +110,7 @@ impl Chat {
         let redactor = Arc::new(PatternRedactor::new().unwrap());
         let services = Services { redactor, ..test.app.services.clone() };
         let registry = Registry::new(&features).unwrap();
-        Self { test, app: Arc::new(App { services, registry }) }
+        Self { test, app: Arc::new(App::new(services, registry)) }
     }
 
     async fn with_tools() -> Self {
@@ -326,7 +326,7 @@ async fn private_values_come_back_and_invented_ones_do_not() {
     let chat = Chat::new(vec![]).await;
     let services = Services { model: Arc::new(Echo), ..chat.app.services.clone() };
     let registry = Registry::new(&agent::features()).unwrap();
-    let echo = Chat { test: chat.test, app: Arc::new(App { services, registry }) };
+    let echo = Chat { test: chat.test, app: Arc::new(App::new(services, registry)) };
     assert_eq!(echo.ask(1, "write to robin@example.org").await, "write to robin@example.org");
     // Their own link comes back as a link made by code.
     let answer = echo.ask(2, "open https://example.org/form now").await;
@@ -354,7 +354,7 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     let test = TestApp::new(&[]).await;
     let services = Services { model: model.clone(), ..test.app.services.clone() };
     let registry = Registry::new(&agent::features()).unwrap();
-    let app = Arc::new(App { services, registry });
+    let app = Arc::new(App::new(services, registry));
     let first = app.receive(DiscordEvent::Posted(mention(1, "hi"))).await.unwrap();
     while test.messages_sent() == 0 {
         tokio::time::sleep(Duration::from_secs(1)).await;

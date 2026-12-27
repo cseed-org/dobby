@@ -56,7 +56,7 @@ const NOTES: Extraction = Extraction {
 async fn notes(test: &TestApp) -> Result<Notes> {
     let redactor = Arc::new(PatternRedactor::new()?);
     let services = Services { redactor, ..test.app.services.clone() };
-    let app = App { services, registry: Registry::default() };
+    let app = App::new(services, Registry::default());
     let organizer = Audience::Person(TestApp::OFFICER);
     let mut scope = redaction_scope()?;
     let text = scope.redact(&*app.services.redactor, TRANSCRIPT, &[organizer])?;
