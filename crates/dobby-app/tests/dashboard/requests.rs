@@ -175,8 +175,8 @@ async fn a_request_that_was_half_sent_says_so() {
 async fn only_real_receipts_are_taken() {
     let world = world().await;
     world.command("request", Some(("kind", "purchase"))).await;
-    assert!(world.send_file(9, "receipt.pdf", PDF).await.contains("at the end"));
-    world.say(10, "cancel").await;
+    assert!(world.send_file(8, "receipt.pdf", PDF).await.contains("at the end"));
+    world.say(9, "cancel").await;
     fill_in_purchase(&world).await;
     assert!(world.send_file(30, "receipt.pdf", b"MZ program").await.contains("only take PDF"));
     for id in 31..=35 {
