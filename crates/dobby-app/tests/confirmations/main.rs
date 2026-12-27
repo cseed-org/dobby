@@ -3,6 +3,7 @@
 
 mod edits;
 mod readers;
+mod rejected;
 
 use async_trait::async_trait;
 use dobby_app::{
@@ -428,13 +429,12 @@ async fn an_expired_card_in_their_dms_is_enough() {
 }
 
 #[tokio::test]
-async fn only_the_asker_can_skip_or_edit() {
+async fn only_the_asker_can_edit_and_they_hear_no_news_of_what_they_stopped() {
     let test = Test::new().await;
     test.ask("post", "hello").await;
     let card = test.card();
-    assert!(test.press(SECOND, &card, "Skip").await.private().contains("Only the person"));
     assert!(test.press(SECOND, &card, "Edit").await.private().contains("Only the person"));
-    assert!(test.press(ASKER, &card, "Skip").await.card().contains("Skipped"));
+    assert!(test.press(ASKER, &card, "Reject").await.card().contains("Skipped"));
     assert!(test.press(ASKER, &card, "Approve").await.private().contains("already handled"));
     let sent = test.sent().len();
     test.later(5).await;

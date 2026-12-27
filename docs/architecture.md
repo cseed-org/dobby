@@ -68,6 +68,7 @@ never becomes a link.
 
 Calendar changes, Notion pages, public posts, and changes to a date, venue, owner or money wait for approval. The requester
 confirms. For an Instagram or LinkedIn post, **a different officer must then approve** the same content.
+Until it runs, any officer can reject it.
 
 A confirmation is tied to its approvers, tool, target and exact content. It expires, works once and survives a restart.
 

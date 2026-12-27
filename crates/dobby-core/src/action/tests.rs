@@ -34,6 +34,18 @@ fn the_requester_confirms_first_and_a_different_person_second() {
 }
 
 #[test]
+fn whoever_could_approve_second_can_stop_it() {
+    let (asker, other) = (UserId::new(1), UserId::new(2));
+    let two = ApprovalRule::RequesterAndSecond(AccessLevel::Officer);
+    for rule in [ApprovalRule::Requester, two] {
+        assert!(rule.check_stop(asker, asker, AccessLevel::Guest).is_ok());
+        assert!(rule.check_stop(asker, other, AccessLevel::Member).is_err());
+    }
+    assert!(two.check_stop(asker, other, AccessLevel::Officer).is_ok());
+    assert!(ApprovalRule::Requester.check_stop(asker, other, AccessLevel::Leadership).is_err());
+}
+
+#[test]
 fn equal_parameters_are_equal_text_and_stay_out_of_logs() {
     let a = Parameters::new(&json!({"b": [1, {"d": "\"x\"", "c": null}], "a": true}));
     assert_eq!(a.as_json(), r#"{"a":true,"b":[1,{"c":null,"d":"\"x\""}]}"#);
