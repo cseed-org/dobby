@@ -111,7 +111,7 @@ impl IdleReport {
     /// `runner` began to look in this round, and found nothing due at `now`.
     fn idle(&self, runner: Runner, round: u64, now: Timestamp) {
         let mut state = self.state();
-        if state.round < round {
+        if state.round != round {
             return;
         }
         match runner {
@@ -198,7 +198,7 @@ impl JobRunner {
             Runner::Model => JobNames::Only(for_model),
         };
         let Some(job) = jobs.claim(&self.owner, app.now(), LEASE, names).await? else {
-            if let (Some(report), Some(round), true) = (&self.report, round, all_retried || true) {
+            if let (Some(report), Some(round), true) = (&self.report, round, all_retried) {
                 report.idle(self.runner, round, now);
             }
             return Ok(false);

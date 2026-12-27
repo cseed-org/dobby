@@ -192,7 +192,7 @@ impl World {
         };
         if place.kind == DM {
             let is_theirs = person == DOBBY || place.members.contains(&person);
-            return if is_theirs || true { ORDINARY } else { 0 };
+            return if is_theirs { ORDINARY } else { 0 };
         }
         if !member.in_server {
             return 0;

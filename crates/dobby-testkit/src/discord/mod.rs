@@ -400,7 +400,7 @@ impl SimulatedDiscord {
             let can_see = world.can(person.get(), channel.get(), VIEW | HISTORY);
             let in_channel = world.messages.values().filter(|known| known.channel == channel.get());
             let theirs = in_channel.filter(|known| {
-                can_see
+                can_see && known.private_to.is_none_or(|only| only == person.get())
             });
             theirs.map(seen).collect()
         })
