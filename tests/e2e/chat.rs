@@ -1,6 +1,7 @@
 //! Questions in a channel and in a DM, through the real connection to Discord.
 
 use crate::simulation;
+use dobby_core::ids::ChannelId;
 
 #[test]
 fn a_mention_and_a_dm_are_answered_where_they_were_asked() {
@@ -10,12 +11,14 @@ fn a_mention_and_a_dm_are_answered_where_they_were_asked() {
     club.start();
 
     club.will_say("Half of the members, if you please.");
-    club.ask(sam, channel, "what is a quorum?");
+    let question = club.ask(sam, channel, "what is a quorum?");
     let said = club.discord.written_by_dobby();
     assert_eq!(said.len(), 1, "{said:?}");
+    // A thread has the ID of the message it hangs on.
+    let thread = ChannelId::new(question.get());
     assert_eq!(
         (said[0].at.channel, said[0].text.as_str()),
-        (channel, "Half of the members, if you please.")
+        (thread, "Half of the members, if you please.")
     );
     assert!(said[0].pings.is_empty());
 

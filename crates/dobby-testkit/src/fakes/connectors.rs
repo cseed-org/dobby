@@ -18,12 +18,14 @@ pub struct ConnectorsState {
     pub answers: VecDeque<Value>,
     pub statuses: HashMap<Service, ConnectionStatus>,
     pub calls: Vec<ConnectorCall>,
+    /// A call with this text in its arguments never gets an answer and never ends.
+    pub hangs_on: Option<String>,
 }
 
 #[async_trait]
 impl Connectors for FakeConnectors {
     async fn call(&self, call: &ConnectorCall) -> Result<Value> {
-        self.0.call(|state| {
+        let answer = self.0.call(|state| {
             let failed = |kind| Error::new(kind, "calling a connector");
             if actions::effect(call.service, call.action).is_none() {
                 return Err(failed(ErrorKind::NotFound));
@@ -32,8 +34,16 @@ impl Connectors for FakeConnectors {
                 return Err(failed(ErrorKind::NotConfigured));
             }
             state.calls.push(call.clone());
-            state.answers.pop_front().ok_or(failed(ErrorKind::Timeout))
-        })
+            let arguments = call.arguments.to_string();
+            if state.hangs_on.as_ref().is_some_and(|text| arguments.contains(text)) {
+                return Ok(None);
+            }
+            state.answers.pop_front().map(Some).ok_or(failed(ErrorKind::Timeout))
+        })?;
+        match answer {
+            Some(answer) => Ok(answer),
+            None => std::future::pending().await,
+        }
     }
 
     async fn status(&self, service: Service) -> Result<ConnectionStatus> {

@@ -552,3 +552,52 @@ async fn a_channel_is_for_officers_only_if_everyone_who_sees_it_is_one() {
         assert_eq!(only(8).await, is_bot, "{id}");
     }
 }
+
+#[tokio::test]
+async fn a_message_has_one_thread_with_its_own_id() {
+    let server = MockServer::start().await;
+    let open = |id| thread(id, 11, "2026-01-01T00:00:00+00:00");
+    answer(&server, "POST", "channels/7/messages/30/threads", 201, open(30)).await;
+    // It has one already, the answer got lost, and Dobby may not.
+    answer(&server, "POST", "channels/7/messages/31/threads", 400, refusal(160_004)).await;
+    answer(&server, "GET", "channels/31", 200, open(31)).await;
+    answer(&server, "POST", "channels/7/messages/32/threads", 502, json!({})).await;
+    answer(&server, "GET", "channels/32", 200, open(32)).await;
+    answer(&server, "POST", "channels/7/messages/33/threads", 403, refusal(50_013)).await;
+    answer(&server, "GET", "channels/33", 404, refusal(10_003)).await;
+    let rest = rest(&server).await;
+    let on = async |id| {
+        let message = MessageRef { channel: CHANNEL, message: MessageId::new(id) };
+        rest.thread_on(message, &"Sam".repeat(40)).await
+    };
+    for id in [30, 31, 32] {
+        assert_eq!(on(id).await.unwrap(), ChannelId::new(id));
+    }
+    assert_eq!(on(33).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+    let body = &bodies(&server, "POST").await[0];
+    assert_eq!(body["name"].as_str().unwrap().chars().count(), 100);
+    assert_eq!(body["auto_archive_duration"], 1440);
+}
+
+/// So an answer may move from a channel into a thread there.
+#[tokio::test]
+async fn a_public_thread_has_the_readers_of_its_channel() {
+    let server = MockServer::start().await;
+    server_with_channels(&server).await;
+    let mut closed = thread(38, 11, "2026-01-01T00:00:00+00:00");
+    closed["parent_id"] = json!("8");
+    answer(&server, "GET", "channels/38", 200, closed).await;
+    let rest = rest(&server).await;
+    let among = [7, 8, 30, 38].map(|id| ChannelPlace { id: ChannelId::new(id), parent: None });
+    for (channel, thread) in [(7, 30), (8, 38)] {
+        let [channel, thread] = [channel, thread].map(ChannelId::new);
+        let from_channel = rest.visible_to_all_of(channel, &among).await.unwrap();
+        let from_thread = rest.visible_to_all_of(thread, &among).await.unwrap();
+        assert!(from_channel.iter().eq(from_thread.iter()));
+        for person in [1, 2] {
+            let seen = rest.visible_channels(UserId::new(person), &among).await.unwrap();
+            let sees = |id| seen.iter().any(|known| known == id);
+            assert_eq!(sees(channel), sees(thread), "{person}");
+        }
+    }
+}

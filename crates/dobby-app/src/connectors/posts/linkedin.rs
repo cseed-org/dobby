@@ -49,6 +49,12 @@ pub struct Post;
 #[async_trait]
 impl WriteTool for Post {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
+        if !call.files.is_empty() {
+            // Otherwise the officers could believe that it is part of the post.
+            return Err(invalid(
+                "Dobby can post only text on LinkedIn. Ask again without the file.",
+            ));
+        }
         let text = call.arguments.0["text"].as_str().unwrap_or_default().trim();
         if text.is_empty() {
             return Err(invalid("A LinkedIn post needs a text."));

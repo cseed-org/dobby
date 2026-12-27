@@ -2,7 +2,11 @@
 //! that others wrote, no private values, and nothing into its log.
 
 use dobby_core::ids::ChannelId;
-use dobby_testkit::{Simulation, discord::{Failure, SimulatedDiscord}, model::SimulatedModel};
+use dobby_testkit::{
+    Simulation,
+    discord::{Failure, SimulatedDiscord},
+    model::SimulatedModel,
+};
 use serde_json::Value;
 
 fn simulation() -> Simulation {

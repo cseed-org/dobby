@@ -102,6 +102,10 @@ only if it is started with both of these options:
 `setup` tries all this with a few small questions and sets `thinking` itself. `doctor` tries it again, and says what the server
 can't do.
 
+Mention Dobby in a channel with a question, and it answers in a thread on your message. What needs no thought, such as a
+limit that was reached, it says in the channel. To go on, mention it again in that thread: there it
+knows what you two said in the last 30 minutes. A new mention in the channel starts a new thread. In a DM you need no mention.
+
 In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every
 question costs time on the endpoint. A question that never went to the model doesn't count, and a restart starts the count
 again. Commands still work after that. An answer that isn't there within ten minutes is given up.
@@ -112,6 +116,9 @@ Your Discord roles decide what you may do, and Dobby answers you only from chann
 dashboard, Dobby can do only what both you and Dobby's token may do.
 
 ## Connections
+
+**Give the club's Notion and Google accounts only pages and folders that every officer may see.** Any officer can find, and
+ask Dobby about, everything these accounts can open, also what wasn't shared with that officer.
 
 The officer dashboard is the main one: it covers people, events, purchases, design requests and the club calendar. Dobby
 doesn't see anyone's personal calendar.

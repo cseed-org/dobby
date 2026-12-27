@@ -36,6 +36,12 @@ pub struct DiscordState {
     /// With their channel, and since when they are archived. Those that Dobby archives are archived
     /// later than any other.
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
+    /// Of the threads on a message.
+    pub thread_names: BTreeMap<ChannelId, String>,
+    /// Makes the next thread on a message fail.
+    pub fail_next_thread: Option<ErrorKind>,
+    /// Channels and threads where Dobby may not write.
+    pub unwritable: BTreeSet<ChannelId>,
     /// Where Dobby lacks the permission to read the history. As Discord itself answers, a page is then
     /// empty, and only asking for one message is refused. The real client refuses the page too, but
     /// nobody should delete anything on the strength of that.
@@ -126,9 +132,18 @@ impl DiscordState {
         all
     }
 
+    /// A thread follows its channel, unless the test gave it rules of its own.
+    fn rules_of(&self, place: ChannelId) -> ChannelId {
+        match self.threads.get(&place) {
+            Some((parent, _)) if !self.access.keys().any(|(_, known)| *known == place) => *parent,
+            _ => place,
+        }
+    }
+
     fn readable(&self, person: UserId, among: &[ChannelPlace]) -> VisibleChannels {
         VisibleChannels::from_access(among.iter().filter_map(|place| {
-            self.access.get(&(person, place.id)).map(|access| (place.id, *access))
+            let rules = self.rules_of(place.id);
+            self.access.get(&(person, rules)).map(|access| (place.id, *access))
         }))
     }
 }
@@ -162,6 +177,9 @@ impl Discord for FakeDiscord {
                 }
                 // A DM's channel has its own ID; the fake uses the person's.
                 Destination::Person(person) => ChannelId::new(person.get()),
+                Destination::Channel(channel) if state.unwritable.contains(&channel) => {
+                    return Err(Error::new(ErrorKind::NotAllowed, "sending a message"));
+                }
                 Destination::Channel(channel) => channel,
             };
             let nothing = MessageRef { channel, message: MessageId::new(0) };
@@ -227,6 +245,7 @@ impl Discord for FakeDiscord {
         among: &[ChannelPlace],
     ) -> Result<VisibleChannels> {
         self.0.call(|state| {
+            let audience = state.rules_of(audience);
             let viewers = state
                 .access
                 .iter()
@@ -245,6 +264,7 @@ impl Discord for FakeDiscord {
 
     async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
         self.0.call(|state| {
+            let channel = state.rules_of(channel);
             let sees = |((_, id), access): &(&(UserId, ChannelId), &ChannelAccess)| {
                 *id == channel && access.view_channel
             };
@@ -338,6 +358,23 @@ impl Discord for FakeDiscord {
         self.0.call(|state| {
             let id = ChannelId::new(FIRST_SENT + state.threads.len() as u64);
             state.threads.insert(id, (channel, None));
+            Ok(id)
+        })
+    }
+
+    async fn thread_on(&self, message: MessageRef, name: &str) -> Result<ChannelId> {
+        self.0.call(|state| {
+            let failed = |kind| Error::new(kind, "starting a thread on a message");
+            if let Some(kind) = state.fail_next_thread.take() {
+                return Err(failed(kind));
+            }
+            if !state.history(message.channel).iter().any(|known| known.at == message) {
+                return Err(failed(ErrorKind::NotFound));
+            }
+            // As on Discord, it has the message's ID.
+            let id = ChannelId::new(message.message.get());
+            state.threads.entry(id).or_insert((message.channel, None));
+            state.thread_names.entry(id).or_insert_with(|| name.into());
             Ok(id)
         })
     }

@@ -32,6 +32,13 @@ pub fn list<'a>(answer: &'a Value, names: &[&str]) -> Option<&'a Vec<Value>> {
     names.iter().find_map(|name| answer.get(name)?.as_array())
 }
 
+/// The first of these fields that has a text. An empty one only if no other has more.
+pub fn content<'a>(answer: &'a Value, names: &[&str]) -> Option<&'a str> {
+    let answer = inner(answer);
+    let texts = || names.iter().filter_map(|name| answer.get(name)?.as_str());
+    texts().find(|text| !text.is_empty()).or_else(|| texts().next())
+}
+
 /// Whether the answer says so in this field.
 pub fn is_true(answer: &Value, name: &str) -> bool {
     inner(answer).get(name).is_some_and(|value| *value == true)
@@ -71,6 +78,16 @@ mod tests {
         assert_eq!(text(&json!({"owner": {"id": "a1"}}), &["id"]), None);
         assert_eq!(text(&json!({"id": 17}), &["id"]).as_deref(), Some("17"));
         assert_eq!(text(&json!({"id": ""}), &["id"]), None);
+        // An empty document is not the same as an answer without one.
+        let names = &["markdown", "text"];
+        for (answer, expected) in [
+            (json!({"markdown": "", "text": "Agenda"}), Some("Agenda")),
+            (json!({"markdown": "# Agenda", "text": "Agenda"}), Some("# Agenda")),
+            (json!({"markdown": ""}), Some("")),
+            (json!({"id": "a1"}), None),
+        ] {
+            assert_eq!(content(&answer, names), expected, "{answer}");
+        }
     }
 
     #[test]
