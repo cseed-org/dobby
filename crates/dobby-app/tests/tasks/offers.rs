@@ -82,8 +82,10 @@ async fn a_proposed_task_is_asked_by_one_dm_and_counts_once_accepted() {
 #[tokio::test]
 async fn nobody_can_use_a_task_to_write_to_someone() {
     let world = World::new().await;
-    let long = "word ".repeat(30);
-    for title in [long.as_str(), "Look at https://evil.example", "a\u{200B}b", "  "] {
+    // The command itself has the limit, and Discord doesn't let anyone type more.
+    let long = world.propose(SAM, ROBIN, &"word ".repeat(30), "tomorrow").await;
+    assert_eq!(long, "Dobby couldn't read that. Check it and try again.");
+    for title in ["Look at https://evil.example", "a\u{200B}b", "  "] {
         let reply = world.propose(SAM, ROBIN, title, "tomorrow").await;
         assert!(reply.starts_with("A task's title") || reply.starts_with("That title"), "{reply}");
     }

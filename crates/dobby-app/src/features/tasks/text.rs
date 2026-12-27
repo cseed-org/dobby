@@ -9,7 +9,7 @@ use dobby_core::{
 };
 use dobby_store::tasks::{OfferState, Task, TaskKey};
 use jiff::civil::Date;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 /// How many of each kind [`overview`] has buttons for: Discord allows 25 on a message.
 const OFFERS_WITH_BUTTONS: usize = 4;
@@ -34,12 +34,14 @@ pub(in crate::features) struct Names(BTreeMap<UserId, String>);
 
 impl Names {
     pub(in crate::features) async fn of(&mut self, app: &App, person: UserId) -> Result<&str> {
-        if !self.0.contains_key(&person) {
-            let member = app.services.discord.member(person).await?;
-            let name = member.map(|member| plain(member.display_name.expose()));
-            self.0.insert(person, name.unwrap_or_else(|| "someone who left".into()));
+        match self.0.entry(person) {
+            Entry::Occupied(known) => Ok(known.into_mut()),
+            Entry::Vacant(new) => {
+                let member = app.services.discord.member(person).await?;
+                let name = member.map(|member| plain(member.display_name.expose()));
+                Ok(new.insert(name.unwrap_or_else(|| "someone who left".into())))
+            }
         }
-        Ok(&self.0[&person])
     }
 }
 
