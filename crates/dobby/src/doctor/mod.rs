@@ -263,14 +263,13 @@ fn not_all_officers(outsiders: Outsiders) -> Finding {
 
 fn space(space: Space) -> Finding {
     let fix = "delete what you don't need on this machine, for example with docker image prune";
+    let shortage = space.shortage().unwrap_or_default();
     match space {
         Space::Unknown => {
             warning("Dobby can't tell how much space is left", "check that its data folder exists")
         }
-        Space::AlmostNone(left) => {
-            broken(&format!("only {left} MB left, so Dobby may lose data"), fix)
-        }
-        Space::Low(left) => warning(&format!("only {left} MB left"), fix),
+        Space::AlmostNone(_) => broken(&shortage, fix),
+        Space::Low(_) => warning(&shortage, fix),
         Space::Enough(left) => Finding::Good(format!("{} GB left", left / 1024)),
     }
 }

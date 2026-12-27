@@ -132,11 +132,18 @@ pub fn not_set_up() -> axum::response::Html<String> {
 
 pub fn home(
     visitor: &Visitor,
+    shortage: Option<&str>,
     discord_answers: bool,
     services: &[ServiceHealth],
     zone: &TimeZone,
 ) -> Markup {
     let content = html! {
+        @if let Some(shortage) = shortage {
+            p class="bad" {
+                "Disk space on Dobby's machine: " (shortage) ". Delete there what you don't need, for example with "
+                code { "docker image prune" } "."
+            }
+        }
         section {
             h2 { "Discord" }
             @if discord_answers { p { "Connected." } }
