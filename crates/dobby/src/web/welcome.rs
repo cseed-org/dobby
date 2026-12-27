@@ -56,7 +56,7 @@ pub fn form(saved: &Welcome, typed: Option<&Fields>) -> Markup {
             "Links, one a line: a name, then the address, such as Handbook https://example.org/handbook"
             textarea name="links" rows="4" { "\n" (shown.links) }
         }
-        h3 { "How the saved one arrives" }
+        h4 { "How the saved one arrives" }
         @for part in saved.preview().split() { div class="dm" { (as_in_discord(&part.text())) } }
         p class="quiet" {
             "Dobby fills in what is in brackets. Someone without a team doesn't get the part about teams."

@@ -62,22 +62,28 @@ pub fn frame(title: &str, visitor: Option<(&Visitor, &str)>, content: &Markup) -
             }
             body {
                 @if let Some((visitor, here)) = visitor {
-                    nav aria-label="Dobby" {
+                    nav class="tabs" aria-label="Dobby" {
                         (tab("/", "Status", here))
                         @if visitor.session.admin_until.is_some() {
                             (tab("/settings", "Settings", here))
                             (tab("/audit", "Audit log", here))
                         }
                         // It needs the microphone, which a framed page doesn't get.
-                        a href="/recorder" target="_blank" rel="noopener" { "Recorder (new tab)" }
-                        form method="post" action="/sign-out" {
-                            (key(visitor))
-                            button { "Sign out" }
-                            small { "Only of Dobby. Signing out of the dashboard doesn't sign you out here." }
+                        a href="/recorder" target="_blank" rel="noopener" aria-label="Recorder, in a new tab" {
+                            "Recorder ↗"
                         }
                     }
                 }
                 main { h1 { (title) } (content) }
+                @if let Some((visitor, _)) = visitor {
+                    footer {
+                        small { "Signing out of the dashboard doesn't sign you out of Dobby's page." }
+                        form method="post" action="/sign-out" {
+                            (key(visitor))
+                            button class="plain" { "Sign out of Dobby" }
+                        }
+                    }
+                }
             }
         }
     }
@@ -113,11 +119,12 @@ pub fn busy() -> Markup {
     frame("Try again", None, &content)
 }
 
-pub fn sign_in_problem(text: &str) -> Markup {
+/// `back` is the page of Dobby's that signing in leads to.
+pub fn sign_in_problem(text: &str, back: &str) -> Markup {
     let content = html! {
         p { (text) }
-        p { a href="/" { "Sign in again" } }
-        p { a href="/" target="_blank" rel="noopener" { "Open Dobby in its own tab" } }
+        p { a href=(back) { "Sign in again" } }
+        p { a href=(back) target="_blank" rel="noopener" { "Open Dobby in its own tab" } }
     };
     frame("Sign in", None, &content)
 }
@@ -132,21 +139,23 @@ pub fn not_set_up() -> axum::response::Html<String> {
 
 pub fn home(
     visitor: &Visitor,
+    nobody_may: bool,
     shortage: Option<&str>,
     discord_answers: bool,
     services: &[ServiceHealth],
     zone: &TimeZone,
 ) -> Markup {
     let content = html! {
+        @if nobody_may { (nobody()) }
         @if let Some(shortage) = shortage {
-            p class="bad" {
+            p class="notice" {
                 "Disk space on Dobby's machine: " (shortage) ". Delete there what you don't need, for example with "
                 code { "docker image prune" } "."
             }
         }
         section {
             h2 { "Discord" }
-            @if discord_answers { p { "Connected." } }
+            @if discord_answers { p class="good" { "Connected." } }
             @else { p class="bad" { "Discord doesn't answer Dobby." } }
         }
         section {
@@ -166,18 +175,28 @@ pub fn home(
     frame("Status", Some((visitor, "/")), &content)
 }
 
+/// As after the installation.
+fn nobody() -> Markup {
+    html! {
+        p class="notice" {
+            strong { "Nobody can use Dobby yet." } " "
+            a href="/settings#roles" { "Choose which roles may" } "."
+        }
+    }
+}
+
 fn service_row(health: &ServiceHealth, zone: &TimeZone) -> Markup {
-    let (status, is_bad) = match health.status {
-        Some(ConnectionStatus::Connected) => ("Connected", false),
-        Some(ConnectionStatus::Expired) => ("Sign-in expired", true),
-        Some(ConnectionStatus::NotConnected) => ("Not connected", false),
-        None => ("No answer", true),
+    let (status, looks) = match health.status {
+        Some(ConnectionStatus::Connected) => ("Connected", "good"),
+        Some(ConnectionStatus::Expired) => ("Sign-in expired", "bad"),
+        Some(ConnectionStatus::NotConnected) => ("Not connected", ""),
+        None => ("No answer", "bad"),
     };
     let at = |time: Timestamp| time.to_zoned_datetime(zone.clone()).strftime("%H:%M").to_string();
     html! {
         tr {
             th scope="row" { (health.service.name()) }
-            td class=[is_bad.then_some("bad")] { (status) }
+            td class=(looks) { (status) }
             td {
                 @if health.worked + health.failed == 0 { "No calls" }
                 @else { (health.worked) " worked, " (health.failed) " failed" }
@@ -187,15 +206,61 @@ fn service_row(health: &ServiceHealth, zone: &TimeZone) -> Markup {
     }
 }
 
-/// One setting with its own button. `was` is what it was when the page was made.
-fn setting(visitor: &Visitor, to: &str, title: &str, was: &str, content: &Markup) -> Markup {
+/// The name in addresses, and the title.
+type Named = (&'static str, &'static str);
+
+/// The settings in their groups, which have a name and a title too.
+const GROUPS: [(&str, &str, &[Named]); 4] = [
+    ("access", "Access", &[("roles", "Who may use Dobby"), ("approvals", "Approvals")]),
+    ("remembered", "Memory", &[("memory", "Channels Dobby remembers")]),
+    (
+        "posts",
+        "Posts",
+        &[
+            ("digest", "Weekly digest"),
+            ("late-events", "Late events"),
+            ("relay", "Instagram messages"),
+            ("welcome", "Welcome for new officers"),
+        ],
+    ),
+    (
+        "connections",
+        "Notion and time zone",
+        &[("notion", "Notes in Notion"), ("time-zone", "Time zone")],
+    ),
+];
+
+/// The setting's name as in the list, and its title. `None` for anything else.
+pub fn known_setting(what: &str) -> Option<Named> {
+    GROUPS.iter().flat_map(|(_, _, settings)| *settings).copied().find(|(name, _)| *name == what)
+}
+
+/// How saving a setting went.
+pub struct Notice<'a> {
+    pub what: &'a str,
+    pub text: &'a str,
+    pub is_saved: bool,
+}
+
+/// One setting with its own button. It knows what the setting was when the page was made. Its address
+/// ends with its name, so that the browser shows it again after saving.
+fn setting(
+    visitor: &Visitor,
+    current: &Current,
+    (to, title): (&str, &str),
+    notice: Option<&Notice<'_>>,
+) -> Markup {
+    let name = format!("{to}-title");
     html! {
-        section {
-            h2 id=(to) { (title) }
-            form method="post" action={ "/settings/" (to) } aria-labelledby=(to) {
+        section id=(to) {
+            h3 id=(name) { (title) }
+            @if let Some(notice) = notice.filter(|notice| notice.what == to) {
+                p class={ "notice" @if notice.is_saved { " done" } } role="status" { (notice.text) }
+            }
+            form method="post" action={ "/settings/" (to) "#" (to) } aria-labelledby=(name) {
                 (key(visitor))
-                input type="hidden" name="was" value=(was);
-                (content)
+                input type="hidden" name="was" value=(current.version(to));
+                (fields_of(current, to))
                 button { "Save" }
             }
         }
@@ -219,25 +284,40 @@ fn channel_choice(current: &Current, label: &str, chosen: Option<ChannelId>, non
     }
 }
 
-pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> Markup {
-    let set =
-        |to, title, content: Markup| setting(visitor, to, title, &current.version(to), &content);
-    let typed_zone = current.typed("time-zone").map_or(&*current.zone, |fields| fields.get("zone"));
+pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&Notice<'_>>) -> Markup {
+    let refused = notice.filter(|notice| !notice.is_saved);
     let content = html! {
-        @if let Some(notice) = notice { p class="notice" role="status" { (notice) } }
-        @if !current.discord_answers {
-            p class="bad" { "Discord doesn't answer, so names are missing and little can be changed." }
+        @if let Some(notice) = refused {
+            p class="notice" {
+                @match known_setting(notice.what) {
+                    // Whoever comes back from the dashboard is not at its box.
+                    Some((name, title)) => { "Not saved: " a href={ "#" (name) } { (title) } "." }
+                    None => (notice.text),
+                }
+            }
         }
-        (set("roles", "Who may use Dobby", roles(current)))
-        (set("memory", "Channels Dobby remembers", memory(current)))
-        (set("digest", "Weekly digest", digest(current)))
-        (set("late-events", "Late events", html! {
-            (channel_choice(
-                current, "Say here when something for an event is late", current.late_events, "Nowhere",
-            ))
-            p class="quiet" { "Only a channel that just officers can read works." }
-        }))
-        (set("approvals", "Approvals", html! {
+        @if !current.discord_answers {
+            p class="notice" {
+                "Discord doesn't answer, so names are missing and little can be changed."
+            }
+        }
+        @if current.nobody_may() { (nobody()) }
+        nav class="jump" aria-label="Groups of settings" {
+            @for (name, title, _) in GROUPS { a href={ "#" (name) } { (title) } }
+        }
+        @for (name, title, settings) in GROUPS {
+            h2 class="group" id=(name) { (title) }
+            @for one in settings { (setting(visitor, current, *one, notice)) }
+        }
+    };
+    frame("Settings", Some((visitor, "/settings")), &content)
+}
+
+/// What can be chosen for one of the [`GROUPS`]' settings.
+fn fields_of(current: &Current, what: &str) -> Markup {
+    match what {
+        "roles" => roles(current),
+        "approvals" => html! {
             (channel_choice(
                 current, "Ask here when a second officer has to approve something", current.approvals,
                 "Where it was asked for, if only officers read it",
@@ -247,24 +327,39 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
                  elsewhere Dobby refuses to ask for approval. \
                  Drafts are shown there, so only a channel that just officers can read works."
             }
-        }))
-        (set("relay", "Instagram messages", channel_choice(
-            current, "Pass Instagram DMs on to. Everyone who can read the channel sees what people outside the club write", current.relay, "Off",
-        )))
-        (set("welcome", "Welcome for new officers", welcome::form(&current.welcome, current.typed("welcome"))))
-        (set("notion", "Notes in Notion", notion(current)))
-        (set("time-zone", "Time zone", html! {
-            label {
-                "The club's time zone, such as America/Los_Angeles"
-                input name="zone" value=(typed_zone) required autocomplete="off";
-            }
+        },
+        "memory" => memory(current),
+        "digest" => digest(current),
+        "late-events" => html! {
+            (channel_choice(
+                current, "Say here when something for an event is late", current.late_events, "Nowhere",
+            ))
+            p class="quiet" { "Only a channel that just officers can read works." }
+        },
+        "relay" => html! {
+            (channel_choice(current, "Pass Instagram DMs on to", current.relay, "Off"))
             p class="quiet" {
-                "It has to be the same as the club's time zone in the officer dashboard. Otherwise \
-                 events at the edge of a week can be missing from the digest."
+                "Everyone who can read the channel sees what people outside the club write."
             }
-        }))
-    };
-    frame("Settings", Some((visitor, "/settings")), &content)
+        },
+        "welcome" => welcome::form(&current.welcome, current.typed("welcome")),
+        "notion" => notion(current),
+        _ => time_zone(current),
+    }
+}
+
+fn time_zone(current: &Current) -> Markup {
+    let typed = current.typed("time-zone").map(|fields| fields.get("zone"));
+    html! {
+        label {
+            "The club's time zone, such as America/Los_Angeles"
+            input name="zone" value=(typed.unwrap_or(&current.zone)) required autocomplete="off";
+        }
+        p class="quiet" {
+            "It has to be the same as the club's time zone in the officer dashboard. Otherwise \
+             events at the edge of a week can be missing from the digest."
+        }
+    }
 }
 
 fn notion(current: &Current) -> Markup {
@@ -288,8 +383,9 @@ fn notion(current: &Current) -> Markup {
 fn roles(current: &Current) -> Markup {
     let level = |role: &RoleId| current.policy.level(&[*role].into());
     html! {
-        dl {
-            @for (name, level) in LEVELS { dt { (name) } dd { (may(level)) } }
+        details open[current.nobody_may()] {
+            summary { "What each level may do" }
+            dl { @for (name, level) in LEVELS { dt { (name) } dd { (may(level)) } } }
         }
         @for (role, name) in &current.roles {
             label {
@@ -319,7 +415,7 @@ fn memory(current: &Current) -> Markup {
         @if current.discord_answers && current.channels.ids().next().is_none() {
             p { "Dobby sees no channels on the server. Give it access to some in Discord." }
         }
-        fieldset aria-labelledby="memory" {
+        fieldset aria-labelledby="memory-title" {
             @for channel in current.channels.ids().chain(unknown) {
                 label class="tick" {
                     input type="checkbox" name="channel" value=(channel)
@@ -390,14 +486,14 @@ pub fn confirm_forget(
             "This can't be undone. Discord itself keeps its messages, but if you turn a channel on again, \
              Dobby reads at most the last 90 days."
         }
-        form method="post" action="/settings/memory" {
+        form method="post" action="/settings/memory#memory" {
             (key(visitor))
             input type="hidden" name="was" value=(current.version("memory"));
             input type="hidden" name="sure" value="yes";
             @for channel in ticked { input type="hidden" name="channel" value=(channel); }
-            button { "Turn off and delete" }
+            button class="danger" { "Turn off and delete" }
         }
-        p { a href="/settings" { "Keep them" } }
+        p { a href="/settings#memory" { "Keep them" } }
     };
     frame("Turn memory off?", Some((visitor, "/settings")), &content)
 }

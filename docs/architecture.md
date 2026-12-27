@@ -92,7 +92,7 @@ the contract between the two:
 
 So someone who stops being an admin can change Dobby's settings for at most 10 more minutes, and someone who stops being an
 officer can see the status page for at most one more hour. **Signing out of the dashboard doesn't end Dobby's session.** On
-a shared computer, also press "Sign out" on Dobby's page.
+a shared computer, also press "Sign out of Dobby" at the bottom of Dobby's page.
 
 **The code** is `<payload>.<signature>`. The payload is this JSON as UTF-8, in base64url:
 
@@ -128,6 +128,8 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
   redirect, so the sign-in route must always answer with one, also for its errors. Any other answer needs an exception from both.
 - Dobby's page has no scripts, so it can't tell the dashboard how high it is. Give the frame the height that is left in the
   window; Dobby's page scrolls inside it.
+- Dobby's page has the dashboard's colors, light and dark. The browser takes light or dark from the CSS `color-scheme` that the
+  dashboard sets, so the frame changes together with the dashboard's own theme.
 - If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-popups` and
   `allow-popups-to-escape-sandbox`. Without them, Dobby refuses every form and the recorder doesn't open.
 
