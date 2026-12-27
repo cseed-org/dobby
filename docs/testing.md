@@ -39,7 +39,7 @@ assert!(discord.unexpected().is_empty());
   Whether a connected service answers is remembered for a minute of real time, so moving the clock does not ask it again.
   Wait for the answer to a command, a button or a form before you move the clock: it can be answered for only 15 minutes.
 - **That Dobby did not answer:** an answer comes a moment later, so a check right after `post` proves nothing. Call
-  `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered all it heard. Dobby
+  `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered every message so far. Dobby
   never hears messages that Discord wrote itself, or what was posted while it was off: post an ordinary message afterwards
   and wait for that one. For a command, a button or a form, wait for its `answer`.
 - **Files:** `files(message)` has what Dobby uploaded. As in Discord, a file's address ends after a day: read the message again
