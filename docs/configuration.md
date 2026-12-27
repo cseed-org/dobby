@@ -42,6 +42,7 @@ was off run, except those that must not happen twice, such as sending a reminder
 | Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see |
 | Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
 | Channel for what a second officer has to approve, such as public posts | The channel where someone asked |
+| Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
 | Where Dobby says that something for an event is late | Nowhere |
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
