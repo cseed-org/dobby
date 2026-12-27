@@ -40,7 +40,7 @@ questions about them, keeps track of tasks and events, and turns meetings into s
 | Requests | Send purchase and design requests by DM, with receipts and status updates |
 | Onboarding | One DM with a checklist and links for each new officer |
 | Calendar | `/events` shows meetings, events and programs of a day or period; changes after you confirm, with guests by first name; `/email` saves the address for your invitations |
-| Notion, Drive and Luma | Find and use the club's pages, files and events |
+| Notion, Drive and Luma | Find and use the club's pages, files and events. A second officer approves sharing a file outside the officers, and the trash |
 | Instagram and LinkedIn | Posts, once you confirm and a second officer approves; an Instagram DM relay, off by default |
 
 Dobby asks before it posts in public or changes a date, venue, owner or money. Nobody can use it to send DMs to other people.
@@ -48,15 +48,21 @@ Dobby asks before it posts in public or changes a date, venue, owner or money. N
 
 ## Install
 
-On a Raspberry Pi 5 or another 64-bit Linux machine with Docker, from a clone of this repository:
+On a Raspberry Pi 5, or another 64-bit machine with Debian or Ubuntu:
+
+<!-- x-release-please-start-version -->
 
 ```sh
-docker compose run --rm dobby setup   # asks for the Discord token, server, model endpoint and dashboard token
-docker compose up -d
+curl -fsSLO https://raw.githubusercontent.com/cseed-org/dobby/v0.1.0/install.sh
+sh install.sh
 ```
 
-`setup` checks each value as you enter it and prints the link that invites Dobby to your server. It also takes the
-optional keys for other services, now or later. Everything else is set on Dobby's page in the officer dashboard, which
+<!-- x-release-please-end -->
+
+The script asks before it changes the machine. It installs Docker if needed, gets Dobby, runs `setup` and starts it. `setup` asks
+for the Discord token, the server, the model endpoint and the dashboard token, checks each
+value as you enter it and prints the link that invites Dobby to your server. It also takes the optional keys for other
+services, now or later. Everything else is set on Dobby's page in the officer dashboard, which
 Dobby needs. **[Install](docs/install.md)** lists what to have ready.
 
 ## Develop

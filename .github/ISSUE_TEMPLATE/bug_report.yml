@@ -37,4 +37,4 @@ body:
     id: environment
     attributes:
       label: Version and doctor output
-      description: The Dobby version, the machine it runs on, and what `docker compose run --rm dobby doctor` prints. Check the output for private details first.
+      description: The Dobby version, the machine it runs on, and what `./dobby doctor` prints. Check the output for private details first.

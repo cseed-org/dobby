@@ -39,7 +39,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | A receipt | Never on the machine. Dobby keeps the file's name and size and where it is in your DM, and reads it from Discord when you add it and when you approve the request |
 | Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the statuses Dobby told you about, and for requests your Discord ID. No text. Until removed |
 | The email your calendar invitations go to | In the officer dashboard only. Dobby can't read or change it yet |
-| An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
+| An action that waits for approval, with its exact content, such as a post's text, an event's guests, or the address that gets a file | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits to be passed on, how often that failed, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | What people write in a meeting that `/meeting start` notes | Nothing of it. Dobby reads it in Discord when the meeting has ended |
 | That such a meeting was held | Who started it, where and when, the event or project it is about, and the IDs of Dobby's two messages around it. Until removed |
@@ -101,7 +101,8 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
 
 - **Discord** carries every message to and from Dobby.
 - **The officer dashboard** gets meeting notes, requests with their receipts, and approved changes. Each comes with the
-  Discord ID of the officer who asked or confirmed. Dobby holds the dashboard's answers in memory and reuses them for 30
+  Discord ID of the officer who asked or confirmed. When you share a file in Drive or move one, Dobby sends it the address, or
+  the addresses of who can open the folder, and learns only whether each is an active officer's. Dobby holds the dashboard's answers in memory and reuses them for 30
   seconds at most.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
@@ -121,9 +122,10 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
 - Dobby checks again right before it answers. If a source was deleted or hidden from you meanwhile, it shows nothing of it.
 - If a private answer, or a change that only you confirm, doesn't work out, Dobby tells you why in a DM, not in the channel: the
   reason can say whether a document or meeting exists.
-- If an officer rejects your public post, Dobby tells you in a DM who it was. Their name is on the card too.
+- If an officer rejects what you asked for, Dobby tells you in a DM who it was. Their name is on the card too.
 - Something you can't see gets the same reply as something that doesn't exist.
-- Drafts of public posts, and the cards to approve them, are only where nobody but officers can read. Dobby checks that
+- What a second officer has to approve is shown on a card only where nobody but officers can read: drafts of public posts, and
+  for a file in Drive its title, the address that gets it, or the folders it moves between. Dobby checks that
   before each card. In a private thread it also checks the members. If it can't tell, it posts nothing.
 - DMs are only about your own reminders, requests and onboarding.
 - Officers can propose a task to another officer. The DM shows who proposed it and the task's title, date and event, nothing

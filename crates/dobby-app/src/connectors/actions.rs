@@ -21,6 +21,7 @@ pub mod drive {
     pub const CREATE_FOLDER: &str = "GOOGLEDRIVE_CREATE_FOLDER";
     pub const MOVE: &str = "GOOGLEDRIVE_MOVE_FILE";
     pub const TRASH: &str = "GOOGLEDRIVE_TRASH_FILE";
+    pub const WHO_OPENS: &str = "GOOGLEDRIVE_LIST_PERMISSIONS";
     pub const SHARE: &str = "GOOGLEDRIVE_CREATE_PERMISSION";
 }
 
@@ -71,6 +72,7 @@ const ACTIONS: &[(Service, &str, Effect)] = &[
     (Service::Notion, notion::ADD_TO_PAGE, Effect::Changes),
     (Service::GoogleDrive, drive::FIND, Effect::Reads),
     (Service::GoogleDrive, drive::FILE, Effect::Reads),
+    (Service::GoogleDrive, drive::WHO_OPENS, Effect::Reads),
     (Service::GoogleDrive, drive::CREATE_FOLDER, Effect::Changes),
     (Service::GoogleDrive, drive::MOVE, Effect::Changes),
     (Service::GoogleDrive, drive::TRASH, Effect::Changes),

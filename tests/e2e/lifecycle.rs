@@ -30,9 +30,13 @@ fn a_backup_works_while_it_runs_and_follows_the_simulated_clock() {
     dobby.set_time("2030-01-02T03:04:05Z");
     let output = dobby.command(&["backup"]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(dobby.folder().join("backups/dobby-20300102-030405.sqlite3").is_file());
-    let again = dobby.command(&["backup"]);
-    assert!(!again.status.success(), "it never replaces a file");
+    let first = dobby.folder().join("backups/dobby-20300102-030405.sqlite3");
+    let before = std::fs::read(&first).unwrap();
+    assert!(dobby.command(&["backup"]).status.success(), "two within one second");
+    assert_eq!(std::fs::read(&first).unwrap(), before, "it never replaces a file");
+    assert!(dobby.folder().join("backups/dobby-20300102-030406.sqlite3").is_file());
+    let named = first.to_str().unwrap();
+    assert!(!dobby.command(&["backup", named]).status.success(), "nor one that someone names");
     assert!(dobby.log().contains("time is simulated"), "it warns");
 }
 

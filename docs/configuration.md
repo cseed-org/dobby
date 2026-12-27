@@ -25,12 +25,12 @@ In the container, everything is in the `data` volume, at `/data`:
 
 ## Backups
 
-`docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the
+`./dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the
 last five there and deletes older ones when it makes a new one, because an old backup still holds what was forgotten since. To put
 the copy on the machine itself, or on another one, write it to a file there that only you can read:
 
 ```sh
-(umask 077; docker compose run --rm -T dobby backup - > dobby-backup.sqlite3)
+(umask 077; ./dobby backup - > dobby-backup.sqlite3)
 ```
 
 A backup leaves out
@@ -38,20 +38,17 @@ messages and their search index: after a restore, Dobby reads recent messages fr
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
 actions that wait or ended in the last 30 days, such as posts.
 
-To restore one, stop Dobby first. Give the name that `backup` printed. With a wrong name, `restore` lists the ones there are:
+To restore one, give the name that `backup` printed. With a wrong name, `restore` lists the ones there are.
+`./dobby restore` stops Dobby meanwhile, and starts it again:
 
 ```sh
-docker compose stop
-docker compose run --rm dobby restore dobby-20270115-180000.sqlite3
-docker compose up -d
+./dobby restore dobby-20270115-180000.sqlite3
 ```
 
 Or read a file of the machine with `-`:
 
 ```sh
-docker compose stop
-docker compose run --rm -T dobby restore - < dobby-backup.sqlite3
-docker compose up -d
+./dobby restore - < dobby-backup.sqlite3
 ```
 
 If the connection breaks while `restore` asks something, it can go on waiting, and Dobby doesn't start meanwhile. Find its
@@ -81,7 +78,7 @@ dashboard.
 | The club's time zone, for due dates, quiet hours and the digest. It has to be the same as the club's time zone in the officer dashboard. Otherwise events at the edge of a week can be missing from the digest | `America/Los_Angeles` |
 | Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can see its channel is an officer. Drafts and events without a time are left out. A decision that Dobby finds more than a day late, or whose summary is just being rebuilt, can miss the digest, which then says that decisions can be missing. `/catchup` still shows it |
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
-| Channel for what a second officer has to approve, such as public posts | The channel or thread where someone asked, if nobody but officers can read it. Elsewhere Dobby posts nothing and says why. Best choose one: a second officer easily misses a request inside someone's thread. Only a channel that nobody but officers can read, and where Dobby can write, can be chosen. If others can read it later, Dobby posts no card and says so |
+| Channel for what a second officer has to approve, such as public posts, sharing a file with someone who isn't an active officer, and the trash | The channel or thread where someone asked, if nobody but officers can read it. Elsewhere Dobby posts nothing and says why. Best choose one: a second officer easily misses a request inside someone's thread. Only a channel that nobody but officers can read, and where Dobby can write, can be chosen. If others can read it later, Dobby posts no card and says so |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
 | Where Dobby says that something for an event is late | Nowhere. Only a channel that just officers can read, and where Dobby can write, can be chosen. Each late thing is posted once, between 9:00 and 20:00. Dobby checks before each post that only officers can see the channel, and posts nothing if others can or if it can't tell. Drafts are never named |
 | Welcome for new officers: what to do first, and links. The page shows the message as it arrives | A short list, and no links. Sent once by DM to officers who are added to the dashboard after Dobby's first start |
@@ -163,8 +160,19 @@ doesn't see anyone's personal calendar.
 | LinkedIn | Composio | Your own LinkedIn app with **Share on LinkedIn** (`w_member_social`) and **Sign In with LinkedIn using OpenID Connect** (`openid`, `profile`), which tells Dobby whom it posts as |
 | Luma | Directly | A key of the club's Luma calendar, which needs a **Luma Plus** subscription. Used only for what the dashboard doesn't cover: guests, invitations, and approving or declining a guest. Dobby creates no events there and gives no refunds. Approving someone who waits with a paid ticket charges them |
 
-Every Instagram or LinkedIn post needs the requester's confirmation and then a different officer's approval.
-Until it is posted, any officer can reject it on its card, and Dobby tells the requester who did.
+These need the requester's confirmation and then a different officer's approval:
+
+- every Instagram or LinkedIn post;
+- sharing a file in Drive with an address that isn't an active officer's;
+- moving a file into a folder in Drive that anyone but active officers and the club's account can open;
+- moving a file to Drive's trash.
+
+Until the second approval, any officer can reject it on its card, and Dobby tells the requester who did.
+
+The officer dashboard says whose an address is. Only the address counts that an active officer signs in to the dashboard with,
+not a second one or one for the calendar. While the dashboard doesn't answer, or is too old to have this check, every address
+counts as someone else's. The same goes for a folder that belongs to someone else or to a shared drive if the club's own
+account is listed there: Dobby can't tell that this address is the club's.
 
 In Composio, connect each service for the user ID `dobby`: Dobby uses no other. Keep the connections private, which is
 the default: Dobby doesn't see shared ones. Composio keeps these sign-ins, so revoking one

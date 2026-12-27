@@ -8,6 +8,7 @@ mod changes;
 mod commands;
 mod edit;
 mod folders;
+mod insiders;
 mod links;
 mod places;
 mod read;
@@ -55,6 +56,11 @@ impl Feature for Documents {
                 "@Dobby, or a DM",
                 "Ask about a Notion page or Google Doc, add text, or change text in a Google Doc. Create \
                  folders and move files in Drive. Give the title or link",
+            ),
+            entry(
+                "@Dobby, or a DM",
+                "Share a file in Drive, or move it to the trash. A second officer has to approve the trash, \
+                 and whatever opens a file to people who aren't active officers",
             ),
         ]
     }
