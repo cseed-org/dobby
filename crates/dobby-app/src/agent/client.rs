@@ -1,6 +1,6 @@
 //! The club's model endpoint, which speaks OpenAI's chat completions.
 
-use crate::http::Http;
+use crate::http::{Http, private_address};
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, ExposeSecret, Result, SecretString,
@@ -63,15 +63,8 @@ impl ModelClient {
         thinking: Thinking,
         time_limit: Duration,
     ) -> Result<Self> {
-        let refuse = || Error::new(ErrorKind::NotConfigured, "reading the model's address");
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-        let url = Url::parse(&url).map_err(|error| refuse().caused_by(error))?;
-        let host = url.host_str().unwrap_or_default();
-        let is_local = host == "localhost"
-            || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback());
-        if url.scheme() != "https" && !(url.scheme() == "http" && is_local) {
-            return Err(refuse());
-        }
+        let url = private_address("reading the model's address", &url)?;
         let http = Http::following_results(time_limit)?;
         Ok(Self { http, url, name: name.to_owned(), key, thinking, pause: Pause::default() })
     }

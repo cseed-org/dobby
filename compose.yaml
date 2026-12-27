@@ -3,7 +3,7 @@ name: dobby
 services:
   dobby:
     # To run your own build: docker build -t dobby:local . and set DOBBY_IMAGE=dobby:local.
-    image: ${DOBBY_IMAGE:-ghcr.io/cseed-org/dobby:latest}
+    image: ${DOBBY_IMAGE:-ghcr.io/cseed-org/dobby:0.1.0} # x-release-please-version
     user: "10001:10001"
     init: true
     restart: unless-stopped
@@ -11,6 +11,9 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 100
+    # A crash leaves no copy of the memory on a disk.
+    ulimits:
+      core: 0
     mem_limit: 512m
     cpus: 1.0
     # Dobby stops within 20 seconds.

@@ -3,10 +3,11 @@
 
 use dobby_core::{Error, ErrorKind, Result};
 use reqwest::{
-    Method, Request, RequestBuilder, Response, StatusCode, header::RETRY_AFTER, redirect::Policy,
+    Method, Request, RequestBuilder, Response, StatusCode, Url, header::RETRY_AFTER,
+    redirect::Policy,
 };
 use serde::de::DeserializeOwned;
-use std::{cell::Cell, fmt, time::Duration};
+use std::{cell::Cell, fmt, net::IpAddr, time::Duration};
 
 const CONNECT: Duration = Duration::from_secs(10);
 /// The model's endpoint sends the client on every few minutes until the answer is ready.
@@ -16,6 +17,25 @@ const MAX_JSON_BYTES: u64 = 10 * 1024 * 1024;
 tokio::task_local! {
     /// Whether the service answered this request with a 303, so it took what was sent.
     static ACCEPTED: Cell<bool>;
+}
+
+/// The address of a service that gets a secret with every request. Over a network, that needs HTTPS.
+/// Every client asks this first, and `doctor` too, so that both refuse the same addresses.
+pub fn private_address(context: &'static str, address: &str) -> Result<Url> {
+    let refuse = || Error::new(ErrorKind::NotConfigured, context);
+    let url = Url::parse(address).map_err(|error| refuse().caused_by(error))?;
+    let is_private = match url.scheme() {
+        "https" | "wss" => true,
+        "http" | "ws" => url.host_str().is_some_and(is_this_machine),
+        _ => false,
+    };
+    if is_private { Ok(url) } else { Err(refuse()) }
+}
+
+/// As a URL writes the host: an IPv6 address in brackets.
+pub fn is_this_machine(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
 /// Checks certificates against the system's roots. Never retries.
