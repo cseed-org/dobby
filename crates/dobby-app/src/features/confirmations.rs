@@ -59,7 +59,7 @@ impl Feature for Confirmations {
     fn jobs(&self) -> Vec<JobSpec> {
         let job = |name, minutes, handler| JobSpec {
             name,
-            when: When::Every(Schedule::Minutes { every: minutes }),
+            when: When::Every(Schedule::Minutes { minutes }),
             missed: MissedRun::RunOnce,
             max_attempts: 1,
             runner: Runner::Everyday,
