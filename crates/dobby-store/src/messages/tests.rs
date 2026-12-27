@@ -395,8 +395,9 @@ async fn forgetting_a_channel_reaches_what_points_to_it_from_elsewhere() {
     let stored = vec![message(1, "a"), in_thread(message(2, "b"), Some(CHANNEL))];
     store.messages().save(stored, at(5)).await.unwrap();
     let add = "INSERT INTO tasks (id, title, created_by, owner_id, state, channel_id, created_at,
-                   updated_at) VALUES (1, 'chairs', 1, 1, 'accepted', NULL, 0, 0);
-               INSERT INTO task_sources VALUES (1, 1, x'00'), (1, 2, x'00'), (1, 9, x'00');
+                   updated_at) VALUES (1, 'chairs', 1, 1, 'accepted', NULL, 0, 0),
+                   (2, 'tables', 1, 1, 'accepted', NULL, 0, 0);
+               INSERT INTO task_sources VALUES (1, 1, x'00'), (1, 8, x'00'), (2, 9, x'00');
                INSERT INTO decisions (id, channel_id, subject, value, status, decided_at)
                    VALUES (8, 2, 'date', 'May 9', 'decided', 2), (9, 3, 'venue', 'hall', 'decided', 1);
                INSERT INTO decisions (id, channel_id, subject, value, status, decided_at,
@@ -405,7 +406,7 @@ async fn forgetting_a_channel_reaches_what_points_to_it_from_elsewhere() {
     store.channels().forget([CHANNEL].into(), ADMIN, at(6)).await.unwrap();
     assert_eq!(all(&store, DECISIONS).await, ["venue"], "the replaced one is not current again");
     assert_eq!(all(&store, "SELECT message_id || '' FROM task_sources").await, ["9"]);
-    assert_eq!(all(&store, "SELECT title FROM tasks").await, ["chairs"]);
+    assert_eq!(all(&store, "SELECT title FROM tasks").await, ["chairs", "tables"]);
 }
 
 #[tokio::test]
