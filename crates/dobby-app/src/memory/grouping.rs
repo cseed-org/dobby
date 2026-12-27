@@ -59,6 +59,7 @@ mod tests {
             author_name: "Sam".into(),
             author_roles: None,
             author_is_bot: false,
+            is_system: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: Timestamp::UNIX_EPOCH,

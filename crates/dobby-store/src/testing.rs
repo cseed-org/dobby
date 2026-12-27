@@ -33,6 +33,7 @@ pub(crate) fn posted(id: u64, channel: u64, content: &str) -> PostedMessage {
         author_name: "Sam".into(),
         author_roles: None,
         author_is_bot: false,
+        is_system: false,
         mentions_dobby: false,
         reply_to: None,
         sent_at: at(id.cast_signed()),
