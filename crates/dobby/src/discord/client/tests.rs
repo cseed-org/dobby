@@ -534,6 +534,17 @@ async fn a_channel_is_for_officers_only_if_everyone_who_sees_it_is_one() {
     let nobody = rest.seen_only_by(ChannelId::new(8), &[].into()).await.unwrap();
     assert!(!nobody, "without officer roles in the settings, nothing is certain");
 
+    // The other way round: whether the role is enough to read there.
+    let enough = async |id, roles: &[u64]| {
+        let roles = roles.iter().map(|role| RoleId::new(*role)).collect();
+        rest.roles_can_read(ChannelId::new(id), &roles).await.unwrap()
+    };
+    assert!(enough(8, &[20]).await && enough(7, &[20]).await && enough(30, &[20]).await);
+    // Another role that isn't let in, one that is gone, none, a private thread, and what is gone.
+    for (id, roles) in [(8, &[20, 9][..]), (7, &[404]), (7, &[]), (31, &[20]), (32, &[20])] {
+        assert!(!enough(id, roles).await, "{id} {roles:?}");
+    }
+
     // A bot that a rule lets in is no person; someone else is.
     for (id, is_bot) in [(60, true), (61, false)] {
         answer(

@@ -53,7 +53,10 @@ fn unknown_words_do_not_break_a_record() {
 #[test]
 fn what_people_wrote_stays_out_of_logs() {
     let change = ProjectChange { name: Some("private".into()), ..ProjectChange::default() };
-    let note = NewNote { target: NoteTarget::Event("e1".into()), body: "private".into() };
+    let (kind, certainty) = (NoteItemKind::Decision, Certainty::Decided);
+    let (owner, due, text) = (None, None, "private".to_owned());
+    let (event_ids, project_ids) = (vec![], vec![]);
+    let note = NoteItem { kind, certainty, text, owner, due, event_ids, project_ids };
     let field = Field::To("private");
     assert!(!format!("{change:?} {note:?} {field:?}").contains("private"));
 }

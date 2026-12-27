@@ -1,8 +1,12 @@
 //! `/meeting` in a channel: who is told, when it ends, and what is refused.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod access;
 mod limits;
 mod notes;
+mod proof;
+mod recorded;
+mod unsent;
 
 use dobby_app::{
     App,
@@ -243,6 +247,7 @@ async fn one_that_ends_while_it_is_announced_never_began() {
 #[tokio::test]
 async fn nothing_from_before_the_announcement_is_ever_fetched() {
     let test = world().await;
+    test.close_channel();
     test.discord.edit(|state| state.posted.push(TestApp::posted(5, "an earlier secret")));
     start(&test, None).await;
     let first = test.discord.edit(|state| state.sent[0].at.message);
