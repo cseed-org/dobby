@@ -116,6 +116,8 @@ pub(crate) fn remove(
     for table in ["messages", "topics"] {
         db.execute(&format!("DELETE FROM {table} WHERE channel_id = ?1 OR parent_id = ?1"), [id])?;
     }
+    // Last, because removing a decision adds to it.
+    db.execute("DELETE FROM replaced_sources WHERE channel_id = ?1 OR parent_id = ?1", [id])?;
     Ok(was_on)
 }
 

@@ -240,6 +240,18 @@ async fn the_client_keeps_the_contract_too() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn dobby_knows_where_it_can_write() {
+    let running = running().await;
+    let Running { discord, app, channel, .. } = &running;
+    assert!(app.can_write_in(*channel).await.unwrap());
+    let thread = discord.thread(*channel, "synthetic");
+    assert!(!app.can_write_in(thread).await.unwrap(), "only channels are asked about");
+    discord.set_writable(*channel, SimulatedDiscord::DOBBY, false);
+    assert!(!app.can_write_in(*channel).await.unwrap(), "asked again each time");
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_officers_approve_a_post_also_after_a_dropped_connection() {
     let running = running().await;
     let Running { discord, posts, sam, kim, channel, .. } = &running;

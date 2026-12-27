@@ -22,6 +22,8 @@ pub const JOB: &str = "memory_compare";
 const PAGES: u32 = 5;
 /// Known messages looked at per page. More than a page has, for when many of them are gone.
 const KNOWN: u32 = 500;
+/// Messages looked up one by one, in place of a page.
+const SINGLE: usize = 4;
 /// Discord's IDs count milliseconds from here.
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 
@@ -44,13 +46,21 @@ struct Step {
 /// Compares the places Dobby has something from, and what a restored backup left unchecked.
 pub async fn plan_all(app: &App, reach: Reach) -> Result<()> {
     let messages = app.services.store.messages();
-    let places = match reach {
+    let everywhere = messages.places().await?;
+    let mut places = match reach {
         // Of the older threads, `plan_threads` finds those that people write in again.
         Reach::Kept => messages.places_since(app.now() - MESSAGES_KEPT).await?,
-        Reach::Everything => messages.places().await?,
+        Reach::Everything => everywhere.clone(),
     };
+    for channel in messages.places_of_tasks().await? {
+        if !places.iter().any(|place| place.id == channel) {
+            let known = everywhere.iter().find(|place| place.id == channel);
+            places.push(known.copied().unwrap_or(ChannelPlace { id: channel, parent: None }));
+        }
+    }
     let unchecked = messages.unchecked_places().await?;
-    let rest = places.into_iter().filter(|place| !unchecked.contains(place));
+    let is_unchecked = |place: &ChannelPlace| unchecked.iter().any(|known| known.id == place.id);
+    let rest = places.into_iter().filter(|place| !is_unchecked(place));
     let rest = rest.map(|place| (place, reach)).collect::<Vec<_>>();
     let all = unchecked.iter().map(|place| (*place, Reach::Everything)).chain(rest);
     add(app, all.map(|(place, reach)| start(app, place, reach)).collect()).await
@@ -139,14 +149,14 @@ async fn is_listed(app: &App, step: &Step) -> Result<bool> {
         // The list of channels never has threads.
         Some(parent) if has(parent) => {
             let threads = discord.threads(parent, Timestamp::UNIX_EPOCH).await?;
-            threads.iter().any(|thread| thread.id == step.channel)
+            threads.iter().any(|thread| thread.place.id == step.channel)
         }
         _ => has(step.channel),
     })
 }
 
 /// Reads the threads that began, or went on after more than 90 days, while Dobby did not hear it. The
-/// others are compared anyway.
+/// others are compared anyway. Those that Dobby started are not remembered.
 async fn plan_threads(app: &App, channel: ChannelId) -> Result<()> {
     let messages = app.services.store.messages();
     if !app.services.store.channels().remembered().await?.contains_key(&channel) {
@@ -155,9 +165,10 @@ async fn plan_threads(app: &App, channel: ChannelId) -> Result<()> {
     }
     let since = app.now() - MESSAGES_KEPT;
     let known = messages.places_since(since).await?;
-    let mut threads = app.services.discord.threads(channel, since).await?;
-    threads.retain(|thread| !known.contains(thread));
-    plan(app, threads, Reach::Kept).await
+    let threads = app.services.discord.threads(channel, since).await?;
+    let of_people = threads.iter().filter(|thread| !thread.is_dobbys).map(|thread| thread.place);
+    let new = of_people.filter(|place| !known.contains(place)).collect();
+    plan(app, new, Reach::Kept).await
 }
 
 /// Refuses a page that only looks as if something was deleted or emptied.
@@ -183,7 +194,9 @@ async fn check_that_it_can_be_read(
     let had_words = |message: &PostedMessage| {
         let fingerprint = Fingerprint::of(message);
         known.iter().any(|known| {
-            known.id == message.at.message && known.has_words && known.fingerprint == fingerprint
+            known.id == message.at.message
+                && known.has_words
+                && known.fingerprint.as_ref() == Some(&fingerprint)
         })
     };
     if page.iter().all(|message| message.content.expose().is_empty()) && page.iter().any(had_words)
@@ -196,6 +209,10 @@ async fn check_that_it_can_be_read(
 /// Compares one page and returns where the next one starts, or `None` at the end.
 async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     let (store, discord, now) = (&app.services.store, &app.services.discord, app.now());
+    let remembered = store.channels().remembered().await?;
+    if !remembered.contains_key(&step.parent.unwrap_or(step.channel)) {
+        return look_up(app, step).await;
+    }
     // What is known comes first: a message stored after the page was read is not missing from it.
     let known = store.messages().known(step.channel, step.after, KNOWN).await?;
     // Nothing older than the 90 days and than what is known matters, so skip it.
@@ -218,12 +235,18 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     let mut changes = Vec::new();
     for known in known.iter().filter(|known| known.id <= until) {
         let at = MessageRef { channel: step.channel, message: known.id };
-        if found.get(&known.id) != Some(&known.fingerprint) {
+        let is_same = found.get(&known.id).is_some_and(|now_says| {
+            // The version of a task's source is not known.
+            known.fingerprint.as_ref().is_none_or(|then| then == now_says)
+        });
+        if !is_same {
             // Also one that the page lacks: `Edited` hides it and then asks Discord for it alone. As
             // `Deleted`, one bad page would take along what is still there.
             changes.push(MessageChange::Edited(at));
         }
     }
+    // One message can be known in more than one way.
+    changes.dedup();
     if !changes.is_empty() {
         tracing::info!(count = changes.len(), "found changes that Dobby had not heard of");
         store.changes().begin(changes, now).await?;
@@ -241,4 +264,35 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     store.messages().save(missed, now).await?;
     store.messages().checked(step.channel, step.after, until).await?;
     Ok((!is_end).then_some(until))
+}
+
+/// The same where Dobby does not remember: only a meeting's decision or a task came from there, so it
+/// asks for their messages alone and does not read what else was said.
+async fn look_up(app: &App, step: &Step) -> Result<Option<MessageId>> {
+    let messages = app.services.store.messages();
+    let mut known = messages.known(step.channel, step.after, KNOWN).await?;
+    // One message can be known in more than one way, and all of them belong to the same step.
+    let mut ids: Vec<MessageId> = known.iter().map(|known| known.id).collect();
+    ids.dedup();
+    let next = ids.get(SINGLE - 1).copied();
+    known.retain(|known| next.is_none_or(|last| known.id <= last));
+    let mut changes = Vec::new();
+    for known in &known {
+        let at = MessageRef { channel: step.channel, message: known.id };
+        let Some(message) = app.services.discord.message(at).await? else {
+            changes.push(MessageChange::Deleted(at));
+            continue;
+        };
+        let now_says = Fingerprint::of(&message);
+        if known.fingerprint.as_ref().is_some_and(|then| *then != now_says) {
+            changes.push(MessageChange::Edited(at));
+        }
+    }
+    changes.dedup();
+    if !changes.is_empty() {
+        app.services.store.changes().begin(changes, app.now()).await?;
+    }
+    let until = next.unwrap_or(MessageId::new(i64::MAX.unsigned_abs()));
+    messages.checked(step.channel, step.after, until).await?;
+    Ok(next)
 }

@@ -20,6 +20,7 @@ fn message(id: u64, content: &str) -> PostedMessage {
         author_roles: None,
         author_is_bot: false,
         is_system: false,
+        in_dobbys_thread: false,
         mentions_dobby: false,
         reply_to: None,
         sent_at: at(id.cast_signed()),
@@ -231,6 +232,35 @@ async fn an_older_version_never_replaces_a_newer_one() {
     assert!(all(&store, TOPICS).await.is_empty());
     let found = "SELECT rowid || '' FROM messages_fts WHERE messages_fts MATCH 'second'";
     assert!(all(&store, found).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_late_version_changes_nothing_about_a_mention_of_dobby() {
+    let (store, _folder) = remembering().await;
+    let mention = |message| PostedMessage { mentions_dobby: true, ..message };
+    // The page was read before the edit that added the mention, with the message known or not.
+    for id in [10, 11] {
+        if id == 10 {
+            store.messages().save(vec![message(id, "old")], at(20)).await.unwrap();
+        }
+        let asked = mention(edited(id, "old, @Dobby?", 30));
+        store.messages().edit(asked, at(30)).await.unwrap();
+        store.messages().save(vec![message(id, "old")], at(31)).await.unwrap();
+        assert!(words(&store).await.is_empty(), "{id}");
+        // Without the mention it is an ordinary message again.
+        store.messages().edit(edited(id, "new", 40), at(40)).await.unwrap();
+        assert_eq!(words(&store).await, ["new"]);
+        // A late one with the mention does not delete it.
+        let late = mention(edited(id, "old, @Dobby?", 30));
+        store.messages().save(vec![late], at(41)).await.unwrap();
+        assert_eq!(words(&store).await, ["new"]);
+        store.messages().delete(CHANNEL, vec![MessageId::new(id)], at(50)).await.unwrap();
+    }
+    let mentions = "SELECT 'one' FROM dobby_mentions";
+    assert_eq!(all(&store, mentions).await.len(), 2);
+    store.messages().save(vec![message(60, "last")], at(60)).await.unwrap();
+    store.messages().expire(at(61) + MESSAGES_KEPT).await.unwrap();
+    assert!(all(&store, mentions).await.is_empty());
 }
 
 #[tokio::test]
@@ -451,6 +481,22 @@ async fn forgetting_a_channel_reaches_what_points_to_it_from_elsewhere() {
     assert_eq!(all(&store, DECISIONS).await, ["venue"], "the replaced one is not current again");
     assert_eq!(all(&store, "SELECT message_id || '' FROM task_sources").await, ["9"]);
     assert_eq!(all(&store, "SELECT title FROM tasks").await, ["chairs", "tables"]);
+}
+
+#[tokio::test]
+async fn sources_of_tasks_are_compared_and_give_no_place_to_answers() {
+    let (store, _folder) = remembering().await;
+    let elsewhere = ChannelId::new(80);
+    let add = "INSERT INTO tasks (id, title, created_by, owner_id, state, channel_id, created_at,
+                   updated_at) VALUES (1, 'chairs', 1, 1, 'accepted', 80, 0, 0),
+                   (2, 'typed in', 1, 1, 'accepted', 81, 0, 0);
+               INSERT INTO task_sources VALUES (1, 5, x'00');";
+    store.write("adding", |db| db.execute_batch(add)).await.unwrap();
+    assert_eq!(store.messages().places_of_tasks().await.unwrap(), [elsewhere]);
+    assert!(!store.messages().places().await.unwrap().iter().any(|place| place.id == elsewhere));
+    let known = store.messages().known(elsewhere, MessageId::new(0), 9).await.unwrap();
+    let source = KnownMessage { id: MessageId::new(5), fingerprint: None, has_words: false };
+    assert_eq!(known, [source]);
 }
 
 #[tokio::test]

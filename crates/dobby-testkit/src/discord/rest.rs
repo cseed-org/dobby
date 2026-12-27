@@ -569,6 +569,6 @@ fn start_thread(
     if world.channels.contains_key(&id) {
         return Err(refuse(400, 160_004, "A thread has already been created for this message"));
     }
-    world.add_thread(id, parent, kind, name, &[DOBBY]);
+    world.add_thread(id, parent, kind, name, &[DOBBY], true);
     Ok((201, Some(json::channel(world, world.channel(id)))))
 }
