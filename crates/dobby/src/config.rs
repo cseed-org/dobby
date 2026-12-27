@@ -14,11 +14,19 @@ use std::{
 
 const DEFAULT_FILE: &str = "/data/dobby.toml";
 
+pub const DASHBOARD_TOKEN: &str = "DASHBOARD_TOKEN_FILE";
+/// The dashboard is behind Cloudflare Access: these two go into the headers `CF-Access-Client-Id` and
+/// `CF-Access-Client-Secret`. Without them, send neither.
+pub const DASHBOARD_ACCESS_ID: &str = "DASHBOARD_ACCESS_CLIENT_ID_FILE";
+pub const DASHBOARD_ACCESS_SECRET: &str = "DASHBOARD_ACCESS_CLIENT_SECRET_FILE";
+
 /// The variables that name a secret's file, and what the secret is.
-pub const SECRET_FILES: [(&str, &str); 5] = [
+pub const SECRET_FILES: [(&str, &str); 7] = [
     ("DISCORD_TOKEN_FILE", "Discord bot token"),
     ("MODEL_API_KEY_FILE", "model key"),
-    ("DASHBOARD_TOKEN_FILE", "dashboard token"),
+    (DASHBOARD_TOKEN, "dashboard token"),
+    (DASHBOARD_ACCESS_ID, "Cloudflare Access client ID"),
+    (DASHBOARD_ACCESS_SECRET, "Cloudflare Access client secret"),
     ("COMPOSIO_API_KEY_FILE", "Composio key"),
     ("LUMA_API_KEY_FILE", "Luma key"),
 ];
@@ -172,8 +180,6 @@ impl Secrets {
 
     /// The secret from the file that `name` points to, one of [`SECRET_FILES`]. Expose it only where
     /// it is sent.
-    // For the lanes' clients.
-    #[allow(dead_code)]
     pub fn get(&self, name: &str) -> Option<&SecretString> {
         self.0.get(name)
     }

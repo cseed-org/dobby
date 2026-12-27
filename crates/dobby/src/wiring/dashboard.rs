@@ -1,51 +1,53 @@
-use crate::config::Config;
-use async_trait::async_trait;
-use dobby_core::{
-    Error, Result,
-    ids::UserId,
-    ports::dashboard::{
-        Dashboard, Event, EventDetails, FieldChange, NewEvent, NewNote, NewRequest, Officer,
-        Project, Request,
-    },
-};
-use jiff::civil::Date;
-use std::sync::Arc;
+use crate::config::{Config, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET, DASHBOARD_TOKEN};
+use dobby_app::dashboard::{Access, Client, Connection, Shared};
+use dobby_core::{Error, ErrorKind, Result, SecretString, ports::Dashboard};
+use std::{sync::Arc, time::Duration};
 
-pub fn connect(_: &Config) -> Result<Arc<dyn Dashboard>> {
-    Ok(Arc::new(NotBuilt))
+/// Before a read is tried again.
+const PAUSE: Duration = Duration::from_millis(500);
+
+/// Half of an Access token stops the start. Without a usable address or token Dobby still starts,
+/// and whatever needs the dashboard says that it isn't set up.
+pub fn connect(config: &Config) -> Result<Arc<dyn Dashboard>> {
+    let secret = |name| config.secrets.get(name).cloned();
+    let access = access(secret(DASHBOARD_ACCESS_ID), secret(DASHBOARD_ACCESS_SECRET))?;
+    let connection = match (config.dashboard.url.clone(), secret(DASHBOARD_TOKEN)) {
+        (Some(url), Some(token)) => Some(Connection { url, token, access }),
+        (None, None) => None,
+        _ => {
+            tracing::error!("the dashboard's address or token is missing");
+            None
+        }
+    };
+    let client = Client::new(connection.as_ref(), PAUSE).or_else(|error| {
+        tracing::error!(%error, "the dashboard's settings can't be used");
+        Client::new(None, PAUSE)
+    })?;
+    Ok(Arc::new(Shared::new(Arc::new(client), config.clock()?)))
 }
 
-struct NotBuilt;
+fn access(id: Option<SecretString>, secret: Option<SecretString>) -> Result<Option<Access>> {
+    match (id, secret) {
+        (Some(id), Some(secret)) => Ok(Some(Access { id, secret })),
+        (None, None) => Ok(None),
+        _ => Err(Error::new(
+            ErrorKind::NotConfigured,
+            "reading the Cloudflare Access client ID and secret: one is missing",
+        )),
+    }
+}
 
-const DASHBOARD: Error = Error::not_built("the dashboard connection");
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[async_trait]
-impl Dashboard for NotBuilt {
-    async fn officers(&self) -> Result<Vec<Officer>> {
-        Err(DASHBOARD)
-    }
-    async fn events(&self, _: UserId, _: Date, _: Date) -> Result<Vec<Event>> {
-        Err(DASHBOARD)
-    }
-    async fn event(&self, _: UserId, _: &str) -> Result<Option<EventDetails>> {
-        Err(DASHBOARD)
-    }
-    async fn create_event(&self, _: UserId, _: &NewEvent) -> Result<Event> {
-        Err(DASHBOARD)
-    }
-    async fn projects(&self, _: UserId) -> Result<Vec<Project>> {
-        Err(DASHBOARD)
-    }
-    async fn add_note(&self, _: UserId, _: &NewNote) -> Result<()> {
-        Err(DASHBOARD)
-    }
-    async fn change_field(&self, _: UserId, _: &FieldChange) -> Result<()> {
-        Err(DASHBOARD)
-    }
-    async fn submit_request(&self, _: UserId, _: &NewRequest) -> Result<Request> {
-        Err(DASHBOARD)
-    }
-    async fn requests(&self, _: UserId) -> Result<Vec<Request>> {
-        Err(DASHBOARD)
+    #[test]
+    fn an_access_token_is_whole_or_absent() {
+        let part = || Some(SecretString::from("synthetic"));
+        assert!(access(part(), part()).unwrap().is_some());
+        assert!(access(None, None).unwrap().is_none());
+        for half in [access(part(), None), access(None, part())] {
+            assert_eq!(half.unwrap_err().kind(), ErrorKind::NotConfigured);
+        }
     }
 }

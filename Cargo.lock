@@ -386,6 +386,7 @@ dependencies = [
  "dobby-core",
  "dobby-store",
  "jiff",
+ "serde",
  "serde_json",
  "tempfile",
 ]

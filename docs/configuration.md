@@ -17,6 +17,7 @@ In the container, everything is in the `data` volume, at `/data`:
 | `secrets/discord-token` | Discord bot token |
 | `secrets/model-api-key` | Key of the model endpoint |
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
+| `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access. Dobby doesn't start with only one of the two |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
 | `dobby.toml` | What isn't secret: the server's ID and the addresses of the model and the dashboard |
 | `dobby.sqlite3` | The database |

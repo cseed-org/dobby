@@ -1,126 +1,160 @@
-use crate::{Hidden, Result, Sensitive, access::AccessLevel, ids::UserId};
-use async_trait::async_trait;
-use jiff::{Timestamp, civil::Date};
-use serde_json::Value;
+//! The officer dashboard, as its API for Dobby is: `/api/agent/dobby/*`, described in its
+//! `docs/integrations.md#dobby`. The types read and write its JSON.
 
-/// The officer dashboard. Every call but [`officers`](Dashboard::officers) names the officer it is
-/// for; the dashboard applies the lower of Dobby's and that officer's permission.
+mod changes;
+mod records;
+
+pub use changes::{
+    DesignType, EventChange, Field, Invitee, MeetingChange, NewDesign, NewMeeting, NewNote,
+    NewPurchase, NoteTarget, ProjectChange, PurchaseType, Receipt, Urgency,
+};
+pub use records::{
+    ChangeKind, Changed, Changes, Choice, Design, DesignNeeds, DesignStage, DesignState, Event,
+    EventStatus, Meeting, MeetingKind, Moment, Officer, Program, ProgramException, Project,
+    Purchase, PurchaseNeeds, PurchaseStatus, Ref, RequestOptions, Revision, Rsvps,
+};
+
+use crate::{Result, ids::UserId};
+use async_trait::async_trait;
+use jiff::civil::Date;
+
+/// Dobby's token can act as any officer, so the officer always comes from the Discord event, never
+/// from what a message says. The dashboard applies the lower of the token's and that officer's
+/// permission, and refuses anyone else with `ErrorKind::NotAllowed`.
 #[async_trait]
 pub trait Dashboard: Send + Sync {
+    /// What changed after `cursor`. Without one, it only gives the cursor to start from.
+    async fn changes(&self, cursor: Option<&str>) -> Result<Changes>;
+
+    /// Everyone with an account, also the inactive ones.
     async fn officers(&self) -> Result<Vec<Officer>>;
 
-    /// Events that touch the days from `from` to `to`, both included.
-    async fn events(&self, officer: UserId, from: Date, to: Date) -> Result<Vec<Event>>;
+    /// The latest start first.
+    async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>>;
 
-    async fn event(&self, officer: UserId, id: &str) -> Result<Option<EventDetails>>;
+    async fn event(&self, reader: Reader, id: &str) -> Result<Option<Event>>;
 
-    /// A repeated `key` returns the first event.
-    async fn create_event(&self, officer: UserId, event: &NewEvent) -> Result<Event>;
+    /// Weekly programs.
+    async fn programs(&self, reader: Reader) -> Result<Vec<Program>>;
 
-    async fn projects(&self, officer: UserId) -> Result<Vec<Project>>;
+    /// The projects of active cohorts.
+    async fn projects(&self, reader: Reader) -> Result<Vec<Project>>;
 
-    /// Adds an entry to an event's or project's notes. A repeated `key` changes nothing.
-    async fn add_note(&self, officer: UserId, note: &NewNote) -> Result<()>;
+    /// What is on the club's calendar from `from` until before `to`, at most 366 days.
+    async fn calendar(&self, reader: Reader, from: Date, to: Date) -> Result<Vec<Meeting>>;
 
-    /// Changes one field, if it still has the old value; `ErrorKind::Conflict` if not.
-    async fn change_field(&self, officer: UserId, change: &FieldChange) -> Result<()>;
+    /// Changes an event that is still as in `seen`; `ErrorKind::Conflict` if not.
+    async fn change_event(
+        &self,
+        by: Approved<'_>,
+        id: &str,
+        seen: &Revision,
+        change: &EventChange,
+    ) -> Result<Event>;
 
-    /// A repeated `key` returns the first request.
-    async fn submit_request(&self, officer: UserId, request: &NewRequest) -> Result<Request>;
+    /// As [`change_event`](Self::change_event).
+    async fn change_project(
+        &self,
+        by: Approved<'_>,
+        id: &str,
+        seen: &Revision,
+        change: &ProjectChange,
+    ) -> Result<Project>;
 
-    async fn requests(&self, officer: UserId) -> Result<Vec<Request>>;
+    /// Adds an entry to an event's or project's notes.
+    async fn add_note(&self, by: Approved<'_>, note: &NewNote) -> Result<()>;
+
+    async fn create_meeting(&self, by: Approved<'_>, meeting: &NewMeeting) -> Result<Meeting>;
+
+    /// As [`change_event`](Self::change_event). A guest's answer changes the revision too, so
+    /// conflicts are common just after invitations: show the meeting again and ask again.
+    async fn change_meeting(
+        &self,
+        by: Approved<'_>,
+        id: &str,
+        seen: &Revision,
+        change: &MeetingChange,
+    ) -> Result<Meeting>;
+
+    async fn delete_meeting(&self, by: Approved<'_>, id: &str, seen: &Revision) -> Result<()>;
+
+    /// What a purchase request can choose from.
+    async fn request_options(&self, officer: UserId) -> Result<RequestOptions>;
+
+    /// The officer's own, newest first, at most 50.
+    async fn purchases(&self, officer: UserId) -> Result<Vec<Purchase>>;
+
+    /// `None` also for another officer's.
+    async fn purchase(&self, officer: UserId, id: &str) -> Result<Option<Purchase>>;
+
+    /// A draft, or submitted at once if it says so.
+    async fn create_purchase(&self, by: Approved<'_>, request: &NewPurchase) -> Result<Purchase>;
+
+    async fn submit_purchase(&self, by: Approved<'_>, id: &str) -> Result<Purchase>;
+
+    async fn attach_receipt(&self, by: Approved<'_>, id: &str, receipt: &Receipt) -> Result<()>;
+
+    /// The officer's own, latest first, at most 50.
+    async fn designs(&self, officer: UserId) -> Result<Vec<Design>>;
+
+    /// `None` also for another officer's.
+    async fn design(&self, officer: UserId, id: &str) -> Result<Option<Design>>;
+
+    async fn create_design(&self, by: Approved<'_>, request: &NewDesign) -> Result<Design>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Officer {
-    /// The dashboard's ID.
-    pub id: String,
-    /// `None` until their Discord account is linked.
-    pub discord: Option<UserId>,
-    pub name: Sensitive,
-    pub level: AccessLevel,
+/// Who a read is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reader {
+    /// Someone asked: the dashboard checks that they are an active officer.
+    Officer(UserId),
+    /// Dobby's own jobs, which show only what every officer may see.
+    Dobby,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub title: Sensitive,
-    pub starts_at: Option<Timestamp>,
-    pub ends_at: Option<Timestamp>,
-    pub venue: Option<Sensitive>,
-    /// Path of the event's page on the dashboard.
-    pub path: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EventDetails {
-    pub event: Event,
-    /// Dashboard IDs of the hosts.
-    pub hosts: Vec<String>,
-    pub rsvps: Option<u32>,
-    pub requests: Vec<Request>,
-}
-
-/// `key` comes from the approved action, see `ApprovedCall::key`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewEvent {
-    pub key: String,
-    pub title: Sensitive,
-    pub starts_at: Timestamp,
-    pub ends_at: Option<Timestamp>,
-    pub venue: Option<Sensitive>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Project {
-    pub id: String,
-    pub name: Sensitive,
-}
-
-/// Events and projects by their dashboard ID.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum NoteTarget {
-    Event(String),
-    Project(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewNote {
-    pub key: String,
-    pub target: NoteTarget,
-    pub markdown: Sensitive,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FieldChange {
-    pub target: NoteTarget,
-    pub field: String,
-    pub old: Hidden<Value>,
-    pub new: Hidden<Value>,
-}
-
+/// Who confirmed a change, and the key that makes a repeat harmless: the dashboard answers a
+/// repeated key with the record it already made. Use `ApprovedCall::key`, or
+/// [`step`](Self::step) when one approval makes several changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RequestKind {
-    Purchase,
-    Design,
+pub struct Approved<'a> {
+    pub officer: UserId,
+    /// 8 to 128 letters, digits or `. _ : -`.
+    pub key: &'a str,
 }
 
-/// Lane D sets the fields of each kind with the dashboard's contract.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NewRequest {
-    pub key: String,
-    pub kind: RequestKind,
-    pub event: Option<String>,
-    pub fields: Hidden<Value>,
+impl Approved<'_> {
+    /// The key of one of several changes: the same each time it is asked for.
+    pub fn step(&self, name: &str) -> String {
+        format!("{}:{name}", self.key)
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub id: String,
-    pub kind: RequestKind,
-    pub title: Sensitive,
-    /// The dashboard's own word for the state.
-    pub status: String,
-    pub due: Option<Date>,
-    pub path: String,
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EventQuery {
+    pub when: EventTime,
+    /// In the name.
+    pub search: Option<crate::Sensitive>,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EventTime {
+    #[default]
+    Upcoming,
+    Past,
+    All,
+}
+
+impl EventTime {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Upcoming => "upcoming",
+            Self::Past => "past",
+            Self::All => "all",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

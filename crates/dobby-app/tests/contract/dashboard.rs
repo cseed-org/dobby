@@ -1,35 +1,39 @@
+//! The fake, and the real client in front of a server that answers as the dashboard does.
+
+mod client;
+mod server;
+
 use dobby_core::{
-    access::AccessLevel,
     ids::UserId,
-    ports::dashboard::{Event, EventDetails, NoteTarget, Officer},
+    ports::dashboard::{Choice, RequestOptions},
 };
 use dobby_testkit::{contract, fakes::FakeDashboard};
-use serde_json::json;
 
-const OFFICER: UserId = UserId::new(1);
-const STRANGER: UserId = UserId::new(2);
+const OFFICER: UserId = UserId::new(100_000_000_000_000_001);
+const STRANGER: UserId = UserId::new(100_000_000_000_000_002);
+
+fn fake() -> FakeDashboard {
+    let fake = FakeDashboard::default();
+    let choice = |id: &str| vec![Choice { id: id.into(), name: "Synthetic".into() }];
+    fake.edit(|state| {
+        state.officers.push(FakeDashboard::officer("u1", OFFICER));
+        let mut event = FakeDashboard::event("e1", "Synthetic mixer");
+        event.location = Some("Hall".into());
+        state.events.push(event);
+        state.projects.push(FakeDashboard::project("p1", "Synthetic project"));
+        state.options =
+            Some(RequestOptions { expense_accounts: choice("a1"), funds: choice("f1") });
+    });
+    fake
+}
 
 #[tokio::test]
 async fn the_fake_keeps_the_contract() {
-    let fake = FakeDashboard::default();
-    fake.edit(|state| {
-        state.officers.push(Officer {
-            id: "o1".into(),
-            discord: Some(OFFICER),
-            name: "Sam".into(),
-            level: AccessLevel::Officer,
-        });
-        let event = Event {
-            id: "e1".into(),
-            title: "Synthetic mixer".into(),
-            starts_at: None,
-            ends_at: None,
-            venue: None,
-            path: "/events/e1".into(),
-        };
-        state.events.push(EventDetails { event, hosts: vec![], rsvps: None, requests: vec![] });
-        state.fields.insert((NoteTarget::Event("e1".into()), "venue".into()), json!("Hall"));
-    });
-    contract::dashboard(&fake, OFFICER, STRANGER, "e1", ("venue", json!("Hall"))).await;
-    assert_eq!(fake.edit(|state| state.notes.len()), 1);
+    contract::dashboard(&fake(), OFFICER, STRANGER).await;
+}
+
+#[tokio::test]
+async fn the_client_keeps_the_contract() {
+    let server = server::start(fake()).await;
+    contract::dashboard(&client::connect(&server.uri()), OFFICER, STRANGER).await;
 }

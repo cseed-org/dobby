@@ -1,0 +1,301 @@
+//! What only HTTP can show.
+
+use super::{OFFICER, server};
+use dobby_app::dashboard::{Access, Client, Connection};
+use dobby_core::{
+    ErrorKind,
+    ports::dashboard::{
+        Approved, ChangeKind, Dashboard, DesignState, EventQuery, EventStatus, Moment, NewMeeting,
+        NewNote, NoteTarget, Reader, Receipt,
+    },
+};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{any, body_partial_json, method, path, query_param, query_param_is_missing},
+};
+
+const BY: Approved<'_> = Approved { officer: OFFICER, key: "synthetic-key" };
+
+fn connection(url: &str) -> Connection {
+    let access = Access { id: "synthetic-id".into(), secret: "synthetic-secret".into() };
+    Connection { url: url.into(), token: "synthetic-token".into(), access: Some(access) }
+}
+
+pub fn connect(url: &str) -> Client {
+    Client::new(Some(&connection(url)), Duration::from_millis(1)).unwrap()
+}
+
+/// Answers every request in the same way, and checks how many there were.
+async fn answering(answer: ResponseTemplate, times: u64) -> (MockServer, Client) {
+    let server = MockServer::start().await;
+    Mock::given(any()).respond_with(answer).expect(times).mount(&server).await;
+    let client = connect(&server.uri());
+    (server, client)
+}
+
+fn event() -> Value {
+    json!({
+        "id": "e1", "name": "Synthetic mixer", "status": "draft",
+        "startsAt": "2027-01-09T02:00:00.000Z", "endsAt": null,
+        "tentativeFrom": null, "tentativeTo": null, "location": "Hall", "capacity": 80,
+        "lumaUrl": "https://luma.com/synthetic", "lead": {"id": "u1", "name": "Sam"},
+        "hosts": [{"id": "u1", "name": "Sam"}], "hostTeams": [{"id": "t1", "name": "Events"}],
+        "design": {"indicator": "needs-design", "open": 1, "dueDate": "2027-01-05"},
+        "purchases": {"waiting": 1, "approved": 2, "done": 3, "neededBy": "2027-01-06"},
+        "rsvps": {"registered": 41, "checkedIn": 0}, "updatedAt": "2026-12-20T08:00:00.123Z",
+        "addedLater": true,
+    })
+}
+
+#[tokio::test]
+async fn an_event_is_read_whole() {
+    let (_server, client) =
+        answering(ResponseTemplate::new(200).set_body_json(json!({"event": event()})), 1).await;
+    let event = client.event(Reader::Officer(OFFICER), "e1").await.unwrap().unwrap();
+    assert_eq!(event.status, EventStatus::Draft);
+    assert_eq!(event.design.indicator, DesignState::NeedsDesign);
+    assert_eq!((event.purchases.waiting, event.rsvps.registered), (1, 41));
+    assert_eq!(event.host_teams[0].name.expose(), "Events");
+    assert_eq!(event.updated_at.as_str(), "2026-12-20T08:00:00.123Z", "sent back as it came");
+}
+
+#[tokio::test]
+async fn programs_and_changes_are_read() {
+    let server = MockServer::start().await;
+    let programs = json!({"programs": [{
+        "id": "g1", "name": "Synthetic night", "track": "Launchpad", "weekday": 2,
+        "startTime": "18:00", "durationMin": 90, "location": "Lab", "startsOn": "2027-01-05",
+        "endsOn": "2027-03-12", "exceptions": [{"onDate": "2027-01-19", "kind": "skip",
+            "newStartsAt": null, "newEndsAt": null, "newLocation": null}],
+    }]});
+    let changes = json!({"items": [
+        {"type": "purchase_request", "id": "r1", "officerId": "u1"},
+        {"type": "event", "id": "e1", "officerId": null},
+        {"type": "added_later", "id": "x", "officerId": null},
+    ], "cursor": "c2", "more": true, "reset": false});
+    for (place, body) in [("programs", programs), ("changes", changes)] {
+        Mock::given(path(format!("/api/agent/dobby/{place}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+    }
+    let client = connect(&server.uri());
+    let programs = client.programs(Reader::Dobby).await.unwrap();
+    assert_eq!(programs[0].exceptions[0].kind, "skip");
+    let changes = client.changes(Some("c1")).await.unwrap();
+    let kinds: Vec<_> = changes.items.iter().map(|item| item.kind).collect();
+    assert_eq!(kinds, [ChangeKind::PurchaseRequest, ChangeKind::Event, ChangeKind::Other]);
+    assert!(changes.more);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[1].url.query(), Some("cursor=c1"));
+    assert!(!requests[0].headers.contains_key("x-dobby-officer"), "Dobby reads for itself");
+}
+
+#[tokio::test]
+async fn events_are_read_page_by_page() {
+    let server = MockServer::start().await;
+    let page = |next: Value| {
+        ResponseTemplate::new(200).set_body_json(json!({"items": [event()], "nextCursor": next}))
+    };
+    Mock::given(query_param_is_missing("cursor"))
+        .respond_with(page(json!("p2")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(query_param("cursor", "p2"))
+        .respond_with(page(Value::Null))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let events = connect(&server.uri()).events(Reader::Dobby, &EventQuery::default()).await;
+    assert_eq!(events.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_read_is_tried_three_times_and_a_write_once() {
+    for (answer, kind) in [
+        (server::refusal(500, "internal"), ErrorKind::Unavailable),
+        (ResponseTemplate::new(504), ErrorKind::Timeout),
+        (ResponseTemplate::new(200).set_body_string("{not json"), ErrorKind::Unavailable),
+        (ResponseTemplate::new(200).set_body_json(json!({})), ErrorKind::Unavailable),
+    ] {
+        let (_reads, client) = answering(answer.clone(), 3).await;
+        let error = client.event(Reader::Dobby, "e1").await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        let (_writes, client) = answering(answer, 1).await;
+        let error = client.submit_purchase(BY, "r1").await.unwrap_err();
+        assert!(!error.kind().had_no_effect(), "it may have been saved");
+    }
+}
+
+#[tokio::test]
+async fn a_read_works_again_after_a_short_failure() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(502))
+        .up_to_n_times(2)
+        .mount(&server)
+        .await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event": event()})))
+        .mount(&server)
+        .await;
+    let found = connect(&server.uri()).event(Reader::Dobby, "e1").await.unwrap();
+    assert!(found.is_some());
+}
+
+#[tokio::test]
+async fn refusals_are_told_apart_and_never_quote_the_server() {
+    use ErrorKind::*;
+    let login = ResponseTemplate::new(302).insert_header("location", "https://login.example.org");
+    let door = "Cloudflare Access";
+    for (answer, kind, says) in [
+        (server::refusal(401, "unauthorized"), NotConfigured, "no longer accepts Dobby's token"),
+        (ResponseTemplate::new(401), NotConfigured, door),
+        (ResponseTemplate::new(403).set_body_string("<html>"), NotConfigured, door),
+        (login, NotConfigured, door),
+        (server::refusal(403, "forbidden"), NotAllowed, "doesn't allow that"),
+        (server::refusal(403, "onboarding_required"), NotAllowed, "Finish setting up"),
+        (server::refusal(400, "bad_request"), InvalidInput, "didn't accept that"),
+        (server::refusal(409, "conflict"), Conflict, "changed on the dashboard"),
+        (server::refusal(503, "not_configured"), NotConfigured, "isn't set up for that"),
+        (server::refusal(507, "storage_quota"), InvalidInput, "no room"),
+    ] {
+        let (_server, client) = answering(answer, 1).await;
+        let error = client.submit_purchase(BY, "r1").await.unwrap_err();
+        assert_eq!(error.kind(), kind, "{says}");
+        assert!(error.user_text().contains(says), "{}", error.user_text());
+        assert!(!format!("{error} {error:?}").contains("synthetic server text"));
+    }
+}
+
+#[tokio::test]
+async fn a_write_that_came_too_fast_is_sent_again_with_the_same_key() {
+    let server = MockServer::start().await;
+    let busy = server::refusal(429, "rate_limited").insert_header("retry-after", "1");
+    Mock::given(method("DELETE")).respond_with(busy).up_to_n_times(1).mount(&server).await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .mount(&server)
+        .await;
+    let seen = dobby_core::ports::dashboard::Revision::new("2026-12-20T08:00:00.123Z");
+    let start = Instant::now();
+    connect(&server.uri()).delete_meeting(BY, "m1", &seen).await.unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(1), "it waits as long as it was told");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.headers["idempotency-key"], "synthetic-key");
+        let (name, value) = request.url.query_pairs().next().unwrap();
+        assert_eq!((&*name, &*value), ("expectedUpdatedAt", "2026-12-20T08:00:00.123Z"));
+    }
+}
+
+#[tokio::test]
+async fn a_write_that_stays_too_fast_ends_as_unsure() {
+    let busy = |wait: &str| server::refusal(429, "rate_limited").insert_header("retry-after", wait);
+    // Three tries, or none after a wait that is longer than an action may take.
+    for (wait, tries) in [("0", 3), ("3600", 1)] {
+        let (_server, client) = answering(busy(wait), tries).await;
+        let error = client.submit_purchase(BY, "r1").await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsure);
+    }
+    let (_server, client) = answering(busy("0"), 1).await;
+    let error = client.event(Reader::Dobby, "e1").await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::RateLimited, "a read isn't tried again");
+}
+
+#[tokio::test]
+async fn a_dashboard_that_is_down_is_unavailable() {
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", nobody.local_addr().unwrap());
+    drop(nobody);
+    let client = connect(&address);
+    let read = client.officers().await.unwrap_err();
+    let write = client.submit_purchase(BY, "r1").await.unwrap_err();
+    assert_eq!((read.kind(), write.kind()), (ErrorKind::Unavailable, ErrorKind::Unavailable));
+}
+
+#[tokio::test]
+async fn an_id_cannot_lead_to_another_route() {
+    let (server, client) = answering(server::refusal(404, "not_found"), 1).await;
+    assert_eq!(client.event(Reader::Dobby, "../officers?x=1#y").await.unwrap(), None);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.path(), "/api/agent/dobby/events/..%2Fofficers%3Fx=1%23y");
+}
+
+#[tokio::test]
+async fn a_receipt_is_sent_whole_with_a_harmless_name() {
+    let answer = ResponseTemplate::new(200).set_body_json(json!({"attachment": {}}));
+    let (server, client) = answering(answer, 1).await;
+    // Holds what usually parts a form.
+    let bytes = b"\r\n--dobby-receipt-00000000--\r\n\0\xff".to_vec();
+    let name = "../\"rec\r\neipt\".pdf";
+    let receipt =
+        Receipt { name: name.into(), content_type: "application/pdf", bytes: bytes.clone() };
+    client.attach_receipt(BY, "r1", &receipt).await.unwrap();
+    let request = &server.received_requests().await.unwrap()[0];
+    let sent = String::from_utf8_lossy(&request.body);
+    assert!(sent.contains("filename=\"..receipt.pdf\"\r\nContent-Type: application/pdf"), "{sent}");
+    assert!(request.body.windows(bytes.len()).any(|part| part == bytes));
+    let boundary = request.headers["content-type"].to_str().unwrap();
+    assert!(boundary.ends_with("dobby-receipt-00000001"), "{boundary}");
+}
+
+#[tokio::test]
+async fn an_all_day_meeting_says_so() {
+    let server = MockServer::start().await;
+    Mock::given(body_partial_json(json!({"allDay": true, "startsAt": "2027-01-12"})))
+        .respond_with(server::refusal(409, "conflict"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let day = |text| Some(Moment::parse(text).unwrap());
+    let meeting = NewMeeting {
+        calendar_key: "internal".into(),
+        title: "Synthetic retreat".into(),
+        description: None,
+        location: None,
+        starts_at: day("2027-01-12"),
+        ends_at: day("2027-01-13"),
+        tentative_from: None,
+        tentative_to: None,
+        invitees: vec![],
+        send_invites: false,
+    };
+    let error = connect(&server.uri()).create_meeting(BY, &meeting).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict);
+}
+
+#[tokio::test]
+async fn without_a_connection_everything_says_so() {
+    let client = Client::new(None, Duration::ZERO).unwrap();
+    let read = client.officers().await.unwrap_err();
+    let write = client.submit_purchase(BY, "r1").await.unwrap_err();
+    assert_eq!((read.kind(), write.kind()), (ErrorKind::NotConfigured, ErrorKind::NotConfigured));
+}
+
+#[tokio::test]
+async fn notes_wait_for_the_dashboard() {
+    let note = NewNote { target: NoteTarget::Event("e1".into()), body: "Synthetic".into() };
+    let error = connect("https://dashboard.example.org").add_note(BY, &note).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotBuilt);
+}
+
+#[test]
+fn the_token_only_goes_over_an_encrypted_connection() {
+    let client = |url| Client::new(Some(&connection(url)), Duration::ZERO);
+    for url in ["https://dashboard.example.org/", "http://localhost:3000", "http://[::1]:3000"] {
+        assert!(client(url).is_ok(), "{url}");
+    }
+    for url in ["http://dashboard.example.org", "http://127.example.org", "dashboard", "ftp://x"] {
+        let error = client(url).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::NotConfigured, "{url}");
+    }
+    let mut broken = connection("https://dashboard.example.org");
+    broken.token = "two\nlines".into();
+    assert!(Client::new(Some(&broken), Duration::ZERO).is_err());
+    assert!(!format!("{broken:?}").contains("lines"));
+}
