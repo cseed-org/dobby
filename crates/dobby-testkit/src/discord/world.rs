@@ -90,6 +90,8 @@ pub struct Channel {
     /// Of a thread, or the person of a DM.
     pub members: BTreeSet<u64>,
     pub archived: bool,
+    /// Dobby started this thread.
+    pub is_dobbys: bool,
     pub made: Timestamp,
 }
 
@@ -258,6 +260,7 @@ impl World {
             overwrites: BTreeMap::new(),
             members: [person].into(),
             archived: false,
+            is_dobbys: false,
             made,
         };
         self.channels.insert(id, channel);
@@ -326,7 +329,15 @@ impl World {
         self.tell_channel(&format!("{kind}_{change}"), id, data);
     }
 
-    pub fn add_thread(&mut self, id: u64, parent: u64, kind: u8, name: &str, members: &[u64]) {
+    pub fn add_thread(
+        &mut self,
+        id: u64,
+        parent: u64,
+        kind: u8,
+        name: &str,
+        members: &[u64],
+        is_dobbys: bool,
+    ) {
         let thread = Channel {
             id,
             kind,
@@ -335,6 +346,7 @@ impl World {
             overwrites: BTreeMap::new(),
             members: members.iter().copied().collect(),
             archived: false,
+            is_dobbys,
             made: self.now,
         };
         self.channels.insert(id, thread);
