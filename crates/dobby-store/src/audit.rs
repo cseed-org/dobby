@@ -23,21 +23,6 @@ pub struct AuditEntry {
 pub struct Audit<'a>(pub(crate) &'a Store);
 
 impl Audit<'_> {
-    pub async fn record(
-        self,
-        at: Timestamp,
-        actor: Option<UserId>,
-        action: &'static str,
-        subject: String,
-        outcome: &'static str,
-    ) -> Result<()> {
-        self.0
-            .write("writing the audit log", move |db| {
-                insert(db, at, actor, action, &subject, outcome)
-            })
-            .await
-    }
-
     /// Newest first.
     pub async fn latest(self, limit: u32) -> Result<Vec<AuditEntry>> {
         self.0
