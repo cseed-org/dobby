@@ -40,6 +40,8 @@ struct Threads {
     writer: Worker,
     readers: [Worker; 2],
     next_reader: std::sync::atomic::AtomicUsize,
+    #[cfg(feature = "testing")]
+    failures: std::sync::atomic::AtomicU32,
 }
 
 impl Store {
@@ -57,6 +59,8 @@ impl Store {
                 Worker::start("store-reader-2", second)?,
             ],
             next_reader: 0.into(),
+            #[cfg(feature = "testing")]
+            failures: 0.into(),
         })))
     }
 
@@ -90,6 +94,18 @@ impl Store {
         self.read("checking the database", |db| db.query_row("SELECT 1", [], |_| Ok(()))).await
     }
 
+    /// Makes the next writes fail, as on a full disk.
+    #[cfg(feature = "testing")]
+    pub fn fail_writes(&self, times: u32) {
+        self.0.failures.store(times, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "testing")]
+    fn fails(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0.failures.try_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok()
+    }
+
     /// Runs `work` in one transaction, committed if it succeeds. It finishes even when the caller
     /// stops waiting.
     pub(crate) async fn transact<T: Send + 'static>(
@@ -97,6 +113,10 @@ impl Store {
         context: &'static str,
         work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        #[cfg(feature = "testing")]
+        if self.fails() {
+            return Err(Error::internal(context));
+        }
         self.0
             .writer
             .run(context, move |db| {
