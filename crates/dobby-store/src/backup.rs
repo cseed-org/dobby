@@ -20,12 +20,15 @@ const COPIED: &[&str] = &[
     "digests",
     "dm_conversations",
     "dm_threads",
+    "dobby_mentions",
     "executions",
     "jobs",
     "meetings",
     "memory_channels",
     "message_changes",
+    "notices",
     "pending_actions",
+    "replaced_sources",
     "settings",
     "task_offers",
     "task_people",
@@ -38,7 +41,7 @@ const COPIED: &[&str] = &[
 
 /// Search indexes are left out too; triggers rebuild the one of summaries.
 #[cfg_attr(not(test), expect(dead_code))]
-const LEFT_OUT: &[&str] = &["messages"];
+const LEFT_OUT: &[&str] = &["messages", "open_requests"];
 
 /// In `settings` of a backup, until Dobby starts on it for the first time.
 pub(crate) const RESTORED: &str = "restored_from_backup";
@@ -88,7 +91,9 @@ impl Store {
                  SELECT s.message_id, t.channel_id FROM topic_messages AS s
                      JOIN topics AS t ON t.id = s.topic_id
                  UNION SELECT s.message_id, d.channel_id FROM decision_sources AS s
-                     JOIN decisions AS d ON d.id = s.decision_id WHERE d.channel_id IS NOT NULL",
+                     JOIN decisions AS d ON d.id = s.decision_id WHERE d.channel_id IS NOT NULL
+                 UNION SELECT s.message_id, t.channel_id FROM task_sources AS s
+                     JOIN tasks AS t ON t.id = s.task_id WHERE t.channel_id IS NOT NULL",
                 [],
             )?;
             db.execute(

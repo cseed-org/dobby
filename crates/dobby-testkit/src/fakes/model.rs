@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
     ports::model::{Model, ModelReply, ModelRequest},
+    redaction::FromModel,
 };
 use std::collections::VecDeque;
 
@@ -15,6 +16,14 @@ fake!(FakeModel, ModelState);
 pub struct ModelState {
     pub replies: VecDeque<ModelReply>,
     pub requests: Vec<ModelRequest>,
+}
+
+impl FakeModel {
+    /// Adds an answer with this text.
+    pub fn will_say(&self, text: impl Into<String>) {
+        let reply = ModelReply { text: FromModel::received(text), ..ModelReply::default() };
+        self.edit(|state| state.replies.push_back(reply));
+    }
 }
 
 #[async_trait]

@@ -1,8 +1,10 @@
 //! Remembering channels: what is stored, and staying in step with Discord.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
+use async_trait::async_trait;
 use dobby_app::{
-    App,
+    App, Feature,
+    feature::EventListener,
     jobs::{JobRunner, Runner},
     memory,
 };
@@ -18,7 +20,10 @@ use dobby_core::{
 use dobby_store::{Fingerprint, KnownMessage, MESSAGES_KEPT};
 use dobby_testkit::TestApp;
 use jiff::{SignedDuration, Timestamp};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 const CHANNEL: ChannelId = TestApp::CHANNEL;
 const GUILD: GuildId = GuildId::new(9);
@@ -114,7 +119,7 @@ async fn it_catches_up_after_a_disconnect() {
     let known = known(app, CHANNEL).await;
     let ids: Vec<_> = known.iter().map(|known| known.id).collect();
     assert_eq!(ids, [kept.at.message, changed.at.message, missed.at.message]);
-    assert_eq!(known[1].fingerprint, Fingerprint::of(&edited));
+    assert_eq!(known[1].fingerprint, Some(Fingerprint::of(&edited)));
 }
 
 #[tokio::test]
@@ -233,6 +238,26 @@ async fn a_history_that_cannot_be_read_is_not_taken_for_deleted() {
     work(&test).await;
     a_minute(&test).await;
     assert!(known(app, CHANNEL).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_thread_that_dobby_started_is_neither_remembered_nor_read() {
+    let test = world().await;
+    let app = &test.app;
+    let thread = app.services.discord.create_thread(CHANNEL, "An answer").await.unwrap();
+    let message = in_thread(posted(&test, HOUR, 1, "and who brings the chairs?"));
+    let at = MessageRef { channel: thread, ..message.at };
+    let message = PostedMessage { at, in_dobbys_thread: true, ..message };
+    test.discord.edit(|state| state.posted = vec![message.clone()]);
+    app.receive(DiscordEvent::Posted(message.clone())).await;
+    app.receive(DiscordEvent::Edited(message)).await;
+    app.receive(DiscordEvent::Reconnected).await;
+    let reading = JobRunner::new(Runner::Reading, Duration::ZERO).unwrap();
+    assert!(reading.tick(app).await.unwrap(), "the channel");
+    assert!(!reading.tick(app).await.unwrap(), "and not the thread");
+    assert!(known(app, thread).await.is_empty());
+    let places = app.services.store.messages().places().await.unwrap();
+    assert!(!places.iter().any(|place| place.id == thread));
 }
 
 #[tokio::test]
@@ -425,6 +450,91 @@ async fn a_restored_backup_is_compared_with_discord() {
     restored.receive(DiscordEvent::Reconnected).await;
     work_of(&restored).await;
     assert_eq!(known(&restored, CHANNEL).await.len(), 1);
+}
+
+/// Another feature, such as tasks, and what it hears is gone.
+#[derive(Clone, Default)]
+struct Other(Arc<Mutex<Vec<DiscordEvent>>>);
+
+impl Feature for Other {
+    fn name(&self) -> &'static str {
+        "other"
+    }
+
+    fn listener(&self) -> Option<Box<dyn EventListener>> {
+        Some(Box::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl EventListener for Other {
+    async fn hear(&self, _: &App, event: &DiscordEvent) -> Result<()> {
+        if *event != DiscordEvent::Reconnected {
+            self.0.lock().unwrap().push(event.clone());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn after_a_restore_every_feature_hears_which_sources_of_tasks_are_gone() {
+    let test = world().await;
+    // One where Dobby does not remember, one where it does, and one that is gone itself.
+    let [elsewhere, gone] = [80, 81].map(ChannelId::new);
+    let at = |channel, message: &PostedMessage| MessageRef { channel, ..message.at };
+    let old = MESSAGES_KEPT + HOUR;
+    let there: Vec<_> = (1..=6)
+        .map(|number| posted(&test, old, number, "a"))
+        .map(|message| PostedMessage { at: at(elsewhere, &message), ..message })
+        .collect();
+    let here = [7, 8].map(|number| posted(&test, old, number, "a"));
+    let store = &test.app.services.store;
+    let ids = |messages: &[PostedMessage]| messages.iter().map(|one| one.at.message).collect();
+    store.add_task_from(elsewhere, ids(&there)).await.unwrap();
+    store.add_task_from(CHANNEL, ids(&here)).await.unwrap();
+    // The last message that is looked up in the first step is known twice, and only the second differs.
+    let later = PostedMessage { edited_at: Some(test.app.now()), ..there[3].clone() };
+    let source = (later.at.message, Fingerprint::of(&later));
+    store.add_summary_from(elsewhere, vec![source]).await.unwrap();
+    store.add_task_from(gone, vec![MessageId::new(9)]).await.unwrap();
+    // Deleted after the backup: the first and last there, and the first here.
+    let mut left = there[1..5].to_vec();
+    left.push(here[1].clone());
+    test.discord.edit(|state| state.posted = left);
+
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("copy.sqlite3");
+    store.backup(&copy).await.unwrap();
+    let store = dobby_store::Store::open(&copy).unwrap();
+    store.finish_restore(test.app.now()).await.unwrap();
+    let services = dobby_app::Services { store: store.clone(), ..test.app.services.clone() };
+    let other = Other::default();
+    let mut features = memory::features();
+    features.push(Box::new(other.clone()));
+    let restored = Arc::new(App::new(services, dobby_app::Registry::new(&features).unwrap()));
+    restored.receive(DiscordEvent::Reconnected).await;
+    for _ in 0..2 {
+        work_of(&restored).await;
+        test.clock.advance(SignedDuration::from_mins(1));
+    }
+    let mut heard: Vec<_> = other
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| match event {
+            DiscordEvent::Deleted { channel, messages } => (*channel, messages.clone()),
+            DiscordEvent::Edited(message) => (message.at.channel, vec![message.at.message]),
+            other => panic!("nothing else happened: {other:?}"),
+        })
+        .collect();
+    heard.sort();
+    let one = |message: &PostedMessage| (message.at.channel, vec![message.at.message]);
+    let mut expected = vec![(gone, vec![MessageId::new(9)])];
+    expected.extend([&here[0], &there[0], &there[3], &there[5]].map(one));
+    expected.sort();
+    assert_eq!(heard, expected, "each once, and nothing about those that are still there");
+    assert!(store.messages().unchecked_places().await.unwrap().is_empty());
 }
 
 fn open(place: Place) -> ChannelAccess {

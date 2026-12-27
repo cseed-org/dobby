@@ -14,7 +14,7 @@ use dobby_core::{
     output::Message,
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
-        MessageRef, PostedMessage, RoleInfo,
+        MessageRef, PostedMessage, RoleInfo, ThreadInfo,
     },
     visibility::{ChannelAccess, Place, VisibleChannels},
 };
@@ -59,6 +59,8 @@ pub struct Known {
     pub guild: Option<GuildId>,
     /// Of a thread.
     pub parent: Option<ChannelId>,
+    /// Who started the thread.
+    pub starter: Option<UserId>,
 }
 
 impl Known {
@@ -68,8 +70,15 @@ impl Known {
             kind: channel.kind,
             guild: channel.guild_id.map(|guild| GuildId::new(guild.get())),
             parent: parent.map(|parent| ChannelId::new(parent.get())),
+            starter: starter(channel),
         }
     }
+}
+
+/// Who started a thread, which never changes.
+fn starter(channel: &Channel) -> Option<UserId> {
+    let owner = channel.owner_id.filter(|_| channel.kind.is_thread());
+    owner.map(|person| UserId::new(person.get()))
 }
 
 pub struct Rest {
@@ -341,6 +350,7 @@ impl Rest {
                 .map(|member| member.roles.iter().map(|role| RoleId::new(role.get())).collect()),
             author_is_bot: message.author.bot || message.webhook_id.is_some(),
             is_system: is_system(message),
+            in_dobbys_thread: known.and_then(|known| known.starter) == Some(me),
             mentions_dobby: message.mentions.iter().any(|person| person.id.get() == me.get()),
             reply_to: message
                 .reference
@@ -529,6 +539,12 @@ impl Discord for Rest {
         Ok(true)
     }
 
+    async fn can_write(&self, channel: ChannelId) -> Result<bool> {
+        let me = self.me().await?;
+        let Some((server, dobby)) = self.server_and(me).await? else { return Ok(false) };
+        Ok(server.can_write(&dobby, channel))
+    }
+
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
         let asked = self.http.message(id(at.channel.get())?, id(at.message.get())?);
         let Some(message) = found(one("reading a message", asked).await)? else {
@@ -609,7 +625,7 @@ impl Discord for Rest {
         Ok(channels.iter().filter(has_messages).map(info).collect())
     }
 
-    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ChannelPlace>> {
+    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ThreadInfo>> {
         let has_private = match self.ask(channel).await?.kind {
             ChannelType::GuildText => true,
             ChannelType::GuildAnnouncement | ChannelType::GuildForum | ChannelType::GuildMedia => {
@@ -630,16 +646,17 @@ impl Discord for Rest {
                 other => other?,
             });
         }
-        let mut places: Vec<_> = threads
+        let me = self.me().await?;
+        let mut found: Vec<_> = threads
             .iter()
-            .map(|thread| ChannelPlace {
-                id: ChannelId::new(thread.id.get()),
-                parent: Some(channel),
+            .map(|thread| ThreadInfo {
+                place: ChannelPlace { id: ChannelId::new(thread.id.get()), parent: Some(channel) },
+                is_dobbys: starter(thread) == Some(me),
             })
             .collect();
-        places.sort_by_key(|place| place.id);
-        places.dedup();
-        Ok(places)
+        found.sort_by_key(|thread| thread.place.id);
+        found.dedup();
+        Ok(found)
     }
 
     async fn roles(&self) -> Result<Vec<RoleInfo>> {

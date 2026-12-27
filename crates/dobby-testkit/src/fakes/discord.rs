@@ -6,13 +6,13 @@ use dobby_core::{
     output::{File, Message},
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
-        MessageRef, PostedMessage, RoleInfo,
+        MessageRef, PostedMessage, RoleInfo, ThreadInfo,
     },
     visibility::{ChannelAccess, VisibleChannels},
 };
 use jiff::Timestamp;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     sync::Arc,
     time::Duration,
 };
@@ -36,6 +36,8 @@ pub struct DiscordState {
     /// With their channel, and since when they are archived. Those that Dobby archives are archived
     /// later than any other.
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
+    /// Those of them that Dobby started.
+    pub dobbys_threads: BTreeSet<ChannelId>,
     /// Of the threads on a message.
     pub thread_names: BTreeMap<ChannelId, String>,
     /// Makes the next thread on a message fail.
@@ -66,6 +68,8 @@ pub struct DiscordState {
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
     /// and before the answer arrives.
     pub hold_next_read: Option<Arc<Barrier>>,
+    /// The same for the next download.
+    pub hold_next_download: Option<Arc<Barrier>>,
     /// Makes the next lookup of a member this slow.
     pub next_member_takes: Option<Duration>,
     /// Once this many members were looked up, every further lookup fails.
@@ -106,6 +110,7 @@ impl DiscordState {
             author_roles: None,
             author_is_bot: true,
             is_system: false,
+            in_dobbys_thread: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: Timestamp::UNIX_EPOCH,
@@ -125,6 +130,8 @@ impl DiscordState {
         });
         let mut all: Vec<_> = self.posted.iter().cloned().chain(own).collect();
         all.retain(|message| message.at.channel == channel);
+        let in_dobbys_thread = self.dobbys_threads.contains(&channel);
+        all.iter_mut().for_each(|message| message.in_dobbys_thread = in_dobbys_thread);
         if self.no_texts {
             all.iter_mut().for_each(|message| message.content = "".into());
         }
@@ -278,6 +285,18 @@ impl Discord for FakeDiscord {
         })
     }
 
+    /// Knows only channels that a test listed, gave someone access to, or where something was sent.
+    async fn can_write(&self, channel: ChannelId) -> Result<bool> {
+        self.0.call(|state| {
+            let is_known = state.channels.iter().any(|known| known.id == channel)
+                || state.access.keys().any(|(_, known)| *known == channel)
+                || state.sent.iter().any(|sent| sent.at.channel == channel);
+            let is_closed =
+                state.unwritable.contains(&channel) || state.no_history.contains(&channel);
+            Ok(is_known && !is_closed)
+        })
+    }
+
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
         let (hold, answer) = self.0.call(|state| {
             if let Some(kind) = state.fail_next_read.take() {
@@ -327,6 +346,10 @@ impl Discord for FakeDiscord {
     }
 
     async fn download(&self, file: &Attachment, max_bytes: u64) -> Result<Vec<u8>> {
+        if let Some(hold) = self.edit(|state| state.hold_next_download.take()) {
+            hold.wait().await;
+            hold.wait().await;
+        }
         self.0.call(|state| {
             let failed = |kind| Error::new(kind, "downloading a file");
             let bytes = state.files.get(file.url.expose()).ok_or(failed(ErrorKind::NotFound))?;
@@ -341,12 +364,16 @@ impl Discord for FakeDiscord {
         self.0.call(|state| Ok(state.channels.clone()))
     }
 
-    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ChannelPlace>> {
+    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ThreadInfo>> {
         self.0.call(|state| {
             let here = state.threads.iter().filter(|(_, (parent, archived))| {
                 *parent == channel && archived.is_none_or(|at| at >= since)
             });
-            Ok(here.map(|(id, _)| ChannelPlace { id: *id, parent: Some(channel) }).collect())
+            let info = |id: &ChannelId| ThreadInfo {
+                place: ChannelPlace { id: *id, parent: Some(channel) },
+                is_dobbys: state.dobbys_threads.contains(id),
+            };
+            Ok(here.map(|(id, _)| info(id)).collect())
         })
     }
 
@@ -358,6 +385,7 @@ impl Discord for FakeDiscord {
         self.0.call(|state| {
             let id = ChannelId::new(FIRST_SENT + state.threads.len() as u64);
             state.threads.insert(id, (channel, None));
+            state.dobbys_threads.insert(id);
             Ok(id)
         })
     }
@@ -373,7 +401,10 @@ impl Discord for FakeDiscord {
             }
             // As on Discord, it has the message's ID.
             let id = ChannelId::new(message.message.get());
-            state.threads.entry(id).or_insert((message.channel, None));
+            if let Entry::Vacant(new) = state.threads.entry(id) {
+                new.insert((message.channel, None));
+                state.dobbys_threads.insert(id);
+            }
             state.thread_names.entry(id).or_insert_with(|| name.into());
             Ok(id)
         })

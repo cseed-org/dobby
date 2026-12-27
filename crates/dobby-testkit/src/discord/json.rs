@@ -60,7 +60,8 @@ pub fn channel(world: &World, channel: &Channel) -> Value {
         "parent_id": channel.parent.map(|parent| parent.to_string()),
     });
     if channel.is_thread() {
-        data["owner_id"] = DOBBY.to_string().into();
+        // Who else started one is not simulated.
+        data["owner_id"] = channel.is_dobbys.then(|| DOBBY.to_string()).into();
         data["message_count"] = 0.into();
         data["member_count"] = channel.members.len().min(50).into();
         data["rate_limit_per_user"] = 0.into();

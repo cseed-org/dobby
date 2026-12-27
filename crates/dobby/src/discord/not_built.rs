@@ -5,7 +5,7 @@ use dobby_core::{
     output::Message,
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
-        MessageRef, PostedMessage, RoleInfo,
+        MessageRef, PostedMessage, RoleInfo, ThreadInfo,
     },
     visibility::VisibleChannels,
 };
@@ -37,6 +37,9 @@ impl Discord for NotBuilt {
     async fn seen_only_by(&self, _: ChannelId, _: &BTreeSet<RoleId>) -> Result<bool> {
         Err(DISCORD)
     }
+    async fn can_write(&self, _: ChannelId) -> Result<bool> {
+        Err(DISCORD)
+    }
     async fn message(&self, _: MessageRef) -> Result<Option<PostedMessage>> {
         Err(DISCORD)
     }
@@ -49,7 +52,7 @@ impl Discord for NotBuilt {
     async fn channels(&self) -> Result<Vec<ChannelInfo>> {
         Err(DISCORD)
     }
-    async fn threads(&self, _: ChannelId, _: Timestamp) -> Result<Vec<ChannelPlace>> {
+    async fn threads(&self, _: ChannelId, _: Timestamp) -> Result<Vec<ThreadInfo>> {
         Err(DISCORD)
     }
     async fn roles(&self) -> Result<Vec<RoleInfo>> {

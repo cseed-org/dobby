@@ -2,21 +2,32 @@
 //!
 //! [`sources_for`] is the one place that decides which channels an answer may draw on.
 
+mod ask;
 mod audience;
+mod catch_up;
 mod channels;
 mod compare;
+mod grouping;
+mod links;
+mod sources;
+mod summarize;
 
+pub use ask::TOOL as ASK_TOOL;
 pub use audience::{audience, sources_for};
 pub use channels::{GUILD, keep_relay_out, turn_off, turn_on};
 
 use crate::{
-    App, Feature,
+    App, Feature, HelpEntry,
+    command::CommandSpec,
     feature::EventListener,
     jobs::{JobHandler, JobSpec, Runner, When},
+    tool::ToolSpec,
 };
 use async_trait::async_trait;
 use dobby_core::{
     Result,
+    access::AccessLevel,
+    output::Visibility,
     ports::discord::DiscordEvent,
     schedule::{MissedRun, Schedule},
 };
@@ -26,12 +37,42 @@ pub fn features() -> Vec<Box<dyn Feature>> {
     vec![Box::new(Memory)]
 }
 
-/// Keeps the remembered channels in step with Discord.
+/// Which channels someone gets answers from depends on Discord's permissions, not on this.
+const ACCESS: AccessLevel = AccessLevel::Officer;
+
+/// Keeps the remembered channels in step with Discord, and answers from them.
 struct Memory;
 
 impl Feature for Memory {
     fn name(&self) -> &'static str {
         "memory"
+    }
+
+    fn help(&self) -> Vec<HelpEntry> {
+        vec![
+            HelpEntry {
+                usage: "/catchup [period] [channel]",
+                description: "What happened lately in the channels you can see. Only you see it",
+                access: ACCESS,
+            },
+            HelpEntry {
+                usage: "/ask question",
+                description: "Ask what was said or decided. Only you see the answer",
+                access: ACCESS,
+            },
+        ]
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        let private = Visibility::Private;
+        vec![
+            CommandSpec::new::<catch_up::CatchUp>(ACCESS, private, catch_up::CatchUpCommand),
+            CommandSpec::new::<ask::Ask>(ACCESS, private, ask::AskCommand),
+        ]
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ask::tool(ACCESS)]
     }
 
     fn listener(&self) -> Option<Box<dyn EventListener>> {
@@ -50,11 +91,20 @@ impl Feature for Memory {
         let every = |hours: u32| When::Every(Schedule::Minutes { minutes: hours * 60 });
         let everyday = |name, when, handler| job(name, when, Runner::Everyday, handler);
         let recheck = |reach| Box::new(Recheck(reach));
+        let summaries = summarize::Summarize::default();
+        // The next run does what one could not.
+        let summarize = |name, when| JobSpec {
+            max_attempts: 1,
+            ..job(name, when, Runner::Model, Box::new(summaries.clone()))
+        };
         vec![
             everyday("memory_expire", every(1), Box::new(Expire)),
             everyday("memory_recheck_recent", every(24), recheck(compare::Reach::Kept)),
             everyday("memory_recheck", every(7 * 24), recheck(compare::Reach::Everything)),
             job(compare::JOB, When::OnDemand, Runner::Reading, Box::new(compare::Compare)),
+            // Together, so that the model's endpoint wakes less often.
+            summarize(summarize::JOB, every(1)),
+            summarize(summarize::MORE, When::OnDemand),
         ]
     }
 }

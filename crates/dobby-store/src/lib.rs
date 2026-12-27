@@ -10,7 +10,8 @@ mod changes;
 mod channels;
 mod connection;
 mod connector_health;
-pub mod decisions;
+mod dashboard;
+mod decisions;
 mod digests;
 mod dms;
 mod jobs;
@@ -18,11 +19,12 @@ pub mod meetings;
 mod messages;
 mod migrations;
 mod restore;
+mod search;
 mod settings;
 pub mod tasks;
 #[cfg(test)]
 mod testing;
-pub mod topics;
+mod topics;
 
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
 pub use audit::{Audit, AuditEntry};
@@ -30,15 +32,21 @@ pub use backup::RESTORED_AT;
 pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
 pub use connector_health::{ConnectorHealth, HealthHour};
+pub use dashboard::{Notice, Notices, OpenRequest, OpenRequests};
+pub use decisions::{Decision, DecisionStatus, Decisions};
 pub use digests::{DigestEnd, Digests, LastDigest};
 pub use dms::{DmConversation, DmThread, Dms, SeenDm};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
-pub use messages::{Fingerprint, KnownMessage, MESSAGES_KEPT, Messages};
+pub use messages::{
+    Fingerprint, KnownMessage, MESSAGES_KEPT, Messages, Quiet, StoredMessage, Unsummarized,
+};
 pub use restore::{Checked, Restore};
+pub use search::SearchWords;
 pub use settings::{Setting, SettingChange, Settings};
+pub use topics::{Claim, NewClaim, NewDecision, NewTopic, Topic, Topics};
 
 use connection::Worker;
-use dobby_core::{Error, Result};
+use dobby_core::{Error, Result, ids::MessageId, visibility::VisibleChannels};
 use jiff::Timestamp;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::{
@@ -123,6 +131,22 @@ impl Store {
         Messages(self)
     }
 
+    pub fn topics(&self) -> Topics<'_> {
+        Topics(self)
+    }
+
+    pub fn decisions(&self) -> Decisions<'_> {
+        Decisions(self)
+    }
+
+    pub fn notices(&self) -> Notices<'_> {
+        Notices(self)
+    }
+
+    pub fn open_requests(&self) -> OpenRequests<'_> {
+        OpenRequests(self)
+    }
+
     pub fn tasks(&self) -> tasks::Tasks<'_> {
         tasks::Tasks(self)
     }
@@ -159,6 +183,26 @@ impl Store {
         self.0.failures.store(times, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// A task that came from these messages of a channel or thread.
+    #[cfg(feature = "testing")]
+    pub async fn add_task_from(
+        &self,
+        channel: dobby_core::ids::ChannelId,
+        messages: Vec<MessageId>,
+    ) -> Result<()> {
+        self.write("adding a test's task", move |db| {
+            db.execute(
+                "INSERT INTO tasks (title, created_by, owner_id, state, channel_id, created_at,
+                     updated_at) VALUES ('chairs', 1, 1, 'accepted', ?1, 0, 0)",
+                [to_db(channel.get())],
+            )?;
+            let task = db.last_insert_rowid();
+            let mut add = db.prepare("INSERT INTO task_sources VALUES (?1, ?2, x'00')")?;
+            messages.iter().try_for_each(|id| add.execute([task, to_db(id.get())]).map(drop))
+        })
+        .await
+    }
+
     /// Leaves words such as `quokka1` of deleted messages in the search index, as a crash right after
     /// a deletion does. The other half of the messages, with `marigold`, stays.
     #[cfg(feature = "testing")]
@@ -176,7 +220,7 @@ impl Store {
     pub async fn add_summary_from(
         &self,
         channel: dobby_core::ids::ChannelId,
-        messages: Vec<(dobby_core::ids::MessageId, Fingerprint)>,
+        messages: Vec<(MessageId, Fingerprint)>,
     ) -> Result<()> {
         self.write("adding a test's summary", move |db| {
             db.execute(
@@ -382,6 +426,17 @@ pub(crate) const fn to_db(id: u64) -> i64 {
 
 pub(crate) const fn from_db(id: i64) -> u64 {
     id.cast_unsigned()
+}
+
+/// The channels as a parameter, for `json_each`.
+fn visible_json(channels: &VisibleChannels) -> String {
+    let ids: Vec<i64> = channels.iter().map(|id| to_db(id.get())).collect();
+    serde_json::json!(ids).to_string()
+}
+
+fn ids_json(messages: &[MessageId]) -> String {
+    let ids: Vec<i64> = messages.iter().map(|id| to_db(id.get())).collect();
+    serde_json::json!(ids).to_string()
 }
 
 /// 128 random bits.
