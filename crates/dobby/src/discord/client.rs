@@ -21,7 +21,7 @@ use dobby_core::{
 use jiff::Timestamp;
 use reqwest::Method;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -463,6 +463,27 @@ impl Discord for Rest {
             (asked, ChannelAccess { view_channel: true, read_message_history: true, place })
         });
         Ok(VisibleChannels::from_access(access))
+    }
+
+    async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
+        let server = self.server().await?;
+        let Some((channel, _)) = self.place(&server, channel, None).await? else {
+            return Ok(false);
+        };
+        let Some(viewers) = server.viewers(channel) else { return Ok(false) };
+        if !viewers.roles.is_subset(roles) {
+            return Ok(false);
+        }
+        for person in viewers.people {
+            // Someone who left sees nothing.
+            if let Some(member) = self.asked_member(person).await?
+                && !member.user.bot
+                && !member.roles.iter().any(|role| roles.contains(&RoleId::new(role.get())))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
