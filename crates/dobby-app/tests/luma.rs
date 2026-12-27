@@ -178,3 +178,113 @@ async fn an_invitation_without_a_note_has_none() {
     let sent = json!({"event_id": "evt-0", "guests": [{"email": "ada@example.org"}]});
     assert_eq!(calls(&test)[1], (luma::INVITE, sent));
 }
+
+fn registered(id: &str, name: &str, email: &str, status: &str) -> Value {
+    json!({"id": id, "user_name": name, "user_email": email, "approval_status": status})
+}
+
+fn list(guests: &[Value]) -> Value {
+    json!({"entries": guests, "has_more": false})
+}
+
+async fn decide(
+    test: &TestApp,
+    guest: &str,
+    decision: &str,
+) -> Result<dobby_app::actions::Proposed> {
+    let arguments = json!({"event": "picnic", "guest": guest, "decision": decision});
+    test.app.propose("decide_luma_guest", TestApp::caller(AccessLevel::Officer), arguments).await
+}
+
+async fn confirm(test: &TestApp, proposed: dobby_app::actions::Proposed) -> ActionState {
+    let (action, actions) = (proposed.action, test.app.services.store.actions());
+    let approval = actions
+        .approve(action.id, action.nonce, TestApp::OFFICER, AccessLevel::Officer, test.app.now())
+        .await;
+    let Approval::Claimed(claimed) = approval.unwrap() else { panic!() };
+    test.app.execute(claimed).await.0
+}
+
+#[tokio::test]
+async fn a_guest_is_approved_or_declined_as_the_card_says() {
+    let ada = || registered("gst-1", "Ada", "ada@example.org", "pending_approval");
+    let grace = registered("gst-2", "Grace", "grace@example.org", "approved");
+    for (named, decision, status) in
+        [("ada", "approve", "approved"), ("Ada@example.org", "decline", "declined")]
+    {
+        let answers = [events(&["Picnic"]), list(&[grace.clone(), ada()]), ada(), json!({})];
+        let test = world(answers).await;
+        let proposed = decide(&test, named, decision).await.unwrap();
+        let card = proposed.card.text();
+        assert!(card.contains("Ada") && card.contains("Picnic"), "{card}");
+        assert!(card.contains("Waiting for approval") && !card.contains("Grace"), "{card}");
+        // Guests type their name themselves: the address tells who it is.
+        assert!(card.contains("ada@example.org"), "{card}");
+        assert_eq!(card.contains("Luma charges them now"), decision == "approve", "{card}");
+        assert_eq!(card.contains("no refund"), decision == "decline", "{card}");
+        assert!(calls(&test).iter().all(|(action, _)| *action != luma::DECIDE));
+        assert_eq!(confirm(&test, proposed).await, ActionState::Done);
+        let sent = json!({"event_id": "evt-0", "guest_id": "gst-1", "status": status});
+        assert_eq!(calls(&test).last().unwrap(), &(luma::DECIDE, sent));
+    }
+}
+
+#[tokio::test]
+async fn a_guest_who_is_not_certain_is_a_question() {
+    let guests = [
+        registered("gst-1", "Ada", "ada@example.org", "pending_approval"),
+        registered("gst-2", "ADA", "ada2@example.org", "waitlist"),
+        registered("gst-3", "Grace", "grace@example.org", "approved"),
+    ];
+    for (guest, decision, kind) in [
+        ("Ada", "approve", ErrorKind::InvalidInput),
+        ("Lin", "approve", ErrorKind::NotFound),
+        ("Gra", "decline", ErrorKind::NotFound),
+        ("Grace", "approve", ErrorKind::InvalidInput),
+        ("Grace", "waitlist", ErrorKind::InvalidInput),
+        (" ", "approve", ErrorKind::InvalidInput),
+    ] {
+        let test = world([events(&["Picnic"]), list(&guests)]).await;
+        assert_eq!(decide(&test, guest, decision).await.err().unwrap().kind(), kind, "{guest}");
+    }
+    let member = TestApp::caller(AccessLevel::Member);
+    let arguments = json!({"event": "picnic", "guest": "Grace", "decision": "decline"});
+    let test = world([]).await;
+    let refused = test.app.propose("decide_luma_guest", member, arguments).await;
+    assert_eq!(refused.err().unwrap().kind(), ErrorKind::NotAllowed);
+}
+
+#[tokio::test]
+async fn a_guest_who_answered_in_the_meantime_is_left_alone() {
+    let ada = |status| registered("gst-1", "Ada", "ada@example.org", status);
+    for (later, state, writes) in [
+        (vec![ada("declined")], ActionState::Failed, 0),
+        (vec![json!({"odd": 1})], ActionState::Failed, 0),
+        (vec![], ActionState::Failed, 0),
+        // The answer to the change itself is lost: nobody knows.
+        (vec![ada("pending_approval")], ActionState::Unknown, 1),
+    ] {
+        let test = world([events(&["Picnic"]), list(&[ada("pending_approval")])]).await;
+        let proposed = decide(&test, "Ada", "approve").await.unwrap();
+        test.connectors.edit(|state| state.answers.extend(later));
+        assert_eq!(confirm(&test, proposed).await, state);
+        let asked = calls(&test).iter().filter(|(action, _)| *action == luma::DECIDE).count();
+        assert_eq!(asked, writes);
+    }
+}
+
+#[tokio::test]
+async fn the_card_says_when_the_guest_never_said_yes() {
+    for (status, decision, told) in [
+        ("invited", "approve", Some("never answered")),
+        ("declined", "approve", Some("not going")),
+        ("waitlist", "approve", None),
+        ("invited", "decline", None),
+    ] {
+        let ada = registered("gst-1", "Ada", "ada@example.org", status);
+        let test = world([events(&["Picnic"]), list(&[ada])]).await;
+        let card = decide(&test, "Ada", decision).await.unwrap().card.text();
+        assert_eq!(card.contains("Careful"), told.is_some(), "{card}");
+        assert!(card.contains(told.unwrap_or_default()), "{card}");
+    }
+}
