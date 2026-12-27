@@ -22,16 +22,19 @@ pub struct Names {
     pub roles: BTreeMap<RoleId, String>,
 }
 
+/// Every result, as it is kept and as people read it.
+pub const OUTCOMES: [(&str, &str); 6] = [
+    ("done", "Done"),
+    ("pending", "Waiting for approval"),
+    ("failed", "Failed"),
+    ("unknown", "May have happened"),
+    ("cancelled", "Cancelled"),
+    ("expired", "Expired"),
+];
+
 pub fn outcome(entry: &AuditEntry) -> &str {
-    match entry.outcome.as_str() {
-        "done" => "Done",
-        "pending" => "Waiting for approval",
-        "failed" => "Failed",
-        "unknown" => "May have happened",
-        "cancelled" => "Cancelled",
-        "expired" => "Expired",
-        other => other,
-    }
+    let known = OUTCOMES.iter().find(|(kept, _)| *kept == entry.outcome);
+    known.map_or(entry.outcome.as_str(), |(_, says)| says)
 }
 
 pub fn what(entry: &AuditEntry, names: &Names) -> String {
