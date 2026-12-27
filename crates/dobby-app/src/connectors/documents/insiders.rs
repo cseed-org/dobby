@@ -9,40 +9,57 @@ use crate::{
 use dobby_core::{Error, ErrorKind, Result, Sensitive, ports::connectors::Service};
 use serde_json::json;
 
-/// If more people can open a folder, Dobby looks no further and can't tell.
+/// If this many people or more can open a folder, Dobby looks no further and can't tell.
 const LOOKED_AT: usize = 100;
 
-fn unless_known(result: Result<bool>, what: &'static str) -> bool {
+/// Who a file would be open to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Officers,
+    Others,
+    /// Dobby couldn't find out, so it counts like `Others`.
+    Unknown,
+}
+
+fn unless_known(result: Result<Reach>, what: &'static str) -> Reach {
     result.unwrap_or_else(|error| {
         if error.kind() != ErrorKind::NotConfigured {
             tracing::warn!(%error, what, "Dobby can't tell whether these are officers");
         }
-        false
+        Reach::Unknown
     })
 }
 
 /// Whether each of these addresses is an active officer's, as the dashboard says now.
-pub async fn are_officers(app: &App, addresses: Vec<Sensitive>) -> bool {
+pub async fn whose(app: &App, addresses: Vec<Sensitive>) -> Reach {
     let ask = async {
         let answers = app.services.dashboard.are_active_officers(&addresses).await?;
-        Ok(answers.len() == addresses.len() && answers.into_iter().all(|is_officer| is_officer))
+        Ok(if answers.len() != addresses.len() {
+            Reach::Unknown
+        } else if answers.into_iter().all(|is_officer| is_officer) {
+            Reach::Officers
+        } else {
+            Reach::Others
+        })
     };
     unless_known(ask.await, "address")
 }
 
-/// Whether nobody but active officers and the club's own account can open this folder.
-pub async fn only_officers_open(app: &App, folder: &Document) -> bool {
-    let addresses = match who_opens(app, folder).await {
-        Ok(Some(addresses)) => addresses,
-        Ok(None) => return false,
-        Err(error) => return unless_known(Err(error), "folder"),
-    };
-    addresses.is_empty() || are_officers(app, addresses).await
+/// `Officers` if nobody but active officers and the club's own account can open this folder.
+pub async fn who_opens(app: &App, folder: &Document) -> Reach {
+    match addresses(app, folder).await {
+        Ok(Ok(addresses)) if addresses.is_empty() => Reach::Officers,
+        Ok(Ok(addresses)) => whose(app, addresses).await,
+        Ok(Err(reach)) => reach,
+        Err(error) => unless_known(Err(error), "folder"),
+    }
 }
 
-/// The addresses of everyone but the club's account. `None` if others than single people can open it, or
-/// if Google doesn't name them all.
-async fn who_opens(app: &App, folder: &Document) -> Result<Option<Vec<Sensitive>>> {
+/// The addresses of everyone but the club's account who can open it, or what is known without them.
+async fn addresses(
+    app: &App,
+    folder: &Document,
+) -> Result<std::result::Result<Vec<Sensitive>, Reach>> {
     let arguments = json!({
         "fileId": folder.id, "fields": "nextPageToken,permissions(type,role,emailAddress)",
         "pageSize": LOOKED_AT, "supportsAllDrives": true,
@@ -50,22 +67,27 @@ async fn who_opens(app: &App, folder: &Document) -> Result<Option<Vec<Sensitive>
     let answer = app.call_service(Service::GoogleDrive, drive::WHO_OPENS, arguments).await?;
     let people = answer::list(&answer, &["permissions"])
         .ok_or(Error::new(ErrorKind::Unavailable, "reading who can open a folder"))?;
-    if people.is_empty() || answer::text(&answer, &["nextPageToken"]).is_some() {
-        return Ok(None);
+    if people.iter().any(|person| person["type"] == "anyone") {
+        return Ok(Err(Reach::Others));
+    }
+    // A full page can be cut off, also if nothing says that there is another.
+    let is_cut = people.len() >= LOOKED_AT || answer::text(&answer, &["nextPageToken"]).is_some();
+    if people.is_empty() || is_cut {
+        return Ok(Err(Reach::Unknown));
     }
     let mut addresses = Vec::new();
     for person in people {
-        // A link that anyone can open, a group or a whole domain.
+        // Nobody says who is in a group or a domain.
         if person["type"] != "user" {
-            return Ok(None);
+            return Ok(Err(Reach::Unknown));
         }
         if folder.owner == Owner::Club && person["role"] == "owner" {
             continue;
         }
         match person["emailAddress"].as_str().filter(|address| !address.is_empty()) {
             Some(address) => addresses.push(Sensitive::from(address)),
-            None => return Ok(None),
+            None => return Ok(Err(Reach::Unknown)),
         }
     }
-    Ok(Some(addresses))
+    Ok(Ok(addresses))
 }

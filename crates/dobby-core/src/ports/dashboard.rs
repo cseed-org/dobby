@@ -30,8 +30,10 @@ pub trait Dashboard: Send + Sync {
     /// Everyone with an account, also the inactive ones.
     async fn officers(&self) -> Result<Vec<Officer>>;
 
-    /// Whether each of these email addresses, at most 100, is that of an officer who is active now. In
-    /// the same order. False also for one that the dashboard doesn't know. The dashboard gives no
+    /// Whether an officer who is active now signs in to the dashboard with each of these email addresses,
+    /// at most 100, in the same order. False also for one that the dashboard doesn't know. No other
+    /// address of an officer may count, such as one for the calendar: people can change those themselves,
+    /// and an address that counts gets files without a second officer's approval. The dashboard gives no
     /// addresses, so this is the only way to ask.
     async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>>;
 

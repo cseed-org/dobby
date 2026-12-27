@@ -170,10 +170,12 @@ These need the requester's confirmation and then a different officer's approval:
 - moving a file into a folder in Drive that anyone but active officers and the club's account can open;
 - moving a file to Drive's trash.
 
-The officer dashboard says whose an address is, so officers use the address that the dashboard has for them. While it doesn't
-answer, or is too old to have this check, every address counts as someone else's. The same goes for a folder that belongs to
-someone else or to a shared drive if the club's own account is listed there: Dobby can't tell that this address is the club's.
-Until it is posted, any officer can reject it on its card, and Dobby tells the requester who did.
+Until the second approval, any officer can reject it on its card, and Dobby tells the requester who did.
+
+The officer dashboard says whose an address is. Only the address counts that an active officer signs in to the dashboard with,
+not a second one or one for the calendar. While the dashboard doesn't answer, or is too old to have this check, every address
+counts as someone else's. The same goes for a folder that belongs to someone else or to a shared drive if the club's own
+account is listed there: Dobby can't tell that this address is the club's.
 
 In Composio, connect each service for the user ID `dobby`: Dobby uses no other. Keep the connections private, which is
 the default: Dobby doesn't see shared ones. Composio keeps these sign-ins, so revoking one

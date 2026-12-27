@@ -4,7 +4,7 @@ use super::{
     CONTEXT, argument,
     changes::{done, file, name, named, only_text, parameter, target, title},
     edit::unchanged,
-    insiders::only_officers_open,
+    insiders::{Reach, who_opens},
     invalid,
     places::{Document, Kind, Owner, Place, folder, has_folder},
 };
@@ -115,17 +115,21 @@ impl WriteTool for Move {
             "The file then has the new folder's sharing: whoever can open or edit that folder can do the \
              same with the file. People who had it only through the old folder lose it.",
         );
-        let only_officers = only_officers_open(app, &to).await;
-        let card = if only_officers {
-            card
-        } else {
-            card.then(
-                "\n**A second officer has to approve this:** people who aren't active officers can open that \
-                 folder, or Dobby can't tell. Open it and check who can.",
-            )
+        let opens = who_opens(app, &to).await;
+        let card = match opens {
+            Reach::Officers => card,
+            Reach::Others => card.then(
+                "\n**A second officer has to approve this:** others than active officers can open that \
+                 folder. Open it and check who can.",
+            ),
+            Reach::Unknown => card.then(
+                "\n**A second officer has to approve this:** Dobby can't tell whether only active officers \
+                 can open that folder. Open it and check who can.",
+            ),
         };
         let parameters = json!({
-            "document": file.id, "from": file.folder, "to": to.id, "only_officers": only_officers,
+            "document": file.id, "from": file.folder, "to": to.id,
+            "only_officers": opens == Reach::Officers,
         });
         Ok(Proposal { parameters: Hidden(parameters), card })
     }
@@ -151,7 +155,7 @@ impl WriteTool for Move {
             ));
         }
         let folder = check_folder(app, to).await?;
-        if !self.needs_second(parameters) && !only_officers_open(app, &folder).await {
+        if !self.needs_second(parameters) && who_opens(app, &folder).await != Reach::Officers {
             return Err(Error::new(ErrorKind::Conflict, CONTEXT).told(
                 "Dobby can't tell any more that only active officers can open that folder, so it moved \
                  nothing. Ask once more, then a second officer has to approve it too.",

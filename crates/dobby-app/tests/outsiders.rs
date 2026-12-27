@@ -117,6 +117,7 @@ async fn only_with_an_active_officer_the_asker_shares_alone() {
             let card = proposed.card.text();
             assert!(card.contains(email) && card.contains("Plan"), "{card}");
             assert_eq!(card.contains("A second officer"), rule == TWO, "{card}");
+            assert_eq!(card.contains("no active officer signs in"), rule == TWO, "{card}");
             let alone = approve(&test, &proposed, &[TestApp::OFFICER]).await;
             assert_eq!(alone, (rule == ONE).then_some(ActionState::Done), "{email}");
             assert_eq!(count(&test, drive::SHARE), usize::from(rule == ONE));
@@ -133,7 +134,9 @@ async fn while_the_dashboard_cannot_say_everyone_counts_as_outside() {
     for kind in [ErrorKind::NotFound, ErrorKind::Unavailable, ErrorKind::NotConfigured] {
         let test = world([found(plan())]).await;
         test.dashboard.fail_next(kind);
-        assert_eq!(share(&test, ADA, "reader").await.1, TWO);
+        let (proposed, rule) = share(&test, ADA, "reader").await;
+        assert_eq!(rule, TWO);
+        assert!(proposed.card.text().contains("Dobby can't tell right now"));
     }
 }
 
@@ -170,7 +173,11 @@ fn folders() -> Vec<(Value, ApprovalRule)> {
     let domain = json!({"type": "domain", "role": "reader", "domain": "example.org"});
     let mut cut = opened_by(&[person(ADA)]);
     cut["nextPageToken"] = json!("two");
+    let people = |count| opened_by(&vec![person(ADA); count]);
     vec![
+        // With the club: 99 people, and a page that is full.
+        (people(98), ONE),
+        (people(99), TWO),
         (opened_by(&[]), ONE),
         (opened_by(&[person(ADA)]), ONE),
         (opened_by(&[person(ADA), person(GUEST)]), TWO),
@@ -260,4 +267,20 @@ async fn one_approval_is_not_enough_for_what_needs_two() {
         assert_eq!(state, Some(ActionState::Failed), "{tool}");
     }
     assert!(test.connectors.edit(|state| state.calls.is_empty()));
+}
+
+#[tokio::test]
+async fn the_card_says_whether_others_can_open_the_folder_or_nobody_knows() {
+    let link = json!({"type": "anyone", "role": "reader"});
+    let group = json!({"type": "group", "role": "reader", "emailAddress": ADA});
+    for (who, reason) in [
+        (person(GUEST), "others than active officers can open"),
+        (link, "others than active officers can open"),
+        (group, "Dobby can't tell whether"),
+    ] {
+        let old = item("d1", "Old", FOLDER);
+        let test = world([found(plan()), found(events()), old, opened_by(&[who])]).await;
+        let card = move_it(&test).await.0.card.text();
+        assert!(card.contains(reason), "{card}");
+    }
 }

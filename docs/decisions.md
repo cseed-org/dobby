@@ -73,10 +73,16 @@ Everything else needs only the requester, also sharing with an active officer.
 
 - A post speaks for the whole club and can't be fully taken back, and one person can be misled by a bad draft. A file that
   went outside can't be taken back either, and the trash is emptied after 30 days.
-- The officer dashboard says whether an address is an active officer's. Dobby never guesses from a name or a domain. A link
+- The officer dashboard says whether an active officer signs in with an address. Dobby never guesses from a name or a domain. A link
   for anyone, a group, a domain, and whatever Dobby can't find out count as outside.
 - Code decides this when it prepares the card, and again right before the change. The model has no say.
 - Moving is in the list because the file takes the folder's sharing.
+
+The rule doesn't cover:
+
+- Text that an officer adds to or changes in a Google Doc that others can open. The card shows the text, and only the requester
+  confirms it.
+- One person with two Discord accounts that both have an officer role. Dobby sees two officers.
 
 ## Summaries never summarize summaries
 

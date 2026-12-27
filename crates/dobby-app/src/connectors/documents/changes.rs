@@ -1,6 +1,6 @@
 use super::{
     CONTEXT, NOTION_PARENT, argument,
-    insiders::are_officers,
+    insiders::{Reach, whose},
     invalid,
     places::{Document, Kind, Place, document, link},
 };
@@ -247,17 +247,21 @@ impl WriteTool for Share {
         let card = named("Share this file?", &document)?;
         let card = card.then(format!("This person can then {may}, and gets an email:"));
         let card = card.exact(email);
-        let is_officer = are_officers(app, vec![email.into()]).await;
-        let card = if is_officer {
-            card
-        } else {
-            card.then(
-                "**A second officer has to approve this:** that isn't an active officer's address, or Dobby \
-                 can't tell.",
-            )
+        let whose = whose(app, vec![email.into()]).await;
+        let card = match whose {
+            Reach::Officers => card,
+            Reach::Others => card.then(
+                "**A second officer has to approve this:** no active officer signs in to the dashboard with \
+                 that address.",
+            ),
+            Reach::Unknown => card.then(
+                "**A second officer has to approve this:** Dobby can't tell right now whether that is an \
+                 active officer's address.",
+            ),
         };
         let parameters = json!({
-            "document": document.id, "email": email, "role": role, "to_officer": is_officer,
+            "document": document.id, "email": email, "role": role,
+            "to_officer": whose == Reach::Officers,
         });
         Ok(Proposal { parameters: Hidden(parameters), card })
     }
@@ -275,7 +279,8 @@ impl WriteTool for Share {
         let id = parameter(parameters, "document")?;
         let email = parameter(parameters, "email")?;
         // They can have left since the card.
-        if !self.needs_second(parameters) && !are_officers(app, vec![email.into()]).await {
+        if !self.needs_second(parameters) && whose(app, vec![email.into()]).await != Reach::Officers
+        {
             return Err(Error::new(ErrorKind::Conflict, CONTEXT).told(
                 "Dobby can't tell any more that this is an active officer's address, so it shared nothing. \
                  Ask once more, then a second officer has to approve it too.",
