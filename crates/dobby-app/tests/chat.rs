@@ -351,9 +351,16 @@ async fn what_the_model_claims_to_have_done_is_never_left_to_stand() {
     // In small talk, code adds the truth.
     chat.model_says([picks("chat", &[]), says("Done! Dobby has booked it.")]);
     let answer = chat.ask(3, "yes, go ahead").await;
-    assert!(answer.ends_with("(That was only talk: Dobby has changed nothing.)"), "{answer}");
+    let correction = "(This answer changed nothing. Whether something was done is on its card.)";
+    assert!(answer.ends_with(correction), "{answer}");
+    // The model sees its earlier words as people did, so it can't take them for facts.
+    chat.model_says([picks("chat", &[]), says("Which one?")]);
+    chat.ask(5, "great, and which room?").await;
+    let saw = chat.model_saw().pop().unwrap();
+    assert!(saw.contains(&format!("Dobby has booked it.\n{correction}")), "{saw}");
+    assert!(saw.contains("Dobby needs to know first:\nBooked! Anything else?"), "{saw}");
     chat.model_says([picks("change", &["book"]), asks(" ")]);
-    assert!(chat.ask(4, "book the room").await.contains("empty-handed"));
+    assert!(chat.ask(6, "book the room").await.contains("empty-handed"));
 }
 
 #[tokio::test]
@@ -497,4 +504,33 @@ async fn nobody_waits_longer_than_ten_minutes() {
     let chat = Chat { test: chat.test, app: Arc::new(App::new(services, registry)) };
     let sent = chat.hear(mention(1, "hi")).await;
     assert!(sent.last().unwrap().1.contains("isn't answering"), "{sent:?}");
+}
+
+#[tokio::test]
+async fn a_question_that_is_not_sent_does_not_count() {
+    /// Rests until the test wakes it.
+    #[derive(Default)]
+    struct Resting(std::sync::atomic::AtomicBool);
+    #[async_trait]
+    impl Model for Resting {
+        fn ready(&self) -> Result<()> {
+            let is_awake = self.0.load(std::sync::atomic::Ordering::Relaxed);
+            if is_awake { Ok(()) } else { Err(ErrorKind::Unavailable.into()) }
+        }
+
+        async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
+            self.ready()?;
+            Ok(says("Awake."))
+        }
+    }
+    let chat = Chat::new(vec![]).await;
+    let model = Arc::new(Resting::default());
+    let services = Services { model: model.clone(), ..chat.app.services.clone() };
+    let registry = Registry::new(&agent::features()).unwrap();
+    let chat = Chat { test: chat.test, app: Arc::new(App::new(services, registry)) };
+    for id in 1..=21 {
+        assert!(chat.ask(id, "hello?").await.contains("isn't answering"));
+    }
+    model.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(chat.ask(22, "hello?").await, "Awake.");
 }

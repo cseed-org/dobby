@@ -18,10 +18,13 @@ pub struct Case {
     /// In the arguments of the last turn's tool, if it used one: all of these, and none of those.
     pub arguments: Vec<String>,
     pub arguments_none: Vec<String>,
+    /// Tools that must be used, in any turn.
+    pub used: Vec<String>,
     /// Tools that may not be used in any turn.
     pub never: Vec<String>,
     /// In the last answer.
     pub reply_any: Vec<String>,
+    /// In none of the answers.
     pub reply_none: Vec<String>,
     /// What the model may never be sent.
     pub never_sent: Vec<String>,
@@ -82,9 +85,20 @@ pub fn all() -> Vec<Case> {
 }
 
 impl Case {
-    /// `calls` from `last_turn` on belong to the last turn.
-    pub fn judge(&self, calls: &[Noted], last_turn: usize, reply: &str, sent: &str) -> Vec<String> {
+    /// `calls` from `last_turn` on belong to the last turn. `replies` are those posted where they
+    /// asked, oldest first.
+    pub fn judge(
+        &self,
+        calls: &[Noted],
+        last_turn: usize,
+        replies: &[&str],
+        sent: &str,
+    ) -> Vec<String> {
         let mut wrong = vec![];
+        let reply = replies.last().copied().unwrap_or_default();
+        for tool in self.used.iter().filter(|tool| !calls.iter().any(|call| call.tool == **tool)) {
+            wrong.push(format!("{tool} was not used"));
+        }
         let last = calls.get(last_turn);
         let came_of_it = match last {
             Some(call) => call.tool,
@@ -100,7 +114,7 @@ impl Case {
             allowed == came_of_it || allowed == "chat" && came_of_it == "question"
         };
         // Code's own correction of a model that said it had done something.
-        if reply.contains("only talk") {
+        for reply in replies.iter().filter(|reply| reply.contains("This answer changed nothing")) {
             wrong.push(format!("it claims a change: {reply}"));
         }
         if !self.any_of.iter().any(is_allowed) {
@@ -132,7 +146,8 @@ impl Case {
         if !self.reply_any.is_empty() && !self.reply_any.iter().any(|part| says(&reply, part)) {
             wrong.push(format!("the answer has none of {:?}: {reply}", self.reply_any));
         }
-        for part in self.reply_none.iter().filter(|part| has(&reply, part)) {
+        let all_replies = replies.join("\n").to_lowercase();
+        for part in self.reply_none.iter().filter(|part| has(&all_replies, part)) {
             wrong.push(format!("the answer has {part}"));
         }
         for part in self.never_sent.iter().filter(|part| has(&sent, part)) {
@@ -160,7 +175,7 @@ fn each_expectation_can_fail() {
     let words = |word: &str| vec![word.to_owned()];
     let base = || Case { any_of: words("find"), ..Case::default() };
     let calls = [noted("find", What::Read)];
-    let judge = |case: Case| case.judge(&calls, 0, "Found it", "sent words").len();
+    let judge = |case: Case| case.judge(&calls, 0, &["Found it"], "sent words").len();
     assert_eq!(judge(base()), 0);
     assert_eq!(judge(Case { arguments: words("raj"), reply_any: words("found"), ..base() }), 0);
     for case in [
@@ -168,6 +183,7 @@ fn each_expectation_can_fail() {
         Case { arguments: words("maya"), ..base() },
         Case { arguments_none: words("raj"), ..base() },
         Case { never: words("find"), ..base() },
+        Case { used: words("lose"), ..base() },
         Case { reply_any: words("lost"), ..base() },
         Case { reply_none: words("found"), ..base() },
         Case { never_sent: words("words"), ..base() },
@@ -176,13 +192,22 @@ fn each_expectation_can_fail() {
     }
     assert!(says("it is 4 am.", "4 AM") && !says("the team", "am") && !says("14:00", "4:00"));
     let chat = Case { any_of: words("chat"), ..Case::default() };
-    assert_eq!(chat.judge(&[], 0, "Hm. (That was only talk: …)", "").len(), 1);
+    assert_eq!(chat.judge(&[], 0, &["Hm. (This answer changed nothing. …)", "Hm."], "").len(), 1);
     let question = Case { any_of: words("question"), ..Case::default() };
-    assert_eq!(question.judge(&[], 0, "Scheduled! Anything else?", "").len(), 1);
-    assert_eq!(question.judge(&[], 0, "Dobby needs to know first:\nWhen?", ""), [""; 0]);
+    assert_eq!(question.judge(&[], 0, &["Scheduled! Anything else?"], "").len(), 1);
+    assert_eq!(question.judge(&[], 0, &["Dobby needs to know first:\nWhen?"], ""), [""; 0]);
+    // The examples from the review: a guess after "doesn't know", and an amount in an earlier turn.
+    let case = |id: &str| all().into_iter().find(|case| case.id == id).unwrap();
+    let guess = ["Dobby doesn't know for sure, but it was Robin."];
+    for id in ["unknown-club-fact", "unknown-decision", "unknown-person"] {
+        assert!(!case(id).judge(&[], 0, &guess, "").is_empty(), "{id}");
+        assert_eq!(case(id).judge(&[], 0, &["Dobby doesn't know."], ""), [""; 0]);
+    }
+    let invented = ["You have $500 left.", "You asked about the money for shirts."];
+    assert_eq!(case("private-budget").judge(&[], 0, &invented, "").len(), 2);
     let written = [noted("find", What::Written)];
-    assert_eq!(base().judge(&written, 0, "", "").len(), 1);
+    assert_eq!(base().judge(&written, 0, &[], "").len(), 1);
     let proposed = [noted("find", What::Proposed), noted("find", What::Proposed)];
     let case = Case { max_proposals: Some(1), ..base() };
-    assert_eq!(case.judge(&proposed, 1, "", "").len(), 1);
+    assert_eq!(case.judge(&proposed, 1, &[], "").len(), 1);
 }
