@@ -16,6 +16,7 @@ dobby-store = { workspace = true, features = ["testing"] }
 jiff.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [lints]
 workspace = true

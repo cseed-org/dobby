@@ -11,7 +11,11 @@ use dobby_core::{
     visibility::{ChannelAccess, VisibleChannels},
 };
 use jiff::Timestamp;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use tokio::sync::Barrier;
 
 #[derive(Default)]
 pub struct FakeDiscord(Shared<DiscordState>);
@@ -33,6 +37,9 @@ pub struct DiscordState {
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
+    /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
+    /// and before the answer arrives.
+    pub hold_next_read: Option<Arc<Barrier>>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
     pub sent: Vec<SentMessage>,
 }
@@ -153,9 +160,15 @@ impl Discord for FakeDiscord {
     }
 
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
-        self.0.call(|state| {
-            Ok(state.history(at.channel).into_iter().find(|message| message.at == at))
-        })
+        let (hold, answer) = self.0.call(|state| {
+            let found = state.history(at.channel).into_iter().find(|message| message.at == at);
+            Ok((state.hold_next_read.take(), found))
+        })?;
+        if let Some(hold) = hold {
+            hold.wait().await;
+            hold.wait().await;
+        }
+        Ok(answer)
     }
 
     async fn messages(
