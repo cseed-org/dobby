@@ -250,7 +250,13 @@ async fn a_task_is_not_made_from_a_message_that_changed_meanwhile() {
     assert!(from(14, 1).await.unwrap().is_some(), "not a remembered one");
     let change = MessageChange::ChannelDeleted(ChannelId::new(70));
     store.changes().begin(vec![change], at(1)).await.unwrap();
-    assert!(from(15, 1).await.is_err(), "its thread's channel is gone");
+    assert!(from(15, 1).await.is_err(), "its thread's channel is being removed");
+    store.messages().delete_channel(ChannelId::new(70), at(2)).await.unwrap();
+    store
+        .write("handling the change", |db| db.execute("DELETE FROM message_changes", []))
+        .await
+        .unwrap();
+    assert!(from(15, 1).await.is_err(), "and is gone afterwards");
 }
 
 #[tokio::test]

@@ -37,7 +37,7 @@ pub struct NotedTask {
     /// `None` unless someone said it.
     pub due: Option<Date>,
     pub event: Option<TaskEvent>,
-    /// The messages it came from, each with the hash of its text. Empty for a recorded meeting.
+    /// The messages it came from, each with its `Fingerprint`. Empty for a recorded meeting.
     pub sources: Vec<(MessageId, Vec<u8>)>,
 }
 
