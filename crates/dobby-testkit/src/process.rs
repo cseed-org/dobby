@@ -1,12 +1,25 @@
+use jiff::Timestamp;
 use std::{
     fs::{self, File},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
+    sync::atomic::{AtomicU16, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// An address nobody else uses, without asking for a free port and losing it again: Linux has all of
+/// 127.0.0.0/8, so the IP comes from this process's ID and the port from a counter.
+fn own_address() -> SocketAddr {
+    static NEXT: AtomicU16 = AtomicU16::new(20_000);
+    let [_, a, b, c] = (std::process::id() << 2).to_be_bytes();
+    let port = NEXT.fetch_add(1, Ordering::Relaxed);
+    let ip = if cfg!(target_os = "linux") { [127, a, b, c | 1] } else { [127, 0, 0, 1] };
+    SocketAddr::from((ip, port))
+}
 
 /// The real program in a folder of its own, with simulated time. Point it at simulated services
 /// with `settings`, which is added to its `dobby.toml`.
@@ -21,11 +34,10 @@ impl DobbyProcess {
     /// `program` is `env!("CARGO_BIN_EXE_dobby")`, which only the `dobby` crate's tests have.
     pub fn new(program: &str, settings: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
-        // Free a moment ago. The program can't pick its own port: its health check needs to know it.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let address = own_address();
         let path = |name: &str| folder.path().join(name).display().to_string();
         let text = format!(
-            "data_dir = '{}'\nlisten = '{free}'\n{settings}\n[simulation]\nclock_file = '{}'\n",
+            "data_dir = '{}'\nlisten = '{address}'\n{settings}\n[simulation]\nclock_file = '{}'\n",
             folder.path().display(),
             path("clock"),
         );
@@ -47,11 +59,28 @@ impl DobbyProcess {
         self.environment.push((variable, file));
     }
 
-    /// Moves the program's clock.
+    /// Moves the program's clock. While it runs, this waits until all scheduled work that is due at
+    /// that time has ended, so a test can also see what did not happen. Work that began with a
+    /// Discord event is not part of that: wait for its message.
     pub fn set_time(&self, time: &str) {
         let (new, file) = (self.folder.path().join("clock.new"), self.folder.path().join("clock"));
         fs::write(&new, time).unwrap();
         fs::rename(new, file).unwrap();
+        if self.running.is_some() {
+            self.wait_until_idle();
+        }
+    }
+
+    fn wait_until_idle(&self) {
+        let read = |name: &str| {
+            let text = fs::read_to_string(self.folder.path().join(name)).ok()?;
+            text.trim().parse::<Timestamp>().ok()
+        };
+        let started = Instant::now();
+        while read("clock.idle") != read("clock") {
+            assert!(started.elapsed() < PATIENCE, "it is still working:\n{}", self.log());
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Runs one command to its end.
@@ -59,8 +88,9 @@ impl DobbyProcess {
         self.prepare(arguments).output().unwrap()
     }
 
-    /// Starts `dobby run` and waits until it is ready.
+    /// Starts `dobby run`, and waits until it is ready and did what is due.
     pub fn start(&mut self) {
+        let _ = fs::remove_file(self.folder.path().join("clock.idle"));
         let log = File::options().create(true).append(true).open(self.log_file()).unwrap();
         let mut command = self.prepare(&["run"]);
         command.stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log);
@@ -72,6 +102,11 @@ impl DobbyProcess {
             assert!(started.elapsed() < PATIENCE, "it did not get ready:\n{}", self.log());
             thread::sleep(Duration::from_millis(20));
         }
+        self.wait_until_idle();
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.folder.path().join("dobby.sqlite3")
     }
 
     /// Asks it to stop, as Docker does, and waits.

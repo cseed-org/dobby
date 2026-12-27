@@ -4,44 +4,76 @@
 use crate::{App, Caller};
 use async_trait::async_trait;
 use dobby_core::{
-    Result, access::AccessLevel, action::ApprovalRule, output::Message,
-    ports::model::ToolDefinition, redaction::RedactedText,
+    Hidden, Result,
+    access::AccessLevel,
+    action::ApprovalRule,
+    ids::{ActionId, UserId},
+    output::Message,
+    ports::model::ToolDefinition,
+    redaction::RedactedText,
 };
 use serde_json::Value;
-use std::fmt;
 
 pub struct ToolSpec {
     /// The name, description and arguments the model sees.
     pub definition: ToolDefinition,
     pub access: AccessLevel,
     pub effect: Effect,
-    pub handler: Box<dyn ToolHandler>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    Read,
-    /// Changes something. Runs only from an approved action, see [`crate::actions`].
-    Write(ApprovalRule),
+    Read(Box<dyn ReadTool>),
+    /// Changes something. Runs only as an approved action, see [`crate::actions`].
+    Write(ApprovalRule, Box<dyn WriteTool>),
 }
 
 #[async_trait]
-pub trait ToolHandler: Send + Sync {
+pub trait ReadTool: Send + Sync {
     /// Checks the arguments again: a model wrote them.
     async fn run(&self, app: &App, call: ToolCall) -> Result<ToolOutput>;
 }
 
-/// `Debug` hides the arguments.
-#[derive(Clone)]
-pub struct ToolCall {
-    pub caller: Caller,
-    pub arguments: Value,
+#[async_trait]
+pub trait WriteTool: Send + Sync {
+    /// Checks the model's arguments and says what exactly would happen. Changes nothing.
+    async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal>;
+
+    /// What these parameters change, for example `event:42`. It is stored with the approval and
+    /// derived again before [`run`](Self::run).
+    fn target(&self, parameters: &Value) -> Result<String>;
+
+    /// Does what was approved. Everything it needs, such as the channel to post in, is in the
+    /// parameters. A failure after which it may have happened needs a kind that says so.
+    async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput>;
 }
 
-impl fmt::Debug for ToolCall {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ToolCall").field("caller", &self.caller).finish_non_exhaustive()
-    }
+/// `Debug` hides the arguments.
+#[derive(Clone, Debug)]
+pub struct ToolCall {
+    pub caller: Caller,
+    pub arguments: Hidden<Value>,
+}
+
+/// What people are asked to approve.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    /// All that [`WriteTool::run`] will get.
+    pub parameters: Hidden<Value>,
+    /// Shows every parameter that matters, and for a change the old value too. Use
+    /// [`Message::exact`] for what will be posted or sent. The buttons are added later.
+    pub card: Message,
+}
+
+/// `Debug` hides the parameters.
+#[derive(Clone, Debug)]
+pub struct ApprovedCall {
+    pub action: ActionId,
+    /// Give it to services that ignore a repeated key.
+    pub key: String,
+    pub requester: UserId,
+    /// The requester's level now.
+    pub level: AccessLevel,
+    pub parameters: Hidden<Value>,
 }
 
 #[derive(Clone, Debug)]

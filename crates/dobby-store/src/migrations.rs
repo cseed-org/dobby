@@ -1,6 +1,7 @@
 //! The schema's history: numbered files, applied in order, embedded in the binary. There is no way
 //! back; restore a backup instead.
 
+use crate::DbContext;
 use dobby_core::{Error, Result};
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
@@ -13,7 +14,17 @@ fn all() -> Migrations<'static> {
 }
 
 pub(crate) fn apply(db: &mut Connection) -> Result<()> {
-    all().to_latest(db).map_err(|error| {
+    apply_all(db, &all())
+}
+
+fn apply_all(db: &mut Connection, migrations: &Migrations<'_>) -> Result<()> {
+    let foreign_keys = |db: &Connection, on: bool| {
+        db.pragma_update(None, "foreign_keys", on).context("updating the database")
+    };
+    // While they are on, replacing a table deletes the rows that refer to it. Each migration ends
+    // with a check of all references instead.
+    foreign_keys(db, false)?;
+    migrations.to_latest(db).map_err(|error| {
         let context = match error {
             rusqlite_migration::Error::MigrationDefinition(_) => {
                 "updating the database: it is from a newer version of Dobby"
@@ -21,7 +32,8 @@ pub(crate) fn apply(db: &mut Connection) -> Result<()> {
             _ => "updating the database",
         };
         Error::internal(context).caused_by(error)
-    })
+    })?;
+    foreign_keys(db, true)
 }
 
 #[cfg(test)]
@@ -55,9 +67,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn replacing_a_table_keeps_what_refers_to_it() {
+        let first = "CREATE TABLE a (id INTEGER PRIMARY KEY);
+             CREATE TABLE b (a_id INTEGER REFERENCES a (id) ON DELETE CASCADE);
+             INSERT INTO a VALUES (1);
+             INSERT INTO b VALUES (1);";
+        let second = "CREATE TABLE new_a (id INTEGER PRIMARY KEY, more TEXT);
+             INSERT INTO new_a (id) SELECT id FROM a;
+             DROP TABLE a;
+             ALTER TABLE new_a RENAME TO a;";
+        let mut db = Connection::open_in_memory().unwrap();
+        for steps in [&[first][..], &[first, second]] {
+            let steps = steps.iter().map(|sql| M::up(sql).foreign_key_check()).collect();
+            apply_all(&mut db, &Migrations::new(steps)).unwrap();
+        }
+        let left: i64 = db.query_row("SELECT count(*) FROM b", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 1);
+        assert!(db.execute("INSERT INTO b VALUES (2)", []).is_err(), "references count again");
+    }
+
     fn database() -> Connection {
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;").unwrap();
+        db.execute_batch("PRAGMA trusted_schema = OFF;").unwrap();
         apply(&mut db).unwrap();
         db
     }

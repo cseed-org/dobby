@@ -1,4 +1,7 @@
-use crate::{Result, Sensitive, redaction::RedactedText};
+use crate::{
+    Result,
+    redaction::{FromModel, RedactedText},
+};
 use async_trait::async_trait;
 use serde_json::Value;
 
@@ -17,12 +20,14 @@ pub struct ModelRequest {
     pub max_tokens: u32,
 }
 
-/// A request holds only [`RedactedText`], so unredacted text cannot be sent by mistake.
+/// A request holds only [`RedactedText`] and what the model itself wrote, so unredacted text cannot
+/// be sent by mistake.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelMessage {
     System(RedactedText),
     User(RedactedText),
-    Assistant(RedactedText),
+    /// The model's own earlier answer.
+    Assistant(FromModel),
     /// The model's own request to call tools, sent back in the next turn.
     ToolCalls(Vec<ModelToolCall>),
     ToolResult {
@@ -51,11 +56,11 @@ pub struct ToolDefinition {
     pub parameters: Value,
 }
 
-/// Untrusted, like everything a model writes: check arguments, and restore placeholders only
-/// through the request's `RedactionScope`.
+/// Untrusted: check arguments, and restore placeholders only through the request's
+/// `RedactionScope`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelReply {
-    pub text: Sensitive,
+    pub text: FromModel,
     pub tool_calls: Vec<ModelToolCall>,
     /// The answer stopped at `max_tokens`.
     pub cut_off: bool,
@@ -67,7 +72,7 @@ pub struct ModelToolCall {
     pub id: String,
     pub name: String,
     /// JSON text, as the model wrote it.
-    pub arguments: Sensitive,
+    pub arguments: FromModel,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

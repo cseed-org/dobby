@@ -48,6 +48,11 @@ impl ErrorKind {
     pub const fn had_no_effect(self) -> bool {
         !matches!(self, Self::Unavailable | Self::Timeout | Self::Internal)
     }
+
+    /// Whether the same try can succeed later. Everything else needs a change first.
+    pub const fn may_pass(self) -> bool {
+        matches!(self, Self::RateLimited | Self::Unavailable | Self::Timeout | Self::Internal)
+    }
 }
 
 /// `Display` and `Debug` are safe to log. They name the cause's type, never its text, because the
@@ -165,5 +170,6 @@ mod tests {
         assert!(!ErrorKind::Timeout.had_no_effect());
         assert!(!ErrorKind::Internal.had_no_effect());
         assert!(ErrorKind::NotAllowed.had_no_effect());
+        assert!(ErrorKind::RateLimited.may_pass() && !ErrorKind::Unreachable.may_pass());
     }
 }

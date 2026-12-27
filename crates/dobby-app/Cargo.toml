@@ -13,8 +13,10 @@ async-trait.workspace = true
 dobby-core.workspace = true
 dobby-store.workspace = true
 jiff.workspace = true
+reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 twilight-interactions.workspace = true
 twilight-model.workspace = true
@@ -22,7 +24,8 @@ twilight-model.workspace = true
 [dev-dependencies]
 dobby-testkit.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+wiremock.workspace = true
 
 [lints]
 workspace = true

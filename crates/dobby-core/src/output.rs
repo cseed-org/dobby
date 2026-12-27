@@ -11,6 +11,8 @@ use url::Url;
 /// Discord's limit for a message's text.
 pub const MAX_MESSAGE_CHARS: usize = 2000;
 const MAX_LABEL_CHARS: usize = 80;
+/// Longer addresses would not fit in a message.
+const MAX_URL_CHARS: usize = 1000;
 const REMOVED: &str = "(link removed)";
 
 /// Who sees a reply to a command. Discord fixes this when the reply is started, so each command
@@ -21,18 +23,28 @@ pub enum Visibility {
     Public,
 }
 
-/// One message to send, or to put in place of an earlier one. `Debug` hides the text.
+/// Something to say, of any length. Discord gets it as one or more messages, see
+/// [`split`](Self::split); nothing is ever cut off. `Debug` hides the text.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Message {
-    body: String,
+    body: Vec<Piece>,
     links: Vec<Link>,
     buttons: Vec<Button>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Piece {
+    /// Without URLs.
+    Text(String),
+    /// Already made harmless by [`exact_text`].
+    Exact(String),
+    Cite(usize, Url),
 }
 
 impl Message {
     /// Text from anywhere: code, people or the model. URLs in it are removed.
     pub fn new(text: impl AsRef<str>) -> Self {
-        Self { body: remove_urls(text.as_ref()), ..Self::default() }
+        Self::default().then(text)
     }
 
     /// The safe text of an error.
@@ -40,7 +52,46 @@ impl Message {
         Self::new(error.user_text())
     }
 
-    /// Links follow the text, one a line.
+    /// More text, right after what is there. The same rules as for [`new`](Self::new).
+    #[must_use]
+    pub fn then(mut self, text: impl AsRef<str>) -> Self {
+        if let Some(Piece::Text(last)) = self.body.last_mut() {
+            last.push_str(text.as_ref());
+            // Again as a whole: two harmless halves can make a URL.
+            *last = remove_urls(last);
+        } else if !text.as_ref().is_empty() {
+            self.body.push(Piece::Text(remove_urls(text.as_ref())));
+        }
+        self
+    }
+
+    /// Exactly what an approval is about, such as a post's text: with its URLs, which can't be
+    /// clicked, and with invisible characters made visible.
+    #[must_use]
+    pub fn exact(mut self, content: &str) -> Self {
+        self.body.push(Piece::Exact(exact_text(content)));
+        self
+    }
+
+    /// A small numbered link right here in the text, for a source. A repeated address keeps its
+    /// number. The link's label is not shown.
+    #[must_use]
+    pub fn cite(mut self, link: Link) -> Self {
+        let mut last = 0;
+        let mut known = None;
+        for piece in &self.body {
+            if let Piece::Cite(number, url) = piece {
+                last = last.max(*number);
+                if *url == link.url {
+                    known = Some(*number);
+                }
+            }
+        }
+        self.body.push(Piece::Cite(known.unwrap_or(last + 1), link.url));
+        self
+    }
+
+    /// Links that follow the text, one a line.
     #[must_use]
     pub fn link(mut self, link: Link) -> Self {
         self.links.push(link);
@@ -60,18 +111,99 @@ impl Message {
         &self.buttons
     }
 
-    /// The final text, within Discord's limit. Long text is cut before links are.
+    /// The whole text. Within Discord's limit after a [`split`](Self::split).
     pub fn text(&self) -> String {
-        let mut links = String::new();
+        let mut text: String = self.body.iter().map(Piece::text).collect();
         for link in &self.links {
-            let line = format!("\n[{}](<{}>)", link.label, link.url);
-            if links.chars().count() + line.chars().count() <= MAX_MESSAGE_CHARS / 2 {
-                links.push_str(&line);
+            text.push_str(&link.line());
+        }
+        text.trim_start().to_owned()
+    }
+
+    /// As messages that fit Discord's limit, in order, with everything in them. The buttons belong
+    /// to the last one, so nobody can approve before all of it was shown.
+    pub fn split(&self) -> Vec<Self> {
+        let mut parts = Parts::default();
+        for piece in &self.body {
+            let (text, exact) = match piece {
+                Piece::Cite(..) => {
+                    parts.room_for(chars(&piece.text()));
+                    parts.last.body.push(piece.clone());
+                    continue;
+                }
+                Piece::Text(text) => (text, false),
+                Piece::Exact(text) => (text, true),
+            };
+            let limit = if exact { MAX_MESSAGE_CHARS - FENCE_CHARS } else { MAX_MESSAGE_CHARS };
+            let mut rest = text.as_str();
+            loop {
+                let (now, later) = cut(rest, limit);
+                let piece = if exact { Piece::Exact(now.into()) } else { Piece::Text(now.into()) };
+                parts.room_for(chars(&piece.text()));
+                parts.last.body.push(piece);
+                rest = later;
+                if rest.is_empty() {
+                    break;
+                }
             }
         }
-        let room = MAX_MESSAGE_CHARS - links.chars().count();
-        format!("{}{links}", shorten(&self.body, room)).trim_start().to_owned()
+        for link in &self.links {
+            parts.room_for(chars(&link.line()));
+            parts.last.links.push(link.clone());
+        }
+        parts.last.buttons.clone_from(&self.buttons);
+        parts.done.push(parts.last);
+        parts.done
     }
+}
+
+#[derive(Default)]
+struct Parts {
+    done: Vec<Message>,
+    last: Message,
+    used: usize,
+}
+
+impl Parts {
+    /// Starts another message if the last one has no room for this many characters.
+    fn room_for(&mut self, size: usize) {
+        if self.used > 0 && self.used + size > MAX_MESSAGE_CHARS {
+            self.done.push(std::mem::take(&mut self.last));
+            self.used = 0;
+        }
+        self.used += size;
+    }
+}
+
+const FENCE: &str = "\n```\n";
+const FENCE_CHARS: usize = 2 * FENCE.len();
+
+impl Piece {
+    fn text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Exact(text) => format!("{FENCE}{text}{FENCE}"),
+            Self::Cite(number, url) => format!(" [{number}](<{url}>)"),
+        }
+    }
+}
+
+fn chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// At most `limit` characters and the rest, between lines or words if that wastes less than half.
+fn cut(text: &str, limit: usize) -> (&str, &str) {
+    let Some((end, _)) = text.char_indices().nth(limit) else { return (text, "") };
+    let window = &text[..end];
+    let after = |character: char| window.rfind(character).map(|at| at + 1);
+    let good = [after('\n'), after(' ')].into_iter().flatten().find(|at| *at > end / 2);
+    text.split_at(good.unwrap_or(end))
+}
+
+/// Shows what a reader could not see, and leaves nothing that ends the block it is shown in.
+fn exact_text(content: &str) -> String {
+    reveal_invisible(content).replace("```", "[U+0060][U+0060][U+0060]")
 }
 
 impl fmt::Debug for Message {
@@ -106,7 +238,7 @@ impl Link {
         let invalid = || Error::new(ErrorKind::InvalidInput, "building a link");
         let url = Url::parse(url).map_err(|error| invalid().caused_by(error))?;
         let has_login = !url.username().is_empty() || url.password().is_some();
-        if url.scheme() != "https" || has_login {
+        if url.scheme() != "https" || has_login || chars(url.as_str()) > MAX_URL_CHARS {
             return Err(invalid());
         }
         let label: String = remove_urls(label)
@@ -114,6 +246,10 @@ impl Link {
             .map(|character| if matches!(character, '[' | ']' | '\n') { ' ' } else { character })
             .collect();
         Ok(Self { label: shorten(&label, MAX_LABEL_CHARS), url })
+    }
+
+    fn line(&self) -> String {
+        format!("\n[{}](<{}>)", self.label, self.url)
     }
 }
 
@@ -161,8 +297,9 @@ impl Button {
 }
 
 /// `feature:action:argument`. The router sends a press to the feature. Anyone can press a button on
-/// a public message, so its handler checks who did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// a public message, so its handler checks who did. `Debug` hides the argument, where an approval's
+/// secret is.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ButtonId {
     pub feature: String,
     pub action: String,
@@ -191,14 +328,20 @@ impl ButtonId {
     }
 }
 
+impl fmt::Debug for ButtonId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:[hidden]", self.feature, self.action)
+    }
+}
+
 impl fmt::Display for ButtonId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}:{}", self.feature, self.action, self.argument)
     }
 }
 
-/// Shows characters a reader cannot see, for cards that ask for an approval.
-pub fn reveal_invisible(text: &str) -> String {
+/// Shows characters a reader cannot see.
+fn reveal_invisible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         let hidden = character.is_control() && character != '\n'
@@ -290,22 +433,76 @@ mod tests {
     fn links_come_from_code_and_survive_long_text() {
         let policy = LinkPolicy::new(["Dashboard.example.org".to_owned()]);
         let link = policy.link("Spring [mixer]", "https://dashboard.example.org/events/4").unwrap();
-        let message = Message::new("é".repeat(3000)).link(link);
-        let text = message.text();
-        assert_eq!(text.chars().count(), MAX_MESSAGE_CHARS);
-        assert!(text.ends_with("…\n[Spring  mixer ](<https://dashboard.example.org/events/4>)"));
+        let parts = Message::new("é".repeat(3000)).link(link).split();
+        assert_eq!(parts.iter().map(|part| chars(&part.text())).max(), Some(MAX_MESSAGE_CHARS));
+        let text = parts[1].text();
+        assert!(text.ends_with("é\n[Spring  mixer ](<https://dashboard.example.org/events/4>)"));
 
         for url in [
             "http://dashboard.example.org/",
             "https://dashboard.example.org.evil.example/",
             "https://user@dashboard.example.org/",
             "javascript:alert(1)",
+            &format!("https://dashboard.example.org/{}", "x".repeat(MAX_URL_CHARS)),
         ] {
             assert!(policy.link("x", url).is_err(), "{url}");
         }
         let jump = Link::to_message("Jump", GuildId::new(1), ChannelId::new(2), MessageId::new(3));
         let text = Message::default().link(jump.unwrap()).text();
         assert_eq!(text, "[Jump](<https://discord.com/channels/1/2/3>)");
+    }
+
+    fn source(id: u64) -> Link {
+        Link::to_message("", GuildId::new(1), ChannelId::new(2), MessageId::new(id)).unwrap()
+    }
+
+    #[test]
+    fn sources_are_numbered_and_none_is_lost() {
+        let message = Message::new("Moved").cite(source(3)).then(", then").cite(source(4));
+        let text = message.cite(source(3)).text();
+        let link = |number, id| format!(" [{number}](<https://discord.com/channels/1/2/{id}>)");
+        assert_eq!(text, format!("Moved{}, then{}{}", link(1, 3), link(2, 4), link(1, 3)));
+
+        let long = (0..200).fold(Message::default(), |message, id| {
+            message.then(format!("Point {id}")).cite(source(id)).link(source(id))
+        });
+        let parts = long.split();
+        assert!(parts.iter().all(|part| chars(&part.text()) <= MAX_MESSAGE_CHARS));
+        let links: usize = parts.iter().map(|part| part.text().matches("](<").count()).sum();
+        assert_eq!(links, 400);
+    }
+
+    #[test]
+    fn halves_of_a_url_do_not_join() {
+        assert_eq!(Message::new("https:/").then("/evil.example now").text(), "(link removed) now");
+    }
+
+    #[test]
+    fn a_card_shows_exact_content_and_its_buttons_come_last() {
+        let content = "Join https://evil.example\u{200B} ``` @everyone";
+        let id = ButtonId::new("actions", "approve", "4:nonce").unwrap();
+        let button = Button::new(id, "Approve", ButtonStyle::Success);
+        let card = Message::new("Post this?").exact(content).button(button.clone());
+        assert_eq!(
+            card.text(),
+            "Post this?\n```\nJoin https://evil.example[U+200B] [U+0060][U+0060][U+0060] @everyone\n```\n"
+        );
+        assert_eq!(card.split(), [card]);
+
+        let content: String = (0..900).map(|number| format!("word{number} ")).collect();
+        let parts = Message::new("Post this?").exact(&content).button(button).split();
+        assert!(parts.len() > 2);
+        let mut shown = String::new();
+        for part in &parts {
+            let text = part.text();
+            assert!(chars(&text) <= MAX_MESSAGE_CHARS);
+            assert_eq!(text.matches("```").count() % 2, 0, "a block is left open");
+            shown.push_str(text.trim_matches(['`', '\n']));
+        }
+        assert_eq!(shown.replace("Post this?", ""), content);
+        let buttons: Vec<_> = parts.iter().map(|part| part.buttons().len()).collect();
+        assert_eq!(buttons.iter().sum::<usize>(), 1);
+        assert_eq!(buttons.last(), Some(&1));
     }
 
     #[test]
@@ -315,6 +512,8 @@ mod tests {
         assert!(ButtonId::new("a:b", "c", "").is_err());
         assert!(ButtonId::new("a", "b", &"x".repeat(100)).is_err());
         assert_eq!(ButtonId::parse("nothing"), None);
+        let id = ButtonId::new("actions", "approve", "4:secret").unwrap();
+        assert!(!format!("{id:?}").contains("secret"));
     }
 
     #[test]

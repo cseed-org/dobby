@@ -28,6 +28,7 @@ twilight-model.workspace = true
 [dev-dependencies]
 dobby-testkit.workspace = true
 tempfile.workspace = true
+twilight-interactions.workspace = true
 
 # The suites that run the whole program live at the root of the repository.
 [[test]]

@@ -2,7 +2,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use crate::{
-    config::{Config, SECRET_FILES},
+    config::{Config, ConfigError, SECRET_FILES},
     health::{self, Probe},
     logging, run,
 };
@@ -44,25 +44,35 @@ enum Command {
 
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
-    let config = match Config::load(cli.config.as_deref()) {
-        Ok(config) => config,
-        Err(error) => return fail(&error),
-    };
+    // Each command reads the settings itself: `setup` and `doctor` have to work when they are broken.
+    let load = || Config::load(cli.config.as_deref());
     match cli.command {
         Command::Run => {
             logging::start();
-            report(run::run(&config))
+            with(load(), |config| report(run::run(config)))
         }
         Command::Setup => {
             eprintln!("dobby setup is not built yet. Until then, write the settings by hand.");
             ExitCode::FAILURE
         }
-        Command::Doctor => doctor(&config),
-        Command::Backup { file } => report(backup(&config, file)),
-        Command::Health { probe } => match health::ask(config.listen, probe) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => fail(&error),
+        Command::Doctor => match load() {
+            Ok(config) => doctor(&config),
+            Err(error) => {
+                println!("broken   settings: {error}");
+                ExitCode::FAILURE
+            }
         },
+        Command::Backup { file } => with(load(), |config| report(backup(config, file))),
+        Command::Health { probe } => {
+            with(load(), |config| report(health::ask(config.listen, probe)))
+        }
+    }
+}
+
+fn with(config: Result<Config, ConfigError>, run: impl FnOnce(&Config) -> ExitCode) -> ExitCode {
+    match config {
+        Ok(config) => run(&config),
+        Err(error) => fail(&error),
     }
 }
 
@@ -109,6 +119,9 @@ fn backup(config: &Config, file: Option<PathBuf>) -> Result<()> {
     let store = Store::open(&config.database())?;
     run::block_on(store.backup(&file))??;
     println!("Saved {}", file.display());
-    println!("It holds summaries, tasks and decisions, but no messages. Keep it private.");
+    println!(
+        "It holds no messages, but summaries, decisions, tasks, the action log, and the exact"
+    );
+    println!("content of actions that wait or were done, such as posts. Keep it private.");
     Ok(())
 }

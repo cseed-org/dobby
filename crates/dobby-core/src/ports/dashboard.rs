@@ -1,4 +1,4 @@
-use crate::{Result, Sensitive, access::AccessLevel, ids::UserId};
+use crate::{Hidden, Result, Sensitive, access::AccessLevel, ids::UserId};
 use async_trait::async_trait;
 use jiff::{Timestamp, civil::Date};
 use serde_json::Value;
@@ -13,6 +13,11 @@ pub trait Dashboard: Send + Sync {
     async fn events(&self, officer: UserId, from: Date, to: Date) -> Result<Vec<Event>>;
 
     async fn event(&self, officer: UserId, id: &str) -> Result<Option<EventDetails>>;
+
+    /// A repeated `key` returns the first event.
+    async fn create_event(&self, officer: UserId, event: &NewEvent) -> Result<Event>;
+
+    async fn projects(&self, officer: UserId) -> Result<Vec<Project>>;
 
     /// Adds an entry to an event's or project's notes. A repeated `key` changes nothing.
     async fn add_note(&self, officer: UserId, note: &NewNote) -> Result<()>;
@@ -39,10 +44,10 @@ pub struct Officer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub id: String,
-    pub title: String,
+    pub title: Sensitive,
     pub starts_at: Option<Timestamp>,
     pub ends_at: Option<Timestamp>,
-    pub venue: Option<String>,
+    pub venue: Option<Sensitive>,
     /// Path of the event's page on the dashboard.
     pub path: String,
 }
@@ -56,7 +61,24 @@ pub struct EventDetails {
     pub requests: Vec<Request>,
 }
 
+/// `key` comes from the approved action, see `ApprovedCall::key`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewEvent {
+    pub key: String,
+    pub title: Sensitive,
+    pub starts_at: Timestamp,
+    pub ends_at: Option<Timestamp>,
+    pub venue: Option<Sensitive>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub id: String,
+    pub name: Sensitive,
+}
+
+/// Events and projects by their dashboard ID.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NoteTarget {
     Event(String),
     Project(String),
@@ -73,8 +95,8 @@ pub struct NewNote {
 pub struct FieldChange {
     pub target: NoteTarget,
     pub field: String,
-    pub old: Value,
-    pub new: Value,
+    pub old: Hidden<Value>,
+    pub new: Hidden<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +111,7 @@ pub struct NewRequest {
     pub key: String,
     pub kind: RequestKind,
     pub event: Option<String>,
-    pub fields: Value,
+    pub fields: Hidden<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

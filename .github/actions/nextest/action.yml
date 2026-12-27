@@ -1,0 +1,14 @@
+name: Install nextest
+description: A pinned cargo-nextest, checked against its checksum
+runs:
+  using: composite
+  steps:
+    - name: Install nextest
+      shell: bash
+      env:
+        VERSION: 0.9.154
+        SHA256: 20e8811cceb5e48aadaec635b5f8429933d358ab701891f2eebb31a8e1c080a1
+      run: |
+        curl -fsSL --retry 4 --retry-all-errors "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/nextest.tar.gz"
+        echo "$SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check --strict
+        tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin

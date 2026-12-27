@@ -1,8 +1,8 @@
 use crate::{config::Config, health, wiring};
-use dobby_app::jobs::JobRunner;
+use dobby_app::jobs::{IdleReport, JobRunner, Runner};
 use dobby_core::{Error, Result};
 use dobby_store::Store;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 /// How long work in progress may take after the signal to stop. Compose waits 30 seconds.
@@ -26,13 +26,18 @@ async fn serve(config: &Config) -> Result<()> {
     // Before anything else, so a signal during startup is not lost.
     let signal = stop_signal()?;
     let store = Store::open(&config.database())?;
-    let app = wiring::app(store.clone(), config.clock()?)?;
+    let app = wiring::app(config, store.clone())?;
     for what in config.simulated() {
         tracing::warn!("{what}: for tests only");
     }
     let interrupted = store.actions().recover(app.now()).await?;
     if !interrupted.is_empty() {
         tracing::warn!(count = interrupted.len(), "actions were cut off and may have happened");
+    }
+
+    let skipped = store.finish_restore(app.now()).await?;
+    if skipped > 0 {
+        tracing::warn!(skipped, "this is a restored backup: jobs that may have run were skipped");
     }
 
     let listener = tokio::net::TcpListener::bind(config.listen)
@@ -49,12 +54,18 @@ async fn serve(config: &Config) -> Result<()> {
         Some(_) => Duration::from_millis(20),
         None => Duration::from_secs(5),
     };
-    let runner = JobRunner::new(pause)?;
+    let idle = config.idle_file().map(|file| Arc::new(IdleReport::new(file)));
+    let everyday = JobRunner::new(Runner::Everyday, pause)?.reporting(idle.clone());
+    let for_model = JobRunner::new(Runner::Model, pause)?.reporting(idle);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Dobby is running");
     tracing::warn!("the Discord connection is not built yet: only jobs and health checks run");
 
     let work = async {
-        let (served, ()) = tokio::join!(server, runner.run(&app, stopping));
+        let (served, (), ()) = tokio::join!(
+            server,
+            everyday.run(&app, stopping.clone()),
+            for_model.run(&app, stopping)
+        );
         served.map_err(|error| Error::internal("serving the site").caused_by(error))
     };
     tokio::pin!(work);

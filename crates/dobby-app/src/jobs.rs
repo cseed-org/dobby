@@ -3,13 +3,17 @@
 use crate::App;
 use async_trait::async_trait;
 use dobby_core::{
-    Error, Result,
+    Error, ErrorKind, Result,
     schedule::{MissedRun, Schedule},
 };
-use dobby_store::{ClaimedJob, JobOutcome, LeaseOwner, NewJob, Setting};
-use jiff::SignedDuration;
+use dobby_store::{ClaimedJob, JobNames, JobOutcome, LeaseOwner, NewJob, Setting};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
-use std::time::Duration;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 use tokio::sync::watch;
 
 /// A run is stopped after this long. The lease is longer, so nobody else starts it meanwhile.
@@ -23,11 +27,21 @@ pub struct JobSpec {
     /// Use 1 for work that must not happen twice, such as sending a message: if Dobby stops in the
     /// middle, the run ends as unknown instead of repeating.
     pub max_attempts: u32,
+    pub runner: Runner,
     pub handler: Box<dyn JobHandler>,
 }
 
+/// Each runner does one job at a time, so a slow one holds up only its own kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runner {
+    /// Reminders and everything else that is quick.
+    Everyday,
+    /// Work that waits for the model, which can take minutes to wake.
+    Model,
+}
+
 pub enum When {
-    /// Runs are added with `store.jobs().add`, for example one per reminder.
+    /// Runs are added with [`App::add_job`], for example one per reminder.
     OnDemand,
     Every(Schedule),
     /// The schedule in this setting. Nothing runs while it is unset.
@@ -39,20 +53,95 @@ pub trait JobHandler: Send + Sync {
     async fn run(&self, app: &App, job: &ClaimedJob) -> Result<()>;
 }
 
+impl App {
+    /// Adds a run of an `OnDemand` job. `key` and `occurrence` say which run it is: a repeat of both
+    /// is ignored and returns false. It starts at `run_at`, which may be later, for example after
+    /// quiet hours. The payload holds IDs, not text.
+    pub async fn add_job(
+        &self,
+        name: &str,
+        key: String,
+        occurrence: Timestamp,
+        run_at: Timestamp,
+        payload: Value,
+    ) -> Result<bool> {
+        let unknown = Error::new(ErrorKind::NotFound, "adding a job");
+        let spec = self.registry.job(name).ok_or(unknown)?;
+        let (name, max_attempts) = (spec.name, spec.max_attempts);
+        let job = NewJob { name, key, occurrence, run_at, payload, max_attempts };
+        self.services.store.jobs().add(job).await
+    }
+}
+
+/// With simulated time, tells a test in a file up to when all scheduled work is done.
+pub struct IdleReport {
+    file: PathBuf,
+    state: Mutex<IdleState>,
+}
+
+#[derive(Default)]
+struct IdleState {
+    /// Grows with each finished job, which may have added another.
+    finished: u64,
+    everyday: Option<Timestamp>,
+    model: Option<Timestamp>,
+}
+
+impl IdleReport {
+    pub fn new(file: PathBuf) -> Self {
+        Self { file, state: Mutex::default() }
+    }
+
+    fn state(&self) -> MutexGuard<'_, IdleState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn worked(&self) {
+        let mut state = self.state();
+        *state = IdleState { finished: state.finished + 1, ..IdleState::default() };
+    }
+
+    /// `runner` looked when `finished` jobs had ended, and found nothing due at `now`.
+    fn idle(&self, runner: Runner, finished: u64, now: Timestamp) {
+        let mut state = self.state();
+        if state.finished != finished {
+            return;
+        }
+        match runner {
+            Runner::Everyday => state.everyday = Some(now),
+            Runner::Model => state.model = Some(now),
+        }
+        if state.everyday == state.model {
+            let new = self.file.with_extension("new");
+            let written = std::fs::write(&new, now.to_string());
+            if written.and_then(|()| std::fs::rename(new, &self.file)).is_err() {
+                tracing::warn!("the idle report could not be written");
+            }
+        }
+    }
+}
+
 /// One loop, one job at a time.
 pub struct JobRunner {
+    runner: Runner,
     owner: LeaseOwner,
     pause: Duration,
+    report: Option<Arc<IdleReport>>,
 }
 
 impl JobRunner {
     /// `pause` is how long it waits when nothing is due.
-    pub fn new(pause: Duration) -> Result<Self> {
-        Ok(Self { owner: LeaseOwner::new()?, pause })
+    pub fn new(runner: Runner, pause: Duration) -> Result<Self> {
+        Ok(Self { runner, owner: LeaseOwner::new()?, pause, report: None })
+    }
+
+    #[must_use]
+    pub fn reporting(self, report: Option<Arc<IdleReport>>) -> Self {
+        Self { report, ..self }
     }
 
     /// Works until `stop` turns true. A job in progress finishes first.
-    pub async fn run(&self, app: &App, mut stop: watch::Receiver<bool>) {
+    pub async fn run(&self, app: &Arc<App>, mut stop: watch::Receiver<bool>) {
         while !*stop.borrow() {
             match self.tick(app).await {
                 Ok(true) => continue,
@@ -66,21 +155,41 @@ impl JobRunner {
         }
     }
 
-    /// Plans the schedules and runs the job that is due longest. Returns whether there was one.
-    pub async fn tick(&self, app: &App) -> Result<bool> {
+    /// Runs the job that is due longest, and returns whether there was one. The everyday runner also
+    /// plans the schedules and retries what a listener missed.
+    pub async fn tick(&self, app: &Arc<App>) -> Result<bool> {
+        let finished = self.report.as_ref().map(|report| report.state().finished);
+        let now = app.now();
         let jobs = app.services.store.jobs();
-        let interrupted = jobs.tidy(app.now()).await?;
-        if interrupted > 0 {
-            tracing::warn!(interrupted, "jobs were cut off and may have had an effect");
+        if self.runner == Runner::Everyday {
+            let interrupted = jobs.tidy(now).await?;
+            if interrupted > 0 {
+                tracing::warn!(interrupted, "jobs were cut off and may have had an effect");
+            }
+            if let Err(error) = app.retry_changes().await {
+                tracing::error!(%error, "changes in Discord could not be tried again");
+            }
+            self.plan(app).await?;
         }
-        self.plan(app).await?;
-        let Some(job) = jobs.claim(&self.owner, app.now(), LEASE).await? else {
+        let for_model = app.registry.jobs().filter(|spec| spec.runner == Runner::Model);
+        let for_model = for_model.map(|spec| spec.name).collect();
+        let names = match self.runner {
+            Runner::Everyday => JobNames::AllBut(for_model),
+            Runner::Model => JobNames::Only(for_model),
+        };
+        let Some(job) = jobs.claim(&self.owner, app.now(), LEASE, names).await? else {
+            if let (Some(report), Some(finished)) = (&self.report, finished) {
+                report.idle(self.runner, finished, now);
+            }
             return Ok(false);
         };
         let outcome = self.work(app, &job).await;
         tracing::info!(job = job.name, id = %job.id, ?outcome, "ran a job");
-        jobs.finish(&job, outcome, app.now()).await?;
-        Ok(true)
+        let recorded = jobs.finish(&job, outcome, app.now()).await;
+        if let Some(report) = &self.report {
+            report.worked();
+        }
+        recorded.map(|()| true)
     }
 
     async fn plan(&self, app: &App) -> Result<()> {
@@ -116,21 +225,38 @@ impl JobRunner {
         Ok(())
     }
 
-    async fn work(&self, app: &App, job: &ClaimedJob) -> JobOutcome {
+    async fn work(&self, app: &Arc<App>, job: &ClaimedJob) -> JobOutcome {
         let Some(spec) = app.registry.job(&job.name) else {
             tracing::error!(job = job.name, "a stored job is no longer registered");
             return JobOutcome::Failed;
         };
-        if !spec.missed.should_run(job.occurrence, app.now()) {
+        if !spec.missed.should_run(job.run_at, app.now()) {
             return JobOutcome::Skipped;
         }
-        let run = tokio::time::timeout(TIME_LIMIT, spec.handler.run(app, job)).await;
-        let Err(error) = run.unwrap_or_else(|_| Err(Error::internal("running a job: too slow")))
-        else {
-            return JobOutcome::Done;
+        // In a task of its own, so that a panic ends only this job.
+        let mut run = tokio::spawn({
+            let (app, job) = (Arc::clone(app), job.clone());
+            async move {
+                match app.registry.job(&job.name) {
+                    Some(spec) => spec.handler.run(&app, &job).await,
+                    None => Err(ErrorKind::NotFound.into()),
+                }
+            }
+        });
+        let error = match tokio::time::timeout(TIME_LIMIT, &mut run).await {
+            Ok(Ok(Ok(()))) => return JobOutcome::Done,
+            Ok(Ok(Err(error))) => error,
+            Ok(Err(_)) => {
+                tracing::error!(job = job.name, "a job broke");
+                return JobOutcome::Unknown;
+            }
+            Err(_) => {
+                run.abort();
+                Error::new(ErrorKind::Timeout, "running a job")
+            }
         };
         tracing::error!(job = job.name, attempt = job.attempt, %error, "a job failed");
-        if job.attempt < job.max_attempts {
+        if job.attempt < job.max_attempts && error.kind().may_pass() {
             // 1, 4, 9… minutes.
             let minutes = i64::from(job.attempt).pow(2);
             JobOutcome::RetryAt(app.now() + SignedDuration::from_mins(minutes))

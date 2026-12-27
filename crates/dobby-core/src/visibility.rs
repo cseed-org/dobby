@@ -4,26 +4,36 @@ use crate::ids::ChannelId;
 use std::collections::BTreeSet;
 
 /// One person's permissions in one channel, as Discord reports them now. A thread takes the
-/// permissions of its parent channel.
+/// permissions of its parent channel. The default can read nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChannelAccess {
     pub view_channel: bool,
     pub read_message_history: bool,
-    /// Set for a private thread only.
-    pub private_thread: Option<PrivateThreadAccess>,
+    pub place: Place,
 }
 
+/// What kind of place it is. State it only when Discord said so.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PrivateThreadAccess {
-    pub is_member: bool,
-    pub manage_threads: bool,
+pub enum Place {
+    /// Not checked, or not known. Nobody can read it.
+    #[default]
+    Unknown,
+    Channel,
+    PublicThread,
+    PrivateThread {
+        is_member: bool,
+        manage_threads: bool,
+    },
 }
 
 impl ChannelAccess {
     pub fn can_read(self) -> bool {
-        self.view_channel
-            && self.read_message_history
-            && self.private_thread.is_none_or(|thread| thread.is_member || thread.manage_threads)
+        let place_is_open = match self.place {
+            Place::Unknown => false,
+            Place::Channel | Place::PublicThread => true,
+            Place::PrivateThread { is_member, manage_threads } => is_member || manage_threads,
+        };
+        self.view_channel && self.read_message_history && place_is_open
     }
 }
 
@@ -51,39 +61,4 @@ impl VisibleChannels {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const OPEN: ChannelAccess =
-        ChannelAccess { view_channel: true, read_message_history: true, private_thread: None };
-
-    #[test]
-    fn both_permissions_are_needed() {
-        assert!(OPEN.can_read());
-        assert!(!ChannelAccess { view_channel: false, ..OPEN }.can_read());
-        assert!(!ChannelAccess { read_message_history: false, ..OPEN }.can_read());
-        assert!(!ChannelAccess::default().can_read());
-    }
-
-    #[test]
-    fn a_private_thread_needs_membership_or_manage_threads() {
-        let thread = |is_member, manage_threads| ChannelAccess {
-            private_thread: Some(PrivateThreadAccess { is_member, manage_threads }),
-            ..OPEN
-        };
-        assert!(!thread(false, false).can_read());
-        assert!(thread(true, false).can_read());
-        assert!(thread(false, true).can_read());
-        assert!(!ChannelAccess { view_channel: false, ..thread(true, true) }.can_read());
-    }
-
-    #[test]
-    fn only_readable_channels_are_kept() {
-        let visible = VisibleChannels::from_access([
-            (ChannelId::new(1), OPEN),
-            (ChannelId::new(2), ChannelAccess::default()),
-        ]);
-        assert!(visible.contains(ChannelId::new(1)));
-        assert_eq!(visible.iter().count(), 1);
-    }
-}
+mod tests;

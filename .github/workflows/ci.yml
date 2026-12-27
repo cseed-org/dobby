@@ -20,6 +20,8 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Only pushes to main and rewrite/rust save caches; pull requests read those. Otherwise the pull
+  # requests push each other's out.
 
 # Branch protection names these jobs: renaming one means changing the repository's settings.
 jobs:
@@ -43,6 +45,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' }}
       - run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
       # Without the tests, so nothing hides behind a feature that only they turn on.
       - run: cargo clippy --workspace --locked -- -D warnings
@@ -57,14 +61,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install nextest
-        env:
-          VERSION: 0.9.154
-          SHA256: 20e8811cceb5e48aadaec635b5f8429933d358ab701891f2eebb31a8e1c080a1
-        run: |
-          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/nextest.tar.gz"
-          echo "$SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - uses: ./.github/actions/nextest
       - run: cargo nextest run --locked --profile ci --workspace -E 'not (package(dobby-store) or binary(contract) or binary(e2e) or binary(privacy))'
       - run: cargo test --workspace --locked --doc
 
@@ -77,14 +76,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install nextest
-        env:
-          VERSION: 0.9.154
-          SHA256: 20e8811cceb5e48aadaec635b5f8429933d358ab701891f2eebb31a8e1c080a1
-        run: |
-          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/nextest.tar.gz"
-          echo "$SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - uses: ./.github/actions/nextest
       - run: cargo nextest run --locked --profile ci -p dobby-store
 
   contract:
@@ -96,14 +90,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install nextest
-        env:
-          VERSION: 0.9.154
-          SHA256: 20e8811cceb5e48aadaec635b5f8429933d358ab701891f2eebb31a8e1c080a1
-        run: |
-          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/nextest.tar.gz"
-          echo "$SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - uses: ./.github/actions/nextest
       - run: cargo nextest run --locked --profile ci -p dobby-app --test contract
 
   e2e:
@@ -115,14 +104,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install nextest
-        env:
-          VERSION: 0.9.154
-          SHA256: 20e8811cceb5e48aadaec635b5f8429933d358ab701891f2eebb31a8e1c080a1
-        run: |
-          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/nextest.tar.gz"
-          echo "$SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - uses: ./.github/actions/nextest
       - run: cargo nextest run --locked --profile ci -p dobby --test e2e
 
   privacy:
@@ -134,14 +118,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install nextest
-        env:
-          VERSION: 0.9.154
-          SHA256: 20e8811cceb5e48aadaec635b5f8429933d358ab701891f2eebb31a8e1c080a1
-        run: |
-          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/nextest.tar.gz"
-          echo "$SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - uses: ./.github/actions/nextest
       - run: cargo nextest run --locked --profile ci -p dobby --test privacy
 
   coverage:
@@ -154,19 +133,21 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install && rustup component add llvm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' }}
       - name: Install cargo-llvm-cov
         env:
           VERSION: 0.9.4
           SHA256: bbb821cd0a04d712d80a667724b86139373fdf534e51cdbf158ece6d90613267
         run: |
-          curl -fsSL "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v$VERSION/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/llvm-cov.tar.gz"
+          curl -fsSL --retry 4 --retry-all-errors "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v$VERSION/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/llvm-cov.tar.gz"
           echo "$SHA256  $RUNNER_TEMP/llvm-cov.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/llvm-cov.tar.gz" -C ~/.cargo/bin
-      # All suites again, measured. Test code does not count.
+      # All suites again, measured. Test code in tests.rs, tests/ and the testkit does not count.
       - run: cargo llvm-cov --workspace --locked --no-report
       - name: Coverage meets tests/coverage.json, whose numbers only go up
         run: |
-          ignore='dobby-testkit|/tests/'
+          ignore='dobby-testkit|/tests/|/tests\.rs$|/testing\.rs$'
           cargo llvm-cov report --ignore-filename-regex "$ignore" --json --summary-only --output-path coverage.json
           { echo '```'; cargo llvm-cov report --ignore-filename-regex "$ignore"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           # HEAD^ is the base branch in a pull request, the commit before on a branch.
@@ -187,7 +168,7 @@ jobs:
           VERSION: 0.22.3
           SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
         run: |
-          curl -fsSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/cargo-deny-$VERSION-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/deny.tar.gz"
+          curl -fsSL --retry 4 --retry-all-errors "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/cargo-deny-$VERSION-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/deny.tar.gz"
           echo "$SHA256  $RUNNER_TEMP/deny.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C ~/.cargo/bin --strip-components=1
       - run: cargo deny --locked check
@@ -205,7 +186,7 @@ jobs:
           VERSION: 8.30.1
           SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
-          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz" -o "$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL --retry 4 --retry-all-errors "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz" -o "$RUNNER_TEMP/gitleaks.tar.gz"
           echo "$SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
       # Uses .gitleaks.toml when the repository has one.
@@ -238,7 +219,7 @@ jobs:
           load: true
           tags: ${{ env.DOBBY_IMAGE }}
           cache-from: type=gha,scope=image-${{ matrix.arch }}
-          cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max
+          cache-to: ${{ github.event_name == 'push' && format('type=gha,scope=image-{0},mode=max', matrix.arch) || '' }}
       # --wait ends when the health check inside the container passes.
       - name: Start it as an installation does
         run: |

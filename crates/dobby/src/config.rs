@@ -142,6 +142,11 @@ impl Config {
         .collect()
     }
 
+    /// Where a test sees up to when all scheduled work is done.
+    pub fn idle_file(&self) -> Option<PathBuf> {
+        self.simulation.clock_file.as_ref().map(|file| file.with_extension("idle"))
+    }
+
     pub fn database(&self) -> PathBuf {
         self.data_dir.join("dobby.sqlite3")
     }
@@ -163,6 +168,14 @@ impl Secrets {
             }
         }
         Ok(Self(secrets))
+    }
+
+    /// The secret from the file that `name` points to, one of [`SECRET_FILES`]. Expose it only where
+    /// it is sent.
+    // For the lanes' clients.
+    #[allow(dead_code)]
+    pub fn get(&self, name: &str) -> Option<&SecretString> {
+        self.0.get(name)
     }
 
     pub fn is_set(&self, name: &str) -> bool {
@@ -229,7 +242,7 @@ mod tests {
             _ => None,
         };
         let secrets = Secrets::read(variable).unwrap();
-        assert_eq!(secrets.0["DISCORD_TOKEN_FILE"].expose_secret(), "synthetic-token");
+        assert_eq!(secrets.get("DISCORD_TOKEN_FILE").unwrap().expose_secret(), "synthetic-token");
         assert!(!secrets.is_set("LUMA_API_KEY_FILE") && !secrets.is_set("MODEL_API_KEY_FILE"));
         assert!(!format!("{secrets:?}").contains("synthetic"));
 

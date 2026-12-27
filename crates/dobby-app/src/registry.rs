@@ -1,13 +1,13 @@
 use crate::{
     App, Caller, Feature, HelpEntry,
-    command::{ButtonHandler, CommandSpec},
+    command::{ButtonSpec, CommandSpec},
+    conversation::{ConversationHandler, ConversationSpec},
     feature::EventListener,
     jobs::JobSpec,
     tool::{Effect, ToolCall, ToolOutput, ToolSpec},
 };
 use dobby_core::{
-    Error, ErrorKind, Result, access::AccessLevel, ports::discord::DiscordEvent,
-    ports::model::ToolDefinition,
+    Error, ErrorKind, Hidden, Result, access::AccessLevel, ports::model::ToolDefinition,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -18,7 +18,8 @@ use twilight_model::application::command::Command;
 pub struct Registry {
     help: Vec<HelpEntry>,
     commands: BTreeMap<String, CommandSpec>,
-    buttons: BTreeMap<&'static str, Box<dyn ButtonHandler>>,
+    buttons: BTreeMap<&'static str, ButtonSpec>,
+    conversations: Vec<ConversationSpec>,
     tools: BTreeMap<&'static str, ToolSpec>,
     jobs: BTreeMap<&'static str, JobSpec>,
     listeners: Vec<(&'static str, Box<dyn EventListener>)>,
@@ -46,8 +47,14 @@ impl Registry {
             for job in feature.jobs() {
                 insert(&mut registry.jobs, job.name, job)?;
             }
-            registry.buttons.extend(feature.buttons().map(|handler| (name, handler)));
+            registry.buttons.extend(feature.buttons().map(|buttons| (name, buttons)));
+            registry.conversations.extend(feature.conversation());
             registry.listeners.extend(feature.listener().map(|listener| (name, listener)));
+        }
+        let is_chat =
+            |spec: &&ConversationSpec| matches!(spec.handler, ConversationHandler::Chat(_));
+        if registry.conversations.iter().filter(is_chat).count() > 1 {
+            return Err(Error::internal("registering features: two of them want every chat"));
         }
         Ok(registry)
     }
@@ -66,8 +73,16 @@ impl Registry {
         self.commands.get(name)
     }
 
-    pub fn buttons(&self, feature: &str) -> Option<&dyn ButtonHandler> {
-        self.buttons.get(feature).map(|handler| &**handler)
+    pub fn buttons(&self, feature: &str) -> Option<&ButtonSpec> {
+        self.buttons.get(feature)
+    }
+
+    pub fn conversations(&self) -> impl Iterator<Item = &ConversationSpec> {
+        self.conversations.iter()
+    }
+
+    pub fn listeners(&self) -> impl Iterator<Item = (&'static str, &dyn EventListener)> {
+        self.listeners.iter().map(|(feature, listener)| (*feature, &**listener))
     }
 
     pub fn tool(&self, name: &str) -> Option<&ToolSpec> {
@@ -106,18 +121,11 @@ impl App {
     ) -> Result<ToolOutput> {
         let context = "running a tool";
         let tool = self.registry.tool(name).ok_or(Error::new(ErrorKind::NotFound, context))?;
-        if tool.access > caller.level || tool.effect != Effect::Read {
-            return Err(Error::new(ErrorKind::NotAllowed, context));
-        }
-        tool.handler.run(self, ToolCall { caller, arguments }).await
-    }
-
-    /// Tells every listening feature. One that fails does not stop the others.
-    pub async fn hear(&self, event: &DiscordEvent) {
-        for (feature, listener) in &self.registry.listeners {
-            if let Err(error) = listener.hear(self, event).await {
-                tracing::error!(feature, %error, "a feature could not handle a Discord event");
+        match &tool.effect {
+            Effect::Read(handler) if tool.access <= caller.level => {
+                handler.run(self, ToolCall { caller, arguments: Hidden(arguments) }).await
             }
+            _ => Err(Error::new(ErrorKind::NotAllowed, context)),
         }
     }
 }

@@ -20,7 +20,13 @@ pub struct Rendered {
     pub flags: MessageFlags,
 }
 
-pub fn render(message: &Message) -> Rendered {
+/// Everything the message says, as one or more messages to send in this order. A reply or an edit
+/// takes the first, and the others follow it.
+pub fn render(message: &Message) -> Vec<Rendered> {
+    message.split().iter().map(render_part).collect()
+}
+
+fn render_part(message: &Message) -> Rendered {
     let row = |buttons: &[Button]| {
         Component::ActionRow(ActionRow {
             id: None,
@@ -57,7 +63,8 @@ fn button(button: &Button) -> Component {
 pub fn first_response(plan: &Plan<'_>) -> InteractionResponse {
     let (kind, data) = match plan {
         Plan::Refuse(message) => {
-            let Rendered { content, components, allowed_mentions, flags } = render(message);
+            // Refusals are short, fixed sentences.
+            let Rendered { content, components, allowed_mentions, flags } = render_part(message);
             let data = InteractionResponseData {
                 content: Some(content),
                 components: Some(components),
@@ -80,30 +87,45 @@ pub fn first_response(plan: &Plan<'_>) -> InteractionResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dobby_core::output::ButtonId;
+    use async_trait::async_trait;
+    use dobby_app::{
+        App, Feature,
+        command::{
+            Answer, ButtonCall, ButtonHandler, ButtonSpec, CommandCall, CommandHandler, CommandSpec,
+        },
+        router::{Request, RequestKind},
+    };
+    use dobby_core::{
+        Result, access::AccessLevel, ids::MessageId, output::ButtonId, ports::discord::MessageRef,
+    };
+    use dobby_testkit::TestApp;
+    use twilight_interactions::command::{CommandModel, CreateCommand};
 
     #[test]
     fn no_message_can_mention_anyone() {
-        let message = Message::new("@everyone <@1> <@&2> see https://evil.example");
-        let rendered = render(&message);
-        assert_eq!(
-            serde_json::to_value(&rendered.allowed_mentions).unwrap()["parse"],
-            serde_json::json!([])
-        );
-        assert!(!rendered.content.contains("evil"));
+        let message = Message::new("@everyone <@1> <@&2> see https://evil.example ")
+            .exact(&"@everyone ".repeat(500));
+        let parts = render(&message);
+        assert!(parts.len() > 1);
+        for part in &parts {
+            let mentions = serde_json::to_value(&part.allowed_mentions).unwrap();
+            assert_eq!(mentions["parse"], serde_json::json!([]));
+            assert!(part.content.chars().count() <= 2000 && !part.content.contains("evil"));
+        }
         let refusal = first_response(&Plan::Refuse(message)).data.unwrap();
         assert_eq!(refusal.allowed_mentions, Some(AllowedMentions::default()));
-        assert!(refusal.flags.unwrap().contains(MessageFlags::EPHEMERAL));
     }
 
     #[test]
-    fn buttons_go_in_rows_of_five() {
+    fn buttons_go_in_rows_of_five_on_the_last_part() {
         let id = ButtonId::new("tasks", "done", "1").unwrap();
-        let message = (0..7).fold(Message::new("Pick"), |message, _| {
+        let message = (0..7).fold(Message::new("Pick ".repeat(500)), |message, _| {
             message.button(Button::new(id.clone(), "Done", ButtonStyle::Success))
         });
-        let rows = render(&message).components;
-        let sizes: Vec<_> = rows
+        let parts = render(&message);
+        assert!(parts[0].components.is_empty());
+        let sizes: Vec<_> = parts[1]
+            .components
             .iter()
             .map(|row| match row {
                 Component::ActionRow(row) => row.components.len(),
@@ -111,5 +133,74 @@ mod tests {
             })
             .collect();
         assert_eq!(sizes, [5, 2]);
+    }
+
+    #[derive(CommandModel, CreateCommand)]
+    #[command(name = "probe", desc = "Synthetic")]
+    struct ProbeCommand;
+
+    /// One private command, one public, and a button.
+    struct Probe;
+
+    impl Feature for Probe {
+        fn name(&self) -> &'static str {
+            "probe"
+        }
+
+        fn commands(&self) -> Vec<CommandSpec> {
+            [("private", Visibility::Private), ("public", Visibility::Public)]
+                .map(|(name, reply)| {
+                    let access = AccessLevel::Officer;
+                    let mut spec = CommandSpec::new::<ProbeCommand>(access, reply, Probe);
+                    spec.command.name = name.into();
+                    spec
+                })
+                .into()
+        }
+
+        fn buttons(&self) -> Option<ButtonSpec> {
+            Some(ButtonSpec { access: AccessLevel::Officer, handler: Box::new(Probe) })
+        }
+    }
+
+    #[async_trait]
+    impl CommandHandler for Probe {
+        async fn run(&self, _: &App, _: CommandCall) -> Result<Message> {
+            Ok(Message::new("done"))
+        }
+    }
+
+    #[async_trait]
+    impl ButtonHandler for Probe {
+        async fn run(&self, _: &App, _: ButtonCall) -> Result<Answer> {
+            Ok(Message::new("done").into())
+        }
+    }
+
+    #[tokio::test]
+    async fn each_plan_starts_as_private_or_public_as_it_says() {
+        let test = TestApp::new(&[Box::new(Probe)]).await;
+        let command = |name: &str| RequestKind::Command {
+            name: name.into(),
+            options: vec![],
+            resolved: None,
+        };
+        let message = MessageRef { channel: TestApp::CHANNEL, message: MessageId::new(1) };
+        let press = || RequestKind::Button { id: "probe:x:".into(), message };
+        use InteractionResponseType as Type;
+        for (kind, user, expected, private) in [
+            (command("private"), TestApp::OFFICER, Type::DeferredChannelMessageWithSource, true),
+            (command("public"), TestApp::OFFICER, Type::DeferredChannelMessageWithSource, false),
+            (command("public"), TestApp::STRANGER, Type::ChannelMessageWithSource, true),
+            (press(), TestApp::OFFICER, Type::DeferredUpdateMessage, false),
+            (press(), TestApp::STRANGER, Type::ChannelMessageWithSource, true),
+        ] {
+            let request =
+                Request { user, roles: None, channel: TestApp::CHANNEL, guild: None, kind };
+            let response = first_response(&test.app.plan(request).await);
+            let flags = response.data.and_then(|data| data.flags).unwrap_or(MessageFlags::empty());
+            assert_eq!(response.kind, expected);
+            assert_eq!(flags.contains(MessageFlags::EPHEMERAL), private, "{expected:?}");
+        }
     }
 }

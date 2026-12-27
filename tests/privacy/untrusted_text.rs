@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature,
-    tool::{Effect, ToolCall, ToolHandler, ToolOutput, ToolSpec},
+    tool::{ApprovedCall, Effect, Proposal, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
     ErrorKind, Result,
@@ -15,7 +15,7 @@ use dobby_core::{
     redaction::{Audience, RedactionScope},
 };
 use dobby_testkit::{TestApp, fakes::FakeRedactor};
-use serde_json::json;
+use serde_json::{Value, json};
 
 struct Announce;
 
@@ -27,17 +27,25 @@ impl Feature for Announce {
     fn tools(&self) -> Vec<ToolSpec> {
         let definition =
             ToolDefinition { name: "announce", description: "Posts", parameters: json!({}) };
-        let effect = Effect::Write(ApprovalRule::Requester);
+        let effect = Effect::Write(ApprovalRule::Requester, Box::new(Announce));
         let access = AccessLevel::Guest;
-        vec![ToolSpec { definition, access, effect, handler: Box::new(Announce) }]
+        vec![ToolSpec { definition, access, effect }]
     }
 }
 
 #[async_trait]
-impl ToolHandler for Announce {
-    async fn run(&self, app: &App, call: ToolCall) -> Result<ToolOutput> {
+impl WriteTool for Announce {
+    async fn prepare(&self, _: &App, call: ToolCall) -> Result<Proposal> {
+        Ok(Proposal { parameters: call.arguments, card: Message::new("Post it?") })
+    }
+
+    fn target(&self, _: &Value) -> Result<String> {
+        Ok("channel".into())
+    }
+
+    async fn run(&self, app: &App, _: ApprovedCall) -> Result<ToolOutput> {
         let message = Message::new("posted");
-        app.services.discord.send(Destination::Channel(call.caller.channel), &message).await?;
+        app.services.discord.send(Destination::Channel(TestApp::CHANNEL), &message).await?;
         Ok(message.into())
     }
 }

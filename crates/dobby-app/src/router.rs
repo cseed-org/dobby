@@ -6,7 +6,7 @@
 
 use crate::{
     App, Caller,
-    command::{ButtonCall, CommandCall},
+    command::{Answer, ButtonCall, CommandCall},
 };
 use dobby_core::{
     Error, ErrorKind, Result,
@@ -16,7 +16,7 @@ use dobby_core::{
 };
 use std::collections::BTreeSet;
 use twilight_model::application::interaction::{
-    Interaction, InteractionData, application_command::CommandDataOption,
+    Interaction, InteractionData, InteractionDataResolved, application_command::CommandDataOption,
 };
 
 /// A command or button press, with only what Dobby uses of it.
@@ -30,8 +30,16 @@ pub struct Request {
 }
 
 pub enum RequestKind {
-    Command { name: String, options: Vec<CommandDataOption> },
-    Button { id: String, message: MessageRef },
+    Command {
+        name: String,
+        options: Vec<CommandDataOption>,
+        /// What the options refer to by ID, such as files.
+        resolved: Option<Box<InteractionDataResolved>>,
+    },
+    Button {
+        id: String,
+        message: MessageRef,
+    },
 }
 
 impl Request {
@@ -45,7 +53,8 @@ impl Request {
             .map(|member| member.roles.iter().map(|role| RoleId::new(role.get())).collect());
         let kind = match interaction.data? {
             InteractionData::ApplicationCommand(data) => {
-                RequestKind::Command { name: data.name, options: data.options }
+                let (name, options) = (data.name, data.options);
+                RequestKind::Command { name, options, resolved: data.resolved.map(Box::new) }
             }
             InteractionData::MessageComponent(data) => {
                 let message = MessageId::new(interaction.message?.id.get());
@@ -64,7 +73,7 @@ pub enum Plan<'a> {
     Refuse(Message),
     /// Start a reply with this visibility, then [`run`](Prepared::run) and fill it in.
     Reply(Visibility, Prepared<'a>),
-    /// Acknowledge the press, then run and replace the pressed message.
+    /// Acknowledge the press, then [`run`](Prepared::run) and do what the [`Answer`] says.
     Update(Prepared<'a>),
 }
 
@@ -96,36 +105,44 @@ impl App {
                 .told("Dobby doesn't know that one any more. Try /help.")
         };
         match request.kind {
-            RequestKind::Command { name, options } => {
+            RequestKind::Command { name, options, resolved } => {
                 let spec = self.registry.command(&name).ok_or_else(unknown)?;
                 if spec.access > level {
                     return Err(Error::new(ErrorKind::NotAllowed, "routing a command"));
                 }
-                let call = CommandCall::new(caller, options);
+                let call = CommandCall::new(caller, options, resolved);
                 Ok(Plan::Reply(spec.reply, Prepared(Run::Command(spec, call))))
             }
             RequestKind::Button { id, message } => {
                 let id = ButtonId::parse(&id).ok_or_else(unknown)?;
-                let handler = self.registry.buttons(&id.feature).ok_or_else(unknown)?;
+                let spec = self.registry.buttons(&id.feature).ok_or_else(unknown)?;
+                if spec.access > level {
+                    return Err(Error::new(ErrorKind::NotAllowed, "routing a button"));
+                }
                 let call = ButtonCall { caller, id, message };
-                Ok(Plan::Update(Prepared(Run::Button(handler, call))))
+                Ok(Plan::Update(Prepared(Run::Button(&*spec.handler, call))))
             }
         }
     }
 }
 
 impl Prepared<'_> {
-    /// The handler's message, or the safe text of its error.
-    pub async fn run(self, app: &App) -> Message {
-        let (what, result) = match self.0 {
-            Run::Command(spec, call) => {
-                (spec.command.name.as_str(), spec.handler.run(app, call).await)
-            }
-            Run::Button(handler, call) => ("button", handler.run(app, call).await),
+    /// The handler's answer, or the safe text of its error. A failed press is told to the person
+    /// alone: the pressed message may be a card that others still need.
+    pub async fn run(self, app: &App) -> Answer {
+        let failed = |what: &str, error: &Error| {
+            tracing::warn!(what, %error, "a request failed");
+            Message::error(error)
         };
-        result.unwrap_or_else(|error| {
-            tracing::error!(what, %error, "a request failed");
-            Message::error(&error)
-        })
+        match self.0 {
+            Run::Command(spec, call) => match spec.handler.run(app, call).await {
+                Ok(message) => Answer::Message(message),
+                Err(error) => Answer::Message(failed(&spec.command.name, &error)),
+            },
+            Run::Button(handler, call) => match handler.run(app, call).await {
+                Ok(answer) => answer,
+                Err(error) => Answer::Private(failed("button", &error)),
+            },
+        }
     }
 }

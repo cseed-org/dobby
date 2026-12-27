@@ -5,8 +5,8 @@ use dobby_app::{App, Caller, Feature, Registry, Services, app::ACCESS_POLICY};
 use dobby_core::{
     access::{AccessLevel, AccessPolicy},
     clock::Clock,
-    ids::{ChannelId, RoleId, UserId},
-    ports::discord::Member,
+    ids::{ChannelId, GuildId, MessageId, RoleId, UserId},
+    ports::discord::{Member, MessageRef, PostedMessage},
 };
 use dobby_store::Store;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 /// An [`App`] with the given features on fakes and a real database, at noon UTC on 2026-12-26. Its
 /// server has one officer; everyone else is a stranger.
 pub struct TestApp {
-    pub app: App,
+    pub app: Arc<App>,
     pub clock: Arc<FakeClock>,
     pub discord: Arc<FakeDiscord>,
     pub model: Arc<FakeModel>,
@@ -61,13 +61,32 @@ impl TestApp {
             connectors: connectors.clone(),
             transcriber: Arc::new(transcriber.clone()),
         };
-        let app = App { services, registry: Registry::new(features).unwrap() };
+        let app = Arc::new(App { services, registry: Registry::new(features).unwrap() });
         Self { app, clock, discord, model, dashboard, connectors, transcriber, _folder: folder }
     }
 
     /// The officer, in the test channel, with any level.
     pub fn caller(level: AccessLevel) -> Caller {
         Caller { user: Self::OFFICER, level, channel: Self::CHANNEL, guild: None }
+    }
+
+    /// A message by the officer in the test channel of the server, as Discord sends it.
+    pub fn posted(id: u64, content: &str) -> PostedMessage {
+        PostedMessage {
+            at: MessageRef { channel: Self::CHANNEL, message: MessageId::new(id) },
+            guild: Some(GuildId::new(9)),
+            parent: None,
+            author: Self::OFFICER,
+            author_name: "Sam".into(),
+            author_roles: Some([Self::OFFICER_ROLE].into()),
+            author_is_bot: false,
+            mentions_dobby: false,
+            reply_to: None,
+            sent_at: "2026-12-26T12:00:00Z".parse().unwrap(),
+            edited_at: None,
+            content: content.into(),
+            attachments: vec![],
+        }
     }
 
     pub fn messages_sent(&self) -> usize {

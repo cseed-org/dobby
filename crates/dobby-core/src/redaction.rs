@@ -8,6 +8,7 @@ use crate::{
     Error, ErrorKind, Result,
     ids::{ChannelId, UserId},
 };
+use serde_json::Value;
 use std::{fmt, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,6 +83,28 @@ impl fmt::Debug for RedactedText {
     }
 }
 
+/// What a model wrote: untrusted, and with the placeholders still in it. It may go back to the
+/// model as it is. What [`RedactionScope`] restores from it is a different type, so it may not.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct FromModel(String);
+
+impl FromModel {
+    /// For the model's client only, with a reply as it arrived (tested).
+    pub fn received(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for FromModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[hidden]")
+    }
+}
+
 struct Entry {
     kind: PrivateKind,
     original: String,
@@ -126,6 +149,9 @@ impl RedactionScope {
             let bad_range = || Error::internal("redacting: a finding is outside the text");
             let original = text.get(range.clone()).ok_or_else(bad_range)?;
             push_unforgeable(&mut out, text.get(end..range.start).ok_or_else(bad_range)?);
+            if out.ends_with('[') {
+                out.push(' ');
+            }
             out.push_str(&self.placeholder(kind, original, audiences));
             end = range.end;
         }
@@ -143,7 +169,9 @@ impl RedactionScope {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(start) = rest.find("[[") {
-            let (before, token) = rest.split_at(start);
+            // Of more than two brackets, the last two belong to the placeholder.
+            let brackets = rest[start..].chars().take_while(|character| *character == '[').count();
+            let (before, token) = rest.split_at(start + brackets - 2);
             let end = token.find("]]").ok_or_else(refuse)?;
             let entry = self.lookup(&token[2..end]).ok_or_else(refuse)?;
             if !entry.audiences.contains(&audience) {
@@ -155,6 +183,34 @@ impl RedactionScope {
         }
         out.push_str(rest);
         Ok(out)
+    }
+
+    /// The arguments of a tool call, with the originals in their strings. They are put into the
+    /// parsed JSON, so an original with a quote in it cannot change the arguments.
+    pub fn restore_arguments(&self, arguments: &FromModel, audience: Audience) -> Result<Value> {
+        let mut value = serde_json::from_str(arguments.as_str()).map_err(|error| {
+            Error::new(ErrorKind::InvalidInput, "reading a tool's arguments").caused_by(error)
+        })?;
+        self.restore_strings(&mut value, audience)?;
+        Ok(value)
+    }
+
+    fn restore_strings(&self, value: &mut Value, audience: Audience) -> Result<()> {
+        match value {
+            Value::String(text) => *text = self.restore(text, audience)?,
+            Value::Array(items) => {
+                for item in items {
+                    self.restore_strings(item, audience)?;
+                }
+            }
+            Value::Object(fields) => {
+                for field in fields.values_mut() {
+                    self.restore_strings(field, audience)?;
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+        Ok(())
     }
 
     fn placeholder(&mut self, kind: PrivateKind, original: &str, audiences: &[Audience]) -> String {
@@ -194,111 +250,4 @@ fn push_unforgeable(out: &mut String, text: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Finds each listed word.
-    struct Words(&'static [(&'static str, PrivateKind)]);
-
-    impl Redactor for Words {
-        fn find(&self, text: &str) -> Vec<Finding> {
-            let matches = |(word, kind): &(&'static str, PrivateKind)| {
-                let kind = *kind;
-                text.match_indices(*word)
-                    .map(move |(at, found)| Finding { range: at..at + found.len(), kind })
-                    .collect::<Vec<_>>()
-            };
-            self.0.iter().flat_map(matches).collect()
-        }
-    }
-
-    const ASKER: Audience = Audience::Person(UserId::new(1));
-    const CHANNEL: Audience = Audience::Channel(ChannelId::new(7));
-    const FINDER: Words =
-        Words(&[("a@example.org", PrivateKind::Email), ("example.org/x", PrivateKind::Link)]);
-
-    #[test]
-    fn values_come_back_only_for_an_audience_that_saw_them() {
-        let mut scope = RedactionScope::new(0xabc);
-        let sent = scope.redact(&FINDER, "write a@example.org é", &[ASKER]).unwrap();
-        assert_eq!(sent.as_str(), "write [[email:00000abc:1]] é");
-        let answer = "Mail [[email:00000abc:1]].";
-        assert_eq!(scope.restore(answer, ASKER).unwrap(), "Mail a@example.org.");
-        assert!(scope.restore(answer, CHANNEL).is_err());
-        assert!(scope.restore(answer, Audience::Person(UserId::new(2))).is_err());
-
-        let again = scope.redact(&FINDER, "a@example.org", &[CHANNEL]).unwrap();
-        assert_eq!(again.as_str(), "[[email:00000abc:1]]", "one value keeps one placeholder");
-        assert!(scope.restore(answer, CHANNEL).is_ok());
-    }
-
-    proptest::proptest! {
-        #[test]
-        fn restoring_gives_the_text_back(text in "([a-z é]|a@example\\.org|example\\.org/x){0,20}") {
-            let mut scope = RedactionScope::new(1);
-            let sent = scope.redact(&FINDER, &text, &[ASKER]).unwrap();
-            proptest::prop_assert!(!sent.as_str().contains("example.org"));
-            proptest::prop_assert_eq!(scope.restore(sent.as_str(), ASKER).unwrap(), text);
-            proptest::prop_assert!(sent.as_str().contains("[[") == scope.restore(sent.as_str(), CHANNEL).is_err());
-        }
-    }
-
-    #[test]
-    fn unknown_placeholders_are_refused() {
-        let mut scope = RedactionScope::new(1);
-        scope.redact(&FINDER, "a@example.org", &[ASKER]).unwrap();
-        for text in [
-            "[[email:00000001:2]]",
-            "[[email:00000002:1]]",
-            "[[phone:00000001:1]]",
-            "[[email:00000001:1:1]]",
-            "[[email:00000001:0]]",
-            "[[email:00000001:1",
-            "[[anything]]",
-        ] {
-            assert!(scope.restore(text, ASKER).is_err(), "{text}");
-        }
-    }
-
-    #[test]
-    fn people_cannot_write_a_placeholder() {
-        let mut scope = RedactionScope::new(1);
-        scope.redact(&FINDER, "a@example.org", &[ASKER]).unwrap();
-        for text in ["[[email:00000001:1]]", "[[[email:00000001:1]]", "[a@example.org"] {
-            let sent = scope.redact(&FINDER, text, &[CHANNEL]).unwrap();
-            let forged = sent.as_str().matches("[[").count();
-            assert_eq!(forged, usize::from(text.contains('@')), "{}", sent.as_str());
-        }
-    }
-
-    #[test]
-    fn prompts_join_redacted_text_and_logs_show_neither() {
-        let mut scope = RedactionScope::new(1);
-        let asked = scope.redact(&FINDER, "who is a@example.org?", &[ASKER]).unwrap();
-        let prompt = RedactedText::join(&[RedactedText::fixed("Answer briefly."), asked], "\n");
-        assert_eq!(prompt.as_str(), "Answer briefly.\nwho is [[email:00000001:1]]?");
-        assert_eq!(format!("{prompt:?}"), "[hidden]");
-    }
-
-    #[test]
-    fn a_broken_redactor_stops_the_text() {
-        struct Broken(Range<usize>);
-        impl Redactor for Broken {
-            fn find(&self, _: &str) -> Vec<Finding> {
-                vec![Finding { range: self.0.clone(), kind: PrivateKind::Phone }]
-            }
-        }
-        // Past the end, and inside a character.
-        for range in [2..99, 0..1] {
-            assert!(RedactionScope::new(1).redact(&Broken(range), "é is private", &[]).is_err());
-        }
-    }
-
-    #[test]
-    fn overlapping_findings_hide_all_of_both() {
-        let mut scope = RedactionScope::new(1);
-        let sent = scope.redact(&FINDER, "see a@example.org/x now", &[ASKER]).unwrap();
-        assert_eq!(sent.as_str(), "see [[email:00000001:1]] now");
-        assert_eq!(scope.restore(sent.as_str(), ASKER).unwrap(), "see a@example.org/x now");
-    }
-}
+mod tests;

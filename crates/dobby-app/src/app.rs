@@ -1,6 +1,6 @@
 use crate::Registry;
 use dobby_core::{
-    Result,
+    Error, Result,
     access::{AccessLevel, AccessPolicy},
     clock::Clock,
     ids::{ChannelId, GuildId, RoleId, UserId},
@@ -8,11 +8,16 @@ use dobby_core::{
     redaction::Redactor,
 };
 use dobby_store::{Setting, Store};
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use std::{collections::BTreeSet, sync::Arc};
 
 /// Which Discord roles give which access.
 pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
+
+/// The club's time zone, for due dates, quiet hours and everything else that is local. Read it with
+/// [`App::time_zone`].
+pub const TIME_ZONE: Setting<String> = Setting::new("time_zone");
+const DEFAULT_TIME_ZONE: &str = "America/Los_Angeles";
 
 /// The world outside the features. Tests put fakes and a temporary database here.
 #[derive(Clone)]
@@ -27,7 +32,7 @@ pub struct Services {
     pub transcriber: Arc<dyn Transcriber>,
 }
 
-/// What every handler gets.
+/// What every handler gets. Shared as `Arc<App>`, because work goes on in tasks of its own.
 pub struct App {
     pub services: Services,
     pub registry: Registry,
@@ -46,6 +51,12 @@ pub struct Caller {
 impl App {
     pub fn now(&self) -> Timestamp {
         self.services.clock.now()
+    }
+
+    pub async fn time_zone(&self) -> Result<TimeZone> {
+        let name = self.services.store.settings().get(&TIME_ZONE).await?;
+        TimeZone::get(name.as_deref().unwrap_or(DEFAULT_TIME_ZONE))
+            .map_err(|error| Error::internal("reading the club's time zone").caused_by(error))
     }
 
     /// The person's level now. Pass the roles if Discord just sent them, as it does with a command

@@ -12,6 +12,8 @@ use std::{
 const MAX_START_LINE: u64 = 1024;
 
 fn main() -> ExitCode {
+    // A panic's own text can quote what was said.
+    std::panic::set_hook(Box::new(|_| {}));
     let reason = start(io::stdin().lock());
     let mut line = serde_json::to_vec(&Event::Failed { reason }).unwrap_or_default();
     line.push(b'\n');

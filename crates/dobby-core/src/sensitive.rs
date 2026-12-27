@@ -36,3 +36,14 @@ impl From<String> for Sensitive {
         Self(text)
     }
 }
+
+/// Any other value that stays out of logs, such as JSON with someone's text. It prints as
+/// `[hidden]`.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hidden<T>(pub T);
+
+impl<T> fmt::Debug for Hidden<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[hidden]")
+    }
+}

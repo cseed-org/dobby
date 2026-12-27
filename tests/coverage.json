@@ -1,6 +1,11 @@
 {
   "overall": 85,
   "files": {
+    "crates/dobby-app/src/actions.rs": 95,
+    "crates/dobby-app/src/app.rs": 95,
+    "crates/dobby-app/src/conversation.rs": 95,
+    "crates/dobby-app/src/registry.rs": 95,
+    "crates/dobby-app/src/router.rs": 95,
     "crates/dobby-core/src/access.rs": 95,
     "crates/dobby-core/src/action.rs": 95,
     "crates/dobby-core/src/redaction.rs": 95,

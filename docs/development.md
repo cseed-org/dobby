@@ -49,7 +49,8 @@ To try Dobby in Discord, use your own test server and a separate bot token, neve
 | `release-image.yml` | A published release | Builds, publishes and signs the image |
 
 Actions are pinned to full commit hashes. Dependabot proposes updates weekly, once a version has been out for seven days;
-security updates don't wait. The tools that a workflow downloads (lychee, gitleaks, cargo-deny) are pinned by version and
+security updates don't wait. The tools that a workflow downloads (lychee, gitleaks, cargo-deny,
+nextest, cargo-llvm-cov) are pinned by version and
 checksum, and a person updates those.
 
 ## Releases

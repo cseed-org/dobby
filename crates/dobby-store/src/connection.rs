@@ -38,7 +38,9 @@ fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path).context(OPENING)?;
     db.busy_timeout(Duration::from_secs(5)).context(OPENING)?;
     db.execute_batch(
+        // recursive_triggers: without it, INSERT OR REPLACE leaves the old words in the search index.
         "PRAGMA foreign_keys = ON;
+         PRAGMA recursive_triggers = ON;
          PRAGMA temp_store = MEMORY;
          PRAGMA trusted_schema = OFF;",
     )

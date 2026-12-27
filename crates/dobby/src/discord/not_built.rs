@@ -1,0 +1,56 @@
+use async_trait::async_trait;
+use dobby_core::{
+    Error, Result,
+    ids::{ChannelId, UserId},
+    output::Message,
+    ports::discord::{
+        Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
+        MessageRef, PostedMessage, RoleInfo,
+    },
+    visibility::VisibleChannels,
+};
+
+/// Every call says that it is not built.
+pub struct NotBuilt;
+
+const DISCORD: Error = Error::not_built("the Discord connection");
+
+#[async_trait]
+impl Discord for NotBuilt {
+    async fn send(&self, _: Destination, _: &Message) -> Result<MessageRef> {
+        Err(DISCORD)
+    }
+    async fn edit(&self, _: MessageRef, _: &Message) -> Result<()> {
+        Err(DISCORD)
+    }
+    async fn member(&self, _: UserId) -> Result<Option<Member>> {
+        Err(DISCORD)
+    }
+    async fn visible_channels(&self, _: UserId, _: &[ChannelPlace]) -> Result<VisibleChannels> {
+        Err(DISCORD)
+    }
+    async fn visible_to_all_of(&self, _: ChannelId, _: &[ChannelPlace]) -> Result<VisibleChannels> {
+        Err(DISCORD)
+    }
+    async fn message(&self, _: MessageRef) -> Result<Option<PostedMessage>> {
+        Err(DISCORD)
+    }
+    async fn messages(&self, _: ChannelId, _: MessageRange) -> Result<Vec<PostedMessage>> {
+        Err(DISCORD)
+    }
+    async fn download(&self, _: &Attachment, _: u64) -> Result<Vec<u8>> {
+        Err(DISCORD)
+    }
+    async fn channels(&self) -> Result<Vec<ChannelInfo>> {
+        Err(DISCORD)
+    }
+    async fn roles(&self) -> Result<Vec<RoleInfo>> {
+        Err(DISCORD)
+    }
+    async fn create_thread(&self, _: ChannelId, _: &str) -> Result<ChannelId> {
+        Err(DISCORD)
+    }
+    async fn archive_thread(&self, _: ChannelId) -> Result<()> {
+        Err(DISCORD)
+    }
+}

@@ -13,7 +13,7 @@ fake!(FakeConnectors, ConnectorsState);
 
 #[derive(Default)]
 pub struct ConnectorsState {
-    /// Answers in order. A call without one fails as not connected.
+    /// Answers in order. After them, answers get lost: `ErrorKind::Timeout`.
     pub answers: VecDeque<Value>,
     pub statuses: HashMap<Service, ConnectionStatus>,
     pub calls: Vec<ConnectorCall>,
@@ -23,9 +23,12 @@ pub struct ConnectorsState {
 impl Connectors for FakeConnectors {
     async fn call(&self, call: &ConnectorCall) -> Result<Value> {
         self.0.call(|state| {
+            let failed = |kind| Error::new(kind, "calling a connector");
+            if state.statuses.get(&call.service) != Some(&ConnectionStatus::Connected) {
+                return Err(failed(ErrorKind::NotConfigured));
+            }
             state.calls.push(call.clone());
-            let answer = state.answers.pop_front();
-            answer.ok_or(Error::new(ErrorKind::NotConfigured, "calling a connector"))
+            state.answers.pop_front().ok_or(failed(ErrorKind::Timeout))
         })
     }
 

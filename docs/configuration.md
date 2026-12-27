@@ -1,10 +1,11 @@
 # Configuration
 
-Settings live in two places:
+Settings live in three places:
 
 | Where | What | How to change it |
 | --- | --- | --- |
-| Secret files on the machine | Discord token, model endpoint and its key, dashboard token, optional Composio and Luma keys | Run `setup` again |
+| Secret files on the machine | Discord token, model key, dashboard token, optional Composio and Luma keys | Run `setup` again |
+| `dobby.toml` on the machine | The server's ID, and the addresses of the model and the dashboard | Run `setup` again |
 | Dobby's page in the officer dashboard | Everything else | On the page, as an admin |
 
 Secrets are kept in files, not in environment variables, and Dobby never prints them. Dobby's page never asks for one.
@@ -25,13 +26,18 @@ In the container, everything is in the `data` volume, at `/data`:
 
 `docker compose run --rm dobby backup` copies the database while Dobby runs, and never replaces a file. A backup leaves out
 messages and their search index: after a restore, Dobby reads recent messages from Discord again. It doesn't hold the
-secrets or `dobby.toml` either. Keep it private all the same, because it has summaries, decisions and tasks.
+secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
+actions that wait or were done, such as posts.
+
+After a restore, no approval card from before works, so ask again for what was still waiting. Jobs that were due while Dobby
+was off run, except those that must not happen twice, such as sending a reminder: they are skipped.
 
 ## On Dobby's page
 
 | Setting | Default |
 | --- | --- |
 | Channels Dobby remembers | None. An admin turns on each one |
+| The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
 | Weekly digest: channel and time | **To fill in**. It uses only channels that everyone who can see the digest's channel can also see |
 | Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
 | Instagram DM relay | Off |

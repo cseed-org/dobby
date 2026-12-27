@@ -115,6 +115,18 @@ fn sql_stays_in_the_store() {
 }
 
 #[test]
+fn only_the_models_client_says_what_the_model_wrote() {
+    // Anywhere else, unredacted text could reach the model as if it came from there.
+    let allowed = ["crates/dobby-app/src/agent/client", "crates/dobby-core/src/redaction"];
+    let call = ["FromModel::", "received("].concat();
+    for (name, text) in sources() {
+        let is_test = name.contains("/tests/") || name.starts_with("crates/dobby-testkit/");
+        let may = is_test || allowed.iter().any(|path| name.starts_with(path));
+        assert!(may || !text.contains(&call), "{name} makes text of the model's");
+    }
+}
+
+#[test]
 fn files_stay_short() {
     for (name, text) in sources() {
         let lines = text.lines().count();

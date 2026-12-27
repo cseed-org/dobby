@@ -18,24 +18,32 @@ Dobby is one Rust program, one SQLite file and one container. The Python version
 
 ## Where things go
 
-Each lane owns its modules. Shared files get one line per lane: `lib.rs`, `features/mod.rs`, `wiring.rs`, `migrations.rs`.
+Each lane owns its modules. They all exist already, so no lane has to edit a list of modules or features.
 
-| Lane | Modules |
+| Lane | Owns |
 | --- | --- |
-| Discord, access, confirmations | `dobby/src/discord/`, cards and buttons in `dobby-app/src/actions.rs` |
-| Memory, catch-up, ask | `dobby-app/src/memory/`, `dobby-store/src/{messages,topics,decisions}.rs` |
-| Agent, redaction, evals | `dobby-app/src/agent/` |
-| Dashboard, requests, countdown, onboarding | `dobby-app/src/dashboard/`, `dobby-app/src/features/` |
-| Connectors | `dobby-app/src/connectors/` |
-| Site, setup, doctor | `dobby/src/web/`, `dobby/src/setup/`, `dobby/src/doctor/` |
-| Meetings | `dobby-app/src/meetings/`, `dobby-store/src/meetings.rs`, `dobby-transcribe` |
-| Tasks, reminders, digest | `dobby-app/src/features/`, `dobby-store/src/tasks.rs` |
+| A. Discord, access, confirmations | `dobby/src/discord/`, `ports/discord.rs`, `router.rs`, `events.rs`, `actions.rs`, `features/{confirmations,help}.rs` |
+| B. Memory, catch-up, ask | `dobby-app/src/memory/`, `dobby-store/src/{messages,topics,decisions,changes}.rs` |
+| C. Agent, redaction, evals | `dobby-app/src/agent/`, `ports/model.rs`, `conversation.rs`, `core/redaction.rs`, `wiring/{model,redactor}.rs` |
+| D. Dashboard, requests, countdown, onboarding | `dobby-app/src/dashboard/`, `ports/dashboard.rs`, `features/{requests,countdown,onboarding,calendar}.rs` (`calendar` has `/email`), `wiring/dashboard.rs` |
+| E. Connectors | `dobby-app/src/connectors/`, `ports/connectors.rs`, `wiring/connectors.rs` |
+| F. Site, setup, doctor | `config.rs`, `cli.rs`, `run.rs`, and new `dobby/src/{web,setup,doctor}/` |
+| T. Test suite | `tests/`, `dobby-testkit` and every simulated service |
+| Meetings | `dobby-app/src/meetings/`, `dobby-store/src/meetings.rs`, `ports/transcriber.rs`, `wiring/transcriber.rs`, `dobby-transcribe` |
+| Tasks, reminders, digest | `features/{tasks,reminders,digest}.rs`, `dobby-store/src/tasks.rs` |
+
+`ports/` is in `dobby-core/src`, `features/` in `dobby-app/src`, `wiring/` in `dobby/src`. Need a change in another lane's file?
+Agree on it with that lane first. Whoever changes a port also changes its fake, its contract check and its `NotBuilt`.
+Until lane T's simulated Discord and lane A's client are there, test with `TestApp`.
+
+These files belong to everyone: `Cargo.toml`, `Cargo.lock`, `migrations.rs`, `backup.rs`, `tests/coverage.json`, `docs/`.
+On a conflict in `Cargo.lock`, take the base branch's and let `cargo` add yours again.
 
 ## Add a feature
 
 1. Write `crates/dobby-app/src/features/<name>.rs`, or a folder: a type that implements `Feature`.
    `crates/dobby-app/tests/example_feature.rs` is a complete one, with its tests.
-2. Add its line to `features::all()`.
+2. Return it from its module's `features()`.
 3. New data: a typed method in `dobby-store`, and a migration if the schema changes.
 4. Test it through `App` with the fakes and a real database. Test who may not use it, too.
 
@@ -44,31 +52,41 @@ A feature declares what it has, and the program does the rest:
 | Method | For |
 | --- | --- |
 | `commands` | Slash commands. Each states the access it needs and whether its reply is private |
-| `buttons` | Presses of its buttons. Check who pressed: anyone who sees a button can |
-| `tools` | What the model may ask for. `Effect::Write` runs only from an approved action |
-| `jobs` | Scheduled work, or runs added with `store.jobs().add` |
-| `listener` | Messages posted, edited and deleted |
+| `buttons` | Presses of its buttons, from the access it states. An error is told to that person alone and leaves the message as it is |
+| `conversation` | Answering messages: in a flow or thread it keeps open, or (one feature only) every other DM and mention |
+| `tools` | What the model may ask for. A write tool says what would happen (`prepare`), and runs only when that was approved |
+| `jobs` | Scheduled work, or runs added with `App::add_job`. Work that waits for the model goes to `Runner::Model` |
+| `listener` | Keeping the database in step with messages posted, edited and deleted. In order, quick, database only, safe to repeat |
 | `help` | Its lines in `/help` |
 
 ## Add a migration
 
 Take the next number, add the file to `FILES` in `dobby-store/src/migrations.rs`, and use `STRICT` tables. If another
 branch merged that number first, renumber yours. Never edit, rename or renumber one that is on `main` or `rewrite/rust`.
+The one exception: before 1.0, one pull request may join all of them into `0001`, because no installation exists yet.
+
+A new table also goes into a list in `backup.rs`: copied, or left out because it holds what people wrote (tested).
 
 ## Rules
 
 - **SQL** only in `dobby-store`. Tested.
 - **Outside systems** only behind a port. The store is not one: tests use real SQLite.
-- **What Dobby says** is a `Message`. It cannot ping anyone, and it removes every URL from its text; add links with
-  `Link` or `LinkPolicy`. Only `dobby/src/discord/render.rs` turns it into a Discord message.
+- **What Dobby says** is a `Message`. It cannot ping anyone, and it removes every URL from its text. Add links with `Link`
+  or `LinkPolicy`, and sources with `cite`. It can be any length: sending splits it. Only `dobby/src/discord/render.rs`
+  turns it into Discord messages.
+- **Approvals**: a card shows what will happen with `Message::exact`, never shortened. Everything a write needs is in its
+  parameters, also the channel. Give `ApprovedCall::key` to services that ignore a repeat.
+- **HTTP** goes through `dobby_app::http`, which maps failures to an `ErrorKind` and never repeats a write.
 - **What the model gets** is `RedactedText`, from a `RedactionScope` made for that one request. What it returns is
   untrusted: check it, and restore placeholders only for the audience that will see them.
-- **Remembered messages**: ask `Discord::visible_channels` first and pass the result to the query. Never cache it.
+- **Remembered messages**: ask `Discord::visible_channels` first and pass the result to the query. Never cache it. Read
+  through the `readable_` views, which hide what was just edited or deleted. Delete with `Store::purge`.
 - **Errors**: `Error::new(kind, "what Dobby was doing")`. People see only `user_text()`. For a write, use a kind that
   `had_no_effect()` accepts only when nothing can have changed; every other kind makes the action `unknown`.
 - **Logs** hold names of things, IDs and counts. Text people wrote is `Sensitive`; traced functions use
   `#[instrument(skip_all)]` (tested). Never log a cause's text.
-- **Time**: ask `app.now()`. Store UTC milliseconds; keep a zone and local time for what repeats.
+- **Time**: ask `app.now()`. Store UTC milliseconds; keep a zone and local time for what repeats. Local means
+  `app.time_zone()`.
 - **Limits**: 800 lines a file (tested), 150 a function (Clippy). No `unsafe`, and no `unwrap`, `expect` or `panic!`
   outside tests.
 - **Dependencies**: versions in the root `Cargo.toml`, only ones in use. `rusqlite` moves together with
@@ -85,9 +103,10 @@ branch merged that number first, renumber yours. Never edit, rename or renumber 
 | `contract` | `dobby-app/tests/contract/` | `dobby_testkit::contract` on each fake and on each real client in front of a mock server |
 | `e2e` | `tests/e2e/` | The real program against simulated services |
 | `privacy` | `tests/privacy/` | Promises to people: a failure blocks every merge |
-| `coverage` | `tests/coverage.json` | The least coverage, overall and for sensitive files. Raise a number, never lower it |
+| `coverage` | `tests/coverage.json` | The least coverage, overall and for sensitive files. Raise a number, never lower it. Add new files that decide about access, approvals or private text, with their tests in a sibling `tests.rs`, which does not count |
 
-- Time is simulated: move `FakeClock`, or `DobbyProcess::set_time` for the real program. Don't sleep.
+- Time is simulated: move `FakeClock`, or `DobbyProcess::set_time` for the real program, which returns when everything due
+  at that time has ended. Don't sleep.
 - `DobbyProcess::new` takes extra settings: point `discord.api_url`, `discord.gateway_url`, `model.base_url`,
   `dashboard.url` and `connectors.*_url` at the simulated services. A new outside address needs a setting too.
 - Test refusals and failures as well. A fixed bug gets a test that failed before.
@@ -106,7 +125,7 @@ cargo deny check
 CI (`.github/workflows/ci.yml`) runs these, with one job per suite, coverage, a secret scan, and the image for amd64 and
 arm64.
 
-Without Rust on your computer, run them in Docker. The volumes keep the downloads and the build:
+Without Rust on your computer, or on Windows, where some suites need Unix, run them in Docker. The volumes keep the downloads and the build:
 
 ```sh
 docker run --rm -v "$PWD:/src" -w /src \

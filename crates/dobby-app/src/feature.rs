@@ -1,6 +1,7 @@
 use crate::{
     App,
-    command::{ButtonHandler, CommandSpec},
+    command::{ButtonSpec, CommandSpec},
+    conversation::ConversationSpec,
     jobs::JobSpec,
     tool::ToolSpec,
 };
@@ -20,7 +21,11 @@ pub trait Feature: Send + Sync {
         vec![]
     }
 
-    fn buttons(&self) -> Option<Box<dyn ButtonHandler>> {
+    fn buttons(&self) -> Option<ButtonSpec> {
+        None
+    }
+
+    fn conversation(&self) -> Option<ConversationSpec> {
         None
     }
 
@@ -37,9 +42,12 @@ pub trait Feature: Send + Sync {
     }
 }
 
-/// Hears what happens in Discord.
+/// Hears everything that happens in Discord, in order, to keep the database in step. Later events
+/// wait for it, so do database work only and leave the rest to a job. To answer someone, use a
+/// conversation instead.
 #[async_trait]
 pub trait EventListener: Send + Sync {
+    /// After an error, an edit or deletion is heard again later, by every listener: handle a repeat.
     async fn hear(&self, app: &App, event: &DiscordEvent) -> Result<()>;
 }
 

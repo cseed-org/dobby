@@ -13,12 +13,13 @@ How it fits together is in [Architecture](architecture.md).
 
 **Reopen when** (proposed) Dobby has to run on more than one machine at once.
 
-## Five crates
+## Five crates, and one for tests
 
 **Chosen:** `dobby-core`, `dobby-store`, `dobby-app`, `dobby` and `dobby-transcribe`. The first plan had nine.
 
 - Each boundary costs upkeep, so features are modules in one crate.
 - The speech libraries are heavy. In their own program they stay out of everyone's build.
+- A sixth, `dobby-testkit`, holds the tests' stand-ins. It is never part of the program, and a test checks that.
 
 **Reopen when** (proposed) builds of `dobby-app` become slow enough to hold people up.
 

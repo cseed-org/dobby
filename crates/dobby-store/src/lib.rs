@@ -6,16 +6,23 @@
 mod actions;
 mod audit;
 mod backup;
+mod changes;
 mod connection;
+pub mod decisions;
 mod jobs;
+pub mod meetings;
+pub mod messages;
 mod migrations;
 mod settings;
+pub mod tasks;
 #[cfg(test)]
 mod testing;
+pub mod topics;
 
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
 pub use audit::{Audit, AuditEntry};
-pub use jobs::{ClaimedJob, JobOutcome, Jobs, LeaseOwner, NewJob};
+pub use changes::{Changes, MessageChange, PendingChange};
+pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use settings::{Setting, Settings};
 
 use connection::Worker;
@@ -64,6 +71,10 @@ impl Store {
         Actions(self)
     }
 
+    pub fn changes(&self) -> Changes<'_> {
+        Changes(self)
+    }
+
     pub fn audit(&self) -> Audit<'_> {
         Audit(self)
     }
@@ -101,6 +112,28 @@ impl Store {
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
         self.transact(context, move |db| work(db).context(context)).await
+    }
+
+    /// Like [`write`](Self::write), for work that removes what people wrote. Afterwards no copy of it
+    /// is left in the files: neither in free pages nor in the write-ahead log.
+    // For the memory lane; its tests hold the promise until then.
+    #[allow(dead_code)]
+    pub(crate) async fn purge<T: Send + 'static>(
+        &self,
+        context: &'static str,
+        work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let value = self.write(context, work).await?;
+        self.0
+            .writer
+            .run(context, move |db| {
+                let busy: i64 = db
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                    .context(context)?;
+                if busy == 0 { Ok(()) } else { Err(Error::internal(context)) }
+            })
+            .await?;
+        Ok(value)
     }
 
     pub(crate) async fn read<T: Send + 'static>(
@@ -158,4 +191,50 @@ fn random_hex() -> Result<String> {
     getrandom::fill(&mut bytes)
         .map_err(|error| Error::internal("asking the system for randomness").caused_by(error))?;
     Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::store;
+
+    #[tokio::test]
+    async fn purged_words_are_in_no_file() {
+        let (store, folder) = store();
+        let fill = "INSERT INTO messages (id, channel_id, author_id, author_name, content,
+                 content_hash, sent_at, expires_at)
+             WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+             SELECT i, 2, 3, 'Sam', 'zanzibar ' || i || hex(randomblob(40)), x'00', 0, 1 FROM n";
+        let filled = store.write("filling the test database", move |db| db.execute(fill, []));
+        assert_eq!(filled.await.unwrap(), 1500);
+        let found = || {
+            std::fs::read_dir(folder.path()).unwrap().any(|entry| {
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+                bytes.windows(8).any(|part| part == b"zanzibar")
+            })
+        };
+        assert!(found());
+        store.purge("purging", |db| db.execute("DELETE FROM messages", [])).await.unwrap();
+        assert!(!found());
+    }
+
+    #[tokio::test]
+    async fn replacing_a_message_takes_its_old_words_out_of_the_search() {
+        let (store, _folder) = store();
+        for (words, found) in [("mixer", [1, 0]), ("picnic", [0, 1])] {
+            let counts = store.write("replacing a message", move |db| {
+                db.execute(
+                    "INSERT OR REPLACE INTO messages (id, channel_id, author_id, author_name,
+                         content, content_hash, sent_at, expires_at)
+                     VALUES (1, 2, 3, 'Sam', ?1, x'00', 0, 1)",
+                    [words],
+                )?;
+                let count = |word: &str| {
+                    let sql = "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH ?1";
+                    db.query_row(sql, [word], |row| row.get::<_, i64>(0))
+                };
+                Ok([count("mixer")?, count("picnic")?])
+            });
+            assert_eq!(counts.await.unwrap(), found);
+        }
+    }
 }

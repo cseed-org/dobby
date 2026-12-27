@@ -18,4 +18,4 @@ pub mod visibility;
 
 pub use error::{Error, ErrorKind, Result};
 pub use secrecy::{ExposeSecret, SecretString};
-pub use sensitive::Sensitive;
+pub use sensitive::{Hidden, Sensitive};
