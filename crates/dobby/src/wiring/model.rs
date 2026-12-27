@@ -14,7 +14,8 @@ pub fn connect(config: &Config) -> Result<Arc<dyn Model>> {
     else {
         return Ok(Arc::new(NotSetUp));
     };
-    Ok(Arc::new(ModelClient::new(url, name, key.clone(), ModelClient::TIME_LIMIT)?))
+    let (thinking, limit) = (config.model.thinking, ModelClient::TIME_LIMIT);
+    Ok(Arc::new(ModelClient::new(url, name, key.clone(), thinking, limit)?))
 }
 
 struct NotSetUp;
