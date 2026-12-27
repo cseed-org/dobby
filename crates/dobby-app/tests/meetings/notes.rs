@@ -378,7 +378,7 @@ async fn someone_without_dms_still_gets_the_draft() {
 }
 
 #[tokio::test]
-async fn the_name_of_a_draft_event_that_nobody_said_is_not_in_the_notes() {
+async fn the_name_of_a_draft_event_is_only_on_the_dashboard() {
     let test = world().await;
     test.dashboard.edit(|state| {
         state.events[0].status = dobby_core::ports::dashboard::EventStatus::Draft;
@@ -388,11 +388,7 @@ async fn the_name_of_a_draft_event_that_nobody_said_is_not_in_the_notes() {
     found(&test, &[item("task", "decided", "Book the room", None, 1, ROOM)]);
     written(&test, "", &[(1, "Book the room")]);
     write(&test).await;
-    let text = last(&test);
-    assert!(
-        text.starts_with("**Notes of this meeting**") && text.contains("Book the room"),
-        "{text}"
-    );
+    assert_eq!(filed(&test), ["", "[mixer] task: Spring mixer: Book the room"]);
     let all = test
         .discord
         .edit(|state| state.sent.iter().map(|sent| sent.message.text()).collect::<String>());

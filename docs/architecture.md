@@ -155,14 +155,20 @@ nobody stopped, and a restart changes nothing.
    drops what has no exact quote, or a number, owner or date that isn't in it.
 3. Each can belong to several events or projects, or to none. Code finds them from the words people used. If more than one
    fits a name, none is chosen.
-4. Each item is read without the others. A text that may not be understood alone, such as "It is on Friday", gets the name of
-   its event in front.
+4. Each item is read without the others, so a text that doesn't name its event gets the name in front.
 5. The model writes one summary of the meeting and a shorter wording of each item. Status, owner, date and event stay as they
    were found, and a wording that loses the name of its event or its subject isn't used. Code counts the words for each event,
    asks once for a shorter version above 120, and then drops the least certain and says how many.
-6. Dobby reads the meeting again. If anything changed, it begins anew. Then it shows the notes.
+6. Dobby reads the meeting again. If anything changed, it begins anew. Then it files the notes.
 
-Each answer stays in memory until the notes are shown, so a slow model isn't asked for the same twice.
+The notes go to a draft on the dashboard, which Dobby makes when the meeting has ended, in the name of whoever started it.
+Before the draft is there, the model isn't asked. The finished notes are stored with their key and sent with the same key until
+the dashboard answers, so a lost answer or a restart files nothing twice. Notes that were written anew get a new key. While they
+wait, the dashboard hears every hour that Dobby is at it. After 24 hours, or when the channel is deleted, Dobby deletes them and
+tells the dashboard that there will be none.
+
+What the model found stays in memory until the notes are finished, so a slow model isn't asked for the same twice. `deliver` in
+`dobby-app/src/meetings` does all this for any transcript and any draft.
 
 A recorded meeting:
 
@@ -170,5 +176,5 @@ A recorded meeting:
 2. The audio stays in locked memory while `dobby-transcribe` turns it into text.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.
-4. The notes go to the dashboard as one entry for the meeting, with links to the events and projects that are certain.
+4. The notes go to the draft that the officer made on the dashboard, by the same `deliver`.
 5. The audio and transcript are deleted.
