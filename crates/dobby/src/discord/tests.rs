@@ -21,7 +21,7 @@ use dobby_core::{
     ports::{discord::DiscordEvent, model::ToolDefinition},
 };
 use dobby_testkit::{
-    TestApp,
+    TestApp, contract,
     discord::{Asked, Failure, SimulatedDiscord},
 };
 use jiff::SignedDuration;
@@ -221,6 +221,22 @@ impl Running {
         self.gateway.await.unwrap();
         assert_eq!(self.discord.unexpected(), [""; 0]);
     }
+}
+
+/// The same check as on the fake, which most tests use, so that the two can't drift apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_client_keeps_the_contract_too() {
+    let discord = SimulatedDiscord::start();
+    let channel = discord.channel("general");
+    let (closed, stranger) = (discord.person("Sam", &[]), discord.person("Robin", &[]));
+    discord.close_dms(closed);
+    discord.leave(stranger);
+    let clock = TestApp::new(&[]).await.clock;
+    let (token, address) = (SimulatedDiscord::TOKEN.into(), discord.address());
+    let connection =
+        Connection::to(token, SimulatedDiscord::GUILD, clock, Some(&address), None).unwrap();
+    contract::discord(&connection.rest, channel, closed, stranger).await;
+    assert_eq!(discord.unexpected(), [""; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
