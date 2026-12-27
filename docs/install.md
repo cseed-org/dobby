@@ -57,8 +57,13 @@ docker compose restart
 
 Never enter a key on Dobby's page: it never asks for one.
 
-The link gives the bot only what it needs: View Channels, Send Messages, Read Message History, Create Public Threads and Send
-Messages in Threads. Keep the bot out of a channel by removing its **View Channel** permission there.
+> [!WARNING]
+> Use a Discord application of its own for Dobby 1.0, also for a trial. It can't share one with the old Python bot: Dobby 1.0
+> empties the server's list of commands, and both would answer every message. Never run two Dobbys with one token either:
+> they answer everything twice.
+
+The link gives the bot only what it needs: View Channels, Send Messages, Send Messages in Threads, Read Message History,
+Create Public Threads and Manage Threads. Keep the bot out of a channel by removing its **View Channel** permission there.
 
 Then open **Dobby** in the officer dashboard's sidebar. Choose the channels Dobby may remember and where the weekly digest
 goes. Until you choose a channel, Dobby remembers none. [Configuration](configuration.md) covers the rest. In Discord,

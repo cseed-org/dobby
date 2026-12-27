@@ -216,7 +216,8 @@ impl Live {
         // The other two permissions work only for a named officer who finished setting up there.
         for officer in active.filter_map(|officer| officer["discordId"].as_str()).take(20) {
             let headers = [(OFFICER, officer)];
-            let ask = |method, path| self.ask_dashboard(address, access, token, method, path, &headers);
+            let ask =
+                |method, path| self.ask_dashboard(address, access, token, method, path, &headers);
             let options = ask(Method::GET, "request-options").await?;
             match (options.status, options.code()) {
                 (200, _) => {}

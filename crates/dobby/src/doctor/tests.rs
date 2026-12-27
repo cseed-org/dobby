@@ -29,10 +29,14 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
         ("/api/v10/applications/@me", json!({"id": "42", "name": "Dobby", "flags": 1 << 19})),
         (
             "/api/v10/users/@me/guilds",
-            json!([{"id": "9", "name": "Club", "permissions": "309237713920"}]),
+            json!([{"id": "9", "name": "Club", "permissions": "326417583104"}]),
         ),
         ("/v1/models", json!({"data": [{"id": "small"}]})),
-        ("/api/agent/dobby/officers", json!({"officers": []})),
+        (
+            "/api/agent/dobby/officers",
+            json!({"officers": [{"active": false, "discordId": null}, {"active": true, "discordId": "1"}]}),
+        ),
+        ("/api/agent/dobby/request-options", json!({"funds": []})),
         ("/api/agent/dobby/sign-in-key", json!({"publicKey": "A".repeat(43)})),
         ("/health/live", json!({})),
         ("/api/v3.1/connected_accounts", json!({})),
@@ -42,6 +46,10 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
         let mock = Mock::given(path(place)).respond_with(answer);
         mock.with_priority(5).mount(&services).await;
     }
+    let refusal =
+        ResponseTemplate::new(400).set_body_json(json!({"error": {"code": "bad_request"}}));
+    let meetings = Mock::given(path("/api/agent/dobby/meetings")).respond_with(refusal);
+    meetings.with_priority(5).mount(&services).await;
     let config = Config::load(Some(&folder.path().join("dobby.toml"))).unwrap();
     (folder, services, config)
 }
@@ -93,7 +101,8 @@ async fn each_fault_is_named_with_its_fix() {
     let lacking = json!([{"id": "9", "name": "Club", "permissions": "1024"}]);
     let elsewhere = json!([{"id": "10", "name": "Other", "permissions": "8"}]);
     let no_intent = json!({"id": "42", "name": "Dobby", "flags": 0});
-    let cases: [(Check, &str, u16, Value, &str); 10] = [
+    let forbidden = json!({"error": {"code": "forbidden"}});
+    let cases: [(Check, &str, u16, Value, &str); 12] = [
         (Check::Discord, "/api/v10/applications/@me", 401, json!({}), "bot token"),
         (Check::Discord, "/api/v10/applications/@me", 200, no_intent, "Message Content"),
         (Check::Discord, "/api/v10/users/@me/guilds", 200, lacking, "Send Messages"),
@@ -107,6 +116,14 @@ async fn each_fault_is_named_with_its_fix() {
             json!({"publicKey": "B".repeat(43)}),
             "another key",
         ),
+        (
+            Check::Dashboard,
+            "/api/agent/dobby/request-options",
+            403,
+            forbidden.clone(),
+            "dobby:requests",
+        ),
+        (Check::Dashboard, "/api/agent/dobby/meetings", 403, forbidden, "dobby:write"),
         (Check::Page, "/health/live", 502, json!({}), "tunnel"),
         (Check::Composio, "/api/v3.1/connected_accounts", 401, json!({}), "key"),
         (Check::Luma, "/v1/api-keys/get-self", 403, json!({}), "key"),
@@ -124,6 +141,13 @@ async fn each_fault_is_named_with_its_fix() {
     let mock = Mock::given(path("/api/agent/dobby/sign-in-key"));
     mock.respond_with(ResponseTemplate::new(404)).with_priority(1).mount(&services).await;
     assert!(matches!(look(Check::Dashboard, &config).await, Finding::Warning(_)));
+
+    let (_folder, services, config) = healthy().await;
+    let nobody = ResponseTemplate::new(200).set_body_json(json!({"officers": []}));
+    let mock = Mock::given(path("/api/agent/dobby/officers")).respond_with(nobody);
+    mock.with_priority(1).mount(&services).await;
+    let line = look(Check::Dashboard, &config).await.line(Check::Dashboard);
+    assert!(line.starts_with("WARNING") && line.contains("no active officer"), "{line}");
 }
 
 #[test]

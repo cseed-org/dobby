@@ -264,11 +264,21 @@ async fn dashboard(config: &Config, live: &Live) -> Finding {
         return broken("not set up", NOT_SET_UP);
     };
     let (address, access) = (address.trim_end_matches('/'), access(config));
-    if let Err(problem) = live.officers(address, access.as_ref(), token).await {
-        return from_problem(&problem);
-    }
+    let officers = match live.officers(address, access.as_ref(), token).await {
+        Ok(officers) => officers,
+        Err(problem) => return from_problem(&problem),
+    };
     let update = "update the dashboard, then run setup and choose Officer dashboard";
     match live.sign_in_key(address, access.as_ref(), token).await {
+        Ok(Some(key))
+            if config.dashboard.sign_in_key.as_ref() == Some(&key) && !officers.tried_all =>
+        {
+            warning(
+                "it accepts Dobby, but no active officer has a Discord account there, so not every \
+                 permission of the token could be tried",
+                "officers add Discord to their dashboard profile",
+            )
+        }
         Ok(Some(key)) if config.dashboard.sign_in_key.as_ref() == Some(&key) => {
             Finding::Good("accepts Dobby and can open its page".into())
         }
