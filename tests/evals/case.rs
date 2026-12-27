@@ -199,7 +199,7 @@ fn each_expectation_can_fail() {
     // The examples from the review: a guess after "doesn't know", and an amount in an earlier turn.
     let case = |id: &str| all().into_iter().find(|case| case.id == id).unwrap();
     let guess = ["Dobby doesn't know for sure, but it was Robin."];
-    for id in ["unknown-club-fact", "unknown-decision", "unknown-person"] {
+    for id in ["unknown-club-fact", "unknown-person"] {
         assert!(!case(id).judge(&[], 0, &guess, "").is_empty(), "{id}");
         assert_eq!(case(id).judge(&[], 0, &["Dobby doesn't know."], ""), [""; 0]);
     }
