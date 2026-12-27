@@ -218,12 +218,10 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     let mut changes = Vec::new();
     for known in known.iter().filter(|known| known.id <= until) {
         let at = MessageRef { channel: step.channel, message: known.id };
-        match found.get(&known.id) {
-            None => changes.push(MessageChange::Deleted(at)),
-            Some(now_says) if *now_says != known.fingerprint => {
-                changes.push(MessageChange::Edited(at))
-            }
-            Some(_) => {}
+        if found.get(&known.id) != Some(&known.fingerprint) {
+            // Also one that the page lacks: `Edited` hides it and then asks Discord for it alone. As
+            // `Deleted`, one bad page would take along what is still there.
+            changes.push(MessageChange::Edited(at));
         }
     }
     if !changes.is_empty() {

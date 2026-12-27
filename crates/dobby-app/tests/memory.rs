@@ -250,8 +250,16 @@ async fn a_page_with_gaps_is_not_taken_for_deleted() {
     work(&test).await;
     a_minute(&test).await;
     assert_eq!(known(app, CHANNEL).await.len(), 5);
-    // The same page without the others is true once they are gone.
-    test.discord.edit(|state| state.posted.drain(..4).for_each(drop));
+    // One is really deleted while the page has gaps. It must not take the others along.
+    let first = test.discord.edit(|state| state.posted.remove(0)).at.message;
+    app.receive(DiscordEvent::Reconnected).await;
+    test.clock.advance(HOUR);
+    work(&test).await;
+    a_minute(&test).await;
+    let left = known(app, CHANNEL).await;
+    assert!(left.len() == 4 && left.iter().all(|known| known.id != first));
+    // The same page is true once the others are gone too.
+    test.discord.edit(|state| state.posted.drain(..3).for_each(drop));
     app.receive(DiscordEvent::Reconnected).await;
     test.clock.advance(HOUR);
     work(&test).await;
