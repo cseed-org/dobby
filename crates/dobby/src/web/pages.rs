@@ -550,8 +550,9 @@ fn before_recording(goes_on: bool) -> Markup {
                 h2 { "2. Everyone's agreement" }
                 p {
                     "Dobby turns the sound into text on its own machine and never stores the sound. On the way there, it \
-                     can pass through Cloudflare. The text goes to the club's language model for the notes, and is \
-                     deleted after that, at the latest after a day."
+                     can pass through Cloudflare. For the notes, the text goes to the club's language model, which runs \
+                     at Modal, a hosted service. Dobby deletes the text after that, at the latest a day after the end \
+                     of the recording."
                 }
                 label class="tick" { input type="checkbox" id="agreed"; "Everyone here agreed to be recorded" }
                 p class="quiet" { "Dobby notes that you confirmed this, and when." }

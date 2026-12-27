@@ -70,8 +70,8 @@ class Microphone extends AudioWorkletProcessor {
     if (this.count < BATCH) return;
     const level = Math.sqrt(this.power / BATCH);
     const samples = this.batch;
-    // The time is taken here: the page can be late, and while a phone sleeps nothing runs.
-    const told = { samples, level, peak: this.peak, until: Date.now() };
+    // By the clock of the sound: the page can be late.
+    const told = { samples, level, peak: this.peak, until: currentTime };
     this.port.postMessage(told, [samples.buffer]);
     this.batch = new Int16Array(BATCH);
     this.count = 0;

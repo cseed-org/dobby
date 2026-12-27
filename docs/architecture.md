@@ -170,12 +170,17 @@ A recorded meeting:
    page of Dobby's with scripts, exactly two of them. It makes 16 kHz mono 16-bit samples itself, so Dobby never reads a
    browser's audio format, and sends them in numbered pieces of five seconds. Each one stays in the page's memory until Dobby
    has confirmed it. Dobby counts them once and in order.
-   - The club has one recording at a time. It ends when the officer stops it, after three hours, after 15 minutes without a
-     sign of the browser, or when the dashboard says that they may not record it. Dobby asks that every minute; no answer
-     doesn't end it.
+   - The club has one recording at a time. It ends when the officer stops it, after three hours, after 35 minutes without a
+     sign of the browser, or when the dashboard says that they may not record it. Dobby asks that every minute while the page
+     is there, otherwise every five; no answer doesn't end it.
+   - The page keeps half an hour of sound without a connection. Dobby waits longer than that, and sound from before the end of
+     the three hours still counts when it arrives after them.
+   - A start ends what it began even if the browser hangs up. The recording begins when the speech to text is ready.
+   - The page measures time by a clock that nobody can set, and corrects it by Dobby's answers.
    - Being signed in lasts an hour, a recording longer. So a recording has its own cookie and key, which are good only for its
      sound. Going on in another tab gives new ones, and the old ones stop working.
-   - Pauses, a closed tab and lost sound are kept as gaps, for the notes.
+   - Pauses, a closed tab and lost sound are kept as gaps, for the notes. The page says where the recording ended, and what is
+     missing before that is a gap too. If the speech to text breaks, everything since its last finished words is one.
    - Before the start, the page compares one sentence with three seconds of the room. Below 5 dB, starting needs a second press.
      It tells people again when a minute of the recording is that loud. The limits in `recorder.js` are estimates.
    - It asks the browser not to remove noise, cancel echoes or adjust the volume: speech to text understood less after noise

@@ -94,11 +94,22 @@ impl GapReason {
     }
 }
 
+/// Less than this without sound is only how a browser rounds.
+pub const SMALLEST_GAP_MS: u64 = 1_000;
+
 /// In milliseconds from the start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordingGap {
     pub from_ms: u64,
     pub to_ms: u64,
+    pub why: GapReason,
+}
+
+/// Where a recording ended, and why there is no sound between the last piece and there.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordingEnd {
+    /// In milliseconds from the start.
+    pub at_ms: u64,
     pub why: GapReason,
 }
 
@@ -131,8 +142,9 @@ impl Recordings<'_> {
                         params![new.meeting, officer, new.token, new.form_key, to_ms(now)],
                     )?;
                     let id = db.last_insert_rowid();
-                    log(db, now, Some(new.officer), "recording.start", id)?;
-                    return Ok(Begun::New(get(db, id)?));
+                    let begun = get(db, id)?;
+                    log(db, now, Some(new.officer), "recording.start", &begun)?;
+                    return Ok(Begun::New(begun));
                 };
                 let is_theirs = open.officer == new.officer && open.meeting == new.meeting;
                 if !is_theirs || open.state != RecordingState::Recording {
@@ -143,8 +155,21 @@ impl Recordings<'_> {
                     "UPDATE recordings SET token_hash = ?2, form_key = ?3, seen_at = ?4 WHERE id = ?1",
                     params![id, new.token, new.form_key, to_ms(now)],
                 )?;
-                log(db, now, Some(new.officer), "recording.go_on", id)?;
+                log(db, now, Some(new.officer), "recording.go_on", &open)?;
                 Ok(Begun::Again(get(db, id)?))
+            })
+            .await
+    }
+
+    /// Dobby hears from now on: this is when the recording begins.
+    pub async fn ready(self, id: RecordingId, now: Timestamp) -> Result<Recording> {
+        self.0
+            .write("noting when a recording begins", move |db| {
+                db.execute(
+                    "UPDATE recordings SET started_at = ?2, seen_at = ?2 WHERE id = ?1",
+                    params![id.get(), to_ms(now)],
+                )?;
+                get(db, id.get())
             })
             .await
     }
@@ -190,8 +215,15 @@ impl Recordings<'_> {
             .await
     }
 
-    /// No more sound is taken. `by` is `None` when it ended by itself. False if it had ended before.
-    pub async fn stop(self, id: RecordingId, by: Option<UserId>, now: Timestamp) -> Result<bool> {
+    /// No more sound is taken. `by` is `None` when it ended by itself. What is missing at the end is a gap.
+    /// False if it had ended before.
+    pub async fn stop(
+        self,
+        id: RecordingId,
+        by: Option<UserId>,
+        end: RecordingEnd,
+        now: Timestamp,
+    ) -> Result<bool> {
         self.0
             .write("ending a recording", move |db| {
                 let ended = db.execute(
@@ -200,7 +232,12 @@ impl Recordings<'_> {
                     params![id.get(), to_ms(now)],
                 )?;
                 if ended > 0 {
-                    log(db, now, by, "recording.stop", id.get())?;
+                    let ended = get(db, id.get())?;
+                    if end.at_ms > ended.heard_ms + SMALLEST_GAP_MS {
+                        let (from_ms, to_ms, why) = (ended.heard_ms, end.at_ms, end.why);
+                        add(db, id, &[RecordingGap { from_ms, to_ms, why }], &[])?;
+                    }
+                    log(db, now, by, "recording.stop", &ended)?;
                 }
                 Ok(ended > 0)
             })
@@ -213,11 +250,11 @@ impl Recordings<'_> {
         self,
         id: RecordingId,
         text: Vec<Segment>,
-        gap: Option<RecordingGap>,
+        gaps: Vec<RecordingGap>,
     ) -> Result<RecordingState> {
         self.0
             .write("finishing a recording", move |db| {
-                add(db, id, gap.as_slice(), &text)?;
+                add(db, id, &gaps, &text)?;
                 db.execute(
                     "UPDATE recordings SET state = iif(
                          NOT EXISTS (SELECT 1 FROM recording_text WHERE recording_id = ?1)
@@ -235,8 +272,9 @@ impl Recordings<'_> {
     pub async fn discard(self, id: RecordingId, now: Timestamp) -> Result<()> {
         self.0
             .purge("dropping a recording", Reindex::Soon, move |db| {
-                if db.execute("DELETE FROM recordings WHERE id = ?1", [id.get()])? > 0 {
-                    log(db, now, None, "recording.drop", id.get())?;
+                if let Some(dropped) = find(db, "id = ?1", [id.get()])? {
+                    db.execute("DELETE FROM recordings WHERE id = ?1", [id.get()])?;
+                    log(db, now, None, "recording.drop", &dropped)?;
                 }
                 Ok(())
             })
@@ -259,6 +297,18 @@ impl Recordings<'_> {
                     })
                 })?
                 .collect()
+            })
+            .await
+    }
+
+    /// Where the last words end that are text by now, in milliseconds from the start.
+    pub async fn heard_until(self, id: RecordingId) -> Result<u64> {
+        self.0
+            .read("reading how far a recording is text", move |db| {
+                db.prepare_cached(
+                    "SELECT coalesce(max(end_ms), 0) FROM recording_text WHERE recording_id = ?1",
+                )?
+                .query_row([id.get()], |row| row.get(0).map(from_db))
             })
             .await
     }
@@ -347,9 +397,9 @@ fn log(
     now: Timestamp,
     by: Option<UserId>,
     step: &'static str,
-    id: i64,
+    what: &Recording,
 ) -> rusqlite::Result<()> {
-    audit::insert(db, now, by, step, ("recording", id), "done")
+    audit::insert_recording(db, now, by, step, (what.id, &what.meeting))
 }
 
 fn get(db: &Connection, id: i64) -> rusqlite::Result<Recording> {

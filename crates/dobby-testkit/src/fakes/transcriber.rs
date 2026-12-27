@@ -22,11 +22,29 @@ pub struct TranscriberState {
     pub starts: usize,
     /// The next finish waits here twice: once it has begun, and before it answers.
     pub hold_next_finish: Option<Arc<Barrier>>,
+    /// The same for the next start.
+    pub hold_next_start: Option<Arc<Barrier>>,
+    /// The call that never answers: `start`, `push`, `heard` or `finish`.
+    pub hangs: Option<&'static str>,
+}
+
+impl FakeTranscriber {
+    async fn may_hang(&self, call: &str) {
+        if self.edit(|state| state.hangs == Some(call)) {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 #[async_trait]
 impl Transcriber for FakeTranscriber {
     async fn start(&self) -> Result<Box<dyn TranscriptionSession>> {
+        self.may_hang("start").await;
+        let hold = self.edit(|state| state.hold_next_start.take());
+        if let Some(hold) = hold {
+            hold.wait().await;
+            hold.wait().await;
+        }
         self.0.call(|state| {
             state.starts += 1;
             Ok(Box::new(FakeSession(self.clone())) as Box<dyn TranscriptionSession>)
@@ -39,6 +57,7 @@ struct FakeSession(FakeTranscriber);
 #[async_trait]
 impl TranscriptionSession for FakeSession {
     async fn push(&mut self, samples: &[i16]) -> Result<()> {
+        self.0.may_hang("push").await;
         self.0.0.call(|state| {
             state.samples_heard += samples.len();
             Ok(())
@@ -46,10 +65,12 @@ impl TranscriptionSession for FakeSession {
     }
 
     async fn heard(&mut self) -> Result<Vec<Segment>> {
+        self.0.may_hang("heard").await;
         Ok(self.0.edit(|state| std::mem::take(&mut state.finished)))
     }
 
     async fn finish(self: Box<Self>) -> Result<Vec<Segment>> {
+        self.0.may_hang("finish").await;
         let hold = self.0.edit(|state| state.hold_next_finish.take());
         if let Some(hold) = hold {
             hold.wait().await;

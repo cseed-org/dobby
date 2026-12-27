@@ -1,0 +1,7 @@
+{
+  "name": "dobby-browser-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test --test-timeout=60000" },
+  "devDependencies": { "playwright-core": "1.66.1" }
+}

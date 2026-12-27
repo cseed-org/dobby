@@ -1,6 +1,7 @@
 -- Recordings of meetings in person, until their notes are made. Never the sound.
 CREATE TABLE recordings (
-    id INTEGER PRIMARY KEY,
+    -- Never given twice: the log tells recordings apart by it.
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     -- The dashboard's ID.
     meeting TEXT NOT NULL,
     officer_id INTEGER NOT NULL,

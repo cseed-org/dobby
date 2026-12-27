@@ -14,6 +14,11 @@ fn said(start_ms: u64, text: &str) -> Segment {
     Segment { start_ms, end_ms: start_ms + 500, text: text.into() }
 }
 
+/// Where the last piece ended, unless that was earlier.
+fn end(at_ms: u64) -> RecordingEnd {
+    RecordingEnd { at_ms, why: GapReason::Away }
+}
+
 async fn begin(store: &Store, new: NewRecording, now: i64) -> Recording {
     match store.recordings().begin(new, at(now)).await.unwrap() {
         Begun::New(recording) => recording,
@@ -36,11 +41,11 @@ async fn the_club_has_one_at_a_time_and_its_officer_can_go_on() {
     assert_eq!(store.recordings().of([3; 32]).await.unwrap(), Some(again));
 
     // Until the last word is text, nobody else starts either.
-    assert!(store.recordings().stop(first.id, Some(first.officer), at(10)).await.unwrap());
-    assert!(!store.recordings().stop(first.id, None, at(11)).await.unwrap(), "only once");
+    assert!(store.recordings().stop(first.id, Some(first.officer), end(0), at(10)).await.unwrap());
+    assert!(!store.recordings().stop(first.id, None, end(0), at(11)).await.unwrap(), "only once");
     let busy = store.recordings().begin(new(1, "m1", 4), at(11)).await.unwrap();
     assert!(matches!(busy, Begun::Busy(_)), "{busy:?}");
-    store.recordings().finish(first.id, vec![], None).await.unwrap();
+    store.recordings().finish(first.id, vec![], vec![]).await.unwrap();
     begin(&store, new(2, "m2", 5), 12).await;
 
     let log = store.audit().latest(9).await.unwrap();
@@ -74,9 +79,9 @@ async fn pieces_count_once_in_order_and_only_while_it_is_open() {
     let open = store.recordings().open().await.unwrap().unwrap();
     assert_eq!((open.next_piece, open.heard_ms, open.seen_at), (2, 10_000, at(5)));
 
-    store.recordings().stop(id, None, at(6)).await.unwrap();
+    store.recordings().stop(id, None, end(0), at(6)).await.unwrap();
     assert!(!took(piece(2, "Late.")).await.unwrap(), "ended");
-    let state = store.recordings().finish(id, vec![said(12_000, "Bye.")], None).await.unwrap();
+    let state = store.recordings().finish(id, vec![said(12_000, "Bye.")], vec![]).await.unwrap();
     assert_eq!(state, RecordingState::Heard);
     let text = store.recordings().text(id).await.unwrap();
     let text: Vec<_> = text.iter().map(|said| said.text.expose()).collect();
@@ -107,12 +112,12 @@ async fn gaps_that_touch_are_one() {
 async fn silence_is_no_failure_but_lost_sound_without_a_word_is() {
     let (store, _folder) = store();
     let lost = RecordingGap { from_ms: 0, to_ms: 0, why: GapReason::Lost };
-    for (token, gap, expected) in
-        [(1, None, RecordingState::Heard), (2, Some(lost), RecordingState::Failed)]
+    for (token, gaps, expected) in
+        [(1, vec![], RecordingState::Heard), (2, vec![lost], RecordingState::Failed)]
     {
         let id = begin(&store, new(1, "m1", token), 0).await.id;
-        store.recordings().stop(id, None, at(1)).await.unwrap();
-        assert_eq!(store.recordings().finish(id, vec![], gap).await.unwrap(), expected);
+        store.recordings().stop(id, None, end(0), at(1)).await.unwrap();
+        assert_eq!(store.recordings().finish(id, vec![], gaps).await.unwrap(), expected);
     }
 }
 
@@ -139,9 +144,35 @@ async fn nothing_of_a_deleted_one_is_left_in_the_files() {
 
     let id = record(2).await;
     assert_eq!(store.recordings().forget_before(at(999)).await.unwrap(), 0, "it goes on");
-    store.recordings().stop(id, None, at(10)).await.unwrap();
-    store.recordings().finish(id, vec![], None).await.unwrap();
+    store.recordings().stop(id, None, end(0), at(10)).await.unwrap();
+    store.recordings().finish(id, vec![], vec![]).await.unwrap();
     assert_eq!(store.recordings().forget_before(at(9)).await.unwrap(), 0);
     assert_eq!(store.recordings().forget_before(at(10)).await.unwrap(), 1);
     assert!(!on_disk());
+}
+
+#[tokio::test]
+async fn what_is_missing_at_the_end_is_a_gap() {
+    let (store, _folder) = store();
+    for (token, end_ms, missing) in [(1, 5_900, 0), (2, 65_000, 1)] {
+        let id = begin(&store, new(1, "m1", token), 0).await.id;
+        let piece = Progress { heard_ms: 5_000, ..Progress::default() };
+        store.recordings().took(id, piece, at(5)).await.unwrap();
+        store.recordings().stop(id, None, end(end_ms), at(70)).await.unwrap();
+        store.recordings().finish(id, vec![], vec![]).await.unwrap();
+        let gap = RecordingGap { from_ms: 5_000, to_ms: end_ms, why: GapReason::Away };
+        assert_eq!(store.recordings().gaps(id).await.unwrap(), vec![gap; missing]);
+    }
+}
+
+#[tokio::test]
+async fn the_log_tells_recordings_apart_also_when_the_first_is_forgotten() {
+    let (store, _folder) = store();
+    let first = begin(&store, new(1, "m1", 1), 0).await.id;
+    store.recordings().discard(first, at(1)).await.unwrap();
+    let second = begin(&store, new(1, "words that someone wrote", 2), 2).await.id;
+    assert_ne!(first, second);
+    let log = store.audit().latest(9).await.unwrap();
+    let subjects: Vec<_> = log.iter().rev().map(|entry| entry.subject.as_str()).collect();
+    assert_eq!(subjects, ["recording:1:m1", "recording:1:m1", "recording:2:"]);
 }

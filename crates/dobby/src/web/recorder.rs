@@ -14,7 +14,9 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use dobby_app::meetings::recording::{Answer, LONGEST, LONGEST_PIECE, Piece};
+use dobby_app::meetings::recording::{
+    Answer, LONGEST, LONGEST_AWAY, LONGEST_PIECE, Piece, Stop, elapsed_ms,
+};
 use dobby_core::{Error, ErrorKind, Result, ids::UserId, ports::meeting_notes::NotedMeeting};
 use dobby_store::recordings::{Begun, GapReason, NewRecording, Recording, RecordingState};
 use jiff::{SignedDuration, Timestamp};
@@ -57,8 +59,7 @@ impl Recent {
 }
 
 /// The dashboard's ID of a meeting, if it can be one.
-fn meeting(query: &str) -> Option<String> {
-    let fields = Fields::parse(query.as_bytes());
+fn meeting(fields: &Fields) -> Option<String> {
     let id = fields.get("meeting");
     let is_one = (1..=64).contains(&id.len())
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
@@ -72,12 +73,13 @@ fn address(meeting: Option<&str>) -> String {
 /// Such an address again, for someone who comes back from the dashboard.
 pub fn way_back(path: &str) -> Option<String> {
     let (place, query) = path.split_once('?').unwrap_or((path, ""));
-    (place == PLACE).then(|| address(meeting(query).as_deref()))
+    (place == PLACE).then(|| address(meeting(&Fields::parse(query.as_bytes())).as_deref()))
 }
 
 pub async fn show(State(site): Shared, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
     let shown = async {
-        let meeting = meeting(query.as_deref().unwrap_or_default());
+        let query = query.unwrap_or_default();
+        let meeting = meeting(&Fields::parse(query.as_bytes()));
         let Some(visitor) = site.visitor(&headers).await? else {
             return ask_to_sign_in(&site, &address(meeting.as_deref()));
         };
@@ -151,14 +153,13 @@ async fn begin(site: &Site, headers: &HeaderMap, body: Body) -> Result<Response>
     if fields.get("agreed") != "yes" {
         return Ok(told(StatusCode::BAD_REQUEST, "Everyone has to agree first."));
     }
+    let Some(meeting) = meeting(&fields) else {
+        return Ok(told(StatusCode::BAD_REQUEST, "That is no meeting of the dashboard."));
+    };
     let officer = visitor.session.user;
     let (token, key) = (Token::new()?, Token::new()?);
-    let new = NewRecording {
-        meeting: fields.get("meeting").to_owned(),
-        officer,
-        token: token.hash(),
-        form_key: key.expose().to_owned(),
-    };
+    let new =
+        NewRecording { meeting, officer, token: token.hash(), form_key: key.expose().to_owned() };
     let (is_new, recording) = match site.app.begin_recording(new).await? {
         None => {
             return Ok(told(StatusCode::NOT_FOUND, "There is nothing to record here any more."));
@@ -167,13 +168,12 @@ async fn begin(site: &Site, headers: &HeaderMap, body: Body) -> Result<Response>
         Some(Begun::New(recording)) => (true, recording),
         Some(Begun::Again(recording)) => (false, recording),
     };
-    let elapsed = site.app.now().duration_since(recording.started_at);
     let mut response = json(&json!({
         "isNew": is_new,
         "key": key.expose(),
         "next": recording.next_piece,
-        "elapsedMs": millis(elapsed),
-        "longestMs": millis(LONGEST),
+        "elapsedMs": elapsed_ms(&recording, site.app.now()),
+        "longestMs": LONGEST.as_secs() * 1000,
     }));
     let life = LONGEST.as_secs() + 3600;
     let cookie = format!("{RECORDING}={}; {RECORDING_COOKIE}; Max-Age={life}", token.expose());
@@ -183,18 +183,16 @@ async fn begin(site: &Site, headers: &HeaderMap, body: Body) -> Result<Response>
     Ok(response)
 }
 
-fn millis(time: SignedDuration) -> u64 {
-    u64::try_from(time.as_millis()).unwrap_or(0)
-}
-
 /// Says who records, never what.
 async fn busy(site: &Site, other: &Recording, officer: UserId) -> Response {
     let says = if other.state == RecordingState::Writing {
         "Dobby is still turning the last recording into text. Try again in a few minutes.".into()
     } else if other.officer == officer {
-        "You are recording another meeting. Stop that one first. If its tab is closed, it ends by itself \
-         after 15 minutes."
-            .into()
+        format!(
+            "You are recording another meeting. Stop that one first. If its tab is closed, it ends by itself \
+             after {} minutes.",
+            LONGEST_AWAY.as_mins()
+        )
     } else {
         let member = site.app.services.discord.member(other.officer);
         let member = tokio::time::timeout(site.wait_for_names, member).await;
@@ -217,23 +215,41 @@ async fn sender(
     if text("origin") != Some(site.checker.origin.as_str()) {
         return Ok(Err(told(StatusCode::FORBIDDEN, "That didn't come from Dobby's page.")));
     }
-    if site.recent.is_too_much(site.app.now()) {
-        return Ok(Err(told(StatusCode::TOO_MANY_REQUESTS, "That was too fast.")));
-    }
-    let gone = || told(StatusCode::GONE, "This recording goes on in another tab, or was deleted.");
+    let gone = || {
+        let says = "This tab can't reach the recording any more. It goes on in another tab, this browser was \
+                    signed out of Dobby, or the recording was deleted.";
+        told(StatusCode::GONE, says)
+    };
     let Some(token) = cookie(headers, RECORDING).and_then(Token::parse) else {
         return Ok(Err(gone()));
     };
     let recording = site.app.recording_of(token.hash()).await?;
     let key = text(KEY).unwrap_or_default();
     let recording = recording.filter(|recording| super::sign_in::same(&recording.form_key, key));
-    Ok(recording.map(|recording| (token, recording)).ok_or_else(gone))
+    let Some(recording) = recording else { return Ok(Err(gone())) };
+    // Only now: a stranger must not use up what the recording may send.
+    if site.recent.is_too_much(site.app.now()) {
+        return Ok(Err(told(StatusCode::TOO_MANY_REQUESTS, "That was too fast.")));
+    }
+    Ok(Ok((token, recording)))
 }
 
-fn answer(answer: &Answer) -> Response {
+/// With the time since the start, by which the page sets its clock.
+fn answer(site: &Site, recording: &Recording, answer: &Answer) -> Response {
+    let elapsed = elapsed_ms(recording, site.app.now());
     match answer {
-        Answer::Next(next) => json(&json!({ "next": next })),
+        Answer::Next(next) => json(&json!({ "next": next, "elapsedMs": elapsed })),
         Answer::Ended => json(&json!({ "ended": true })),
+        Answer::Dropped => json(&json!({ "ended": true, "dropped": true })),
+    }
+}
+
+/// Why there is no sound before a piece, or at the end.
+fn why(fields: &Fields) -> GapReason {
+    match fields.get("gap") {
+        "paused" => GapReason::Paused,
+        "lost" => GapReason::Lost,
+        _ => GapReason::Away,
     }
 }
 
@@ -245,7 +261,7 @@ pub async fn take_piece(
     body: Body,
 ) -> Response {
     let taken = async {
-        let (token, _) = match sender(&site, &headers).await? {
+        let (token, recording) = match sender(&site, &headers).await? {
             Ok(sender) => sender,
             Err(refused) => return Ok(refused),
         };
@@ -258,14 +274,17 @@ pub async fn take_piece(
         let (Ok(at_ms), []) = (fields.get("at").parse(), rest) else {
             return Ok(told(StatusCode::BAD_REQUEST, "That is no piece of a recording."));
         };
-        let gap = match fields.get("gap") {
-            "paused" => GapReason::Paused,
-            "lost" => GapReason::Lost,
-            _ => GapReason::Away,
-        };
         let samples = samples.iter().map(|sample| i16::from_le_bytes(*sample)).collect();
-        let piece = Piece { number, at_ms, samples, gap };
-        Ok(answer(&site.app.take_piece(token.hash(), piece).await?))
+        let piece = Piece { number, at_ms, samples, gap: why(&fields) };
+        Ok(match site.app.take_piece(token.hash(), piece).await {
+            // The page's clock can be wrong.
+            Err(error) if error.kind() == ErrorKind::InvalidInput => {
+                let elapsed = elapsed_ms(&recording, site.app.now());
+                let says = json!({ "says": error.user_text(), "elapsedMs": elapsed });
+                (StatusCode::BAD_REQUEST, json(&says)).into_response()
+            }
+            taken => answer(&site, &recording, &taken?),
+        })
     };
     taken.await.unwrap_or_else(|error| not_now(&error))
 }
@@ -274,23 +293,29 @@ pub async fn take_piece(
 pub async fn still_there(State(site): Shared, headers: HeaderMap) -> Response {
     let seen = async {
         Ok(match sender(&site, &headers).await? {
-            Ok((token, _)) => answer(&site.app.recording_seen(token.hash()).await?),
+            Ok((token, recording)) => {
+                answer(&site, &recording, &site.app.recording_seen(token.hash()).await?)
+            }
             Err(refused) => refused,
         })
     };
     seen.await.unwrap_or_else(|error| not_now(&error))
 }
 
-/// With `pieces`, how many the page has sent. Without it, the page has lost some and ends anyway.
+/// `at` is where the recording ended. `pieces` is how many the page has sent; without it, the page ends without
+/// the sound that Dobby doesn't have.
 pub async fn stop(State(site): Shared, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
     let stopped = async {
-        let (token, _) = match sender(&site, &headers).await? {
+        let (token, recording) = match sender(&site, &headers).await? {
             Ok(sender) => sender,
             Err(refused) => return Ok(refused),
         };
         let fields = Fields::parse(query.as_deref().unwrap_or_default().as_bytes());
-        let pieces = fields.get("pieces").parse().ok();
-        Ok(answer(&site.app.stop_recording(token.hash(), pieces).await?))
+        let Ok(at_ms) = fields.get("at").parse() else {
+            return Ok(told(StatusCode::BAD_REQUEST, "The end of the recording is missing."));
+        };
+        let stop = Stop { pieces: fields.get("pieces").parse().ok(), at_ms, why: why(&fields) };
+        Ok(answer(&site, &recording, &site.app.stop_recording(token.hash(), stop).await?))
     };
     stopped.await.unwrap_or_else(|error| not_now(&error))
 }
@@ -332,7 +357,8 @@ fn javascript(text: &'static str) -> Response {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], text).into_response()
 }
 
-/// For signing out: nothing more is sent from this browser.
+/// For signing out on Dobby's own page: this browser can't send sound any more. Signing out in the dashboard's
+/// frame doesn't reach this cookie: there, the recording goes on until its tab or the dashboard ends it.
 pub fn forget_cookie() -> String {
     format!("{RECORDING}=; {RECORDING_COOKIE}; Max-Age=0")
 }

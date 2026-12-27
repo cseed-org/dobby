@@ -6,6 +6,9 @@ const RATE = 16000;
 const PIECE = 5 * RATE;
 /** Half an hour of sound that waits for the connection: about 60 MB. */
 const MOST_WAITING = 360;
+/** Dobby gives up on a start after 80 seconds. */
+const START_WAIT_MS = 95000;
+const DROPPED = "The meeting was deleted in the dashboard, or its notes don't wait for a recording any more. Dobby deleted everything that it heard.";
 /** More than this between two batches, and something was missed. */
 const MISSED_MS = 2000;
 const TOO_QUIET = 0.002;
@@ -31,9 +34,13 @@ let context, stream, source, node, screenLock;
 /** "before", "recording", "paused", "stopping" or "over". */
 let state = "before";
 let key = "";
-/** When the recording began, by this computer's clock. */
+/**
+ * When the recording began, by this page's own clock: nobody can set that one. Dobby's answers keep it right, for
+ * example when it stood still while the computer slept.
+ */
 let began = 0;
 let longest = 0;
+const now = () => performance.now();
 
 /** The piece that is being filled. */
 let parts = [];
@@ -82,7 +89,8 @@ async function listen() {
       channelCountMode: "explicit",
       outputChannelCount: [1],
     });
-    node.port.onmessage = ({ data }) => hear(data);
+    // The page can be late. How late, the clock of the sound says.
+    node.port.onmessage = ({ data }) => hear(data, now() - Math.max(0, context.currentTime - data.until) * 1000);
     // It gives only silence, but without an output some browsers don't run it.
     node.connect(context.destination);
   }
@@ -90,7 +98,7 @@ async function listen() {
   source = context.createMediaStreamSource(stream);
   source.connect(node);
   await context.resume();
-  quiet.since = Date.now();
+  quiet.since = now();
   await listMicrophones(track);
 }
 
@@ -148,9 +156,9 @@ async function hearAgain() {
 
 // ---------- Sound ----------
 
-const quiet = { since: Date.now(), loud: [] };
+const quiet = { since: 0, loud: [] };
 
-function hear({ samples, level, peak, until }) {
+function hear({ samples, level, peak }, until) {
   // An ended microphone gives silence.
   const [track] = stream.getAudioTracks();
   if (track.muted || track.readyState === "ended") return;
@@ -159,12 +167,13 @@ function hear({ samples, level, peak, until }) {
   meter.value = Math.max(0, Math.min(1, 1 + Math.log10(Math.max(level, 1e-6)) / 2.5));
   if (state === "before") hearTest(level, peak);
   if (state !== "recording") return;
+  if (until - began >= longest) return stop();
   warn(level, peak, until);
   keep(samples, until - began);
 }
 
-function warn(level, peak, now) {
-  if (level > TOO_QUIET) quiet.since = now;
+function warn(level, peak, until) {
+  if (level > TOO_QUIET) quiet.since = until;
   quiet.loud.push(peak >= TOO_LOUD);
   if (quiet.loud.length > 50) quiet.loud.shift();
   minute.levels.push(level);
@@ -175,7 +184,7 @@ function warn(level, peak, now) {
   }
   let text = "";
   if (isDistorted()) text = DISTORTED;
-  else if (now - quiet.since > 20000) text = HEARS_NOTHING;
+  else if (until - quiet.since > 20000) text = HEARS_NOTHING;
   else if (minute.isBad) text = "The room has become too loud for good notes. Move the phone closer to whoever speaks.";
   say(id("level-says"), text);
 }
@@ -311,15 +320,18 @@ let lostSound = false;
 
 // ---------- Sending ----------
 
-async function ask(method, path, body) {
+async function ask(method, path, body, longestWait = 40000) {
+  const sent = now();
   const answer = await fetch(path, {
     method,
     body,
     headers: { "X-Dobby-Key": key },
-    signal: AbortSignal.timeout(40000),
+    signal: AbortSignal.timeout(longestWait),
   });
   const said = await answer.json().catch(() => ({}));
-  if (answer.ok) lastAnswer = Date.now();
+  if (answer.ok) lastAnswer = now();
+  // Dobby looked at its clock somewhere between the two.
+  if (said.elapsedMs !== undefined) began = Math.min(Math.max(began, sent - said.elapsedMs), now() - said.elapsedMs);
   return { status: answer.status, ...said };
 }
 
@@ -347,6 +359,8 @@ async function send() {
     } else {
       tries++;
       trouble = tries > 1;
+      // A piece from the future is one from a wrong clock.
+      if (answer.elapsedMs !== undefined) first.at = Math.min(first.at, Math.round(answer.elapsedMs));
       if (answer.status === 400 && tries >= 3) {
         // Dobby will never take it. The rest moves up.
         waiting.shift();
@@ -401,11 +415,11 @@ async function start() {
   }
   test = null;
   id("start").disabled = true;
-  say(id("start-problem"), "Dobby is getting ready. This can take a minute.");
+  say(id("start-problem"), "Dobby is getting ready. This can take more than a minute.");
   let answer;
   try {
     const form = new URLSearchParams({ key: page.key, meeting: page.meeting, agreed: "yes" });
-    answer = await ask("POST", "/recorder/start", form);
+    answer = await ask("POST", "/recorder/start", form, START_WAIT_MS);
   } catch {
     answer = { status: 0 };
   }
@@ -416,9 +430,9 @@ async function start() {
   say(id("start-problem"), "");
   key = answer.key;
   nextNumber = answer.next;
-  began = Date.now() - answer.elapsedMs;
+  began = now() - answer.elapsedMs;
   longest = answer.longestMs;
-  quiet.since = Date.now();
+  quiet.since = now();
   state = "recording";
   show("during");
   id("during-title").focus();
@@ -445,20 +459,20 @@ function clock(ms) {
 
 function tick() {
   if (!["recording", "paused"].includes(state)) return;
-  const passed = Date.now() - began;
+  const passed = now() - began;
   id("time").textContent = clock(passed);
   const left = longest - passed;
   const minutes = Math.ceil(left / 60000);
   say(id("time-left"), minutes <= 10 ? `Three hours are the longest. The recording ends in ${minutes === 1 ? "a minute" : `${minutes} minutes`}.` : "");
   if (left <= 0) return stop();
   hearAgain();
-  if (Date.now() - Math.max(lastAnswer, asked) > 45000) stillThere();
+  if (now() - Math.max(lastAnswer, asked) > 45000) stillThere();
 }
 
 /** During a pause Dobby would think that nobody is there. */
 let asked = 0;
 async function stillThere() {
-  asked = Date.now();
+  asked = now();
   if (sending) return;
   try {
     const answer = await ask("POST", "/recorder/still-there");
@@ -476,7 +490,7 @@ function pause() {
     gap = "paused";
   } else {
     state = "recording";
-    quiet.since = Date.now();
+    quiet.since = now();
     forgetMinute();
   }
   const isPaused = state === "paused";
@@ -492,9 +506,13 @@ function letGo() {
   screenLock?.release().catch(() => {});
 }
 
+/** Where the recording ended, and why nothing was heard right before that. */
+let ending = "";
+
 async function stop() {
   if (!["recording", "paused"].includes(state)) return;
   finishPiece();
+  ending = `at=${Math.round(Math.min(now() - began, longest))}&gap=${gap}`;
   state = "stopping";
   letGo();
   show("after");
@@ -504,7 +522,7 @@ async function stop() {
     send();
     await wait(300);
   }
-  if (state === "stopping") await end(`?pieces=${nextNumber}`);
+  if (state === "stopping") await end(`?${ending}&pieces=${nextNumber}`);
 }
 
 async function end(query) {
@@ -513,7 +531,7 @@ async function end(query) {
       const answer = await ask("POST", `/recorder/stop${query}`);
       if (answer.status === 200 || answer.status === 410) break;
     } catch {
-      // Again. Without it, Dobby ends the recording by itself after 15 minutes.
+      // Again. Without it, Dobby ends the recording by itself after a while.
     }
     say(id("sending"), "No connection to Dobby. Trying again.");
     await wait(Math.min(15000, 1000 * 2 ** tries));
@@ -525,16 +543,17 @@ async function end(query) {
 function over(answer) {
   if (state === "over") return;
   const wasStopping = state === "stopping";
+  const hadMore = waiting.length > 0;
   state = "over";
   waiting = [];
   letGo();
   show("after");
-  if (answer.ended) {
-    if (!wasStopping) say(id("why"), "Dobby ended this recording. What had arrived is kept. The reason may be that you were away for 15 minutes, or that the meeting isn't yours to record any more.");
+  if (answer.ended && !answer.dropped) {
+    if (!wasStopping || hadMore) say(id("why"), "Dobby ended this recording. What had arrived is kept. The reason may be that this tab had no connection for more than half an hour, or that you may not record any more.");
     return follow();
   }
   id("after-title").textContent = "This tab doesn't record any more";
-  say(id("sending"), answer.says || "This recording goes on in another tab, or was deleted.");
+  say(id("sending"), answer.dropped ? DROPPED : answer.says || "Dobby doesn't take this recording any more.");
   id("after-title").focus();
 }
 
@@ -551,7 +570,7 @@ async function follow() {
       // Again.
     }
     if (answer.status === 410) {
-      return say(id("sending"), "The meeting was deleted in the dashboard, and so was everything that Dobby heard.");
+      return say(id("sending"), answer.says);
     }
     if (answer.gaps) showGaps(answer.gaps);
     if (answer.state === "heard") {
@@ -599,7 +618,7 @@ if (navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) {
     state = "over";
     waiting = [];
     wake();
-    end("");
+    end(`?${ending}`);
   });
   addEventListener("online", () => wake());
   document.addEventListener("visibilitychange", () => {

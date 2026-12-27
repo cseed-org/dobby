@@ -141,6 +141,9 @@ async fn a_recording_starts_only_with_everyones_agreement_and_the_log_has_it() {
     let mut recorder = Recorder::new().await;
     assert_eq!(recorder.start("m1", "").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(recorder.start("m9", "yes").await.0, StatusCode::NOT_FOUND);
+    for meeting in ["../../officers", "m1/x", "", &*"m".repeat(65)] {
+        assert_eq!(recorder.start(meeting, "yes").await.0, StatusCode::BAD_REQUEST, "{meeting}");
+    }
     let forged = [("key", "guess"), ("meeting", "m1"), ("agreed", "yes")];
     let refused = recorder.browser.post("/recorder/start", &forged).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
@@ -183,8 +186,9 @@ async fn another_officer_hears_who_records_but_not_what() {
 #[tokio::test]
 async fn sound_is_taken_only_with_the_recordings_own_cookie_and_key() {
     let mut recorder = Recorder::started().await;
-    assert_eq!(recorder.piece(0).await, (StatusCode::OK, json!({ "next": 1 })));
-    assert_eq!(recorder.piece(0).await.1, json!({ "next": 1 }), "again");
+    let taken = (StatusCode::OK, json!({ "next": 1, "elapsedMs": 5000 }));
+    assert_eq!(recorder.piece(0).await, taken);
+    assert_eq!(recorder.piece(0).await.1["next"], 1, "again");
 
     let to = "/recorder/pieces/1?at=5000";
     let sound = || vec![0; FIVE_SECONDS];
@@ -239,8 +243,9 @@ async fn the_end_waits_for_every_piece_and_says_what_is_missing() {
     let to = "/recorder/pieces/1?at=65000&gap=paused";
     recorder.ask(Method::PUT, to, vec![0; FIVE_SECONDS]).await;
     let stop = |query: &'static str| recorder.ask(Method::POST, query, vec![]);
-    assert_eq!(stop("/recorder/stop?pieces=3").await.1, json!({ "next": 2 }));
-    assert_eq!(stop("/recorder/stop?pieces=2").await.1, json!({ "ended": true }));
+    assert_eq!(stop("/recorder/stop?pieces=2").await.0, StatusCode::BAD_REQUEST, "no end");
+    assert_eq!(stop("/recorder/stop?at=70000&pieces=3").await.1["next"], 2);
+    assert_eq!(stop("/recorder/stop?at=70000&pieces=2").await.1, json!({ "ended": true }));
     let tasks = &recorder.browser.test.app.tasks;
     tasks.close();
     tasks.wait().await;
@@ -296,7 +301,7 @@ async fn the_next_recording_waits_until_the_last_one_is_text() {
     let mut recorder = Recorder::started().await;
     let hold = Arc::new(Barrier::new(2));
     recorder.browser.test.transcriber.edit(|state| state.hold_next_finish = Some(hold.clone()));
-    let stopped = recorder.ask(Method::POST, "/recorder/stop?pieces=0", vec![]).await;
+    let stopped = recorder.ask(Method::POST, "/recorder/stop?at=0&pieces=0", vec![]).await;
     assert_eq!(stopped.1, json!({ "ended": true }));
     hold.wait().await;
     let (status, busy) = recorder.start("m2", "yes").await;
@@ -328,10 +333,62 @@ async fn nobody_is_named_when_discord_does_not_know_them() {
 #[tokio::test]
 async fn a_full_disk_never_looks_like_an_end() {
     let recorder = Recorder::started().await;
-    for to in ["/recorder/still-there", "/recorder/stop?pieces=0"] {
+    for to in ["/recorder/still-there", "/recorder/stop?at=0&pieces=0"] {
         recorder.browser.test.app.services.store.fail_writes(1);
         let (status, _) = recorder.ask(Method::POST, to, vec![]).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{to}");
     }
     assert_eq!(recorder.piece(0).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_stranger_uses_up_nothing_that_the_recording_may_send() {
+    let mut recorder = Recorder::started().await;
+    let cookies = std::mem::take(&mut recorder.browser.cookies);
+    for _ in 0..301 {
+        let refused = recorder.ask(Method::POST, "/recorder/still-there", vec![]).await;
+        assert_eq!(refused.0, StatusCode::GONE);
+    }
+    recorder.browser.cookies = cookies;
+    assert_eq!(recorder.piece(0).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_page_hears_how_long_it_records_and_whether_all_is_deleted() {
+    let recorder = Recorder::started().await;
+    recorder.browser.test.clock.advance(SignedDuration::from_secs(10));
+    let early = recorder.ask(Method::PUT, "/recorder/pieces/0?at=50000", vec![0; 2]).await;
+    assert_eq!((early.0, &early.1["elapsedMs"]), (StatusCode::BAD_REQUEST, &json!(10_000)));
+    recorder.browser.test.clock.advance(SignedDuration::from_mins(1));
+    recorder.browser.test.meeting_notes.edit(|state| state.meetings.clear());
+    let deleted = recorder.ask(Method::POST, "/recorder/still-there", vec![]).await;
+    assert_eq!(deleted.1, json!({ "ended": true, "dropped": true }));
+    let gone = recorder.ask(Method::POST, "/recorder/progress", vec![]).await;
+    assert_eq!(gone.0, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn people_agree_to_where_the_text_really_goes() {
+    let mut recorder = Recorder::new().await;
+    let page = recorder.browser.get(PAGE).await.text;
+    for says in ["at Modal, a hosted service", "a day after the end of the recording"] {
+        assert!(page.contains(says), "{says}: {page}");
+    }
+}
+
+/// `tests/browser` runs the scripts on a copy of the page. To write it again after a change:
+/// `DOBBY_WRITE_PAGE=1 cargo test -p dobby the_browser_tests_have_the_page_as_it_is`.
+#[tokio::test]
+async fn the_browser_tests_have_the_page_as_it_is() {
+    let mut recorder = Recorder::new().await;
+    let page = recorder.browser.get(PAGE).await.text;
+    let (before, rest) = page.split_once("data-key=\"").unwrap();
+    let (_, after) = rest.split_once('"').unwrap();
+    let page = format!("{before}data-key=\"key\"{after}\n");
+    let copy = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/browser/recorder.html");
+    if std::env::var_os("DOBBY_WRITE_PAGE").is_some() {
+        std::fs::write(copy, &page).unwrap();
+    }
+    let copy = std::fs::read_to_string(copy).unwrap().replace("\r\n", "\n");
+    assert!(copy == page, "write tests/browser/recorder.html again, as said above");
 }

@@ -4,16 +4,19 @@
 use dobby_app::{
     App,
     jobs::{JobRunner, Runner},
-    meetings::recording::{Answer, LONGEST_PIECE, Piece, Recordings},
+    meetings::recording::{Answer, LONGEST_AWAY, LONGEST_PIECE, Piece, Recordings, Stop},
 };
 use dobby_core::{
     ErrorKind, Result, Sensitive, ids::UserId, ports::meeting_notes::NotesProgress,
     transcription::Segment,
 };
-use dobby_store::recordings::{Begun, GapReason, NewRecording, RecordingGap, RecordingState};
+use dobby_store::recordings::{
+    Begun, GapReason, NewRecording, RecordingEnd, RecordingGap, RecordingState,
+};
 use dobby_testkit::{TestApp, fakes::FakeMeetingNotes};
 use jiff::SignedDuration;
 use std::{sync::Arc, time::Duration};
+use tokio::sync::Barrier;
 
 const KIM: UserId = UserId::new(5);
 const TOKEN: [u8; 32] = [1; 32];
@@ -66,6 +69,16 @@ impl World {
     async fn hear(&self, number: u32, at_ms: u64) -> Result<Answer> {
         self.pass(5);
         self.app.take_piece(TOKEN, piece(number, at_ms)).await
+    }
+
+    async fn stop(&self, pieces: Option<u32>, at_ms: u64) -> Result<Answer> {
+        self.app.stop_recording(TOKEN, Stop { pieces, at_ms, why: GapReason::Away }).await
+    }
+
+    /// Dobby stops and is started again.
+    fn restart(&mut self) {
+        let registry = dobby_app::Registry::new(&[Box::new(Recordings)]).unwrap();
+        self.app = Arc::new(App::new(self.app.services.clone(), registry));
     }
 
     fn finished(&self, text: Segment) {
@@ -121,28 +134,14 @@ async fn a_recording_becomes_text_with_its_pauses() {
     assert_eq!(world.app.take_piece(TOKEN, third).await.unwrap(), Answer::Next(3));
     world.test.transcriber.edit(|state| state.segments = vec![said(11_000, 12_000, "Bye.")]);
 
-    assert_eq!(
-        world.app.stop_recording(TOKEN, Some(4)).await.unwrap(),
-        Answer::Next(3),
-        "one is missing"
-    );
-    assert_eq!(world.app.stop_recording(TOKEN, Some(3)).await.unwrap(), Answer::Ended);
+    assert_eq!(world.stop(Some(4), 0).await.unwrap(), Answer::Next(3), "one is missing");
+    assert_eq!(world.stop(Some(3), 0).await.unwrap(), Answer::Ended);
     assert_eq!(world.state().await, Some(RecordingState::Heard));
     assert_eq!(world.text().await, [(1_000, "Hello.".into()), (71_000, "Bye.".into())]);
     let gap = RecordingGap { from_ms: 10_000, to_ms: 70_000, why: GapReason::Paused };
     assert_eq!(world.gaps().await, [gap]);
     assert_eq!(world.progress(), [NotesProgress::Recording, NotesProgress::Processing]);
     assert_eq!(world.hear(3, 75_000).await.unwrap(), Answer::Ended);
-}
-
-#[tokio::test]
-async fn getting_ready_is_no_gap_but_a_tab_closed_at_once_is() {
-    for (started_after, gaps) in [(20, 0), (300, 1)] {
-        let world = World::recording().await;
-        world.pass(started_after);
-        world.hear(0, u64::try_from(started_after).unwrap() * 1_000).await.unwrap();
-        assert_eq!(world.gaps().await.len(), gaps, "{started_after}");
-    }
 }
 
 #[tokio::test]
@@ -226,7 +225,7 @@ async fn the_dashboard_can_end_it_but_not_by_being_away() {
     world.hear(0, 0).await.unwrap();
     world.pass(60);
     world.test.meeting_notes.edit(|state| state.meetings.clear());
-    assert_eq!(world.app.recording_seen(TOKEN).await.unwrap(), Answer::Ended);
+    assert_eq!(world.app.recording_seen(TOKEN).await.unwrap(), Answer::Dropped);
     assert_eq!(world.state().await, None);
 }
 
@@ -242,7 +241,7 @@ async fn it_ends_by_itself_and_its_text_is_deleted_after_a_day() {
         world.run_jobs().await;
     }
     assert_eq!(world.state().await, Some(RecordingState::Recording));
-    world.pass(15 * 60);
+    world.pass(35 * 60);
     world.run_jobs().await;
     assert_eq!(world.state().await, Some(RecordingState::Heard), "nobody was there");
     world.pass(23 * 3600);
@@ -272,26 +271,20 @@ async fn a_restart_of_dobby_costs_only_unfinished_words() {
     let mut world = World::recording().await;
     world.finished(said(0, 900, "Before."));
     world.hear(0, 0).await.unwrap();
-    let (services, registry) = (world.app.services.clone(), Arc::clone(&world.app.registry));
-    let mut restarted = App::new(services, dobby_app::Registry::new(&[]).unwrap());
-    restarted.registry = registry;
-    world.app = Arc::new(restarted);
+    world.restart();
 
     world.finished(said(1_000, 2_000, "After."));
     assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::Next(2));
     assert_eq!(world.text().await, [(0, "Before.".into()), (6_000, "After.".into())]);
-    let lost = RecordingGap { from_ms: 5_000, to_ms: 5_000, why: GapReason::Lost };
+    let lost = RecordingGap { from_ms: 900, to_ms: 5_000, why: GapReason::Lost };
     assert_eq!(world.gaps().await, [lost]);
     assert_eq!(world.test.transcriber.edit(|state| state.starts), 2);
 
     // It stops again right after the end: the job finishes what is there.
     let id = world.app.recording_of(TOKEN).await.unwrap().unwrap().id;
-    world.app.services.store.recordings().stop(id, None, world.app.now()).await.unwrap();
-    let services = world.app.services.clone();
-    let mut restarted =
-        App::new(services, dobby_app::Registry::new(&[Box::new(Recordings)]).unwrap());
-    restarted.registry = Arc::clone(&world.app.registry);
-    world.app = Arc::new(restarted);
+    let end = RecordingEnd { at_ms: 0, why: GapReason::Away };
+    world.app.services.store.recordings().stop(id, None, end, world.app.now()).await.unwrap();
+    world.restart();
     // A schedule counts from the first look at it.
     world.run_jobs().await;
     world.pass(300);
@@ -319,7 +312,7 @@ async fn a_piece_that_breaks_the_speech_to_text_is_left_out() {
 
     // The end breaks too: what was said before stays.
     world.test.transcriber.fail_next(ErrorKind::Internal);
-    world.app.stop_recording(TOKEN, None).await.unwrap();
+    world.stop(None, 0).await.unwrap();
     assert_eq!(world.state().await, Some(RecordingState::Heard));
     assert_eq!(world.text().await.len(), 1);
 }
@@ -329,7 +322,200 @@ async fn sound_without_a_word_of_text_has_failed_and_the_tab_hears_it() {
     let world = World::recording().await;
     world.hear(0, 0).await.unwrap();
     world.test.transcriber.fail_next(ErrorKind::Internal);
-    world.app.stop_recording(TOKEN, Some(1)).await.unwrap();
+    world.stop(Some(1), 0).await.unwrap();
     assert_eq!(world.state().await, Some(RecordingState::Failed));
     assert!(matches!(world.progress()[..], [_, _, NotesProgress::Failed(_)]));
+}
+
+fn gap(from_ms: u64, to_ms: u64, why: GapReason) -> RecordingGap {
+    RecordingGap { from_ms, to_ms, why }
+}
+
+#[tokio::test]
+async fn the_page_keeps_no_sound_longer_than_dobby_waits_for_it() {
+    let script = include_str!("../../dobby/src/web/recorder.js");
+    let pieces = script.split_once("const MOST_WAITING = ").unwrap().1.split(';').next().unwrap();
+    let kept = SignedDuration::from_secs(pieces.parse::<i64>().unwrap() * 5);
+    assert!(kept >= SignedDuration::from_mins(30), "the page says half an hour");
+    // With time left to notice that the connection is back.
+    assert!(LONGEST_AWAY >= kept + SignedDuration::from_mins(5));
+
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    world.pass(kept.as_secs());
+    world.run_jobs().await;
+    assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::Next(2));
+}
+
+#[tokio::test]
+async fn every_end_shows_what_is_missing_before_it() {
+    let minutes = |minutes: u64| minutes * 60_000;
+    // "End without the rest" throws sound away.
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    world.pass(20 * 60);
+    world.stop(None, minutes(20)).await.unwrap();
+    world.state().await;
+    assert_eq!(world.gaps().await, [gap(5_000, minutes(20), GapReason::Lost)]);
+
+    // A call took the microphone, then the officer pressed Stop.
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    world.pass(30 * 60);
+    world.stop(Some(1), minutes(30)).await.unwrap();
+    world.state().await;
+    assert_eq!(world.gaps().await, [gap(5_000, minutes(30), GapReason::Away)]);
+
+    // The phone died. And no page can say that a recording ended in the future.
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    // A schedule counts from the first look at it.
+    world.run_jobs().await;
+    world.pass(35 * 60);
+    world.run_jobs().await;
+    world.state().await;
+    assert_eq!(world.gaps().await, [gap(5_000, minutes(35) + 5_000, GapReason::Away)]);
+    let world = World::recording().await;
+    world.pass(60);
+    world.stop(Some(0), minutes(170)).await.unwrap();
+    world.state().await;
+    assert_eq!(world.gaps().await, [gap(0, 90_000, GapReason::Away)]);
+}
+
+#[tokio::test]
+async fn sound_from_before_the_three_hours_counts_after_them() {
+    const END: u64 = 3 * 3_600_000;
+    let world = World::recording().await;
+    for _ in 0..17 {
+        world.pass(600);
+        assert_eq!(world.app.recording_seen(TOKEN).await.unwrap(), Answer::Next(0));
+    }
+    // It waited for the connection.
+    world.pass(20 * 60);
+    assert_eq!(world.hear(0, END - 10_000).await.unwrap(), Answer::Next(1));
+    assert_eq!(world.hear(1, END - 5_000).await.unwrap(), Answer::Next(2));
+    assert_eq!(world.hear(2, END).await.unwrap(), Answer::Ended, "but none from after them");
+    world.state().await;
+    assert_eq!(world.gaps().await, [gap(0, END - 10_000, GapReason::Away)]);
+}
+
+#[tokio::test]
+async fn a_start_goes_on_when_the_browser_hangs_up() {
+    let world = World::new().await;
+    let hold = Arc::new(Barrier::new(2));
+    world.test.transcriber.edit(|state| state.hold_next_start = Some(hold.clone()));
+    let first = tokio::spawn({
+        let app = Arc::clone(&world.app);
+        async move { app.begin_recording(new(KIM, 9)).await }
+    });
+    hold.wait().await;
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+
+    // They press again, while the speech to text still gets ready.
+    let app = Arc::clone(&world.app);
+    let again = tokio::spawn(async move { app.begin_recording(new(KIM, 1)).await });
+    world.pass(45);
+    hold.wait().await;
+    let again = again.await.unwrap().unwrap();
+    let Some(Begun::Again(recording)) = again else { panic!("{again:?}") };
+    assert_eq!(recording.started_at, world.app.now(), "it begins when Dobby hears");
+    assert_eq!(world.test.transcriber.edit(|state| state.starts), 1);
+    assert_eq!(world.progress(), [NotesProgress::Recording]);
+    assert_eq!(world.hear(0, 0).await.unwrap(), Answer::Next(1));
+}
+
+#[tokio::test]
+async fn going_on_makes_sure_that_dobby_hears() {
+    let mut world = World::recording().await;
+    world.finished(said(0, 900, "Before."));
+    world.hear(0, 0).await.unwrap();
+    world.restart();
+    world.test.transcriber.fail_next(ErrorKind::Unavailable);
+    let refused = world.app.begin_recording(new(KIM, 1)).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Unavailable);
+    assert_eq!(world.state().await, Some(RecordingState::Recording), "what was said is kept");
+    let again = world.app.begin_recording(new(KIM, 1)).await.unwrap();
+    assert!(matches!(again, Some(Begun::Again(_))), "{again:?}");
+    assert_eq!(world.test.transcriber.edit(|state| state.starts), 2);
+}
+
+#[tokio::test]
+async fn speech_to_text_that_hangs_blocks_nobody() {
+    // No start answers: nothing stays open.
+    let world = World::new().await;
+    tokio::time::pause();
+    world.test.transcriber.edit(|state| state.hangs = Some("start"));
+    let refused = world.app.begin_recording(new(KIM, 1)).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Timeout);
+    assert!(world.app.services.store.recordings().open().await.unwrap().is_none());
+
+    // A piece fails, and later ones too, but the end comes.
+    world.test.transcriber.edit(|state| state.hangs = None);
+    world.app.begin_recording(new(KIM, 1)).await.unwrap();
+    for call in ["push", "heard"] {
+        world.test.transcriber.edit(|state| state.hangs = Some(call));
+        assert_eq!(world.hear(0, 0).await.unwrap_err().kind(), ErrorKind::Timeout, "{call}");
+    }
+    world.test.transcriber.edit(|state| state.hangs = Some("finish"));
+    assert_eq!(world.hear(0, 0).await.unwrap(), Answer::Next(1));
+    world.stop(Some(1), 5_000).await.unwrap();
+    assert_eq!(world.state().await, Some(RecordingState::Failed));
+}
+
+#[tokio::test]
+async fn old_text_is_deleted_although_the_dashboard_fails() {
+    let world = World::recording().await;
+    world.finished(said(0, 900, "Old."));
+    world.hear(0, 0).await.unwrap();
+    world.stop(Some(1), 5_000).await.unwrap();
+    assert_eq!(world.state().await, Some(RecordingState::Heard));
+    world.run_jobs().await;
+    world.pass(24 * 3600);
+    // Another one is open, which nobody looks after.
+    world.app.begin_recording(new(TestApp::OFFICER, 2)).await.unwrap();
+    world.test.transcriber.edit(|state| state.hangs = Some("finish"));
+    world.pass(35 * 60);
+    world.run_jobs().await;
+    assert_eq!(world.app.recording_of(TOKEN).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_crash_loses_everything_since_the_last_words_and_says_so() {
+    // The speech to text says nothing before the end, and breaks after half a minute.
+    let world = World::recording().await;
+    for number in 0..6 {
+        world.hear(number, u64::from(number) * 5_000).await.unwrap();
+    }
+    world.test.transcriber.fail_next(ErrorKind::Internal);
+    assert!(world.hear(6, 30_000).await.is_err());
+    world.hear(6, 30_000).await.unwrap();
+    assert_eq!(world.gaps().await, [gap(0, 30_000, GapReason::Lost)]);
+
+    // Two gaps that could not be stored yet, and an end that fails: none of them is forgotten.
+    let world = World::recording().await;
+    world.finished(said(0, 5_000, "Hello."));
+    world.hear(0, 0).await.unwrap();
+    world.pass(60);
+    let paused = Piece { gap: GapReason::Paused, ..piece(1, 60_000) };
+    world.app.services.store.fail_writes(1);
+    assert!(world.app.take_piece(TOKEN, paused).await.is_err());
+    world.test.transcriber.fail_next(ErrorKind::Internal);
+    world.stop(Some(1), 65_000).await.unwrap();
+    world.state().await;
+    let gaps = world.gaps().await;
+    assert!(gaps.contains(&gap(5_000, 60_000, GapReason::Paused)), "{gaps:?}");
+    assert!(gaps.iter().any(|gap| gap.why == GapReason::Lost), "{gaps:?}");
+}
+
+#[tokio::test]
+async fn a_deleted_meeting_is_noticed_while_its_tab_is_closed() {
+    let world = World::recording().await;
+    world.finished(said(0, 900, "Hello."));
+    world.hear(0, 0).await.unwrap();
+    world.run_jobs().await;
+    world.test.meeting_notes.edit(|state| state.meetings.clear());
+    world.pass(300);
+    world.run_jobs().await;
+    assert_eq!(world.state().await, None);
 }
