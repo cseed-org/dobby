@@ -312,7 +312,8 @@ fn no_answer(error: &Error) -> bool {
 const AWAY: &str =
     "Discord doesn't answer Dobby, so nothing was saved. Try again in a few minutes.";
 const NOT_ONLY_OFFICERS: &str = "People who aren't officers can read that channel, or Dobby can't tell. \
-     What is late for an event would show there, so nothing was saved.";
+     What is late for an event would show there, so nothing was saved. If it is for officers only, check \
+     the server's owner and administrators: they see every channel, so they need an officer role too.";
 const REMEMBERED: &str = "Dobby remembers that channel, and may never remember what people outside the \
      club write. Turn its memory off first, or choose another channel. Nothing was saved.";
 const NO_WRITING: &str = "Dobby can't use that channel. It must see it, read its history, and send \
