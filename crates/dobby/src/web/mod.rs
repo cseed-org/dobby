@@ -27,7 +27,7 @@ use axum::{
 use dobby_app::{
     App,
     app::ACCESS_POLICY,
-    dashboard::status::{KNOWN, Known, Refusal},
+    dashboard::status::{Known, Refusal},
 };
 use dobby_core::{
     Error, ErrorKind, Result,
@@ -383,8 +383,8 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         let is_admin = visitor.session.admin_until.is_some();
         let shortage = if is_admin { (site.space)().shortage() } else { None };
         let settings = site.app.services.store.settings();
-        let known = settings.get(&KNOWN).await?.filter(|_| is_admin).unwrap_or_default();
-        let key_trouble = key_trouble(&known, site.app.now(), &zone);
+        let known = if is_admin { Known::read(&site.app.services.store).await? } else { Known::default() };
+        let key_trouble = key_trouble(&known, site.app.checks.is_feed_broken(), site.app.now(), &zone);
         let policy = settings.get(&ACCESS_POLICY).await?;
         let roles = discord.ok().map(settings::names_of);
         let nobody_may =
@@ -404,7 +404,12 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
 }
 
 /// What an admin has to do about Dobby's key for the dashboard.
-fn key_trouble(known: &Known, now: Timestamp, zone: &TimeZone) -> Option<String> {
+fn key_trouble(
+    known: &Known,
+    is_feed_broken: bool,
+    now: Timestamp,
+    zone: &TimeZone,
+) -> Option<String> {
     const NEW_KEY: &str = "ask a dashboard admin for a new one, run ./dobby setup dashboard on Dobby's \
                            machine and restart Dobby.";
     match (known.refusal, known.ends_soon(now)) {
@@ -413,6 +418,18 @@ fn key_trouble(known: &Known, now: Timestamp, zone: &TimeZone) -> Option<String>
              made it left or may not make one any more. Until there is a new one, nothing that needs the dashboard \
              works. Then Dobby goes on where it stopped. To fix it, {NEW_KEY}"
         )),
+        (Some(Refusal::NotOnlyDobbys), _) => Some(
+            "Dobby's key for the officer dashboard also has permissions that aren't Dobby's. So the dashboard \
+             can't show whether Dobby runs, and Dobby can't get the club's time zone from it. The rest works. \
+             To fix it, ask a dashboard admin for a key with only the three dobby permissions, run \
+             ./dobby setup dashboard on Dobby's machine and restart Dobby."
+                .into(),
+        ),
+        (Some(Refusal::CloudflareAccess), _) if !is_feed_broken => Some(
+            "Cloudflare Access doesn't let Dobby tell the officer dashboard that it runs, so the dashboard may \
+             show it as offline. To fix it, let Dobby's service token through to /api/bot in Cloudflare too."
+                .into(),
+        ),
         (Some(Refusal::CloudflareAccess), _) => Some(
             "Cloudflare Access doesn't let Dobby through to the officer dashboard, so nothing that needs \
              the dashboard works. Check Dobby's service token in Cloudflare. If you make a new one, run \

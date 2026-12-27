@@ -159,6 +159,7 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
         practice_mode: None,
         checks: vec![Check { name: "discord", ok: true }, Check { name: "model", ok: false }],
     };
+    assert!(port.is_set_up());
     assert!(matches!(port.tell(&status).await.unwrap(), Told::Heard(_)));
     let start = port.changes(None).await.unwrap();
     assert!(start.reset && start.items.is_empty());

@@ -48,6 +48,8 @@ pub struct DashboardState {
     pub receipts_hang: bool,
     /// What the next call to `changes` with a cursor gives.
     pub changes: Vec<dobby_core::ports::dashboard::Changed>,
+    /// As for a club without a dashboard. Only `is_set_up` shows it.
+    pub is_missing: bool,
     /// While this is set, `changes` can't be read.
     pub fail_changes: bool,
     /// Each read, for tests of what is asked for.
@@ -181,6 +183,10 @@ impl FakeDashboard {
 
 #[async_trait]
 impl Dashboard for FakeDashboard {
+    fn is_set_up(&self) -> bool {
+        !self.edit(|state| state.is_missing)
+    }
+
     async fn tell(&self, status: &BotStatus) -> Result<Told> {
         self.0.call(|state| {
             state.statuses.push(status.clone());

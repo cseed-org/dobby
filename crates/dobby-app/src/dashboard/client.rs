@@ -410,6 +410,10 @@ struct Done {}
 
 #[async_trait]
 impl Dashboard for Client {
+    fn is_set_up(&self) -> bool {
+        self.connection.is_some()
+    }
+
     async fn tell(&self, status: &BotStatus) -> Result<Told> {
         let mut call = Call::read("telling the dashboard how Dobby is", &["status"], Reader::Dobby);
         (call.method, call.root) = (Method::POST, BOT);
@@ -418,7 +422,8 @@ impl Dashboard for Client {
         Ok(match reply.status {
             _ if is_at_the_door(&reply) => Told::StoppedAtTheDoor,
             StatusCode::NOT_FOUND => Told::TooOld,
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Told::KeyRefused,
+            StatusCode::UNAUTHORIZED => Told::KeyRefused,
+            StatusCode::FORBIDDEN => Told::NotOnlyDobbys,
             _ => Told::Heard(read::<BotAnswer>(&call, &reply)?),
         })
     }

@@ -9,11 +9,14 @@ use dobby_core::{
     ErrorKind,
     ports::dashboard::{BotAnswer, Check, KeyInfo, Told},
 };
+use dobby_store::Setting;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::watch;
 
 const MINUTE: Duration = Duration::from_secs(60);
-const LATER: Duration = Duration::from_secs(600);
+const LATER: Duration = Duration::from_secs(180);
+const MUCH_LATER: Duration = Duration::from_secs(600);
 
 /// Lets Dobby tell the dashboard once, as after a start, and returns how long it then waits.
 async fn once(world: &World) -> Duration {
@@ -68,6 +71,7 @@ async fn a_failure_waits_for_the_next_minute_and_a_refusal_longer() {
         (heard(&["dobby"], "UTC", None), MINUTE),
         (Told::TooOld, LATER),
         (Told::KeyRefused, LATER),
+        (Told::NotOnlyDobbys, LATER),
         (Told::StoppedAtTheDoor, LATER),
     ] {
         answers(&world, told.clone());
@@ -83,6 +87,58 @@ async fn a_failure_waits_for_the_next_minute_and_a_refusal_longer() {
         world.test.dashboard.fail_next(kind);
         assert_eq!(once(&world).await, pause, "{kind:?}");
     }
+}
+
+#[tokio::test]
+async fn only_the_third_refusal_in_a_row_makes_it_wait_long() {
+    let world = World::new().await;
+    let mut reporter = Reporter::new("1.0.0", world.test.app.now());
+    let ok = heard(&["dobby"], "UTC", None);
+    for (told, pause) in [
+        (Told::TooOld, LATER),
+        (Told::KeyRefused, LATER),
+        (ok.clone(), MINUTE),
+        (Told::TooOld, LATER),
+        (Told::TooOld, LATER),
+        (Told::StoppedAtTheDoor, MUCH_LATER),
+        (Told::TooOld, MUCH_LATER),
+        (ok, MINUTE),
+        (Told::TooOld, LATER),
+    ] {
+        answers(&world, told.clone());
+        assert_eq!(reporter.once(&world.test.app).await, pause, "{told:?}");
+    }
+}
+
+#[tokio::test]
+async fn without_a_dashboard_nobody_is_told_and_nothing_is_called_broken() {
+    let world = World::new().await;
+    world.test.dashboard.edit(|state| state.is_missing = true);
+    let (_stop, stopping) = watch::channel(false);
+    let telling = tell(&world.test.app, "1.0.0", stopping);
+    tokio::time::timeout(MINUTE / 2, telling).await.unwrap();
+    assert_eq!(count(&world), 0);
+}
+
+#[tokio::test]
+async fn what_another_version_kept_never_stands_in_the_way() {
+    let world = World::new().await;
+    let store = &world.test.app.services.store;
+    let settings = store.settings();
+    let kept: Setting<Value> = Setting::new("dashboard_known");
+    // Without what came later, and with what this version doesn't know.
+    let older = json!({"gives_time_zone": true, "later": 1});
+    settings.set(&kept, &older, None, world.test.app.now()).await.unwrap();
+    let known = Known { gives_time_zone: true, ..Known::default() };
+    assert_eq!(Known::read(store).await.unwrap(), known);
+
+    let newer = json!({"gives_time_zone": true, "refusal": "SomethingNew"});
+    settings.set(&kept, &newer, None, world.test.app.now()).await.unwrap();
+    assert_eq!(Known::read(store).await.unwrap(), Known::default());
+    world.test.app.need_from_dashboard(OFFICERS_CHECK).await.unwrap();
+    answers(&world, heard(&["dobby"], "UTC", None));
+    assert_eq!(once(&world).await, MINUTE);
+    assert_eq!(settings.get(&KNOWN).await.unwrap().unwrap().features.unwrap(), ["dobby"]);
 }
 
 #[tokio::test]
@@ -171,6 +227,7 @@ async fn a_refused_key_is_noted_until_another_one_works() {
 
     for (told, by) in [
         (Told::StoppedAtTheDoor, Refusal::CloudflareAccess),
+        (Told::NotOnlyDobbys, Refusal::NotOnlyDobbys),
         (Told::KeyRefused, Refusal::Dashboard),
     ] {
         answers(&world, told);

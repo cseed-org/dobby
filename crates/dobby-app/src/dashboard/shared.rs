@@ -128,6 +128,10 @@ impl Shared {
 
 #[async_trait]
 impl Dashboard for Shared {
+    fn is_set_up(&self) -> bool {
+        self.inner.is_set_up()
+    }
+
     async fn tell(&self, status: &BotStatus) -> Result<Told> {
         self.inner.tell(status).await
     }

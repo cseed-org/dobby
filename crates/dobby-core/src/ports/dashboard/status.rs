@@ -29,6 +29,9 @@ pub enum Told {
     TooOld,
     /// The token was revoked or has ended, or whoever made it may not make one any more.
     KeyRefused,
+    /// The token has other permissions too, so the dashboard can't tell whose it is. Whatever Dobby's own
+    /// permissions cover still works.
+    NotOnlyDobbys,
     /// Cloudflare Access answered in the dashboard's place.
     StoppedAtTheDoor,
 }

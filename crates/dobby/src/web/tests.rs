@@ -13,6 +13,7 @@ use super::{
 use axum::{body::Body, http::Method};
 use dobby_app::{
     app::{ACCESS_POLICY, TIME_ZONE},
+    dashboard::status::KNOWN,
     features::{
         confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::DigestPlan,
     },

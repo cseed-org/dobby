@@ -26,6 +26,10 @@ use std::borrow::Cow;
 /// permission, and refuses anyone else with `ErrorKind::NotAllowed`.
 #[async_trait]
 pub trait Dashboard: Send + Sync {
+    /// Whether there is a dashboard to ask. Without one, everything else fails with
+    /// `ErrorKind::NotConfigured`.
+    fn is_set_up(&self) -> bool;
+
     /// Says that Dobby runs and how it is. Never tried again by itself: the next one is a minute away.
     async fn tell(&self, status: &BotStatus) -> Result<Told>;
 

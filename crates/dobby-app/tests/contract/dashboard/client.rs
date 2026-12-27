@@ -307,7 +307,7 @@ async fn whoever_turns_the_status_away_is_told_apart_and_asked_once() {
         (refusal(404, "not_found"), Told::TooOld),
         (ResponseTemplate::new(404), Told::TooOld),
         (refusal(401, "unauthenticated"), Told::KeyRefused),
-        (refusal(403, "forbidden"), Told::KeyRefused),
+        (refusal(403, "forbidden"), Told::NotOnlyDobbys),
         (ResponseTemplate::new(401), Told::StoppedAtTheDoor),
         (ResponseTemplate::new(403).set_body_string("<html>"), Told::StoppedAtTheDoor),
         (login, Told::StoppedAtTheDoor),

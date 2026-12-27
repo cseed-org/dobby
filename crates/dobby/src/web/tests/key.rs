@@ -18,8 +18,8 @@ async fn admins_see_trouble_with_dobbys_key_and_what_to_do() {
             Some("no longer accepts Dobby"),
         ),
         (
-            Known { refusal: Some(Refusal::CloudflareAccess), ..Known::default() },
-            Some("Cloudflare Access doesn"),
+            Known { refusal: Some(Refusal::NotOnlyDobbys), ..Known::default() },
+            Some("The rest works."),
         ),
         // The page is in the club's time zone.
         (
@@ -38,6 +38,16 @@ async fn admins_see_trouble_with_dobbys_key_and_what_to_do() {
             assert!(says.is_none_or(|says| home.contains(says)), "{home}");
         }
     }
+}
+
+#[test]
+fn cloudflare_access_stops_everything_only_if_more_than_the_status_call_fails() {
+    let known = Known { refusal: Some(Refusal::CloudflareAccess), ..Known::default() };
+    let says = |is_feed_broken| {
+        key_trouble(&known, is_feed_broken, Timestamp::UNIX_EPOCH, &TimeZone::UTC).unwrap()
+    };
+    assert!(says(false).contains("/api/bot") && !says(false).contains("nothing"));
+    assert!(says(true).contains("nothing that needs the dashboard works"));
 }
 
 #[tokio::test]

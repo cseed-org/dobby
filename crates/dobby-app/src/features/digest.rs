@@ -24,6 +24,7 @@ use dobby_core::{
 };
 use dobby_store::{ClaimedJob, Decision, RESTORED_AT};
 use jiff::{SignedDuration, Timestamp, ToSpan, civil::Date, tz::TimeZone};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
@@ -105,6 +106,18 @@ impl Digest {
     pub fn new(sources: Arc<dyn DigestSources>) -> Self {
         Self { sources }
     }
+}
+
+/// Before the club moves to another time zone: this week's digest still comes if the move jumps over its
+/// time, but not at night. A run that comes too close to another one posts nothing.
+pub async fn catch_up_in_zone(app: &App, zone: &str) -> Result<()> {
+    let now = app.now();
+    let Some(due) = DigestPlan::jumped_over(&app.services.store, zone, now).await? else {
+        return Ok(());
+    };
+    let failed = |error| Error::new(ErrorKind::InvalidInput, "moving the digest").caused_by(error);
+    let run_at = super::reminders::next_allowed(now, &TimeZone::get(zone).map_err(failed)?)?;
+    app.add_job("digest", "digest_after_move".into(), due, run_at, Value::Null).await.map(drop)
 }
 
 impl Feature for Digest {

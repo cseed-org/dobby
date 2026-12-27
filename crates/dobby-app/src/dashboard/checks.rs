@@ -73,10 +73,17 @@ impl Checks {
         self.state().feed.note(works);
     }
 
+    /// Then more than one route of the dashboard is out of reach.
+    pub fn is_feed_broken(&self) -> bool {
+        self.state().feed.works == Some(false)
+    }
+
     /// How a question to the model ended. One that is asleep or slow, or that has reached its limit for
-    /// today, is not broken.
+    /// today, is not broken. Neither is one that turns down a question it can't take, such as one that is
+    /// too long: that is `Internal`.
     pub(crate) fn model(&self, failure: Option<ErrorKind>) {
-        if !matches!(failure, Some(ErrorKind::Timeout | ErrorKind::RateLimited)) {
+        use ErrorKind::{Internal, RateLimited, Timeout};
+        if !matches!(failure, Some(Timeout | RateLimited | Internal)) {
             self.state().model.note(failure.is_none());
         }
     }
@@ -146,9 +153,9 @@ mod tests {
     }
 
     #[test]
-    fn a_model_that_sleeps_or_reached_its_limit_is_not_broken() {
+    fn a_model_that_sleeps_reached_its_limit_or_turns_a_question_down_is_not_broken() {
         let checks = Checks::default();
-        for kind in [ErrorKind::Timeout, ErrorKind::RateLimited].repeat(3) {
+        for kind in [ErrorKind::Timeout, ErrorKind::RateLimited, ErrorKind::Internal].repeat(3) {
             checks.model(Some(kind));
         }
         assert_eq!(of(&checks, "model"), None);
