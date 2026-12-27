@@ -82,7 +82,7 @@ fn code<T>(result: Result<T, twilight_http::Error>) -> u64 {
 
 fn content(event: Event) -> String {
     match event {
-        Event::MessageCreate(message) => (*message).0.content,
+        Event::MessageCreate(message) => message.message.content,
         other => panic!("{other:?}"),
     }
 }
@@ -106,7 +106,9 @@ async fn a_client_that_resumes_misses_nothing() {
     let channel = discord.channel("general");
     let mut shard = connected(&discord).await;
     discord.post(sam, channel, "one");
-    assert_eq!(content(next(&mut shard).await), "one");
+    let Event::MessageCreate(first) = next(&mut shard).await else { panic!("no message") };
+    assert_eq!(first.message.content, "one");
+    assert_eq!(first.channel_type, Some(twilight_model::channel::ChannelType::GuildText));
 
     discord.drop_connection();
     discord.post(sam, channel, "two");

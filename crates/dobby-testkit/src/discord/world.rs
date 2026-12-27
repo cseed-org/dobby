@@ -284,7 +284,10 @@ impl World {
     fn tell_message(&mut self, event: &str, id: u64) {
         let message = &self.messages[&id];
         if message.private_to.is_none() {
-            let (channel, data) = (message.channel, json::message(self, message, true));
+            let (channel, mut data) = (message.channel, json::message(self, message, true));
+            if event == "MESSAGE_CREATE" {
+                data["channel_type"] = self.channel(channel).kind.into();
+            }
             self.tell_channel(event, channel, data);
         }
     }
