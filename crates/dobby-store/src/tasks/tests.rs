@@ -181,6 +181,7 @@ async fn releasing_an_offer_leaves_a_newer_one_of_the_same_task_alone() {
 
 #[tokio::test]
 async fn nobody_can_flood_someone_with_offers() {
+    assert_eq!(MAX_OFFERS_A_DAY, 5, "docs/privacy.md promises it");
     let (store, _folder) = store();
     for number in 0..MAX_OFFERS_A_DAY {
         add(&store, new(&format!("Task {number}"), ROBIN)).await;

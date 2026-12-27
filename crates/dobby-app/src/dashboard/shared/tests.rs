@@ -41,6 +41,7 @@ async fn an_answer_is_used_again_for_a_short_time() {
     let first = setup.event(sam).await.unwrap();
     assert_eq!(setup.event(sam).await.unwrap(), first);
     assert_eq!(setup.reads(), 1);
+    assert_eq!(FRESH.as_secs(), 30, "docs/privacy.md promises it");
     setup.clock.advance(FRESH);
     setup.event(sam).await.unwrap();
     assert_eq!(setup.reads(), 2);

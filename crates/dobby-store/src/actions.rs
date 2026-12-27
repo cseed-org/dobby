@@ -399,10 +399,10 @@ fn record(
     now: Timestamp,
     actor: Option<UserId>,
     id: ActionId,
-    what: &str,
-    outcome: &str,
+    what: &'static str,
+    outcome: &'static str,
 ) -> rusqlite::Result<()> {
-    audit::insert(db, now, actor, what, &format!("action:{id}"), outcome)
+    audit::insert(db, now, actor, what, ("action", id.get()), outcome)
 }
 
 #[cfg(test)]
