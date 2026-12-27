@@ -88,7 +88,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   such DM in 3 hours, and nobody is asked again about a task they declined.
 - Whoever proposed a task sees whether you answered, what you said, and whether Dobby can DM you.
 - If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
-- The weekly digest uses only channels that everyone who can see the digest's channel can also see.
+- The weekly digest uses only channels that everyone who can see the digest's channel can also see. The chat of a voice
+  channel is left out, unless the digest is posted in that channel.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings
