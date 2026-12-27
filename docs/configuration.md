@@ -114,7 +114,8 @@ knows what you two said in the last 30 minutes. A new mention in the channel sta
 
 In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every
 question costs time on the endpoint. A question that never went to the model doesn't count, and a restart starts the count
-again. Questions with `/ask` count too, and other commands still work after that. An answer that isn't there within ten
+again. Questions with `/ask` count too, and other commands still work after that. So that nobody uses up a connected service for
+all, each person can use 60 commands an hour and 200 a day, `/ask` among them. `/help` always works. An answer that isn't there within ten
 minutes is given up.
 
 For summaries, Dobby asks the model at most 300 times a day for the whole club, and at most 150 of them for one channel with
@@ -147,6 +148,7 @@ doesn't see anyone's personal calendar.
 | Luma | Directly | A key of the club's Luma calendar, which needs a **Luma Plus** subscription. Used only for what the dashboard doesn't cover |
 
 Every Instagram or LinkedIn post needs the requester's confirmation and then a different officer's approval.
+Until it is posted, any officer can reject it on its card, and Dobby tells the requester who did.
 
 In Composio, connect each service for the user ID `dobby`: Dobby uses no other. Keep the connections private, which is
 the default: Dobby doesn't see shared ones. Composio keeps these sign-ins, so revoking one

@@ -22,6 +22,8 @@ pub struct CommandSpec {
     pub command: Command,
     pub access: AccessLevel,
     pub reply: Visibility,
+    /// Whether it counts toward how many commands a person can use.
+    pub is_counted: bool,
     pub handler: Box<dyn CommandHandler>,
 }
 
@@ -32,7 +34,14 @@ impl CommandSpec {
         reply: Visibility,
         handler: impl CommandHandler + 'static,
     ) -> Self {
-        Self { command: T::create_command().into(), access, reply, handler: Box::new(handler) }
+        let handler = Box::new(handler);
+        Self { command: T::create_command().into(), access, reply, is_counted: true, handler }
+    }
+
+    /// For one that asks no other service.
+    #[must_use]
+    pub fn uncounted(self) -> Self {
+        Self { is_counted: false, ..self }
     }
 }
 

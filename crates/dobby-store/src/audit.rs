@@ -1,5 +1,9 @@
 use crate::{Store, from_db, from_ms, to_db, to_ms};
-use dobby_core::{Result, ids::UserId};
+use dobby_core::{
+    Result,
+    action::KnownTool,
+    ids::{ActionId, UserId},
+};
 use jiff::Timestamp;
 use rusqlite::{Connection, params};
 
@@ -14,6 +18,8 @@ pub struct AuditEntry {
     /// The kind and ID of the thing, for example `event:42`.
     pub subject: String,
     pub outcome: String,
+    /// Of an action, its [`KnownTool`]'s name.
+    pub tool: Option<String>,
     /// A setting's old and new value, as JSON. Only of a setting declared with `Setting::logged`.
     pub before: Option<String>,
     pub after: Option<String>,
@@ -28,7 +34,8 @@ impl Audit<'_> {
         self.0
             .read("reading the audit log", move |db| {
                 db.prepare_cached(
-                    "SELECT at, actor_id, action, subject, outcome, before, after FROM audit_log
+                    "SELECT at, actor_id, action, subject, outcome, before, after, tool
+                     FROM audit_log
                      ORDER BY id DESC LIMIT ?1",
                 )?
                 .query_map([limit], |row| {
@@ -40,6 +47,7 @@ impl Audit<'_> {
                         outcome: row.get(4)?,
                         before: row.get(5)?,
                         after: row.get(6)?,
+                        tool: row.get(7)?,
                     })
                 })?
                 .collect()
@@ -63,6 +71,30 @@ pub(crate) fn insert(
         "INSERT INTO audit_log (at, actor_id, action, subject, outcome) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?
     .execute(params![to_ms(at), actor.map(|id| to_db(id.get())), action, subject, outcome])?;
+    Ok(())
+}
+
+/// A step of an action, with its tool: one of the program's own, never the name as it was stored.
+pub(crate) fn insert_action(
+    db: &Connection,
+    at: Timestamp,
+    actor: Option<UserId>,
+    step: &'static str,
+    (id, tool): (ActionId, Option<&'static KnownTool>),
+    outcome: &'static str,
+) -> rusqlite::Result<()> {
+    db.prepare_cached(
+        "INSERT INTO audit_log (at, actor_id, action, subject, outcome, tool)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?
+    .execute(params![
+        to_ms(at),
+        actor.map(|id| to_db(id.get())),
+        step,
+        format!("action:{id}"),
+        outcome,
+        tool.map(|tool| tool.name),
+    ])?;
     Ok(())
 }
 
