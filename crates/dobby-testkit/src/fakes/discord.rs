@@ -42,6 +42,9 @@ pub struct DiscordState {
     pub fail_next_read: Option<ErrorKind>,
     /// After this many more sends, one arrives and never answers: Dobby stops while it is sending.
     pub hang_after: Option<usize>,
+    /// Makes the next send meet the test here twice, when its first part has arrived: then, and before the
+    /// others follow.
+    pub hold_next_send: Option<Arc<Barrier>>,
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
     /// and before the answer arrives.
     pub hold_next_read: Option<Arc<Barrier>>,
@@ -150,9 +153,13 @@ impl Discord for FakeDiscord {
             let last = parts.next().map_or(nothing, |part| arrive(state, to, channel, part));
             let hangs = state.hang_after == Some(0);
             state.hang_after = state.hang_after.and_then(|left| left.checked_sub(1));
-            Ok((last, hangs))
+            Ok((last, hangs, state.hold_next_send.take()))
         });
-        let (mut last, hangs) = sent?;
+        let (mut last, hangs, hold) = sent?;
+        if let Some(hold) = hold {
+            hold.wait().await;
+            hold.wait().await;
+        }
         for part in parts {
             // Each part is a request of its own, so other messages can arrive in between.
             tokio::task::yield_now().await;

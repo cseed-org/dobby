@@ -30,6 +30,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::sync::Barrier;
 
 const ASKER: UserId = TestApp::OFFICER;
 const SECOND: UserId = UserId::new(3);
@@ -225,7 +226,7 @@ async fn what_one_person_confirms_goes_to_their_dms_and_runs_once() {
     assert_eq!(card.to, Destination::Person(ASKER));
     assert!(test.dms(ASKER).iter().any(|text| text.contains("hello")));
     assert!(test.press(TestApp::STRANGER, &card, "Approve").await.private().contains("confirm"));
-    assert_eq!(test.press(ASKER, &card, "Approve").await.card(), "Posted.");
+    assert_eq!(test.press(ASKER, &card, "Approve").await.card(), "**Request 1**\nPosted.");
     assert!(test.press(ASKER, &card, "Approve").await.private().contains("already handled"));
     assert_eq!(*test.posts.0.lock().unwrap(), ["hello"]);
     let sent = test.sent().len();
@@ -248,10 +249,16 @@ async fn a_public_post_needs_a_second_officer_who_reads_the_same_content() {
     assert!(test.press(ASKER, &card, "Approve").await.private().contains("Someone else"));
     assert!(test.press(TestApp::STRANGER, &card, "Approve").await.private().contains("can't"));
     assert!(test.posts.0.lock().unwrap().is_empty());
-    assert_eq!(test.press(SECOND, &card, "Approve").await.card(), "Posted.");
+    assert_eq!(test.press(SECOND, &card, "Approve").await.card(), "**Request 1**\nPosted.");
     assert_eq!(*test.posts.0.lock().unwrap(), ["hello"]);
     let told = test.dms(ASKER);
-    assert!(told.len() == 1 && told[0].contains("Done") && !told[0].contains("hello"), "{told:?}");
+    assert!(
+        told.len() == 1
+            && told[0].contains("request 1,")
+            && told[0].contains("Done")
+            && !told[0].contains("hello"),
+        "{told:?}"
+    );
 }
 
 #[tokio::test]
@@ -315,13 +322,29 @@ async fn only_a_channel_for_officers_can_be_chosen_for_approvals() {
 #[tokio::test]
 async fn two_cards_at_once_do_not_mix_and_say_what_they_are_for() {
     let test = Test::new().await;
-    let app = &test.test.app;
     let ask = |user, word: &str| {
+        let (app, text) = (Arc::clone(&test.test.app), word.repeat(1500));
         let caller = Caller { user, ..Test::in_server() };
-        app.ask_approval("post", caller, json!({"text": word.repeat(1500)}), vec![])
+        tokio::spawn(async move {
+            app.ask_approval("post", caller, json!({"text": text}), vec![]).await.unwrap()
+        })
     };
-    let (sam, kim) = tokio::join!(ask(ASKER, "helo "), ask(SECOND, "hiya "));
-    assert!(sam.is_ok() && kim.is_ok());
+    let hold = Arc::new(Barrier::new(2));
+    test.test.discord.edit(|state| state.hold_next_send = Some(Arc::clone(&hold)));
+    let sam = ask(ASKER, "helo ");
+    hold.wait().await;
+    // Only the first message of Sam's card is there. Kim's request gets all the time it needs.
+    let kim = ask(SECOND, "hiya ");
+    let actions = test.test.app.services.store.actions();
+    while actions.get(ActionId::new(2)).await.unwrap().is_none() {}
+    for _ in 0..100 {
+        // Takes its turn after what Kim's request asked of the database.
+        actions.expire(test.test.app.now()).await.unwrap();
+    }
+    assert_eq!(test.sent().len(), 1, "Kim's card waits");
+    hold.wait().await;
+    sam.await.unwrap();
+    kim.await.unwrap();
     let texts: Vec<_> = test.sent().iter().map(|sent| sent.message.text()).collect();
     let end = texts.iter().position(|text| text.contains("Shall I?")).unwrap() + 1;
     for card in [&texts[..end], &texts[end..]] {
@@ -332,6 +355,47 @@ async fn two_cards_at_once_do_not_mix_and_say_what_they_are_for() {
         let has = |word: &str| card.iter().any(|text| text.contains(word));
         assert_ne!(has("helo"), has("hiya"), "one card's content");
     }
+}
+
+#[tokio::test]
+async fn no_card_goes_to_an_approvals_channel_that_others_can_read_by_now() {
+    let test = Test::new().await;
+    let app = &test.test.app;
+    let see = |person| {
+        let place = Place::Channel;
+        let access = ChannelAccess { view_channel: true, read_message_history: true, place };
+        test.test.discord.edit(|state| state.access.insert((person, APPROVALS), access));
+    };
+    see(ASKER);
+    app.set_approvals_channel(Some(APPROVALS), ASKER).await.unwrap();
+    test.ask("post", "helo").await;
+    let old = test.card();
+    see(TestApp::STRANGER);
+    let sent = test.sent().len();
+    assert!(test.edit(&old, "hello").await.private().contains("Ask an admin"));
+    // Also from that channel itself.
+    for channel in [TestApp::CHANNEL, APPROVALS] {
+        let caller = Caller { channel, ..Test::in_server() };
+        let asked = app.ask_approval("post", caller, json!({"text": "hello"}), vec![]).await;
+        assert!(asked.unwrap_err().user_text().contains("Ask an admin"));
+    }
+    assert_eq!(test.sent().len(), sent, "nothing is posted anywhere else either");
+    let actions = app.services.store.actions();
+    assert!(actions.get(ActionId::new(2)).await.unwrap().is_none(), "and nothing is stored");
+    // Nothing is lost: the old card can still be edited when the channel is private again.
+    test.test.discord.edit(|state| state.access.remove(&(TestApp::STRANGER, APPROVALS)));
+    assert!(test.edit(&old, "hello").await.card().contains("new card"));
+}
+
+#[tokio::test]
+async fn an_expired_card_in_their_dms_is_enough() {
+    let test = Test::new().await;
+    test.ask("note", "hello").await;
+    let (card, sent) = (test.card(), test.sent().len());
+    test.later(24 * 60).await;
+    test.later(2).await;
+    assert!(test.text(&card).contains("in time"));
+    assert_eq!(test.sent().len(), sent, "nothing happened, so no message says it again");
 }
 
 #[tokio::test]
@@ -428,10 +492,12 @@ async fn an_action_that_a_restart_cut_off_is_told_as_unknown() {
     let (id, now, level) = (ActionId::new(1), test.test.app.now(), AccessLevel::Officer);
     actions.approve(id, nonce, ASKER, level, now).await.unwrap();
     actions.recover(now).await.unwrap();
-    let dms = test.dms(ASKER).len();
     test.later(2).await;
     assert!(test.text(&card).contains("can't tell whether"));
-    assert_eq!(test.dms(ASKER).len(), dms, "the card in their DMs says it already");
+    // Nobody is notified of an edited card, so they get a message too.
+    let last = test.sent().pop().unwrap();
+    assert!(last.at != card.at && last.to == Destination::Person(ASKER));
+    assert!(last.message.text().contains("can't tell whether"));
 }
 
 #[tokio::test]
@@ -518,7 +584,7 @@ async fn the_picture_on_the_card_is_the_one_that_is_posted_also_after_an_edit() 
     assert!(test.edit(&old, "hello").await.card().contains("new card"));
     let new = test.card();
     assert_ne!(new.at, old.at);
-    assert_eq!(test.approve_twice(&new).await, "Posted.");
+    assert_eq!(test.approve_twice(&new).await, "**Request 2**\nPosted.");
     assert_eq!(*test.posts.0.lock().unwrap(), ["hello with a picture"]);
 }
 
@@ -577,7 +643,7 @@ async fn a_long_result_follows_the_card() {
     let card = test.card();
     // The card can't be changed while it runs, which stops nothing.
     test.test.discord.fail_next(ErrorKind::Unavailable);
-    assert_eq!(test.press(ASKER, &card, "Approve").await.card(), "Done.");
+    assert_eq!(test.press(ASKER, &card, "Approve").await.card(), "**Request 1**\nDone.");
     assert!(test.sent().last().unwrap().message.text().contains("word"));
 }
 
