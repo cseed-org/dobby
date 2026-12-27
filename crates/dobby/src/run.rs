@@ -1,4 +1,4 @@
-use crate::{config::Config, discord, health, lock::DataLock, wiring};
+use crate::{config::Config, discord, health, lock::DataLock, web, wiring};
 use dobby_app::jobs::{IdleReport, JobRunner, Runner};
 use dobby_core::{Error, Result};
 use dobby_store::Store;
@@ -57,10 +57,11 @@ async fn serve(config: &Config) -> Result<()> {
         .map_err(|error| Error::internal("opening the listen address").caused_by(error))?;
     let (stop, stopping) = watch::channel(false);
     let mut stopped = stopping.clone();
-    let server = axum::serve(listener, health::routes(store.clone(), stopping.clone()))
-        .with_graceful_shutdown(async move {
-            let _ = stopped.wait_for(|stop| *stop).await;
-        });
+    let routes = health::routes(store.clone(), stopping.clone())
+        .merge(web::routes(config, Arc::clone(&app))?);
+    let server = axum::serve(listener, routes).with_graceful_shutdown(async move {
+        let _ = stopped.wait_for(|stop| *stop).await;
+    });
     // Simulated time can jump, so look again soon.
     let pause = match config.simulation.clock_file {
         Some(_) => Duration::from_millis(20),

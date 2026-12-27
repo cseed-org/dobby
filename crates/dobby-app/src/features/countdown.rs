@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 use twilight_interactions::command::{CommandModel, CreateCommand};
 
 /// Where Dobby says that something for an event is late. Unset: nowhere.
-pub const LATE_EVENT_CHANNEL: Setting<ChannelId> = Setting::new("late_event_channel");
+pub const LATE_EVENT_CHANNEL: Setting<ChannelId> = Setting::new("late_event_channel").logged();
 
 const LATE: &str = "late";
 /// Late things are posted at these local hours only.

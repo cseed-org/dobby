@@ -21,6 +21,7 @@ mod migrations;
 mod restore;
 mod search;
 mod settings;
+mod sign_in;
 pub mod tasks;
 #[cfg(test)]
 mod testing;
@@ -43,6 +44,7 @@ pub use messages::{
 pub use restore::{Checked, Restore};
 pub use search::SearchWords;
 pub use settings::{Setting, SettingChange, Settings};
+pub use sign_in::{NewSession, Session, SignIn, TokenHash};
 pub use topics::{Claim, NewClaim, NewDecision, NewTopic, Topic, Topics};
 
 use connection::Worker;
@@ -109,6 +111,10 @@ impl Store {
 
     pub fn settings(&self) -> Settings<'_> {
         Settings(self)
+    }
+
+    pub fn sign_in(&self) -> SignIn<'_> {
+        SignIn(self)
     }
 
     pub fn jobs(&self) -> Jobs<'_> {
