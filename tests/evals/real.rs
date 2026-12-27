@@ -8,7 +8,7 @@ use crate::{
     extraction, run,
 };
 use async_trait::async_trait;
-use dobby_app::agent::{self, ModelCheck, ModelClient, Thinking};
+use dobby_app::agent::{self, ModelCheck, ModelClient, Provider, Thinking};
 use dobby_core::{
     Result as Answered, SecretString,
     ports::model::{Model, ModelReply, ModelRequest},
@@ -38,6 +38,7 @@ struct Settings {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Endpoint {
+    provider: Provider,
     base_url: Option<String>,
     name: Option<String>,
     thinking: Thinking,
@@ -54,11 +55,13 @@ fn connect(file: &Path, key: Option<PathBuf>) -> Result<ModelClient, String> {
     let key = key.unwrap_or_else(|| folder.join("secrets/model-api-key"));
     let text = std::fs::read_to_string(&key)
         .map_err(|_| format!("can't read the model's key in {}", key.display()))?;
-    let (Some(url), Some(name)) = (model.base_url, model.name) else {
+    let own = model.provider.address().map(str::to_owned);
+    let (Some(url), Some(name)) = (own.or(model.base_url), model.name) else {
         return Err("the settings lack the model's base_url or name".into());
     };
     let key = SecretString::from(text.trim());
-    ModelClient::new(&url, &name, key, model.thinking, ModelClient::TIME_LIMIT)
+    let limit = ModelClient::TIME_LIMIT;
+    ModelClient::new(model.provider, &url, &name, key, model.thinking, limit)
         .map_err(|error| error.to_string())
 }
 
@@ -378,4 +381,18 @@ fn what_is_missing_in_the_settings_is_named_without_what_is_in_them() {
     assert!(shown.contains("not valid") && !shown.contains("synthetic-secret"), "{shown}");
     write(&format!("data_dir = '{}'\n[model]\nname = 'a'", folder.path().display()));
     assert!(problem(&file, None).contains("base_url or name"));
+}
+
+#[test]
+fn it_can_ask_each_provider() {
+    let model = SimulatedModel::start();
+    let folder = installation(&model);
+    let file = folder.path().join("dobby.toml");
+    let place = folder.path().display();
+    for provider in ["openai", "anthropic"] {
+        let settings =
+            format!("data_dir = '{place}'\n[model]\nprovider = '{provider}'\nname = 'a'");
+        std::fs::write(&file, settings).unwrap();
+        assert!(connect(&file, None).is_ok(), "without an address: {provider}");
+    }
 }

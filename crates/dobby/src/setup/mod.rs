@@ -4,6 +4,7 @@
 pub mod console;
 mod files;
 pub mod live;
+mod model;
 
 use crate::{
     config::{
@@ -13,7 +14,6 @@ use crate::{
     lock,
 };
 use console::Console;
-use dobby_app::agent::Thinking;
 use dobby_core::{Error, ErrorKind, ExposeSecret, Result, SecretString};
 use files::SettingEdit;
 use live::{Access, Bot, Checked, Live, Problem, Server};
@@ -28,7 +28,7 @@ pub enum Step {
     Discord,
     /// The Discord server Dobby works in.
     Server,
-    /// The language model's address, key and name.
+    /// The language model: who runs it, the key and its name.
     Model,
     /// The officer dashboard's address and tokens.
     Dashboard,
@@ -68,7 +68,7 @@ impl Step {
             Self::Server => config.discord.guild_id.is_some(),
             Self::Model => {
                 let model = &config.model;
-                model.base_url.is_some() && model.name.is_some() && secret(MODEL_API_KEY)
+                model.address().is_some() && model.name.is_some() && secret(MODEL_API_KEY)
             }
             Self::Dashboard => config.dashboard.url.is_some() && secret(DASHBOARD_TOKEN),
             Self::Page => config.site.url.is_some(),
@@ -389,74 +389,6 @@ impl Setup<'_, '_> {
             }
         }
         Ok(())
-    }
-
-    async fn model(&mut self) -> Result<()> {
-        self.console.say(
-            "Dobby thinks with a language model behind an OpenAI-compatible address. Ask a maintainer \
-             for the club's address and key.",
-        )?;
-        let mut known = None;
-        loop {
-            let mut address = match known.take() {
-                Some(address) => address,
-                None => self.address("Model address", true)?,
-            };
-            let Some(key) = self.secret_or_back("Model key")? else { continue };
-            self.console.say("Asking the model. If it is asleep, this takes a few minutes…")?;
-            let mut found = self.live.models(&address, &key).await;
-            if found.as_ref().is_err_and(|problem| problem.refused) && !address.ends_with("/v1") {
-                let longer = format!("{address}/v1");
-                let second = self.live.models(&longer, &key).await;
-                // Any other answer means that the model is there, for example with a wrong key.
-                if second != Err(live::no_model()) {
-                    (address, found) = (longer, second);
-                }
-            }
-            let answers = found.is_ok();
-            let name = match found {
-                Ok(models) => match &models[..] {
-                    [] => self.required("The model's name")?,
-                    [only] => only.clone(),
-                    _ => {
-                        self.console.say("Which model should Dobby use?")?;
-                        let index = self.console.choose("Number", &models, false)?;
-                        models[index.unwrap_or_default()].clone()
-                    }
-                },
-                Err(problem) if self.keeps_anyway(&problem)? => {
-                    self.required("The model's name")?
-                }
-                Err(problem) => {
-                    known = problem.blames_the_key().then_some(address);
-                    continue;
-                }
-            };
-            // The person here can seldom change the endpoint, so what it lacks doesn't stop them.
-            let thinking = if answers {
-                let (thinking, works) = self.live.fit_model(&address, &key, &name).await;
-                if let Err(problem) = works
-                    && !self.keeps_anyway(&problem)?
-                {
-                    continue;
-                }
-                thinking
-            } else {
-                Thinking::Off
-            };
-            let thinking = match thinking {
-                Thinking::Off => None,
-                Thinking::On => Some("on"),
-                Thinking::Never => Some("never"),
-            };
-            let settings = [
-                ("model", "base_url", Some(&*address)),
-                ("model", "name", Some(&*name)),
-                ("model", "thinking", thinking),
-            ];
-            self.save(&[(MODEL_API_KEY, &key)], &settings)?;
-            return self.console.say(&format!("Saved: Dobby uses \"{name}\"."));
-        }
     }
 
     async fn dashboard(&mut self) -> Result<()> {

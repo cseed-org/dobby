@@ -2,7 +2,7 @@
 //! setting or line, never a value.
 
 use dobby_app::{
-    agent::Thinking,
+    agent::{Provider, Thinking},
     clock::{FileClock, SystemClock},
 };
 use dobby_core::{SecretString, clock::Clock, ids::GuildId};
@@ -72,8 +72,13 @@ pub struct DiscordConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelConfig {
-    /// Of the OpenAI-compatible API, for example `https://model.example.org/v1`.
+    /// `compatible`, `openai` or `anthropic`.
+    pub provider: Provider,
+    /// Of the OpenAI-compatible API, for example `https://model.example.org/v1`. The other providers
+    /// have an address that can't be changed here.
     pub base_url: Option<String>,
+    /// In place of OpenAI's or Anthropic's own address, for tests.
+    pub api_url: Option<String>,
     pub name: Option<String>,
     /// `off`, `on` or `never`, see `docs/configuration.md`.
     pub thinking: Thinking,
@@ -112,6 +117,16 @@ pub struct SimulationConfig {
     pub clock_file: Option<PathBuf>,
     /// Makes `dobby run` panic with this text in one of its tasks, to test that no log has it.
     pub panic: Option<String>,
+}
+
+impl ModelConfig {
+    /// Where the questions go. Only an OpenAI-compatible server can lack one.
+    pub fn address(&self) -> Option<&str> {
+        match self.provider.address() {
+            Some(own) => Some(self.api_url.as_deref().unwrap_or(own)),
+            None => self.base_url.as_deref(),
+        }
+    }
 }
 
 /// By variable name.
@@ -190,6 +205,7 @@ impl Config {
             (self.simulation.panic.is_some(), "a bug is simulated"),
             (self.discord.api_url.is_some(), "Discord's API is at another address"),
             (self.discord.gateway_url.is_some(), "Discord's gateway is at another address"),
+            (self.model.api_url.is_some(), "the model's provider is at another address"),
             (self.connectors.composio_url.is_some(), "Composio is at another address"),
             (self.connectors.luma_url.is_some(), "Luma is at another address"),
         ]
@@ -281,6 +297,23 @@ mod tests {
         assert_eq!(config.model.thinking, Thinking::Off);
         let config = Config::parse("[model]\nthinking = \"never\"").unwrap();
         assert_eq!(config.model.thinking, Thinking::Never);
+    }
+
+    #[test]
+    fn only_a_compatible_server_has_an_address_of_its_own() {
+        let model = |text: &str| Config::parse(&format!("[model]\n{text}")).unwrap().model;
+        let own = "base_url = 'https://model.example.org/v1'";
+        // As every file from before there was a choice.
+        assert_eq!(model(own).provider, Provider::Compatible);
+        assert_eq!(model(own).address(), Some("https://model.example.org/v1"));
+        assert_eq!(model("").address(), None);
+        for provider in [Provider::OpenAi, Provider::Anthropic] {
+            let model = model(&format!("provider = '{}'\n{own}", provider.setting()));
+            assert_eq!((model.provider, model.address()), (provider, provider.address()));
+        }
+        assert!(Config::parse("[model]\nprovider = 'other'").is_err());
+        let moved = Config::parse("[model]\napi_url = 'http://127.0.0.1:1'").unwrap();
+        assert_eq!(moved.simulated().len(), 1);
     }
 
     #[test]

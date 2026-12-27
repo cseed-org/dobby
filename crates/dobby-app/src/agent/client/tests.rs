@@ -22,8 +22,8 @@ async fn after_three_failures_in_a_row_the_model_rests_for_a_minute() {
 #[test]
 fn the_key_is_only_sent_where_nobody_can_listen() {
     let client = |url| {
-        let limit = Duration::from_secs(1);
-        ModelClient::new(url, "m", "synthetic".into(), Thinking::Off, limit)
+        let (provider, limit) = (Provider::Compatible, Duration::from_secs(1));
+        ModelClient::new(provider, url, "m", "synthetic".into(), Thinking::Off, limit)
     };
     for url in [
         "https://model.example.org/v1",
@@ -39,13 +39,15 @@ fn the_key_is_only_sent_where_nobody_can_listen() {
 }
 
 #[test]
-fn thoughts_are_not_part_of_the_answer() {
-    for (text, answer) in [
-        (" pong\n", "pong"),
-        ("<think>hm</think>\n\npong", "pong"),
-        ("hm, so\n</think>pong", "pong"),
-        ("<think>hm, so", ""),
+fn a_key_for_a_known_provider_has_one_address() {
+    for (provider, address) in [
+        (Provider::OpenAi, "https://api.openai.com/v1/responses"),
+        (Provider::Anthropic, "https://api.anthropic.com/v1/messages"),
     ] {
-        assert_eq!(without_thoughts(text), answer);
+        let (key, limit) = ("synthetic".into(), Duration::from_secs(1));
+        let base = provider.address().unwrap();
+        let client = ModelClient::new(provider, base, "m", key, Thinking::Off, limit).unwrap();
+        assert_eq!(client.url.as_str(), address);
     }
+    assert_eq!(Provider::Compatible.address(), None);
 }

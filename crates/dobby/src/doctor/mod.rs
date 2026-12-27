@@ -11,9 +11,9 @@ use crate::{
     },
     disk::Space,
     lock::{self, InUse},
-    setup::live::{Access, Live, Outsiders, Problem},
+    setup::live::{Access, Endpoint, Live, Outsiders, Problem},
 };
-use dobby_app::{app::ACCESS_POLICY, features::confirmations::APPROVALS_CHANNEL};
+use dobby_app::{agent::Provider, app::ACCESS_POLICY, features::confirmations::APPROVALS_CHANNEL};
 use dobby_core::{Result, SecretString};
 use dobby_store::Store;
 use std::path::Path;
@@ -365,17 +365,22 @@ async fn discord(config: &Config, live: &Live) -> Finding {
 
 async fn model(config: &Config, live: &Live) -> Finding {
     let key = config.secrets.get(MODEL_API_KEY);
-    let (Some(address), Some(name), Some(key)) = (&config.model.base_url, &config.model.name, key)
+    let (Some(address), Some(name), Some(key)) = (config.model.address(), &config.model.name, key)
     else {
         return broken("not set up", NOT_SET_UP);
     };
-    let address = address.trim_end_matches('/');
-    match live.models(address, key).await {
-        Ok(models) if models.is_empty() || models.contains(name) => {}
+    let provider = config.model.provider;
+    let endpoint = Endpoint { provider, address: address.trim_end_matches('/'), key };
+    match live.models(endpoint).await {
+        // The other providers also take names that they don't list.
+        Ok(models)
+            if provider != Provider::Compatible
+                || models.all.is_empty()
+                || models.all.contains(name) => {}
         Ok(_) => return broken("it answers, but doesn't have the chosen model", NOT_SET_UP),
         Err(problem) => return from_problem(&problem),
     }
-    match live.try_model(address, key, name, config.model.thinking).await {
+    match live.try_model(endpoint, name, config.model.thinking).await {
         Ok(()) => Finding::Good("answers, with tools and in the form Dobby needs".into()),
         Err(problem) => from_problem(&problem),
     }
@@ -440,8 +445,13 @@ pub async fn run(checks: &[Check], config: &Config, mut print: impl FnMut(String
     let live = Live::new(config)?;
     let mut is_healthy = true;
     for check in checks {
-        if *check == Check::Model && config.model.base_url.is_some() {
-            print("Asking the model. If it is asleep, this takes a few minutes…".into());
+        if *check == Check::Model && config.model.address().is_some() {
+            print(match config.model.provider {
+                Provider::Compatible => {
+                    "Asking the model. If it is asleep, this takes a few minutes…".into()
+                }
+                Provider::OpenAi | Provider::Anthropic => "Asking the model…".into(),
+            });
         }
         let finding = examine(*check, config, &live).await;
         is_healthy &= !matches!(finding, Finding::Broken(_));
