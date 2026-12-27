@@ -162,3 +162,20 @@ fn a_full_disk_is_named() {
     let other = failed(std::io::ErrorKind::PermissionDenied.into());
     assert!(!other.user_text().contains("disk is full"));
 }
+
+#[tokio::test]
+async fn only_a_broken_file_counts_as_damaged() {
+    let (store, folder) = named("kept").await;
+    let path = folder.path().join("dobby.sqlite3");
+    assert!(!Store::is_damaged(&path), "also while it is open");
+    drop(store);
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", migrations::newest() + 1).unwrap();
+    drop(db);
+    let newer = Store::open(&path).err().unwrap();
+    assert!(newer.user_text().contains("newer Dobby"));
+    assert!(!Store::is_damaged(&path), "a newer Dobby can read it");
+    assert!(!Store::is_damaged(&folder.path().join("nowhere")));
+    fs::write(&path, "not a database ".repeat(500)).unwrap();
+    assert!(Store::is_damaged(&path));
+}

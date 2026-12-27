@@ -47,7 +47,13 @@ fn apply_all(db: &mut Connection, migrations: &Migrations<'_>) -> Result<()> {
         let known = Error::internal(context);
         let is_full = matches!(&error,
             rusqlite_migration::Error::RusqliteError { err, .. } if is_full(err));
-        (if is_full { known.told(DISK_FULL) } else { known }).caused_by(error)
+        let is_newer = matches!(error, rusqlite_migration::Error::MigrationDefinition(_));
+        let known = match (is_full, is_newer) {
+            (true, _) => known.told(DISK_FULL),
+            (_, true) => known.told("This data is from a newer Dobby. Use that version again."),
+            _ => known,
+        };
+        known.caused_by(error)
     })?;
     foreign_keys(db, true)
 }

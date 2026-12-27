@@ -212,8 +212,8 @@ impl Live {
         let client =
             ModelClient::new(address, name, key.clone(), thinking, ModelClient::TIME_LIMIT)
                 .map_err(|_| no_model())?;
-        match agent::try_model(&client).await.map_err(|error| no_answer(&error))? {
-            ModelCheck::Ready => {}
+        let lacks = match agent::try_model(&client).await.map_err(|error| no_answer(&error))? {
+            ModelCheck::Ready => None,
             ModelCheck::Refused if thinking == Thinking::Off => return Err(refuses_the_switch()),
             ModelCheck::Refused => {
                 return Err(unsure(
@@ -221,21 +221,17 @@ impl Live {
                     "Ask whoever runs it to look at the server's log.",
                 ));
             }
-            ModelCheck::NoTools => {
-                return Err(unsure(
-                    "The model answers, but can't use tools",
-                    "Ask whoever runs it to turn on automatic tool choice (vLLM: \
+            ModelCheck::NoTools => Some(unsure(
+                "The model answers, but can't use tools",
+                "Ask whoever runs it to turn on automatic tool choice (vLLM: \
                      --enable-auto-tool-choice and --tool-call-parser): \
                      docs/configuration.md#the-model",
-                ));
-            }
-            ModelCheck::NoJson => {
-                return Err(unsure(
-                    "The model answers, but not in the form that Dobby asks for",
-                    "Ask whoever runs it for a server that supports response_format with a JSON \
+            )),
+            ModelCheck::NoJson => Some(unsure(
+                "The model answers, but not in the form that Dobby asks for",
+                "Ask whoever runs it for a server that supports response_format with a JSON \
                      schema.",
-                ));
-            }
+            )),
             ModelCheck::CutOff if thinking == Thinking::On => {
                 return Err(unsure(
                     "The model thinks for so long that its answer is cut off",
@@ -243,32 +239,30 @@ impl Live {
                 ));
             }
             ModelCheck::CutOff => return Err(thinks()),
-        }
-        match client.thinks_unasked().await {
-            Ok(false) => Ok(()),
-            Ok(true) => Err(thinks()),
-            Err(error) => Err(no_answer(&error)),
+        };
+        // First what a setting cures: the rest is for whoever runs the model.
+        match (client.thinks_unasked().await, lacks) {
+            (Ok(true), _) => Err(thinks()),
+            (_, Some(lacks)) => Err(lacks),
+            (Ok(false), None) => Ok(()),
+            (Err(error), None) => Err(no_answer(&error)),
         }
     }
 
-    /// The first way to ask that works with this model.
+    /// The way to ask that gets furthest with this model, and what is still wrong with it then.
     pub async fn fit_model(
         &self,
         address: &str,
         key: &SecretString,
         name: &str,
-    ) -> Checked<Thinking> {
-        let Err(problem) = self.try_model(address, key, name, Thinking::Off).await else {
-            return Ok(Thinking::Off);
+    ) -> (Thinking, Checked<()>) {
+        let first = self.try_model(address, key, name, Thinking::Off).await;
+        let other = match &first {
+            Err(problem) if *problem == refuses_the_switch() => Thinking::Never,
+            Err(problem) if *problem == thinks() => Thinking::On,
+            _ => return (Thinking::Off, first),
         };
-        let other = if problem == refuses_the_switch() {
-            Thinking::Never
-        } else if problem == thinks() {
-            Thinking::On
-        } else {
-            return Err(problem);
-        };
-        self.try_model(address, key, name, other).await.map(|()| other)
+        (other, self.try_model(address, key, name, other).await)
     }
 
     /// Tries Dobby's token with each of its three permissions. Changes nothing.

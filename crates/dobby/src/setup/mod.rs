@@ -422,11 +422,13 @@ impl Setup<'_, '_> {
             };
             // The person here can seldom change the endpoint, so what it lacks doesn't stop them.
             let thinking = if answers {
-                match self.live.fit_model(&address, &key, &name).await {
-                    Ok(thinking) => thinking,
-                    Err(problem) if self.keeps_anyway(&problem)? => Thinking::Off,
-                    Err(_) => continue,
+                let (thinking, works) = self.live.fit_model(&address, &key, &name).await;
+                if let Err(problem) = works
+                    && !self.keeps_anyway(&problem)?
+                {
+                    continue;
                 }
+                thinking
             } else {
                 Thinking::Off
             };
@@ -473,9 +475,10 @@ impl Setup<'_, '_> {
                     if !officers.tried_all {
                         self.console.say(NO_OFFICER_TO_TRY)?;
                     }
-                    self.live.sign_in_key(&address, access.as_ref(), &token).await
+                    let key = self.live.sign_in_key(&address, access.as_ref(), &token).await;
+                    key.map_err(Some)
                 }
-                Err(problem) if self.keeps_anyway(&problem)? => Ok(None),
+                Err(problem) if self.keeps_anyway(&problem)? => Err(None),
                 Err(_) => continue,
             };
             let key = match key {
@@ -488,8 +491,20 @@ impl Setup<'_, '_> {
                     None
                 }
                 Err(problem) => {
-                    self.tell(&problem)?;
-                    None
+                    if let Some(problem) = problem {
+                        self.tell(&problem)?;
+                    }
+                    // The same dashboard still has the same key.
+                    let old = &self.config.dashboard;
+                    let is_same = old.url.as_deref() == Some(&*address);
+                    let key = old.sign_in_key.clone().filter(|_| is_same);
+                    if key.is_none() {
+                        self.console.say(
+                            "Dobby's page needs a key from the dashboard. When the dashboard \
+                             answers, run setup dashboard again.",
+                        )?;
+                    }
+                    key
                 }
             };
             self.save_access(access.as_ref())?;

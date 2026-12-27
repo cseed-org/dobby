@@ -373,7 +373,14 @@ async fn an_optional_value_can_be_kept_or_removed() {
 
 #[tokio::test]
 async fn it_finds_out_how_to_ask_a_model_that_thinks_or_refuses_the_switch() {
-    for (lacks, thinking) in [("switch", Thinking::Never), ("silence", Thinking::On)] {
+    for (lacks, thinking) in [
+        ("switch", Thinking::Never),
+        ("silence", Thinking::On),
+        ("switch and tools", Thinking::Never),
+        ("silence and tools", Thinking::On),
+        ("silence and response_format", Thinking::On),
+    ] {
+        let is_fine = !lacks.contains("and");
         let club = Club::new().await;
         Mock::given(path("/v1/chat/completions"))
             .respond_with(move |request: &wiremock::Request| model_answers(request, lacks))
@@ -381,9 +388,32 @@ async fn it_finds_out_how_to_ask_a_model_that_thinks_or_refuses_the_switch() {
             .mount(&club.services)
             .await;
         let uri = club.services.uri();
-        let (ended, said) = club.setup(Some(Step::Model), &[&uri, "synthetic-model"]).await;
+        let lines = [&*uri, "synthetic-model", "y"];
+        let lines = if is_fine { &lines[..2] } else { &lines[..] };
+        let (ended, said) = club.setup(Some(Step::Model), lines).await;
         ended.unwrap();
-        assert!(!said.contains("Save it anyway"), "{said}");
+        assert_eq!(!said.contains("Save it anyway"), is_fine, "{said}");
         assert_eq!(club.config().model.thinking, thinking);
     }
+}
+
+#[tokio::test]
+async fn a_dashboard_that_is_away_for_a_moment_does_not_close_dobbys_page() {
+    let club = Club::new().await;
+    let uri = club.services.uri();
+    let known = async |address: &str, lines: &[&str]| {
+        let lines = [&[address, "n", "synthetic-token"][..], lines].concat();
+        let (ended, said) = club.setup(Some(Step::Dashboard), &lines).await;
+        ended.unwrap();
+        assert!(!said.contains("After its next update"), "{said}");
+        club.config().dashboard.sign_in_key
+    };
+    assert_eq!(known(&uri, &[]).await, Some(key()));
+    club.first("/api/agent/dobby/sign-in-key", 500, json!({})).await;
+    assert_eq!(known(&uri, &[]).await, Some(key()), "the key could not be read");
+    club.first("/api/agent/dobby/officers", 500, json!({})).await;
+    assert_eq!(known(&uri, &["y"]).await, Some(key()), "saved without a check");
+    let elsewhere = uri.replace("127.0.0.1", "localhost");
+    club.first("/api/agent/dobby/officers", 500, json!({})).await;
+    assert_eq!(known(&elsewhere, &["y"]).await, None, "another dashboard has another key");
 }

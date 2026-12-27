@@ -5,7 +5,7 @@
 use crate::{
     backups,
     config::{Config, DISCORD_TOKEN},
-    lock::DataLock,
+    lock::{self, DataLock},
     run::block_on,
     setup::{console::Console, live::Live},
 };
@@ -38,7 +38,7 @@ pub fn run(
 
     let current = if database.exists() && !discard_current {
         block_on(async { Store::open(&database)?.channels().remembered().await })?
-            .map_err(unusable)?
+            .map_err(|error| explain(&database, error))?
     } else {
         BTreeMap::new()
     };
@@ -46,15 +46,20 @@ pub fn run(
     returning.retain(|channel| !current.contains_key(channel));
     let remembers = returning.is_empty() || choose(config, &returning, channels)?;
 
+    // Not the one just restored: someone may want to do it again with another answer.
+    let mut keep = vec![file.to_owned()];
     if database.exists() && !discard_current {
+        let _writing = lock::writing_backup(&config.data_dir)?;
         let saved = backups::new_file(config)?;
-        block_on(async { Store::open(&database)?.backup(&saved).await })?.map_err(unusable)?;
+        block_on(async { Store::open(&database)?.backup(&saved).await })?
+            .map_err(|error| explain(&database, error))?;
         eprintln!("Saved what was there as {}", saved.display());
+        keep.push(saved);
     }
     let forget = if remembers { BTreeSet::new() } else { returning };
     block_on(restore.finish(forget, now))??;
-    // Not the one just restored: someone may want to do it again with another answer.
-    if let Err(error) = backups::remove_old(config, file.file_name()) {
+    let keep: Vec<_> = keep.iter().map(|file| &**file).collect();
+    if let Err(error) = backups::remove_old(config, &keep) {
         eprintln!("dobby: {error}");
     }
     eprintln!(
@@ -63,10 +68,15 @@ pub fn run(
     Ok(())
 }
 
-fn unusable(error: Error) -> Error {
+/// Suggests to give the current data up only when it is broken for certain, and never instead of a
+/// text that says what else is wrong, such as a full disk.
+fn explain(database: &Path, error: Error) -> Error {
+    if error.user_text() != error.kind().user_text() || !Store::is_damaged(database) {
+        return error;
+    }
     error.told(
-        "The data that is there now can't be read, so nothing was changed. To lose it, add \
-         --discard-current.",
+        "The data that is there now is damaged and can't be read, so nothing was changed. To lose \
+         it, add --discard-current.",
     )
 }
 
@@ -129,4 +139,27 @@ async fn names(config: &Config) -> Result<BTreeMap<ChannelId, String>> {
         return Ok(BTreeMap::new());
     };
     Ok(live.channels(token, guild).await.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_is_given_up_only_when_it_is_damaged_and_nothing_else_is_wrong() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = folder.path().join("dobby.sqlite3");
+        drop(Store::open(&database).unwrap());
+        let unknown = || Error::internal("testing");
+        let full = || {
+            let error = std::io::ErrorKind::StorageFull.into();
+            dobby_store::file_error("testing", error)
+        };
+        let advice = "--discard-current";
+        assert!(!explain(&database, unknown()).user_text().contains(advice));
+        assert!(explain(&database, full()).user_text().contains("The disk is full"));
+        std::fs::write(&database, "not a database ".repeat(500)).unwrap();
+        assert!(explain(&database, unknown()).user_text().contains(advice));
+        assert!(explain(&database, full()).user_text().contains("The disk is full"));
+    }
 }
