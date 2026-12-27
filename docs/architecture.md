@@ -161,6 +161,10 @@ A recorded meeting:
    - Being signed in lasts an hour, a recording longer. So a recording has its own cookie and key, which are good only for its
      sound. Going on in another tab gives new ones, and the old ones stop working.
    - Pauses, a closed tab and lost sound are kept as gaps, for the notes.
+   - Before the start, the page compares one sentence with three seconds of the room. Below 5 dB, starting needs a second press.
+     It tells people again when a minute of the recording is that loud. The limits in `recorder.js` are estimates.
+   - It asks the browser not to remove noise, cancel echoes or adjust the volume: speech to text understood less after noise
+     was removed.
 2. The audio stays in locked memory while `dobby-transcribe` turns it into text.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.

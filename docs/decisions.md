@@ -98,6 +98,18 @@ The rule doesn't cover:
 - Raspberry Pi OS moves idle memory to disk by default, and that includes such a folder.
 - `doctor` fails when swap is on a disk.
 
+## The recorder's page sends plain samples
+
+**Chosen:** the page makes 16 kHz mono 16-bit samples itself and sends them as they are.
+
+- Dobby doesn't have to read audio files from a browser, which are untrusted and differ between browsers. So it needs no
+  decoder, and no separate process for one.
+- Each piece stands alone. A gap, a repeat or a restart costs only that piece.
+- It takes about 256 kbit/s, eight times as much as compressed sound: 115 MB an hour. Without a connection, the page keeps
+  half an hour in its memory.
+
+**Reopen when** officers record over connections that are too slow for it.
+
 ## The organizer announces the recording
 
 **Chosen:** the organizer confirms consent, and also says it aloud at the start of the recording and for late arrivals.

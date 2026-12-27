@@ -195,8 +195,12 @@ const mean = (levels) => levels.reduce((sum, level) => sum + level * level, 0) /
 
 /** Speech has pauses, so only its louder half counts. */
 function louderHalf(levels) {
-  const sorted = levels.toSorted((one, other) => other - one);
-  return mean(sorted.slice(0, Math.ceil(sorted.length / 2)));
+  return mean(levels.toSorted((one, other) => other - one).slice(0, levels.length / 2));
+}
+
+/** Somebody speaks too early or shuts a door, so only the quieter half of the room counts. */
+function quieterHalf(levels) {
+  return mean(levels.toSorted((one, other) => one - other).slice(0, levels.length / 2));
 }
 
 /** How far speech stands above the room, in dB, from the power of both together and of the room alone. */
@@ -231,7 +235,7 @@ function hearTest(level, peak) {
   quiet.loud.push(peak >= TOO_LOUD);
   test.sentence.push(level);
   if (test.sentence.length < SENTENCE_SECONDS * 10) return;
-  const room = mean(test.room);
+  const room = quieterHalf(test.room);
   const both = louderHalf(test.sentence);
   sentence = Math.max(both - room, 0);
   const db = above(both, room);

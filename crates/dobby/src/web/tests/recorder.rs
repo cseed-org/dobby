@@ -269,3 +269,61 @@ async fn signing_out_ends_what_this_browser_may_send() {
     assert!(recorder.browser.cookies.is_empty(), "{:?}", recorder.browser.cookies);
     assert_eq!(recorder.piece(0).await.0, StatusCode::GONE);
 }
+
+#[tokio::test]
+async fn a_failed_start_says_why_and_leaves_nothing_open() {
+    let mut recorder = Recorder::new().await;
+    let store = recorder.browser.test.app.services.store.clone();
+    recorder.browser.test.transcriber.fail_next(ErrorKind::Unavailable);
+    let (status, says) = recorder.start("m1", "yes").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(says["says"].as_str().unwrap().contains("Try again"), "{says}");
+    assert!(store.recordings().open().await.unwrap().is_none());
+
+    // The page was there before they left the officers.
+    let page = recorder.browser.get(PAGE).await.text;
+    let key = page.split_once("data-key=\"").unwrap().1.split('"').next().unwrap().to_owned();
+    recorder.browser.test.meeting_notes.edit(|state| state.left.insert(TestApp::OFFICER));
+    let fields = [("key", &*key), ("meeting", "m1"), ("agreed", "yes")];
+    let refused = recorder.browser.post("/recorder/start", &fields).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(store.recordings().open().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_next_recording_waits_until_the_last_one_is_text() {
+    let mut recorder = Recorder::started().await;
+    let test = &recorder.browser.test;
+    let recordings = test.app.services.store.recordings();
+    let open = recordings.open().await.unwrap().unwrap();
+    recordings.stop(open.id, None, test.app.now()).await.unwrap();
+    let (status, busy) = recorder.start("m2", "yes").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(busy["says"].as_str().unwrap().contains("still turning"), "{busy}");
+}
+
+#[tokio::test]
+async fn nobody_is_named_when_discord_does_not_know_them() {
+    let mut recorder = Recorder::new().await;
+    let new = dobby_store::recordings::NewRecording {
+        meeting: "m7".into(),
+        officer: UserId::new(77),
+        token: [1; 32],
+        form_key: "key".into(),
+    };
+    let store = recorder.browser.test.app.services.store.clone();
+    store.recordings().begin(new, recorder.browser.test.app.now()).await.unwrap();
+    let (_, busy) = recorder.start("m1", "yes").await;
+    assert!(busy["says"].as_str().unwrap().starts_with("Another officer is"), "{busy}");
+}
+
+#[tokio::test]
+async fn a_full_disk_never_looks_like_an_end() {
+    let recorder = Recorder::started().await;
+    for to in ["/recorder/still-there", "/recorder/stop?pieces=0"] {
+        recorder.browser.test.app.services.store.fail_writes(1);
+        let (status, _) = recorder.ask(Method::POST, to, vec![]).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{to}");
+    }
+    assert_eq!(recorder.piece(0).await.0, StatusCode::OK);
+}
