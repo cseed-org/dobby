@@ -33,6 +33,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Meeting notes | In the officer dashboard |
 | Log of actions | Who did what and when, never the content |
+| Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. No messages and no search index of them. They stay until an admin deletes them |
 
 **In a channel that isn't remembered**, Dobby answers from memory only with your question itself. It doesn't keep the
