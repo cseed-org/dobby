@@ -2,8 +2,8 @@ use super::{Shared, fake};
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
-    ids::{ChannelId, MessageId, UserId},
-    output::Message,
+    ids::{ChannelId, MessageId, RoleId, UserId},
+    output::{File, Message},
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
         MessageRef, PostedMessage, RoleInfo, ThreadInfo,
@@ -52,6 +52,8 @@ pub struct DiscordState {
     pub no_texts: bool,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
+    /// Makes the next read of one message fail.
+    pub fail_next_read: Option<ErrorKind>,
     /// After this many more sends, one arrives and never answers: Dobby stops while it is sending.
     pub hang_after: Option<usize>,
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
@@ -61,6 +63,8 @@ pub struct DiscordState {
     pub next_member_takes: Option<Duration>,
     /// Once this many members were looked up, every further lookup fails.
     pub member_lookups_left: Option<usize>,
+    /// Channels and threads whose history Dobby may not read.
+    pub unreadable: BTreeSet<ChannelId>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
     pub sent: Vec<SentMessage>,
 }
@@ -77,6 +81,11 @@ pub struct SentMessage {
 const DOBBY: UserId = UserId::new(999);
 /// Of Dobby's first message. Use smaller ones for what people post.
 const FIRST_SENT: u64 = 1_000_000;
+
+/// Where the fake keeps a file that Dobby sent.
+fn address(at: MessageRef, file: &File) -> String {
+    format!("https://cdn.discordapp.com/attachments/{}/{}/{}", at.channel, at.message, file.name())
+}
 
 impl DiscordState {
     /// A channel's messages, oldest first, with Dobby's own.
@@ -96,7 +105,17 @@ impl DiscordState {
             sent_at: Timestamp::UNIX_EPOCH,
             edited_at: (sent.edits > 0).then_some(Timestamp::UNIX_EPOCH),
             content: sent.message.text().into(),
-            attachments: vec![],
+            attachments: sent
+                .message
+                .files()
+                .iter()
+                .map(|file| Attachment {
+                    name: file.name().into(),
+                    url: address(sent.at, file).into(),
+                    content_type: None,
+                    bytes: file.bytes().len() as u64,
+                })
+                .collect(),
         });
         let mut all: Vec<_> = self.posted.iter().cloned().chain(own).collect();
         all.retain(|message| message.at.channel == channel);
@@ -134,6 +153,9 @@ impl Discord for FakeDiscord {
             let mut last = MessageRef { channel, message: MessageId::new(0) };
             for message in message.split() {
                 last.message = MessageId::new(FIRST_SENT + state.sent.len() as u64);
+                for file in message.files() {
+                    state.files.insert(address(last, file), file.bytes().to_vec());
+                }
                 state.sent.push(SentMessage { to, at: last, message, edits: 0 });
             }
             let hangs = state.hang_after == Some(0);
@@ -153,7 +175,9 @@ impl Discord for FakeDiscord {
             }
             let sent = state.sent.iter_mut().find(|sent| sent.at == at);
             let sent = sent.ok_or(Error::new(ErrorKind::NotFound, "editing a message"))?;
-            sent.message = message.clone();
+            // The files of the old message stay.
+            let files = sent.message.files().to_vec();
+            sent.message = files.into_iter().fold(message.clone(), Message::file);
             sent.edits += 1;
             Ok(())
         })
@@ -204,9 +228,28 @@ impl Discord for FakeDiscord {
         })
     }
 
+    async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
+        self.0.call(|state| {
+            let sees = |((_, id), access): &(&(UserId, ChannelId), &ChannelAccess)| {
+                *id == channel && access.view_channel
+            };
+            let mut viewers = state.access.iter().filter(sees).peekable();
+            // Of a channel that nobody is known to see, nothing is certain.
+            Ok(viewers.peek().is_some()
+                && viewers.all(|((person, _), _)| {
+                    let member = state.members.get(person);
+                    member.is_some_and(|member| !member.roles.is_disjoint(roles))
+                }))
+        })
+    }
+
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
         let (hold, answer) = self.0.call(|state| {
-            if state.no_history.contains(&at.channel) {
+            if let Some(kind) = state.fail_next_read.take() {
+                return Err(Error::new(kind, "a fake that was told to fail"));
+            }
+            let is_refused = [&state.unreadable, &state.no_history];
+            if is_refused.iter().any(|channels| channels.contains(&at.channel)) {
                 return Err(Error::new(ErrorKind::NotAllowed, "reading a message"));
             }
             let found = state.history(at.channel).into_iter().find(|message| message.at == at);
@@ -225,6 +268,9 @@ impl Discord for FakeDiscord {
         range: MessageRange,
     ) -> Result<Vec<PostedMessage>> {
         self.0.call(|state| {
+            if state.unreadable.contains(&channel) {
+                return Err(Error::new(ErrorKind::NotAllowed, "reading a channel's messages"));
+            }
             if state.not_found.contains(&channel) {
                 return Err(Error::new(ErrorKind::NotFound, "reading messages"));
             }

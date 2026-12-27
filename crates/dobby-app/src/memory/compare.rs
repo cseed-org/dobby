@@ -235,12 +235,14 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     let mut changes = Vec::new();
     for known in known.iter().filter(|known| known.id <= until) {
         let at = MessageRef { channel: step.channel, message: known.id };
-        match found.get(&known.id) {
-            None => changes.push(MessageChange::Deleted(at)),
-            Some(now_says) if known.fingerprint.as_ref().is_some_and(|then| then != now_says) => {
-                changes.push(MessageChange::Edited(at))
-            }
-            Some(_) => {}
+        let is_same = found.get(&known.id).is_some_and(|now_says| {
+            // The version of a task's source is not known.
+            known.fingerprint.as_ref().is_none_or(|then| then == now_says)
+        });
+        if !is_same {
+            // Also one that the page lacks: `Edited` hides it and then asks Discord for it alone. As
+            // `Deleted`, one bad page would take along what is still there.
+            changes.push(MessageChange::Edited(at));
         }
     }
     // One message can be known in more than one way.

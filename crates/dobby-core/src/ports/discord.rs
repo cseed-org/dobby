@@ -37,6 +37,10 @@ pub trait Discord: Send + Sync {
         among: &[ChannelPlace],
     ) -> Result<VisibleChannels>;
 
+    /// Whether every person who sees the channel certainly has one of these roles. The owner and
+    /// administrators see every channel, so they count too; bots don't. In doubt the answer is no.
+    async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool>;
+
     /// The message as it is now, or `None` if it is gone.
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>>;
 

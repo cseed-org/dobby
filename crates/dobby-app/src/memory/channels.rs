@@ -1,7 +1,7 @@
 //! Choosing what to remember. For Dobby's page, which checks that the person is an admin.
 
 use super::compare;
-use crate::{App, connectors::INSTAGRAM_RELAY_CHANNEL};
+use crate::App;
 use dobby_core::{
     Error, ErrorKind, Result,
     ids::{ChannelId, GuildId, UserId},
@@ -20,12 +20,12 @@ pub async fn turn_on(app: &App, guild: GuildId, channel: ChannelId, by: UserId) 
         return Err(Error::new(ErrorKind::InvalidInput, "turning a channel's memory on")
             .told("Choose a channel of the server. Its threads are included."));
     }
-    let settings = app.services.store.settings();
-    if settings.get(&INSTAGRAM_RELAY_CHANNEL).await? == Some(channel) {
+    if app.dm_relay().await? == Some(channel) {
         return Err(Error::new(ErrorKind::InvalidInput, "turning a channel's memory on").told(
             "Instagram messages from people outside the club arrive there, so I never remember it.",
         ));
     }
+    let settings = app.services.store.settings();
     if settings.get(&GUILD).await? != Some(guild) {
         settings.set(&GUILD, &guild, Some(by), app.now()).await?;
     }
@@ -44,10 +44,8 @@ pub async fn turn_off(app: &App, channel: ChannelId, by: UserId) -> Result<()> {
 /// outside the club wrote. For the page, after that setting changed. Dobby also checks before it stores
 /// a message.
 pub async fn keep_relay_out(app: &App) -> Result<()> {
+    let Some(relay) = app.dm_relay().await? else { return Ok(()) };
     let store = &app.services.store;
-    let Some(relay) = store.settings().get(&INSTAGRAM_RELAY_CHANNEL).await? else {
-        return Ok(());
-    };
     if store.channels().remembered().await?.contains_key(&relay) {
         store.channels().forget([relay].into(), None, app.now()).await?;
     }

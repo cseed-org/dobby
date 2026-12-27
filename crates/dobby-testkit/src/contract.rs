@@ -4,19 +4,23 @@
 
 use dobby_app::connectors::actions;
 use dobby_core::{
-    ErrorKind, Hidden,
+    ErrorKind,
     ids::{ChannelId, MessageId, UserId},
     output::Message,
     ports::{
         Connectors, Dashboard, Discord, Model, Transcriber,
         connectors::{ConnectionStatus, ConnectorCall, Service},
-        dashboard::{FieldChange, NewEvent, NewNote, NewRequest, NoteTarget, RequestKind},
+        dashboard::{
+            Approved, DesignStage, DesignType, EventChange, EventQuery, EventTime, Field, Invitee,
+            MeetingChange, Moment, NewDesign, NewMeeting, NewPurchase, ProjectChange,
+            PurchaseStatus, PurchaseType, Reader, Receipt, Urgency,
+        },
         discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage, ThreadInfo},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
     redaction::RedactedText,
 };
-use jiff::Timestamp;
+use jiff::{Timestamp, civil};
 use serde_json::{Value, json};
 
 /// `closed` is someone who does not accept DMs, `stranger` someone outside the server.
@@ -48,6 +52,7 @@ pub async fn discord(port: &dyn Discord, channel: ChannelId, closed: UserId, str
     let place = [ChannelPlace { id: channel, parent: None }];
     assert!(port.visible_channels(stranger, &place).await.unwrap().is_empty());
     assert!(port.visible_channels(closed, &[]).await.unwrap().is_empty());
+    assert!(!port.seen_only_by(ChannelId::new(1), &[].into()).await.unwrap(), "no such channel");
 
     let thread = port.create_thread(channel, "Synthetic thread").await.unwrap();
     assert_ne!(thread, channel);
@@ -109,69 +114,166 @@ pub async fn connectors(port: &dyn Connectors) {
     }
 }
 
-/// `event` exists, and its `field` has the value `old`; `stranger` has no dashboard account.
-pub async fn dashboard(
-    port: &dyn Dashboard,
-    officer: UserId,
-    stranger: UserId,
-    event: &str,
-    (field, old): (&str, Value),
-) {
-    assert!(port.officers().await.unwrap().iter().any(|known| known.discord == Some(officer)));
-    assert_eq!(port.event(officer, event).await.unwrap().unwrap().event.id, event);
-    assert_eq!(port.event(officer, "no-such-event").await.unwrap(), None);
+/// The event `e1`, the event `e2` without a lead and the project `p1` exist, and the officer has nothing yet. `stranger` has no
+/// account on the dashboard.
+pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) {
+    let reader = Reader::Officer(officer);
+    let by = |key| Approved::new(officer, key);
+    let start = port.changes(None).await.unwrap();
+    assert!(start.reset && start.items.is_empty());
+    assert!(!port.changes(Some(&start.cursor)).await.unwrap().reset);
+    let officers = port.officers().await.unwrap();
+    assert!(officers.iter().any(|known| known.discord_id == Some(officer) && known.active));
 
-    let change = FieldChange {
-        target: NoteTarget::Event(event.into()),
-        field: field.into(),
-        old: Hidden(old),
-        new: Hidden(json!("Synthetic value")),
-    };
-    port.change_field(officer, &change).await.unwrap();
-    let overtaken = port.change_field(officer, &change).await.unwrap_err();
-    assert_eq!(overtaken.kind(), ErrorKind::Conflict, "the old value is no longer there");
+    let event = port.event(reader, "e1").await.unwrap().unwrap();
+    assert_eq!(port.event(Reader::Dobby, "e1").await.unwrap().unwrap(), event);
+    assert_eq!(port.event(reader, "no-such-event").await.unwrap(), None);
+    let all = EventQuery { when: EventTime::All, ..EventQuery::default() };
+    assert!(port.events(reader, &all).await.unwrap().contains(&event));
+    let other = EventQuery { search: Some("no such name".into()), ..all };
+    assert_eq!(port.events(reader, &other).await.unwrap(), []);
 
-    let new_event = NewEvent {
-        key: "contract-0".into(),
-        title: "Synthetic picnic".into(),
-        starts_at: Timestamp::UNIX_EPOCH,
-        ends_at: None,
-        venue: None,
+    let change = EventChange {
+        name: Some("Synthetic picnic".into()),
+        location: Field::Clear,
+        capacity: Field::To(40),
+        ..EventChange::default()
     };
-    let first = port.create_event(officer, &new_event).await.unwrap();
-    assert_eq!(first, port.create_event(officer, &new_event).await.unwrap());
-    port.projects(officer).await.unwrap();
+    let seen = &event.updated_at;
+    let changed = port.change_event(by("contract-01"), "e1", seen, &change).await.unwrap();
+    assert_eq!(changed.name.expose(), "Synthetic picnic");
+    assert_eq!((changed.location.clone(), changed.capacity), (None, Some(40)));
+    let again = port.change_event(by("contract-01"), "e1", seen, &change).await.unwrap();
+    assert_eq!(again, changed, "a repeated key changes nothing");
+    let overtaken = port.change_event(by("contract-02"), "e1", seen, &change).await.unwrap_err();
+    assert_eq!(overtaken.kind(), ErrorKind::Conflict, "it is no longer as it was seen");
+    let other = EventChange { name: Some("Other".into()), ..EventChange::default() };
+    let reused = port.change_event(by("contract-01"), "e1", &changed.updated_at, &other).await;
+    assert_eq!(reused.unwrap_err().kind(), ErrorKind::Conflict, "a key is for one change");
 
-    let request = NewRequest {
-        key: "contract-1".into(),
-        kind: RequestKind::Design,
-        event: Some(event.into()),
-        fields: Hidden(json!({"title": "Synthetic poster"})),
-    };
-    let first = port.submit_request(officer, &request).await.unwrap();
-    let again = port.submit_request(officer, &request).await.unwrap();
-    assert_eq!(first, again, "a repeated key makes no second request");
-    let mine = port.requests(officer).await.unwrap();
-    assert_eq!(mine.iter().filter(|known| known.id == first.id).count(), 1);
+    let reused = port.change_event(by("contract-01"), "e1", &changed.updated_at, &change).await;
+    assert_eq!(reused.unwrap_err().kind(), ErrorKind::Conflict, "what was seen belongs to it");
+    let (day, seen) = (Field::To(civil::date(2027, 1, 9)), &changed.updated_at);
+    let both = EventChange { tentative_from: day, tentative_to: day, ..EventChange::default() };
+    for (key, wrong) in [("contract-05", EventChange::default()), ("contract-06", both)] {
+        let refused = port.change_event(by(key), "e1", seen, &wrong).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    }
+    let unled = port.event(reader, "e2").await.unwrap().unwrap().updated_at;
+    let refused = port.change_event(by("contract-07"), "e2", &unled, &change).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput, "it needs a lead first");
 
-    let note = NewNote {
-        key: "contract-2".into(),
-        target: NoteTarget::Event(event.into()),
-        markdown: "Synthetic note".into(),
-    };
-    port.add_note(officer, &note).await.unwrap();
-    port.add_note(officer, &note).await.unwrap();
+    let project = port.projects(reader).await.unwrap().remove(0);
+    let change = ProjectChange { stage: Some("Shipped".into()), ..ProjectChange::default() };
+    let changed =
+        port.change_project(by("contract-03"), "p1", &project.updated_at, &change).await.unwrap();
+    assert_eq!(changed.stage, "Shipped");
+
+    meetings(port, officer).await;
+    requests(port, officer).await;
 
     let refusals = [
-        port.event(stranger, event).await.unwrap_err(),
-        port.add_note(stranger, &note).await.unwrap_err(),
-        port.submit_request(stranger, &request).await.unwrap_err(),
-        port.change_field(stranger, &change).await.unwrap_err(),
-        port.create_event(stranger, &new_event).await.unwrap_err(),
+        port.event(Reader::Officer(stranger), "e1").await.unwrap_err(),
+        port.purchases(stranger).await.unwrap_err(),
+        port.submit_purchase(Approved::new(stranger, "contract-04"), "x").await.unwrap_err(),
     ];
     for refused in refusals {
         assert_eq!(refused.kind(), ErrorKind::NotAllowed);
     }
+}
+
+async fn meetings(port: &dyn Dashboard, officer: UserId) {
+    let by = |key| Approved::new(officer, key);
+    let reader = Reader::Officer(officer);
+    let at = |text: &str| Some(Moment::parse(text).unwrap());
+    let new = NewMeeting {
+        calendar_key: "internal".into(),
+        title: "Synthetic planning".into(),
+        description: None,
+        location: Some("Room 1".into()),
+        starts_at: at("2027-01-12T18:00:00Z"),
+        ends_at: at("2027-01-12T19:00:00Z"),
+        tentative_from: None,
+        tentative_to: None,
+        invitees: vec![Invitee::Subteam("t1".into())],
+        send_invites: true,
+    };
+    let meeting = port.create_meeting(by("contract-10"), &new).await.unwrap();
+    assert_eq!(port.create_meeting(by("contract-10"), &new).await.unwrap(), meeting);
+    let (from, to) = (civil::date(2027, 1, 12), civil::date(2027, 1, 13));
+    assert_eq!(port.calendar(reader, from, to).await.unwrap(), std::slice::from_ref(&meeting));
+    assert_eq!(port.calendar(reader, to, civil::date(2027, 1, 20)).await.unwrap(), []);
+
+    let seen = &meeting.updated_at;
+    let silent = MeetingChange { title: Some("Moved".into()), ..MeetingChange::default() };
+    let refused = port.change_meeting(by("contract-11"), &meeting.id, seen, &silent).await;
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput, "say whether to email guests");
+    let change = MeetingChange { send_invites: Some(true), ..silent };
+    let changed = port.change_meeting(by("contract-12"), &meeting.id, seen, &change).await.unwrap();
+    assert_eq!(changed.title.expose(), "Moved");
+    let stale = port.delete_meeting(by("contract-13"), &meeting.id, seen).await.unwrap_err();
+    assert_eq!(stale.kind(), ErrorKind::Conflict);
+    for _ in 0..2 {
+        let seen = &changed.updated_at;
+        port.delete_meeting(by("contract-14"), &meeting.id, seen).await.unwrap();
+    }
+    assert_eq!(port.calendar(reader, from, to).await.unwrap(), []);
+}
+
+async fn requests(port: &dyn Dashboard, officer: UserId) {
+    let by = |key| Approved::new(officer, key);
+    let options = port.request_options(officer).await.unwrap();
+    let new = NewPurchase {
+        kind: PurchaseType::Reimbursement,
+        title: "Synthetic snacks".into(),
+        vendor: "Shop".into(),
+        item_url: None,
+        quantity: 2,
+        unit_cost_cents: 1250,
+        tax_ship_cents: 100,
+        expense_account_id: options.expense_accounts[0].id.clone(),
+        fund_id: options.funds[0].id.clone(),
+        event_id: Some("e1".into()),
+        justification: "For the mixer".into(),
+        needed_by: Some(civil::date(2027, 1, 12)),
+        submit: false,
+    };
+    let draft = port.create_purchase(by("contract-20"), &new).await.unwrap();
+    assert_eq!((draft.status, draft.total_cents), (PurchaseStatus::Draft, 2600));
+    assert_eq!(port.create_purchase(by("contract-20"), &new).await.unwrap(), draft);
+    let receipt = Receipt {
+        name: "receipt.pdf".into(),
+        content_type: "application/pdf",
+        bytes: b"%PDF-1.4 synthetic".to_vec(),
+    };
+    for _ in 0..2 {
+        port.attach_receipt(by("contract-21"), &draft.id, &receipt).await.unwrap();
+    }
+    for _ in 0..2 {
+        let sent = port.submit_purchase(by("contract-22"), &draft.id).await.unwrap();
+        assert_eq!((sent.status, sent.attachments), (PurchaseStatus::Submitted, 1));
+    }
+    let twice = port.submit_purchase(by("contract-23"), &draft.id).await.unwrap_err();
+    assert_eq!(twice.kind(), ErrorKind::Conflict);
+    assert_eq!(port.purchases(officer).await.unwrap().len(), 1);
+    assert!(port.purchase(officer, &draft.id).await.unwrap().is_some());
+    assert_eq!(port.purchase(officer, "someone-elses").await.unwrap(), None);
+
+    let new = NewDesign {
+        title: "Synthetic poster".into(),
+        kind: DesignType::Poster,
+        brief: "A poster".into(),
+        formats: None,
+        due_date: None,
+        urgency: Urgency::Normal,
+        event_id: None,
+    };
+    let design = port.create_design(by("contract-24"), &new).await.unwrap();
+    assert_eq!(design.stage, DesignStage::New);
+    assert_eq!(port.create_design(by("contract-24"), &new).await.unwrap(), design);
+    assert_eq!(port.designs(officer).await.unwrap(), std::slice::from_ref(&design));
+    assert_eq!(port.design(officer, &design.id).await.unwrap(), Some(design));
+    assert_eq!(port.design(officer, "someone-elses").await.unwrap(), None);
 }
 
 /// Silence is accepted and makes no text.

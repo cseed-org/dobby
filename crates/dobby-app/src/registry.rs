@@ -127,7 +127,9 @@ impl App {
         let tool = self.registry.tool(name).ok_or(Error::new(ErrorKind::NotFound, context))?;
         match &tool.effect {
             Effect::Read(handler) if tool.access <= caller.level => {
-                handler.run(self, ToolCall { caller, arguments: Hidden(arguments) }).await
+                handler
+                    .run(self, ToolCall { caller, arguments: Hidden(arguments), files: vec![] })
+                    .await
             }
             _ => Err(Error::new(ErrorKind::NotAllowed, context)),
         }

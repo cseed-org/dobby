@@ -17,7 +17,7 @@ In the container, everything is in the `data` volume, at `/data`:
 | `secrets/discord-token` | Discord bot token |
 | `secrets/model-api-key` | Key of the model endpoint |
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
-| `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access |
+| `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access. Dobby doesn't start with only one of the two |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
 | `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page, and the public key that checks the dashboard's sign-in codes |
 | `dobby.sqlite3` | The database |
@@ -28,7 +28,7 @@ In the container, everything is in the `data` volume, at `/data`:
 `docker compose run --rm dobby backup` copies the database while Dobby runs, and never replaces a file. A backup leaves out
 messages and their search index: after a restore, Dobby reads recent messages from Discord again. It doesn't hold the
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
-actions that wait or were done, such as posts.
+actions that wait or ended in the last 30 days, such as posts.
 
 After a restore, no approval card from before works, so ask again for what was still waiting. Jobs that were due while Dobby
 was off run, except those that must not happen twice, such as sending a reminder: they are skipped. No reminder is
@@ -42,6 +42,7 @@ sent on the day of the restore.
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
 | Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can read its channel is an officer. Dobby can't check that yet, so events are left out |
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
+| Channel for what a second officer has to approve, such as public posts | The channel where someone asked |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
 | Where Dobby says that something for an event is late | Nowhere |
 | Instagram DM relay | Off |
