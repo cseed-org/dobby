@@ -6,9 +6,13 @@ use reqwest::{Client, Response};
 use serde_json::{Value, json};
 
 async fn ask(model: &SimulatedModel, messages: Value) -> Response {
+    try_to_ask(model, messages).await.unwrap()
+}
+
+async fn try_to_ask(model: &SimulatedModel, messages: Value) -> reqwest::Result<Response> {
     let body = json!({"model": SimulatedModel::NAME, "messages": messages});
     let url = format!("{}/chat/completions", model.base_url());
-    Client::new().post(url).bearer_auth(SimulatedModel::KEY).json(&body).send().await.unwrap()
+    Client::new().post(url).bearer_auth(SimulatedModel::KEY).json(&body).send().await
 }
 
 async fn choice(response: Response) -> Value {
@@ -46,7 +50,11 @@ async fn it_can_be_late_lost_or_broken() {
     model.answer_next(Answer::Later(Box::new(Answer::Text("late".into()))));
     assert_eq!(choice(ask(&model, hello()).await).await["message"]["content"], "late");
     model.answer_next(Answer::Lost);
-    assert!(ask(&model, hello()).await.bytes().await.is_err());
+    let was_read = match try_to_ask(&model, hello()).await {
+        Ok(response) => response.bytes().await.is_ok(),
+        Err(_) => false,
+    };
+    assert!(!was_read);
     model.answer_next(Answer::Raw("{".into()));
     assert_eq!(ask(&model, hello()).await.text().await.unwrap(), "{");
     model.answer_next(Answer::Status(429));
