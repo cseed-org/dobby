@@ -1,10 +1,14 @@
-//! The state of meetings and their notes. Never audio, a transcript or what people wrote.
+//! The state of meetings and their notes. Never audio, a transcript or what people wrote. Finished notes only
+//! until the dashboard has them.
 
-use crate::{NewJob, Store, from_db, from_ms, jobs, messages, to_db, to_ms};
+use crate::{NewJob, Reindex, Store, from_db, from_ms, jobs, messages, to_db, to_ms};
 use dobby_core::{
-    Result, Sensitive,
+    Error, Result, Sensitive,
     ids::{ChannelId, MeetingId, MessageId, UserId},
-    ports::{dashboard::NoteTarget, discord::ChannelPlace},
+    ports::{
+        dashboard::{MeetingResult, NoteTarget},
+        discord::ChannelPlace,
+    },
 };
 use jiff::{Timestamp, civil::Date};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -25,6 +29,36 @@ pub struct NewMeeting {
     pub ends_at: Timestamp,
 }
 
+/// How Dobby asks the dashboard for the meeting's draft. It stays the same, so that a repeat makes no second
+/// one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftRequest {
+    pub key: String,
+    /// Not every officer can read where the meeting was.
+    pub restricted: bool,
+}
+
+/// Finished notes that the dashboard doesn't have yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsentNotes {
+    /// The same each time they are sent.
+    pub key: String,
+    /// Which messages they were made from, as they were then.
+    pub made_from: Vec<u8>,
+    pub result: MeetingResult,
+}
+
+/// A draft that gets no notes, which the dashboard doesn't know yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AbandonedDraft {
+    pub meeting: MeetingId,
+    pub organizer: UserId,
+    pub draft: String,
+    pub ended_at: Timestamp,
+    /// The channel is gone, or else Dobby gave up.
+    pub was_deleted: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meeting {
     pub id: MeetingId,
@@ -40,10 +74,14 @@ pub struct Meeting {
     pub ended_at: Option<Timestamp>,
     /// Dobby's message that it ended, if that could be said.
     pub last_message: Option<MessageId>,
+    pub request: Option<DraftRequest>,
+    /// The dashboard's ID of the draft, once it is there.
+    pub draft: Option<String>,
 }
 
 const COLUMNS: &str = "id, organizer_id, channel_id, parent_id, title, target, started_at, \
-                       coalesce(ends_at, started_at), first_message_id, ended_at, last_message_id";
+                       coalesce(ends_at, started_at), first_message_id, ended_at, last_message_id, \
+                       draft_key, draft_restricted, draft_id";
 
 impl Meetings<'_> {
     /// Adds an open meeting. `None` if one is open in that channel or thread.
@@ -167,16 +205,206 @@ impl Meetings<'_> {
             .await
     }
 
-    /// The notes were shown, or there will be none. False if that was noted before.
+    /// Notes how the draft of an ended meeting is asked for.
+    pub async fn draft_requested(self, id: MeetingId, request: DraftRequest) -> Result<()> {
+        self.0
+            .write("noting how a meeting's draft is asked for", move |db| {
+                db.execute(
+                    "UPDATE meetings SET draft_key = ?2, draft_restricted = ?3
+                     WHERE id = ?1 AND state = 'writing'",
+                    params![id.get(), request.key, request.restricted],
+                )
+                .map(drop)
+            })
+            .await
+    }
+
+    /// Notes the draft's ID on the dashboard.
+    pub async fn draft_made(self, id: MeetingId, draft: String) -> Result<()> {
+        self.0
+            .write("noting a meeting's draft", move |db| {
+                db.execute(
+                    "UPDATE meetings SET draft_id = ?2 WHERE id = ?1 AND state = 'writing'",
+                    params![id.get(), draft],
+                )
+                .map(drop)
+            })
+            .await
+    }
+
+    /// The notes were filed, or nobody wants them any more. False if that was noted before.
     pub async fn finish(self, id: MeetingId, has_notes: bool) -> Result<bool> {
         self.0
             .write("noting how a meeting's notes ended", move |db| {
                 let state = if has_notes { "filed" } else { "failed" };
                 let noted = db.execute(
-                    "UPDATE meetings SET state = ?2 WHERE id = ?1 AND state = 'writing'",
+                    "UPDATE meetings SET state = ?2, draft_key = NULL, draft_restricted = NULL,
+                         draft_id = NULL
+                     WHERE id = ?1 AND state = 'writing'",
                     params![id.get(), state],
                 )?;
                 Ok(noted > 0)
+            })
+            .await
+    }
+
+    /// There will be no notes. The draft's ID stays until the dashboard knows, see [`abandoned`](Self::abandoned).
+    /// False if that was noted before.
+    pub async fn give_up(self, id: MeetingId) -> Result<bool> {
+        self.0
+            .write("giving up on a meeting's notes", move |db| {
+                let noted = db.execute(
+                    "UPDATE meetings SET state = 'failed', draft_key = NULL, draft_restricted = NULL
+                     WHERE id = ?1 AND state = 'writing'",
+                    [id.get()],
+                )?;
+                Ok(noted > 0)
+            })
+            .await
+    }
+
+    /// The drafts of which the dashboard still has to hear that they get no notes.
+    pub async fn abandoned(self) -> Result<Vec<AbandonedDraft>> {
+        self.0
+            .read("looking for drafts without notes", |db| {
+                db.prepare_cached(
+                    "SELECT id, organizer_id, draft_id, coalesce(ended_at, started_at), state = 'cancelled'
+                     FROM meetings WHERE state IN ('failed', 'cancelled') AND draft_id IS NOT NULL
+                     ORDER BY id",
+                )?
+                .query_map([], |row| {
+                    Ok(AbandonedDraft {
+                        meeting: MeetingId::new(row.get(0)?),
+                        organizer: UserId::new(from_db(row.get(1)?)),
+                        draft: row.get(2)?,
+                        ended_at: from_ms(row.get(3)?)?,
+                        was_deleted: row.get(4)?,
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    /// Dobby has nothing more to do for an abandoned draft.
+    pub async fn forget_draft(self, id: MeetingId) -> Result<()> {
+        self.0
+            .write("forgetting a meeting's draft", move |db| {
+                db.execute(
+                    "UPDATE meetings SET draft_id = NULL
+                     WHERE id = ?1 AND state IN ('failed', 'cancelled')",
+                    [id.get()],
+                )
+                .map(drop)
+            })
+            .await
+    }
+
+    /// Notes that the organizer hears that the dashboard is in the way. False if they did before.
+    pub async fn hears_of_wait(self, id: MeetingId) -> Result<bool> {
+        self.0
+            .write("noting that a meeting's notes wait", move |db| {
+                let noted = db.execute(
+                    "UPDATE meetings SET heard_of_wait = 1 WHERE id = ?1 AND heard_of_wait = 0",
+                    [id.get()],
+                )?;
+                Ok(noted > 0)
+            })
+            .await
+    }
+
+    /// Whose meetings lost their channel before they had a draft, until that was [`heard`](Self::heard).
+    pub async fn must_hear(self) -> Result<Vec<(MeetingId, UserId)>> {
+        self.0
+            .read("looking for who has to hear of a deleted channel", |db| {
+                db.prepare_cached(
+                    "SELECT id, organizer_id FROM meetings WHERE must_hear ORDER BY id",
+                )?
+                .query_map([], |row| {
+                    Ok((MeetingId::new(row.get(0)?), UserId::new(from_db(row.get(1)?))))
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    pub async fn heard(self, id: MeetingId) -> Result<()> {
+        self.0
+            .write("noting who heard of a deleted channel", move |db| {
+                db.execute("UPDATE meetings SET must_hear = 0 WHERE id = ?1", [id.get()]).map(drop)
+            })
+            .await
+    }
+
+    /// Keeps finished notes until they are sent, at most until `expires_at`. They replace earlier ones.
+    pub async fn keep_notes(
+        self,
+        draft: &str,
+        notes: UnsentNotes,
+        expires_at: Timestamp,
+    ) -> Result<()> {
+        const KEEPING: &str = "keeping notes for the dashboard";
+        let draft = draft.to_owned();
+        let result = serde_json::to_string(&notes.result)
+            .map_err(|error| Error::internal(KEEPING).caused_by(error))?;
+        self.0
+            .write(KEEPING, move |db| {
+                db.execute(
+                    "INSERT OR REPLACE INTO unsent_notes (draft_id, key, made_from, result, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![draft, notes.key, notes.made_from, result, to_ms(expires_at)],
+                )
+                .map(drop)
+            })
+            .await
+    }
+
+    /// The finished notes for this draft, if they haven't expired.
+    pub async fn unsent_notes(self, draft: &str, now: Timestamp) -> Result<Option<UnsentNotes>> {
+        let draft = draft.to_owned();
+        self.0
+            .read("looking for unsent notes", move |db| {
+                db.prepare_cached(
+                    "SELECT key, made_from, result FROM unsent_notes
+                     WHERE draft_id = ?1 AND expires_at > ?2",
+                )?
+                .query_row(params![draft, to_ms(now)], |row| {
+                    let result: String = row.get(2)?;
+                    let result = serde_json::from_str(&result).map_err(|error| {
+                        let kind = rusqlite::types::Type::Text;
+                        rusqlite::Error::FromSqlConversionFailure(2, kind, error.into())
+                    })?;
+                    Ok(UnsentNotes { key: row.get(0)?, made_from: row.get(1)?, result })
+                })
+                .optional()
+            })
+            .await
+    }
+
+    /// Deletes the finished notes for this draft, from the file too.
+    pub async fn delete_notes(self, draft: &str) -> Result<()> {
+        let draft = draft.to_owned();
+        self.0
+            .purge("deleting notes", Reindex::Soon, move |db| {
+                db.execute("DELETE FROM unsent_notes WHERE draft_id = ?1", [draft]).map(drop)
+            })
+            .await
+    }
+
+    /// Deletes all that expired, whatever became of their meeting.
+    pub async fn delete_expired_notes(self, now: Timestamp) -> Result<()> {
+        const DELETING: &str = "deleting expired notes";
+        let expired = self.0.read(DELETING, move |db| {
+            db.prepare_cached("SELECT 1 FROM unsent_notes WHERE expires_at <= ?1")?
+                .exists([to_ms(now)])
+        });
+        if !expired.await? {
+            return Ok(());
+        }
+        self.0
+            .purge(DELETING, Reindex::Soon, move |db| {
+                db.execute("DELETE FROM unsent_notes WHERE expires_at <= ?1", [to_ms(now)])
+                    .map(drop)
             })
             .await
     }
@@ -200,12 +428,22 @@ impl Meetings<'_> {
             .await
     }
 
-    /// Cancels what can't be read any more, also in the channel's threads.
+    /// Cancels what can't be read any more, also in the channel's threads, and deletes its finished notes.
+    /// Their drafts are [`abandoned`](Self::abandoned) then, and without one the organizer has to
+    /// [hear](Self::must_hear) of it.
     pub async fn channel_deleted(self, channel: ChannelId, now: Timestamp) -> Result<()> {
         self.0
-            .write("cancelling a deleted channel's meetings", move |db| {
+            .purge("cancelling a deleted channel's meetings", Reindex::Soon, move |db| {
                 db.execute(
-                    "UPDATE meetings SET state = 'cancelled', ended_at = coalesce(ended_at, ?2)
+                    "DELETE FROM unsent_notes WHERE draft_id IN (
+                         SELECT draft_id FROM meetings
+                         WHERE ?1 IN (channel_id, parent_id) AND state = 'writing')",
+                    [to_db(channel.get())],
+                )?;
+                db.execute(
+                    "UPDATE meetings SET state = 'cancelled', ended_at = coalesce(ended_at, ?2),
+                         draft_key = NULL, draft_restricted = NULL,
+                         must_hear = (state = 'writing' AND draft_id IS NULL)
                      WHERE ?1 IN (channel_id, parent_id) AND state IN ('open', 'writing')",
                     params![to_db(channel.get()), to_ms(now)],
                 )
@@ -238,6 +476,11 @@ fn meeting(row: &Row<'_>) -> rusqlite::Result<Meeting> {
         first_message: row.get::<_, Option<i64>>(8)?.map(|id| MessageId::new(from_db(id))),
         ended_at: row.get::<_, Option<i64>>(9)?.map(from_ms).transpose()?,
         last_message: row.get::<_, Option<i64>>(10)?.map(|id| MessageId::new(from_db(id))),
+        request: match (row.get(11)?, row.get(12)?) {
+            (Some(key), Some(restricted)) => Some(DraftRequest { key, restricted }),
+            _ => None,
+        },
+        draft: row.get(13)?,
     })
 }
 

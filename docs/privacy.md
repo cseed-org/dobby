@@ -43,15 +43,16 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits to be passed on, how often that failed, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | What people write in a meeting that `/meeting start` notes | In memory only, until the notes are made, or 24 hours if that fails. Dobby reads it in Discord when the meeting has ended |
 | How often the model was asked for meeting notes | Only the day and the number, until the first request of a later day |
-| That such a meeting was held | Who started it, where and when, the event or project it is about, and the IDs of Dobby's two messages around it. Until removed |
+| That such a meeting was held | Who started it, where and when, the event or project it is about, and the IDs of Dobby's two messages around it. Until removed. While Dobby works on the notes, also the ID of their draft on the dashboard whether not every officer can read the channel, and which of Dobby's DMs about the notes were sent |
 | Meeting audio | In memory only, until the notes are made |
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
-| Meeting notes | In a message where the meeting was, until someone deletes it |
+| Finished meeting notes that the officer dashboard doesn't have yet | Until it has them, at most 24 hours after the meeting ended. Then Dobby deletes them, also if that failed. If Dobby is off at that time, when it runs again. Never in a backup |
+| Meeting notes | On the officer dashboard. Dobby keeps nothing of them |
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
 | Log of actions | Who did what and when, never the content. For something that waited for approval: who asked, approved or rejected, and its kind, such as "Shared a file in Drive", without the file's name or who got it. **This stays**, also after the content is deleted. For a change on Dobby's page also the old and the new value: a channel, the roles' access, the digest's day and time, or the time zone |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
 | Who is signed in to Dobby's page | Their Discord ID, until when they count as an admin, a fingerprint (hash) of their cookie, a random key for the page's forms, and the ID of the sign-in code. It counts for one hour, and is deleted when they sign out or at the next sign-in after that. Never in a backup |
-| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also which meetings were noted, the counts of calls to connected services and of requests for summaries and notes, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
+| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also which meetings were noted, but no text of a meeting and no notes, the counts of calls to connected services and of requests for summaries and notes, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
 
 **In a channel that isn't remembered**, Dobby answers from memory only with your question itself. It doesn't keep the
 question, and memory reads nothing else there.
@@ -119,7 +120,8 @@ that anyone wrote.
 
 - **Discord** carries every message to and from Dobby.
 - **The officer dashboard** gets meeting notes, requests with their receipts, and approved changes. Each comes with the
-  Discord ID of the officer who asked or confirmed. When you share a file in Drive or move one, Dobby sends it the address, or
+  Discord ID of the officer who asked or confirmed, or who started the meeting. With the notes come its times, the event it
+  is about, which officers wrote something, and whether not every officer can read the channel. When you share a file in Drive or move one, Dobby sends it the address, or
   the addresses of who can open the folder, and learns only whether each is an active officer's. Dobby holds the dashboard's answers in memory and reuses them for 30
   seconds at most.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
@@ -179,14 +181,24 @@ In writing, with `/meeting start` in a channel or thread:
 - The text goes to the language model with the names of those who wrote it and the times, after the usual replacements. The
   club's list of events and projects isn't sent: code compares it with the words that people used. Only the name
   of the one that a statement is about can go with that statement.
-- Each statement in the notes needs an exact quote from a message of that meeting, and code checks it. Notes have links to
-  those messages.
-- The notes name who wrote something in the meeting, and when it was.
-- The notes are shown only where the meeting was, so whoever can read that channel or thread can read them. If not only
-  officers can, an event is called what people called it there, and the name of one that isn't published yet is left out,
-  also when Dobby says that it notes a meeting.
-- **Once the notes are shown, they stay.** If you delete or edit a message after that, delete the notes or ask an officer to.
-- If the notes can't be made within 24 hours, Dobby gives up, says so there, and keeps nothing of the text.
+- Each statement in the notes needs an exact quote from a message of that meeting, and code checks it. The quotes and links
+  aren't in the notes, with one exception: where the model's sentence could say the opposite of what was
+  said, the notes have the whole sentence from the message, with the name of who said it.
+- **The notes go to the officer dashboard, never to the channel.** First they are a draft that only the officer who started
+  the meeting sees. That officer checks it and can share it with all officers or keep it private. Dobby sends them a DM with
+  the link, without anything from the notes.
+- **Whoever started the meeting gets the notes only if they still are an officer and can read that channel or thread.** Dobby
+  asks Discord before anything goes to the language model, and again right before it sends the notes. If they can't, it keeps
+  nothing and tells the channel that there are no notes, without a name or reason. If Discord doesn't answer, Dobby waits.
+- The draft lists the officers who wrote something in the meeting, and an item can name who does a task.
+- The draft is marked as restricted, so that the dashboard asks before it is shared, unless every officer role and every
+  active officer with a linked Discord account can read the channel. **Officers without a linked account don't count.** If
+  Dobby can't check a role or an officer, the draft is marked. A private thread always is.
+- What you delete or edit before the dashboard has the notes isn't in them: Dobby reads the messages again right before it
+  sends them. **After that they stay.** Ask the officer who started the meeting to change or delete them.
+- If the dashboard is away, Dobby tries again for 24 hours. Then, or if the notes can't be made, it gives up, tells whoever
+  started the meeting, and keeps nothing. It also keeps nothing if the draft or the channel was deleted.
+- The name of an event that isn't published yet isn't said in a channel that others than officers read.
 - Dobby takes no notes where Instagram DMs arrive. If a channel is chosen for them during a meeting, that meeting gets none.
 
 In person, with a recording:
