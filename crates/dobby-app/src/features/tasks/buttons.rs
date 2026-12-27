@@ -86,7 +86,7 @@ async fn ask_whom(app: &App, task: &Task) -> Result<Message> {
     match app.services.dashboard.officers().await {
         Ok(officers) => {
             for officer in officers {
-                if let Some(id) = officer.discord.filter(|id| *id != task.owner) {
+                if let Some(id) = officer.discord_id.filter(|id| *id != task.owner) {
                     let name = officer.name.into_exposed();
                     people.entry(rules::normal(&name)).or_default().push((id, name));
                 }

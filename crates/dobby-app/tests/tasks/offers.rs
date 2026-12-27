@@ -7,15 +7,15 @@ use dobby_app::{
 };
 use dobby_core::{
     ErrorKind,
-    access::{AccessLevel, AccessPolicy},
+    access::AccessPolicy,
     ids::{ChannelId, MessageId, RoleId, TaskId, UserId},
     ports::{
-        dashboard::{Event, EventDetails, Officer},
+        dashboard::{Event, EventStatus, Officer},
         discord::{ChannelPlace, DiscordEvent, MessageRef},
     },
 };
 use dobby_store::Store;
-use dobby_testkit::TestApp;
+use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
 #[tokio::test]
@@ -401,10 +401,8 @@ async fn an_offer_from_before_a_restore_is_not_sent_again() {
 async fn a_task_is_handed_over_from_the_list_and_stays_until_accepted() {
     let world = World::new().await;
     let officer = |id: u64, name: &str| Officer {
-        id: format!("officer-{id}"),
-        discord: Some(UserId::new(id)),
         name: name.into(),
-        level: AccessLevel::Officer,
+        ..FakeDashboard::officer(&format!("officer-{id}"), UserId::new(id))
     };
     world.test.dashboard.edit(|state| {
         state.officers =
@@ -473,31 +471,16 @@ async fn a_task_can_be_snoozed_for_a_few_days() {
 #[tokio::test]
 async fn an_event_is_taken_by_its_title_or_asked_about() {
     let world = World::new().await;
-    let event = |id: &str, title: &str| EventDetails {
-        event: Event {
-            id: id.into(),
-            title: title.into(),
-            starts_at: Some("2027-01-10T20:00:00Z".parse().unwrap()),
-            ends_at: None,
-            venue: None,
-            path: String::new(),
-        },
-        hosts: vec![],
-        rsvps: None,
-        requests: vec![],
-    };
     world.test.dashboard.edit(|state| {
-        let officer = Officer {
-            id: "1".into(),
-            discord: Some(SAM),
-            name: "Sam".into(),
-            level: AccessLevel::Officer,
-        };
-        state.officers = vec![officer];
+        state.officers = vec![FakeDashboard::officer("1", SAM)];
         let long = "word ".repeat(100);
         let titles =
             ["Spring mixer", "Winter mixer", "Demo day", "Demo Day", "a\u{200B}b", long.trim()];
-        state.events = titles.iter().map(|title| event(title, title)).collect();
+        // The dashboard gives the latest first.
+        let events = titles.iter().rev().map(|title| FakeDashboard::event(title, title));
+        state.events = events.collect();
+        let cancelled = FakeDashboard::event("gone", "Cancelled mixer");
+        state.events.push(Event { status: EventStatus::Cancelled, ..cancelled });
     });
     let add = async |name: &str| {
         let options =
