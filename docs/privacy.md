@@ -45,12 +45,19 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 
 **To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
 
+## Where Dobby answers
+
+When you ask Dobby a question in a channel, it answers in a public thread on your message. Everyone who sees the channel can read
+that thread, also people who join later, just as they could read an answer in the channel. The thread is called "Dobby and"
+with your display name. It has no words of your question in its name, because the thread and its name stay when you delete
+your message. Discord archives it after a day without messages. In a DM, Dobby answers there.
+
 ## What is sent to the model
 
 Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
 
 - your question or request, and the messages or summaries needed to answer it;
-- when you mention Dobby or write it a DM: that message, and your own last exchanges with it there, at most six from the
+- when you mention Dobby or write it a DM: that message, and your own last exchanges with it in that thread or DM, at most six from the
   last 30 minutes. If you delete or edit one of those messages, it is left out, and so is every answer made from it. Nobody
   else's messages go along. What a tool answered is left out: the model only learns which tool it was;
 - messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
@@ -82,8 +89,11 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
   seconds at most.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
-  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
-  go to the model.
+  wait for approval. For a picture, Composio and Instagram get the address of the file on the approved card. Whoever has that
+  address can open the picture for about a day. Dobby first removes what a photo says about itself, such as the place, the
+  device, the time, small previews and comments. How it is turned and its colour profile stay. The file you attached stays in
+  Discord as you sent it. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They
+  never go to the model.
 
 ## Who can see what
 
@@ -101,6 +111,8 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
   its channel is an officer, except where someone wrote one into a task's title.
   It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
   with `/task`, or at a meeting recorded in person is not in it.
+- **Documents:** any officer can find, and ask about, every document that the club's Notion and Google accounts can open,
+  also one that wasn't shared with that officer. Notion and Google tell Dobby only what the club's accounts may see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings
