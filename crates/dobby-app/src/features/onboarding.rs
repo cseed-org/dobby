@@ -8,7 +8,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use dobby_core::{
-    ErrorKind, Result,
+    Error, ErrorKind, Result,
     ids::UserId,
     output::{Link, LinkPolicy, Message},
     ports::{
@@ -17,7 +17,7 @@ use dobby_core::{
     },
     schedule::{MissedRun, Schedule},
 };
-use dobby_store::{ClaimedJob, Setting};
+use dobby_store::{ClaimedJob, Setting, SettingChange, Store};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -36,11 +36,86 @@ const CHECKLIST: [&str; 4] = [
 const WELCOMED: &str = "officer";
 const MAX_TEAMMATES: usize = 10;
 const MAX_EVENTS: usize = 3;
+const MAX_STEPS: usize = 20;
+const MAX_STEP_CHARS: usize = 300;
+const MAX_LINKS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnboardingLink {
     pub label: String,
     pub url: String,
+}
+
+/// The part of the welcome that an admin chooses on Dobby's page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Welcome {
+    pub steps: Vec<String>,
+    pub links: Vec<OnboardingLink>,
+}
+
+impl Welcome {
+    pub async fn read(store: &Store) -> Result<Self> {
+        let steps = store.settings().get(&ONBOARDING_CHECKLIST).await?;
+        Ok(Self {
+            steps: steps.unwrap_or_else(|| CHECKLIST.map(str::to_owned).to_vec()),
+            links: store.settings().get(&ONBOARDING_LINKS).await?.unwrap_or_default(),
+        })
+    }
+
+    /// What to save, for `Settings::apply`. An error says to the admin what can't be used.
+    pub fn changes(&self) -> Result<Vec<SettingChange>> {
+        let refused =
+            |text| Err(Error::new(ErrorKind::InvalidInput, "choosing the welcome").told(text));
+        if self.steps.len() > MAX_STEPS
+            || self.steps.iter().any(|step| step.chars().count() > MAX_STEP_CHARS)
+            || self.links.len() > MAX_LINKS
+        {
+            return refused("At most 20 steps of 300 characters, and 10 links. Nothing was saved.");
+        }
+        if self.steps.iter().any(|step| Message::new(step).text() != *step) {
+            return refused("Put addresses under the links, not into a step. Nothing was saved.");
+        }
+        if self.links.iter().any(|one| one.label.is_empty() || link(one).is_none()) {
+            return refused(
+                "Each link needs a name and an address that starts with https://. Nothing was saved.",
+            );
+        }
+        Ok(vec![
+            // Whoever leaves the usual steps gets later improvements of them.
+            if self.steps == CHECKLIST {
+                SettingChange::clear(&ONBOARDING_CHECKLIST)
+            } else {
+                SettingChange::set(&ONBOARDING_CHECKLIST, &self.steps)?
+            },
+            if self.links.is_empty() {
+                SettingChange::clear(&ONBOARDING_LINKS)
+            } else {
+                SettingChange::set(&ONBOARDING_LINKS, &self.links)?
+            },
+        ])
+    }
+
+    /// The message as a new officer gets it, with what differs for each one in brackets.
+    pub fn preview(&self) -> Message {
+        let teams = "\n\n**Your team:** (their teams)\nWith (their teammates)\n\
+                     - Coming up: (their teams' next events)";
+        self.message("(their name)", teams)
+    }
+
+    fn message(&self, name: &str, teams: &str) -> Message {
+        let mut text = format!(
+            "Welcome to the officers, {name}! I'm Dobby, and I help with events, tasks and requests. \
+             Dobby is happy you're here."
+        );
+        if !self.steps.is_empty() {
+            text.push_str("\n\n**To start with**");
+        }
+        for (number, step) in (1..).zip(&self.steps) {
+            let _ = write!(text, "\n{number}. {step}");
+        }
+        text.push_str(teams);
+        self.links.iter().filter_map(link).fold(Message::new(text), Message::link)
+    }
 }
 
 pub fn features() -> Vec<Box<dyn Feature>> {
@@ -130,20 +205,7 @@ async fn send(app: &App, person: UserId, message: &Message) -> Result<()> {
 }
 
 async fn message(app: &App, officer: &Officer, officers: &[Officer]) -> Result<Message> {
-    let settings = app.services.store.settings();
-    let checklist = settings.get(&ONBOARDING_CHECKLIST).await?;
-    let checklist = checklist.unwrap_or_else(|| CHECKLIST.map(str::to_owned).to_vec());
-    let mut text = format!(
-        "Welcome to the officers, {}! I'm Dobby, and I help with events, tasks and requests. \
-         Dobby is happy you're here.",
-        officer.name.expose()
-    );
-    if !checklist.is_empty() {
-        text.push_str("\n\n**To start with**");
-    }
-    for (number, step) in (1..).zip(&checklist) {
-        let _ = write!(text, "\n{number}. {step}");
-    }
+    let mut text = String::new();
     if !officer.teams.is_empty() {
         let _ = write!(text, "\n\n**Your team:** {}", names(&officer.teams));
         let mates = teammates(officer, officers);
@@ -159,8 +221,8 @@ async fn message(app: &App, officer: &Officer, officers: &[Officer]) -> Result<M
             }
         }
     }
-    let links = settings.get(&ONBOARDING_LINKS).await?.unwrap_or_default();
-    Ok(links.iter().filter_map(link).fold(Message::new(text), Message::link))
+    let welcome = Welcome::read(&app.services.store).await?;
+    Ok(welcome.message(officer.name.expose(), &text))
 }
 
 fn teammates(officer: &Officer, officers: &[Officer]) -> Vec<String> {
