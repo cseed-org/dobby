@@ -6,6 +6,8 @@ mod conversations;
 mod memory;
 mod model_requests;
 #[cfg(unix)]
+mod remembered;
+#[cfg(unix)]
 mod secrets;
 mod tasks;
 mod untrusted_text;
