@@ -38,6 +38,10 @@ struct Shown {
 
 impl Browser {
     async fn new() -> Self {
+        Self::of(Some(GuildId::new(9))).await
+    }
+
+    async fn of(server: Option<GuildId>) -> Self {
         let test = TestApp::new(&memory::features()).await;
         test.discord.edit(|state| {
             state.channels = [(7, "general"), (8, "<b>board</b>")]
@@ -67,7 +71,7 @@ impl Browser {
         });
         let dashboard = Dashboard::new();
         let mut config = Config::default();
-        config.discord.guild_id = Some(GuildId::new(9));
+        config.discord.guild_id = server;
         config.site.url = Some(format!("{ORIGIN}/"));
         config.dashboard.url = Some(DASHBOARD.into());
         config.dashboard.sign_in_key = Some(dashboard.public_key());
@@ -329,6 +333,8 @@ async fn what_the_server_does_not_have_is_refused() {
         ("roles", ("role-50", "King")),
         ("time-zone", ("zone", "Mars/Base")),
         ("digest", ("time", "25:00")),
+        ("digest", ("channel", "99")),
+        ("late-events", ("channel", "99")),
     ] {
         let refused = browser.save(what, &[field]).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{what} {field:?}");
@@ -431,4 +437,110 @@ async fn what_outsiders_write_on_instagram_is_never_remembered() {
     assert!(refused.text.contains("Turn its memory off first"), "{}", refused.text);
     assert_eq!(app.dm_relay().await.unwrap(), Some(GENERAL));
     assert!(remembered().await.contains_key(&ChannelId::new(8)));
+}
+
+#[tokio::test]
+async fn a_wrong_setting_stops_the_page_instead_of_opening_it() {
+    let test = TestApp::new(&[]).await;
+    let right = || {
+        let mut config = Config::default();
+        config.site.url = Some(ORIGIN.into());
+        config.dashboard.url = Some(DASHBOARD.into());
+        config.dashboard.sign_in_key = Some(Dashboard::new().public_key());
+        config
+    };
+    assert!(routes(&right(), Arc::clone(&test.app)).is_ok(), "or this test shows nothing");
+    let wrong: [fn(&mut Config); 3] = [
+        |config| config.site.url = Some("dobby".into()),
+        |config| config.dashboard.url = Some("mailto:dashboard".into()),
+        |config| config.dashboard.sign_in_key = Some("too short".into()),
+    ];
+    for change in wrong {
+        let mut config = right();
+        change(&mut config);
+        assert!(routes(&config, Arc::clone(&test.app)).is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_code_for_another_sign_in_is_refused() {
+    let mut browser = Browser::new().await;
+    let state = browser.state("/").await;
+    let code = browser.dashboard.code("a", "another", true, browser.test.app.now());
+    for code in [&*code, "", "guess"] {
+        let shown = browser.get(&format!("/sign-in?state={state}&code={code}")).await;
+        assert_eq!(shown.status, StatusCode::FORBIDDEN);
+        assert!(shown.text.contains("too old"), "{}", shown.text);
+    }
+    browser.state("/").await;
+}
+
+#[tokio::test]
+async fn a_database_that_cannot_write_signs_nobody_in_and_loses_nothing() {
+    let mut browser = Browser::new().await;
+    let store = browser.test.app.services.store.clone();
+    let state = browser.state("/").await;
+    let code = browser.dashboard.code("a", &state, true, browser.test.app.now());
+    store.fail_writes(1);
+    let link = format!("/sign-in?state={state}&code={code}");
+    assert_eq!(browser.get(&link).await.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(browser.get(&link).await.status, StatusCode::SEE_OTHER, "the code still counts");
+
+    let page = browser.get("/settings").await.text;
+    let form = page.split_once("action=\"/settings/relay\"").unwrap().1;
+    let (key, was) = (hidden(form, "key"), hidden(form, "was"));
+    let fields = [("key", &*key), ("was", &*was), ("channel", "7")];
+    store.fail_writes(1);
+    let failed = browser.post("/settings/relay", &fields).await;
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!failed.text.contains("Saved."));
+    assert_eq!(browser.test.app.dm_relay().await.unwrap(), None);
+
+    // Whoever could not be signed out must not read that they are.
+    store.fail_writes(1);
+    let failed = browser.post("/sign-out", &[("key", &key)]).await;
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(browser.get("/").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn memory_that_could_not_be_deleted_is_not_called_gone() {
+    let mut browser = Browser::new().await;
+    let store = browser.test.app.services.store.clone();
+    let now = browser.test.app.now();
+    store.channels().remember([GENERAL].into(), UserId::new(1), now).await.unwrap();
+    browser.sign_in(true).await;
+    store.fail_writes(1);
+    let failed = browser.save("memory", &[("sure", "yes")]).await;
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(failed.text.contains("may not have deleted everything"), "{}", failed.text);
+    assert!(store.channels().remembered().await.unwrap().contains_key(&GENERAL));
+}
+
+#[tokio::test]
+async fn without_a_server_nothing_is_remembered() {
+    let mut browser = Browser::of(None).await;
+    browser.sign_in(true).await;
+    let refused = browser.save("memory", &[("channel", "7")]).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.text.contains("dobby setup"), "{}", refused.text);
+    assert!(browser.test.app.services.store.channels().remembered().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn while_discord_is_away_the_pages_say_so_and_still_open() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    browser.save("relay", &[("channel", "7")]).await;
+    for (place, says) in [
+        ("/", "Discord doesn"),
+        ("/settings", "names are missing"),
+        // Whoever changed it is shown by their ID.
+        ("/audit", "<td>1</td>"),
+    ] {
+        browser.test.discord.fail_next(ErrorKind::Unavailable);
+        let shown = browser.get(place).await;
+        assert_eq!(shown.status, StatusCode::OK);
+        assert!(shown.text.contains(says), "{place}: {}", shown.text);
+    }
 }
