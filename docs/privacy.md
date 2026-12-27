@@ -177,7 +177,8 @@ In writing, with `/meeting start` in a channel or thread:
 - Dobby reads the messages in Discord only when the meeting has ended, as they are then. What you delete before that is never
   read, and of an edited message only the last text.
 - The text goes to the language model with the names of those who wrote it and the times, after the usual replacements. The
-  club's list of events and projects isn't sent: code compares it with the words that people used.
+  club's list of events and projects isn't sent: code compares it with the words that people used. Only the name
+  of the one that a statement is about can go with that statement.
 - Each statement in the notes needs an exact quote from a message of that meeting, and code checks it. Notes have links to
   those messages.
 - The notes name who wrote something in the meeting, and when it was.

@@ -13,10 +13,10 @@ fn said(chars: usize) -> Piece {
 fn it_is_cut_between_pieces_and_what_is_too_much_becomes_a_gap() {
     let half = CHUNK_CHARS / 2;
     let of = |pieces: Vec<Piece>| Transcript { pieces, gaps: vec![] };
-    assert!(of(vec![]).chunks().is_empty());
-    assert_eq!(of(vec![said(half); 3]).chunks(), [0..2, 2..3]);
-    assert_eq!(of(vec![said(half), said(half + 1)]).chunks(), [0..1, 1..2]);
-    assert_eq!(of(vec![said(3 * CHUNK_CHARS), said(half)]).chunks(), [0..1, 1..2]);
+    assert!(of(vec![]).chunks(0).is_empty());
+    assert_eq!(of(vec![said(half); 3]).chunks(0), [0..2, 2..3]);
+    assert_eq!(of(vec![said(half), said(half + 1)]).chunks(0), [0..1, 1..2]);
+    assert_eq!(of(vec![said(3 * CHUNK_CHARS), said(half)]).chunks(0), [0..1, 1..2]);
 
     let whole = of(vec![said(half); 2 * MAX_CHUNKS]);
     assert_eq!(whole.clone().shorten(), whole);
@@ -38,4 +38,13 @@ fn a_part_has_two_halves_unless_it_is_one_piece() {
     assert_eq!(of(&[100, 100, 900]).halves(&(0..3)), Some([0..2, 2..3]));
     assert_eq!(of(&[900, 100, 100]).halves(&(0..3)), Some([0..1, 1..3]));
     assert_eq!(of(&[100; 4]).halves(&(1..2)), None);
+}
+
+#[test]
+fn three_hours_of_speech_fit() {
+    let piece = Piece { speaker: Some("Speaker with a name".into()), ..said(130) };
+    let speech = Transcript { pieces: vec![piece; 1500], gaps: vec![] };
+    let chars: usize = speech.pieces.iter().map(|it| it.text.expose().chars().count()).sum();
+    assert_eq!(chars, 150_000);
+    assert_eq!(speech.clone().shorten(), speech);
 }

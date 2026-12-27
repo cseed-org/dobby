@@ -401,6 +401,15 @@ pub async fn judged(meeting: &Meeting, model: Arc<dyn Model>) -> Vec<String> {
         let words = lines.flat_map(|line| line.split_whitespace());
         words.filter(|word| word.contains(char::is_alphanumeric)).count()
     };
+    let is_vague = |line: &String| {
+        let line = line.strip_prefix("- ").unwrap_or_default();
+        let line =
+            line.strip_prefix("proposed: ").or(line.strip_prefix("unclear: ")).unwrap_or(line);
+        ["it ", "it's ", "they ", "this ", "that "].iter().any(|start| line.starts_with(start))
+    };
+    if notes.events.iter().flat_map(|(_, lines)| lines).any(is_vague) {
+        wrong.push("a line does not stand alone");
+    }
     if notes.events.iter().any(|(_, lines)| words(lines) > MAX_WORDS) {
         wrong.push("too long");
     }

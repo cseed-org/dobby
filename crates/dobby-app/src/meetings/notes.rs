@@ -2,9 +2,9 @@
 //! of the whole meeting. The model decides neither what is proven nor how long the notes are.
 
 use super::{
-    about::{Topic, choose, normal},
+    about::{Topic, choose, normal, says_nothing},
     budget,
-    transcript::{Gap, Piece, Transcript},
+    transcript::{CHUNK_CHARS, Gap, Piece, Transcript},
 };
 use crate::{
     App,
@@ -32,6 +32,8 @@ const MAX_SUMMARY_WORDS: usize = 40;
 /// Notes on more events than this are no notes. What comes up last is put together.
 const MAX_SECTIONS: usize = 8;
 const MAX_NAME_CHARS: usize = 60;
+/// Of a statement with the names in front. The dashboard takes no longer one.
+const MAX_TEXT_CHARS: usize = 500;
 
 /// Not a name when it stands alone at the start of one.
 const NO_NAMES: [&str; 8] = ["the", "a", "an", "our", "my", "dr", "mr", "ms"];
@@ -146,6 +148,12 @@ pub struct About {
 }
 
 impl About {
+    /// As people called it if that says which one, or else its name on the dashboard: that of what the meeting was announced for.
+    fn name(&self) -> Option<&str> {
+        let called = self.called.as_deref().filter(|name| !says_nothing(name));
+        called.or(self.topic.as_ref().map(|topic| topic.name.expose()))
+    }
+
     /// Whether both are the same one, as far as anyone can tell.
     fn is(&self, other: &Self) -> bool {
         let name = |it: &Self| it.called.as_deref().map(normal);
@@ -320,6 +328,55 @@ fn check(
     Some(Item { kind: item.kind, status: item.status, text, about, owner, due, pieces })
 }
 
+/// How a text begins that says nothing of its subject.
+const VAGUE_STARTS: [&str; 24] = [
+    "this", "that", "these", "those", "he", "she", "his", "her", "their", "yes", "no", "on", "at",
+    "in", "to", "from", "for", "by", "with", "until", "before", "after", "same", "also",
+];
+/// Words that stand for something said elsewhere.
+const VAGUE_WORDS: [&str; 7] = ["it", "its", "they", "them", "both", "there", "one"];
+
+/// Whether a text may need another one to be understood. Rather too often: then it only gets a name.
+fn is_vague(text: &str) -> bool {
+    let text = normal(text);
+    let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let Some(first) = words.next() else { return true };
+    VAGUE_STARTS.contains(&first)
+        || first.starts_with(|c: char| c.is_ascii_digit())
+        || std::iter::once(first).chain(words).any(|word| VAGUE_WORDS.contains(&word))
+}
+
+fn names_one_of(text: &str, about: &[About]) -> bool {
+    let text = normal(text);
+    about.iter().filter_map(About::name).any(|name| has_words(&text, &normal(name)))
+}
+
+/// The text with what it is about in front, if it doesn't say so and may not be understood alone.
+fn standing_alone(text: String, about: &[About]) -> String {
+    let lower = normal(&text);
+    // "The event is on the lawn" is as little as "it".
+    let says_which = |one: &About| {
+        let called = one.called.as_deref().filter(|name| says_nothing(name));
+        !called.is_some_and(|name| has_words(&lower, &normal(name)))
+    };
+    let is_clear = !is_vague(&text) && about.iter().all(says_which);
+    if names_one_of(&text, about) || is_clear {
+        return text;
+    }
+    // What doesn't fit is a name, never a part of the statement.
+    let mut room = MAX_TEXT_CHARS.saturating_sub(text.chars().count() + 2);
+    let mut names: Vec<&str> = Vec::new();
+    for name in about.iter().filter_map(About::name) {
+        let size = name.chars().count() + " and ".len();
+        if size > room {
+            break;
+        }
+        room -= size;
+        names.push(name);
+    }
+    if names.is_empty() { text } else { format!("{}: {text}", names.join(" and ")) }
+}
+
 /// Whether the words stand there in this order, as whole words.
 pub fn has_words(text: &str, words: &str) -> bool {
     let is_part = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
@@ -396,6 +453,7 @@ fn is_negated(text: &str) -> bool {
 
 /// Finds the events and projects that are meant, and puts together what belongs to the same ones, in the
 /// order in which they came up. `about` is what the meeting was started for: it gets what nobody named.
+/// From then on each text stands alone, if it is known what it is about.
 pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<Section> {
     let mut groups: Vec<Section> = Vec::new();
     for mut item in items {
@@ -410,6 +468,7 @@ pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<S
             known.extend(about.map(|topic| About { called: None, topic: Some(topic.clone()) }));
         }
         item.about = known;
+        item.text = standing_alone(item.text, &item.about);
         let is_same = |group: &&mut Section| {
             let is_there = |one: &About| group.about.iter().any(|other| other.is(one));
             group.about.len() == item.about.len() && item.about.iter().all(is_there)
@@ -453,6 +512,7 @@ pub async fn write(
     if found.sections.is_empty() {
         return Ok(found);
     }
+    let found = found.within(CHUNK_CHARS);
     let mut last = None;
     for task in [&NOTES, &SHORT_NOTES] {
         let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(place.id))?;
@@ -519,9 +579,10 @@ fn apply(found: &Notes, written: Written) -> Notes {
         let text = one_line(&text);
         // Each is read without the others, so it keeps the names in it.
         let has = |text: &str, name: &str| has_words(&normal(text), &normal(name));
-        let mut names = item.about.iter().filter_map(|it| it.called.as_deref());
+        let mut names = item.about.iter().filter_map(About::name);
         let is_good = !text.is_empty()
             && names.all(|name| has(&text, name) || !has(&item.text, name))
+            && (names_one_of(&text, &item.about) || !is_vague(&text) || is_vague(&item.text))
             && text.chars().count() <= item.text.chars().count().max(MAX_NAME_CHARS)
             && has_numbers_of(&text, &item.text)
             && is_negated(&text) == is_negated(&item.text);
@@ -567,6 +628,34 @@ impl Notes {
             section.items.sort_by_key(|item| (item.kind, item.status));
         }
         self.sections.retain(|section| !section.items.is_empty() || section.left_out > 0);
+        self
+    }
+
+    /// What fits in one request: first without points, which nobody sees, then without the least certain, which
+    /// are counted.
+    fn within(mut self, most: usize) -> Self {
+        // With its number, kind and status.
+        let size = |section: &Section, item: &Item| {
+            let names = section.about.iter().filter_map(|one| one.called.as_deref());
+            let names: usize = names.map(|name| name.chars().count() + 5).sum();
+            item.text.chars().count() + names + 40
+        };
+        let all = |notes: &Self| -> usize {
+            let sections = notes.sections.iter();
+            sections.flat_map(|it| it.items.iter().map(|item| size(it, item))).sum()
+        };
+        let mut used = all(&self);
+        while used > most {
+            let items = self.sections.iter().enumerate().flat_map(|(at, section)| {
+                let items = section.items.iter().enumerate();
+                items.map(move |(index, item)| (item.kind == Kind::Point, item.status, at, index))
+            });
+            let Some((is_point, _, at, index)) = items.max() else { break };
+            let section = &mut self.sections[at];
+            let item = section.items.remove(index);
+            section.left_out += usize::from(!is_point);
+            used -= size(section, &item);
+        }
         self
     }
 
