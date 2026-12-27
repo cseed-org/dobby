@@ -33,13 +33,31 @@ pub struct Document {
     pub place: Place,
     pub id: String,
     pub title: String,
-    /// A Google Doc, not another kind of file. Always true in Notion.
-    pub has_text: bool,
-    /// Whatever happens to a folder happens to everything in it.
-    pub is_folder: bool,
-    /// Owned by the club's account or in a shared drive. Anyone can share a file with the club's
-    /// address, under any title. Always true in Notion, which has only what the club connected.
-    pub is_ours: bool,
+    pub kind: Kind,
+    pub owner: Owner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A Notion page or a Google Doc.
+    Text,
+    /// Whatever happens to it happens to everything in it.
+    Folder,
+    Other,
+    /// Google didn't say.
+    Unknown,
+}
+
+/// Anyone can share a file or a whole drive with the club's address, under any title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// Owned by the club's account, or in Notion, which has only what the club connected.
+    Club,
+    /// Perhaps the club's drive, perhaps somebody else's.
+    SharedDrive,
+    SomeoneElse,
+    /// Google didn't say.
+    Unknown,
 }
 
 /// One page of a search.
@@ -155,7 +173,7 @@ impl Place {
 
     fn document(self, item: &Value) -> Option<Document> {
         let id = item["id"].as_str().filter(|id| answer::is_id(id))?.to_owned();
-        let (title, has_text) = match self {
+        let (title, kind, owner): (String, _, _) = match self {
             Self::Notion => {
                 if item["in_trash"] == true || item["archived"] == true {
                     return None;
@@ -163,16 +181,27 @@ impl Place {
                 let mut properties = item["properties"].as_object()?.values();
                 let title = properties.find(|property| property["type"] == "title")?;
                 let parts = title["title"].as_array()?.iter();
-                (parts.filter_map(|part| part["plain_text"].as_str()).collect(), true)
+                let title = parts.filter_map(|part| part["plain_text"].as_str()).collect();
+                (title, Kind::Text, Owner::Club)
             }
-            Self::Google => (item["name"].as_str()?.to_owned(), item["mimeType"] == GOOGLE_DOC),
+            Self::Google => {
+                let kind = match item["mimeType"].as_str() {
+                    Some(GOOGLE_DOC) => Kind::Text,
+                    Some(FOLDER) => Kind::Folder,
+                    Some(kind) if !kind.is_empty() => Kind::Other,
+                    _ => Kind::Unknown,
+                };
+                let owner = match item["ownedByMe"].as_bool() {
+                    Some(true) => Owner::Club,
+                    _ if item["driveId"].is_string() => Owner::SharedDrive,
+                    Some(false) => Owner::SomeoneElse,
+                    None => Owner::Unknown,
+                };
+                (item["name"].as_str()?.to_owned(), kind, owner)
+            }
         };
-        let title: String = title;
         let title = if title.trim().is_empty() { "Untitled".to_owned() } else { title };
-        let is_folder = self == Self::Google && item["mimeType"] == FOLDER;
-        let is_ours =
-            self == Self::Notion || item["ownedByMe"] == true || item["driveId"].is_string();
-        Some(Document { place: self, id, title, has_text, is_folder, is_ours })
+        Some(Document { place: self, id, title, kind, owner })
     }
 }
 

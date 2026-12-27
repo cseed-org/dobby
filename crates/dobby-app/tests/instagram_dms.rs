@@ -456,3 +456,37 @@ async fn a_relay_that_is_off_sends_nothing_and_still_forgets() {
     world.poll(vec![]).await;
     assert_eq!(dms.conversation("c1").await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_conversation_that_hangs_does_not_hold_up_newer_ones() {
+    let world = world().await;
+    let conversations = list(vec![conversation("c2", "12:01:30"), conversation("c1", "12:01:00")]);
+    let good = list(vec![dm("m2", "12:01:30", "grace", "Hi from Grace")]);
+    world.test.connectors.edit(|state| {
+        state.answers = [conversations, account(), good].into();
+        state.hangs_on = Some("\"c1\"".into());
+    });
+    world.test.clock.advance(SignedDuration::from_mins(2));
+    let hangs = || {
+        world
+            .test
+            .connectors
+            .edit(|state| state.calls.iter().any(|call| call.arguments["conversation_id"] == "c1"))
+    };
+    let pass_time = async {
+        while !hangs() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+    };
+    let run = async { while world.runner.tick(&world.test.app).await.unwrap() {} };
+    tokio::join!(run, pass_time);
+    assert_eq!(world.shown("Hi from Grace"), 1);
+
+    // It is tried again.
+    world.test.connectors.edit(|state| state.hangs_on = None);
+    world.poll_one("12:01:00", vec![dm("m1", "12:01:00", "maya", "Hi from Maya")]).await;
+    assert_eq!((world.shown("Hi from Maya"), world.shown("Hi from Grace")), (1, 1));
+}

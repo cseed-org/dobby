@@ -189,11 +189,11 @@ impl WriteTool for Story {
         let caption = if post.caption.is_empty() { "(no caption)" } else { &post.caption };
         let question =
             format!("Publish this story on Instagram as @{}? Everyone can see it.", account.name);
-        let card = Message::new(question)
-            .then("\nIt shows the image or video of our post:")
-            .exact(caption)
-            .then("Image or video:")
-            .exact(&url);
+        let mut card = Message::new(question).then("\nIt shows the image or video of our post");
+        if let Some(link) = post.link {
+            card = card.then(" ").cite(link);
+        }
+        let card = card.then(":").exact(caption).then("Image or video:").exact(&url);
         let parameters = json!({"account": account.id, field: url});
         Ok(Proposal { parameters: Hidden(parameters), card })
     }

@@ -217,27 +217,31 @@ async fn a_file_goes_to_the_trash_only_once_confirmed() {
 
 #[tokio::test]
 async fn a_folder_is_neither_shared_nor_trashed() {
-    let folder = || files(&[("d1", "Sponsors", "application/vnd.google-apps.folder")]);
+    let folder = files(&[("d1", "Sponsors", "application/vnd.google-apps.folder")]);
+    let mut unknown = folder.clone();
+    unknown["files"][0]["mimeType"].take();
     let share = json!({"title": "Sponsors", "email": "ada@example.org", "role": "writer"});
     for (tool, arguments) in
         [("trash_document", json!({"title": "Sponsors"})), ("share_document", share)]
     {
-        let test = world(GOOGLE, [folder()]).await;
-        let error = propose(&test, tool, arguments).await.unwrap_err();
-        assert!(error.user_text().contains("That is a folder"), "{tool}");
-        assert_eq!(last_call(&test).0, drive::FIND);
+        for (found, told) in [(&folder, "That is a folder"), (&unknown, "file or a folder")] {
+            let test = world(GOOGLE, [found.clone()]).await;
+            let error = propose(&test, tool, arguments.clone()).await.unwrap_err();
+            assert!(error.user_text().contains(told), "{tool}");
+            assert_eq!(last_call(&test).0, drive::FIND);
+        }
     }
 }
 
 #[tokio::test]
 async fn the_card_says_when_a_file_is_not_the_clubs() {
     let arguments = json!({"place": "google", "title": "Plan", "text": "More"});
-    for (owner, is_ours) in [
-        (json!({"ownedByMe": true}), true),
-        (json!({"ownedByMe": false, "driveId": "0AB"}), true),
-        (json!({"ownedByMe": false}), false),
-        // Google didn't say.
-        (json!({}), false),
+    for (owner, warning) in [
+        (json!({"ownedByMe": true}), None),
+        (json!({"ownedByMe": false, "driveId": "0AB"}), Some("in a shared drive")),
+        (json!({"driveId": "0AB"}), Some("in a shared drive")),
+        (json!({"ownedByMe": false}), Some("belongs to someone else")),
+        (json!({}), Some("can't tell that this file is the club's")),
     ] {
         let mut found = files(&[("f1", "Plan", DOC)]);
         let file = found["files"][0].as_object_mut().unwrap();
@@ -245,7 +249,8 @@ async fn the_card_says_when_a_file_is_not_the_clubs() {
         file.extend(owner.as_object().unwrap().clone());
         let test = world(GOOGLE, [found]).await;
         let card = propose(&test, "add_to_document", arguments.clone()).await.unwrap().card.text();
-        assert_eq!(!card.contains("belongs to someone else"), is_ours, "{owner}");
+        assert_eq!(card.contains("Careful"), warning.is_some(), "{card}");
+        assert!(card.contains(warning.unwrap_or_default()), "{card}");
         let fields = last_call(&test).1["fields"].as_str().unwrap().to_owned();
         for field in ["nextPageToken", "incompleteSearch", "ownedByMe", "driveId"] {
             assert!(fields.contains(field), "{fields}");

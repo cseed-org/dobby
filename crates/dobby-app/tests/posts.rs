@@ -86,6 +86,7 @@ async fn a_story_of_our_post_is_published_as_shown_after_a_second_officer_agreed
     for shown in ["@example_club", STORY, "(no caption)"] {
         assert!(card.contains(shown), "{card}");
     }
+    assert!(!card.contains("evil.example"), "{card}");
     let claimed = approve(&test, proposed).await;
     assert_eq!(claimed.action().target, "instagram:17841");
     assert_eq!(changes(&test), 0, "nothing happens before both agreed");
@@ -97,6 +98,11 @@ async fn a_story_of_our_post_is_published_as_shown_after_a_second_officer_agreed
     assert_eq!(calls[2], (actions::instagram::PREPARE, draft));
     assert_eq!(calls[3].0, actions::instagram::PUBLISH);
     assert_eq!(calls[3].1["creation_id"], "55");
+
+    // The second officer can open the post.
+    let test = world([posts(), instagram_account()]).await;
+    let proposed = propose(&test, "post_instagram_story", json!({"post_number": 1})).await.unwrap();
+    assert!(proposed.card.text().contains("https://www.instagram.com/p/abc/"));
 
     for number in [0, 4, -1, /* an album */ 3] {
         let test = world([posts(), instagram_account()]).await;
