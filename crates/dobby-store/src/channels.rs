@@ -1,23 +1,26 @@
 //! Which channels Dobby remembers. An admin turns each one on, on Dobby's page.
 
-use crate::{Store, audit, from_db, to_db, to_ms};
+use crate::{Reindex, Store, audit, from_db, from_ms, to_db, to_ms};
 use dobby_core::{
     Result,
     ids::{ChannelId, UserId},
 };
 use jiff::Timestamp;
-use rusqlite::params;
-use std::collections::BTreeSet;
+use rusqlite::{Connection, params};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub struct Channels<'a>(pub(crate) &'a Store);
 
 impl Channels<'_> {
-    pub async fn remembered(self) -> Result<BTreeSet<ChannelId>> {
+    /// Each with the time it was turned on, which tells whether it was off in between.
+    pub async fn remembered(self) -> Result<BTreeMap<ChannelId, Timestamp>> {
         self.0
             .read("reading the remembered channels", |db| {
-                db.prepare_cached("SELECT channel_id FROM memory_channels")?
-                    .query_map([], |row| Ok(ChannelId::new(from_db(row.get(0)?))))?
+                db.prepare_cached("SELECT channel_id, enabled_at FROM memory_channels")?
+                    .query_map([], |row| {
+                        Ok((ChannelId::new(from_db(row.get(0)?)), from_ms(row.get(1)?)?))
+                    })?
                     .collect()
             })
             .await
@@ -49,7 +52,12 @@ impl Channels<'_> {
     }
 
     /// Stops remembering these channels and removes what is kept from them and their threads: the
-    /// messages, and the summaries and decisions made from them. Tasks stay: they are their owners'.
+    /// messages, the summaries and decisions made from them, and which of them a task came from. Tasks
+    /// stay: they are their owners'. After an error, call it again: the channels can be off already.
+    ///
+    /// Work that is running meanwhile can still hold a channel's text. Whatever stores something made
+    /// from messages must check, in the transaction that stores it, that the channel is remembered since
+    /// the same moment as when the work began: see [`remembered`](Self::remembered).
     pub async fn forget(
         self,
         channels: BTreeSet<ChannelId>,
@@ -57,25 +65,43 @@ impl Channels<'_> {
         now: Timestamp,
     ) -> Result<()> {
         self.0
-            .purge("turning memory off", move |db| {
-                for channel in channels {
-                    let id = to_db(channel.get());
-                    if db.execute("DELETE FROM memory_channels WHERE channel_id = ?1", [id])? == 0 {
-                        continue;
-                    }
-                    for table in ["messages", "topics", "decisions"] {
-                        db.execute(
-                            &format!("DELETE FROM {table} WHERE channel_id = ?1 OR parent_id = ?1"),
-                            [id],
-                        )?;
-                    }
-                    let subject = format!("channel:{channel}");
-                    audit::insert(db, now, Some(by), "memory.off", &subject, "done")?;
-                }
-                Ok(())
+            .purge("turning memory off", Reindex::Now, move |db| {
+                channels.iter().try_for_each(|channel| forget_one(db, *channel, by, now))
             })
             .await
     }
+}
+
+fn forget_one(
+    db: &Connection,
+    channel: ChannelId,
+    by: UserId,
+    now: Timestamp,
+) -> rusqlite::Result<()> {
+    let id = to_db(channel.get());
+    // Also for a channel that is off: something may have been stored since.
+    let was_on = db.execute("DELETE FROM memory_channels WHERE channel_id = ?1", [id])? > 0;
+    db.execute(
+        "DELETE FROM task_sources
+         WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = ?1)
+            OR message_id IN (SELECT id FROM messages WHERE channel_id = ?1 OR parent_id = ?1)",
+        [id],
+    )?;
+    // Another channel's decision that one of these replaced is not current again.
+    db.execute(
+        "UPDATE decisions SET hidden_at = ?2
+         WHERE hidden_at IS NULL AND superseded_by IN (
+             SELECT id FROM decisions WHERE channel_id = ?1 OR parent_id = ?1
+         )",
+        [id, to_ms(now)],
+    )?;
+    for table in ["messages", "topics", "decisions"] {
+        db.execute(&format!("DELETE FROM {table} WHERE channel_id = ?1 OR parent_id = ?1"), [id])?;
+    }
+    if was_on {
+        audit::insert(db, now, Some(by), "memory.off", &format!("channel:{channel}"), "done")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
