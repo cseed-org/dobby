@@ -3,5 +3,6 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
+mod approvals;
 mod discord;
 mod lifecycle;

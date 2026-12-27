@@ -43,6 +43,11 @@ pub trait ReadTool: Send + Sync {
 
 #[async_trait]
 pub trait WriteTool: Send + Sync {
+    /// Whether the model may be offered it. If not, only Dobby's own code proposes it.
+    fn for_model(&self) -> bool {
+        true
+    }
+
     /// Checks the model's arguments and says what exactly would happen. Changes nothing.
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal>;
 
