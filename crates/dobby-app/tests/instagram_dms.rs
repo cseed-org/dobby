@@ -451,6 +451,8 @@ async fn a_relay_that_is_off_sends_nothing_and_still_forgets() {
     let dms = world.test.app.services.store.dms();
     assert!(dms.conversation("c1").await.unwrap().is_some());
     world.test.clock.advance(SignedDuration::from_hours(91 * 24));
+    // The poll that is this late is skipped, and the next one is on time.
+    world.poll(vec![]).await;
     world.poll(vec![]).await;
     assert_eq!(dms.conversation("c1").await.unwrap(), None);
 }
