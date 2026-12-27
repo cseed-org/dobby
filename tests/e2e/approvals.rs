@@ -57,7 +57,9 @@ async fn a_post_asked_for_in_chat_goes_out_once_after_two_officers_said_yes() {
         (SimulatedDiscord::start(), SimulatedModel::start(), composio().await);
     let officer = discord.role("Officer");
     let (sam, kim) = (discord.person("Sam", &[officer]), discord.person("Kim", &[officer]));
-    let channel = discord.channel("officers");
+    // The owner sees every channel.
+    discord.set_roles(discord.owner(), &[officer]);
+    let channel = discord.private_channel("officers", &[officer]);
     let connectors = format!("[connectors]\ncomposio_url = '{}'\n", composio.uri());
     let settings = [discord.settings(), model.settings(), connectors].concat();
     let mut dobby = DobbyProcess::new(env!("CARGO_BIN_EXE_dobby"), &settings);

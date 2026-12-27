@@ -265,6 +265,40 @@ impl Rest {
         }
     }
 
+    /// A thread's channel, and whether the thread is private. `None` if Dobby can't see one like that.
+    async fn thread(&self, channel: ChannelId) -> Result<Option<(ChannelId, bool)>> {
+        let known = match self.known(channel).await {
+            Ok(known) => known,
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotAllowed) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let is_private = match known.kind {
+            ChannelType::PublicThread | ChannelType::AnnouncementThread => false,
+            ChannelType::PrivateThread => true,
+            _ => return Ok(None),
+        };
+        Ok(known.parent.map(|parent| (parent, is_private)))
+    }
+
+    /// Who is in a private thread, or `None` if that isn't certain.
+    async fn members_of(&self, thread: ChannelId) -> Result<Option<Vec<UserId>>> {
+        /// Discord may leave out those beyond this many.
+        const AT_MOST: usize = 100;
+        let asked = self.http.thread_members(id(thread.get())?);
+        Ok(match list("reading a thread's members", asked).await {
+            Ok(members) if members.len() >= AT_MOST => None,
+            Ok(members) => {
+                members.iter().map(|member| Some(UserId::new(member.user_id?.get()))).collect()
+            }
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotAllowed) => {
+                None
+            }
+            Err(error) => return Err(error),
+        })
+    }
+
     async fn asked_member(&self, person: UserId) -> Result<Option<DiscordMember>> {
         let asked = self.http.guild_member(id(self.guild.get())?, id(person.get())?);
         found(one("reading a member", asked).await)
@@ -520,12 +554,16 @@ impl Discord for Rest {
 
     async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
         let server = self.server().await?;
-        let Some((channel, _)) = self.place(&server, channel, None).await? else {
-            return Ok(false);
-        };
-        let Some(viewers) = server.viewers(channel) else { return Ok(false) };
+        let place =
+            if server.has(channel) { Some((channel, false)) } else { self.thread(channel).await? };
+        let Some((parent, is_private)) = place else { return Ok(false) };
+        let Some(mut viewers) = server.viewers(parent) else { return Ok(false) };
         if !viewers.roles.is_subset(roles) {
             return Ok(false);
+        }
+        if is_private {
+            let Some(members) = self.members_of(channel).await? else { return Ok(false) };
+            viewers.people.extend(members);
         }
         for person in viewers.people {
             // Someone who left sees nothing.

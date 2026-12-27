@@ -4,6 +4,7 @@ use super::{
     Visitor,
     log::{self, Names},
     settings::Current,
+    welcome,
 };
 use dobby_app::{connectors::health::ServiceHealth, features::digest::DigestPlan};
 use dobby_core::{
@@ -234,16 +235,18 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
         (set("approvals", "Approvals", html! {
             (channel_choice(
                 current, "Ask here when a second officer has to approve something", current.approvals,
-                "Where it was asked for",
+                "Where it was asked for, if only officers read it",
             ))
             p class="quiet" {
-                "Best choose one: a second officer easily misses a request inside someone's thread. \
+                "Best choose one: a second officer easily misses a request inside someone's thread, and \
+                 elsewhere Dobby refuses to ask for approval. \
                  Drafts are shown there, so only a channel that just officers can read works."
             }
         }))
         (set("relay", "Instagram messages", channel_choice(
             current, "Pass Instagram DMs on to. Everyone who can read the channel sees what people outside the club write", current.relay, "Off",
         )))
+        (set("welcome", "Welcome for new officers", welcome::form(&current.welcome, current.typed.as_ref())))
         (set("time-zone", "Time zone", html! {
             label {
                 "The club's time zone, such as America/Los_Angeles"

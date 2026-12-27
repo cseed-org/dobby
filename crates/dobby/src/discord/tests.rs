@@ -186,7 +186,9 @@ async fn running() -> Running {
     let discord = SimulatedDiscord::start();
     let officer = discord.role("Officer");
     let (sam, kim) = (discord.person("Sam", &[officer]), discord.person("Kim", &[officer]));
-    let channel = discord.channel("general");
+    // The owner sees every channel.
+    discord.set_roles(discord.owner(), &[officer]);
+    let channel = discord.private_channel("officers", &[officer]);
     let posts = Posts(Arc::default(), Arc::new(Semaphore::new(0)));
     let mut features = confirmations::features();
     features.extend(help::features());
@@ -248,6 +250,35 @@ async fn dobby_knows_where_it_can_write() {
     assert!(!app.can_write_in(thread).await.unwrap(), "only channels are asked about");
     discord.set_writable(*channel, SimulatedDiscord::DOBBY, false);
     assert!(!app.can_write_in(*channel).await.unwrap(), "asked again each time");
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_is_for_officers_only_if_its_channel_and_its_members_are() {
+    let running = running().await;
+    let Running { discord, app, sam, kim, channel, .. } = &running;
+    let robin = discord.person("Robin", &[]);
+    let open = discord.channel("general");
+    let private = |channel, person| {
+        discord.private_thread(channel, "synthetic", &[*sam, person, SimulatedDiscord::DOBBY])
+    };
+    for (place, expected) in [
+        (*channel, true),
+        (discord.thread(*channel, "synthetic"), true),
+        (private(*channel, *kim), true),
+        (private(*channel, robin), false),
+        // Dobby can't see who is in it.
+        (discord.private_thread(*channel, "synthetic", &[*sam]), false),
+        (open, false),
+        (discord.thread(open, "synthetic"), false),
+        // Anyone who may manage threads there reads it too.
+        (private(open, *kim), false),
+    ] {
+        assert_eq!(app.only_officers_see(place).await.unwrap(), expected, "{place}");
+    }
+    let asked = discord.command(*sam, open, "post", &json!({"text": "hello"}));
+    assert!(discord.answer(asked).text.contains("People who aren't officers"));
+    assert_eq!(discord.written_by_dobby().len(), 1, "only the refusal");
     running.end().await;
 }
 
