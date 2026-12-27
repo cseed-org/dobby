@@ -16,7 +16,9 @@ use dobby_core::{
     schedule::Weekday,
     visibility::{ChannelAccess, Place},
 };
-use dobby_store::{DecisionStatus, Fingerprint, NewClaim, NewDecision, NewTopic};
+use dobby_store::{
+    DecisionStatus, Fingerprint, NewClaim, NewDecision, NewTopic, meetings::NewMeeting,
+};
 use dobby_testkit::TestApp;
 use jiff::{ToSpan, civil::time};
 use std::time::Duration;
@@ -62,7 +64,11 @@ async fn a_task_reaches_its_owner_and_no_one_else() {
     work(&test).await;
 
     let organizer = TestApp::OFFICER;
-    let meeting = store.meetings().open(organizer, Some(SECRET), "Weekly".into(), app.now());
+    let place = ChannelPlace { id: SECRET, parent: None };
+    let (title, target, now) = ("Weekly".into(), None, app.now());
+    let (started_at, ends_at) = (now, now);
+    let weekly = NewMeeting { organizer, place: Some(place), title, target, started_at, ends_at };
+    let meeting = store.meetings().open(weekly);
     let noted = |title: &str, owner| NotedTask {
         title: title.into(),
         owner: Some(owner),
@@ -71,7 +77,7 @@ async fn a_task_reaches_its_owner_and_no_one_else() {
         sources: vec![],
     };
     let found = MeetingTasks {
-        meeting: meeting.await.unwrap(),
+        meeting: meeting.await.unwrap().unwrap(),
         organizer,
         place: Some(ChannelPlace { id: SECRET, parent: Some(SECRET) }),
         remembered_since: None,

@@ -20,7 +20,7 @@ const MAX_LINES: usize = 10;
 const REMINDERS_OFF: &str = "Reminders are off. `/task reminders on:True` turns them on.";
 
 /// Someone's words in a line of Dobby's: what looks like formatting, a mention or a link stays text.
-pub(in crate::features) fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         if "\\*_~`|<>[]".contains(character) {
