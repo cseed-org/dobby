@@ -35,8 +35,12 @@ pub struct DashboardState {
     pub options: Option<RequestOptions>,
     /// Under Meeting Notes. A test changes them as officers do there, and takes one out to delete it.
     pub meeting_notes: Vec<NoteHere>,
-    /// It is from before the routes for them.
-    pub has_no_meeting_notes: bool,
+    /// Makes every call for them fail: `NotBuilt` for a dashboard from before them.
+    pub meeting_notes_fail: Option<ErrorKind>,
+    /// Takes the next result, but its answer gets lost.
+    pub lose_next_answer: bool,
+    /// What Dobby said of how far it is, each time.
+    pub note_states: Vec<Recording>,
     /// Whose it is, and the request.
     pub purchases: Vec<(UserId, Purchase)>,
     pub designs: Vec<(UserId, Design)>,
@@ -105,11 +109,7 @@ impl DashboardState {
     }
 
     fn check_notes(&self, officer: UserId) -> Result<()> {
-        if self.has_no_meeting_notes {
-            Err(refuse(ErrorKind::NotBuilt))
-        } else {
-            self.check(officer)
-        }
+        self.meeting_notes_fail.map_or_else(|| self.check(officer), |kind| Err(refuse(kind)))
     }
 
     fn own_note(&mut self, officer: UserId, id: &str) -> Option<&mut NoteHere> {
@@ -478,6 +478,7 @@ impl Dashboard for FakeDashboard {
                 }
                 here.note.recording = Some(new.recording);
                 here.reason = new.reason;
+                state.note_states.push(new.recording);
                 state.save(&key, what, id);
             }
             Ok(state.note(by.officer(), id))
@@ -516,6 +517,9 @@ impl Dashboard for FakeDashboard {
                 here.note.recording = Some(Recording::Done);
                 here.result = Some(result.clone());
                 state.save(&key, what, id);
+            }
+            if std::mem::take(&mut state.lose_next_answer) {
+                return Err(refuse(ErrorKind::Timeout));
             }
             Ok(state.note(by.officer(), id))
         })

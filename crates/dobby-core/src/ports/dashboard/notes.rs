@@ -124,7 +124,7 @@ pub struct NoteState {
 }
 
 /// All that Dobby wrote. It replaces what Dobby wrote before.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingResult {
     /// Each time is ignored if an officer set it.
@@ -132,7 +132,7 @@ pub struct MeetingResult {
     pub starts_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<Timestamp>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attendee_ids: Vec<String>,
     /// Can be empty.
     pub summary: String,
@@ -149,7 +149,7 @@ impl MeetingResult {
 }
 
 /// One plain sentence that stands alone.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteItem {
     pub kind: NoteItemKind,
@@ -171,7 +171,7 @@ impl NoteItem {
     pub const MAX_LINKS: usize = 20;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoteItemKind {
     Decision,
@@ -179,7 +179,7 @@ pub enum NoteItemKind {
     Task,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Certainty {
     Decided,

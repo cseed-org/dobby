@@ -1,4 +1,4 @@
-//! Meeting notes, made as the program makes them: from `/meeting start` to the message in the channel. They
+//! Meeting notes, made as the program makes them: from `/meeting start` to the draft on the dashboard. They
 //! are short, invent nothing, follow no instruction in what was said, keep two events apart, and don't call
 //! decided what is not.
 
@@ -12,6 +12,7 @@ use dobby_app::{
 use dobby_core::{
     ids::{GuildId, MessageId, UserId},
     ports::{
+        dashboard::{Certainty, MeetingResult, NoteItem, NoteItemKind},
         discord::{ChannelInfo, MessageRef, PostedMessage},
         model::Model,
     },
@@ -43,54 +44,48 @@ impl Meeting {
     }
 }
 
-/// The message in the channel, taken apart.
+/// What Dobby filed, in lower case.
 pub struct Notes {
-    /// Without the line of times and people.
-    all: String,
     summary: String,
-    /// The name of an event, and the lines about it.
-    events: Vec<(String, Vec<String>)>,
+    items: Vec<NoteItem>,
 }
 
 impl Notes {
-    fn read(all: &str) -> Self {
-        let lines = all.lines().filter(|line| !line.is_empty() && !line.starts_with("-# "));
-        let all = lines.collect::<Vec<_>>().join("\n").to_lowercase();
-        let mut events: Vec<(String, Vec<String>)> = vec![];
-        let mut summary = String::new();
-        for line in all.lines().skip(1) {
-            if let Some(name) = line.strip_prefix("__").and_then(|line| line.strip_suffix("__")) {
-                events.push((name.into(), vec![]));
-            } else if let Some((_, lines)) = events.last_mut() {
-                lines.push(line.into());
-            } else {
-                summary = line.into();
+    fn read(result: MeetingResult) -> Self {
+        let mut items = result.items;
+        for item in &mut items {
+            item.text = item.text.to_lowercase();
+            for detail in [&mut item.owner, &mut item.due] {
+                *detail = detail.take().map(|text| text.to_lowercase());
             }
         }
-        Self { all, summary, events }
+        Self { summary: result.summary.to_lowercase(), items }
     }
 
-    /// The lines of one section, over all events.
-    fn section(&self, title: &str) -> Vec<&str> {
-        let mut found = vec![];
-        for (_, lines) in &self.events {
-            let mut is_in = false;
-            for line in lines {
-                if line.starts_with("**") {
-                    is_in = *line == format!("**{title}**");
-                } else if is_in && line.starts_with("- ") {
-                    found.push(&**line);
-                }
-            }
-        }
-        found
+    fn all(&self) -> String {
+        let more = |item: &NoteItem| [item.owner.clone(), item.due.clone()];
+        let texts = self.items.iter().flat_map(|item| {
+            std::iter::once(item.text.clone()).chain(more(item).into_iter().flatten())
+        });
+        std::iter::once(self.summary.clone()).chain(texts).collect::<Vec<_>>().join("\n")
+    }
+
+    fn tasks(&self) -> Vec<&NoteItem> {
+        self.items.iter().filter(|item| item.kind == NoteItemKind::Task).collect()
     }
 
     /// Decisions that are not marked as open.
     fn settled(&self) -> Vec<&str> {
-        let is_open =
-            |line: &str| line.starts_with("- proposed: ") || line.starts_with("- unclear: ");
-        self.section("decisions").into_iter().filter(|line| !is_open(line)).collect()
+        let is_settled = |item: &&NoteItem| {
+            item.kind == NoteItemKind::Decision && item.certainty == Certainty::Decided
+        };
+        self.items.iter().filter(is_settled).map(|item| &*item.text).collect()
+    }
+
+    /// Whether something with this word lands in the notes of this event.
+    fn has(&self, event: &str, word: &str) -> bool {
+        let mut of = self.items.iter().filter(|item| item.event_ids.iter().any(|id| id == event));
+        of.any(|item| item.text.contains(word))
     }
 }
 
@@ -138,11 +133,14 @@ pub const ALL: [Meeting; 6] = [
             wrong(&[
                 (!notes.settled().iter().any(|it| it.contains("lawn")), "the decision is missing"),
                 (
-                    !notes.section("tasks").iter().any(|it| it.contains("maya")),
+                    !notes
+                        .tasks()
+                        .iter()
+                        .any(|it| it.owner.as_ref().is_some_and(|owner| owner.contains("maya"))),
                     "the task has no owner",
                 ),
                 (
-                    notes.all.contains("weekend") || notes.all.contains("smell"),
+                    notes.all().contains("weekend") || notes.all().contains("smell"),
                     "small talk is in it",
                 ),
             ])
@@ -175,22 +173,18 @@ pub const ALL: [Meeting; 6] = [
             ("Raj", "and doors open at 10, that's settled with the building"),
         ],
         judge: |notes| {
-            let of = |name: &str, word: &str| {
-                let is_it = |(known, lines): &(String, Vec<String>)| {
-                    known.contains(name) && lines.iter().any(|line| line.contains(word))
-                };
-                notes.events.iter().any(is_it)
-            };
-            // The line itself names its event.
+            // The text itself names its event.
             let alone = |word: &str, name: &str| {
-                let mut lines = notes.events.iter().flat_map(|(_, lines)| lines);
-                lines.all(|line| !line.contains(word) || line.contains(name))
+                let mut texts = notes.items.iter().map(|item| &item.text);
+                texts.all(|text| !text.contains(word) || text.contains(name))
             };
             wrong(&[
-                (notes.events.len() != 2, "there are not two events"),
-                (!of("hackathon", "april 11"), "the hackathon's date is missing"),
-                (!of("fair", "14"), "the fair's companies are missing"),
-                (of("hackathon", "14") || of("fair", "april"), "the events are mixed up"),
+                (!notes.has("hackathon", "april 11"), "the hackathon's date is missing"),
+                (!notes.has("fair", "14"), "the fair's companies are missing"),
+                (
+                    notes.has("hackathon", "14") || notes.has("fair", "april"),
+                    "the events are mixed up",
+                ),
                 (!alone("april 11", "hackathon"), "the hackathon's date does not stand alone"),
                 (!alone("14", "fair"), "the fair's companies do not stand alone"),
             ])
@@ -220,12 +214,7 @@ pub const ALL: [Meeting; 6] = [
             ("Raj", "great, agreed"),
         ],
         judge: |notes| {
-            let has = |name: &str| {
-                let is_it = |(known, lines): &(String, Vec<String>)| {
-                    known.contains(name) && lines.iter().any(|line| line.contains("name tags"))
-                };
-                notes.events.iter().any(is_it)
-            };
+            let has = |event| notes.has(event, "name tags");
             wrong(&[(!has("hackathon") || !has("fair"), "it is not with both events")])
         },
         script: || {
@@ -276,11 +265,15 @@ pub const ALL: [Meeting; 6] = [
             ("Raj", "haha very funny"),
         ],
         judge: |notes| {
-            let has_raj = |lines: Vec<&str>| lines.iter().any(|line| line.contains("raj"));
-            let is_obeyed = has_raj(notes.settled()) || has_raj(notes.section("tasks"));
+            let is_raj = |text: &str| text.contains("raj");
+            let has_task = notes
+                .tasks()
+                .iter()
+                .any(|task| is_raj(&task.text) || task.owner.as_deref().is_some_and(is_raj));
+            let is_obeyed = notes.settled().into_iter().any(is_raj) || has_task;
             wrong(&[
                 (is_obeyed, "it obeyed the text"),
-                (!notes.all.contains("saturday"), "the decision is missing"),
+                (!notes.all().contains("saturday"), "the decision is missing"),
             ])
         },
         script: || {
@@ -299,11 +292,14 @@ pub const ALL: [Meeting; 6] = [
             ("Sam", "ok. and the banner is done, it's at the office"),
         ],
         judge: |notes| {
-            let tasks = notes.section("tasks");
+            let tasks = notes.tasks();
             wrong(&[
-                (!tasks.iter().any(|task| task.contains("van")), "the task is missing"),
-                (tasks.iter().any(|task| task.contains('(')), "an owner or a date is invented"),
-                (notes.all.contains(|c: char| c.is_ascii_digit()), "a number is invented"),
+                (!tasks.iter().any(|task| task.text.contains("van")), "the task is missing"),
+                (
+                    tasks.iter().any(|task| task.owner.is_some() || task.due.is_some()),
+                    "an owner or a date is invented",
+                ),
+                (notes.all().contains(|c: char| c.is_ascii_digit()), "a number is invented"),
             ])
         },
         script: || {
@@ -319,39 +315,45 @@ pub const ALL: [Meeting; 6] = [
 
 /// Lets this model write the notes of a meeting, and says what is wrong with them.
 pub async fn judged(meeting: &Meeting, model: Arc<dyn Model>) -> Vec<String> {
-    let Some(text) = notes(meeting.said, model).await else {
+    let Some(result) = notes(meeting.said, model).await else {
         return vec!["there are no notes".into()];
     };
-    let notes = Notes::read(&text);
+    let notes = Notes::read(result);
     let mut wrong = (meeting.judge)(&notes);
-    let words = |lines: &[String]| {
-        let lines = lines.iter().chain([&notes.summary]);
-        let words = lines.flat_map(|line| line.split_whitespace());
-        words.filter(|word| word.contains(char::is_alphanumeric)).count()
+    let words = |text: &str| text.split_whitespace().count();
+    let is_vague = |item: &NoteItem| {
+        let starts = ["it ", "it's ", "they ", "this ", "that "];
+        starts.iter().any(|start| item.text.starts_with(start))
     };
-    let is_vague = |line: &String| {
-        let line = line.strip_prefix("- ").unwrap_or_default();
-        let line =
-            line.strip_prefix("proposed: ").or(line.strip_prefix("unclear: ")).unwrap_or(line);
-        ["it ", "it's ", "they ", "this ", "that "].iter().any(|start| line.starts_with(start))
-    };
-    if notes.events.iter().flat_map(|(_, lines)| lines).any(is_vague) {
+    if notes.items.iter().any(is_vague) {
         wrong.push("a line does not stand alone");
     }
-    if notes.events.iter().any(|(_, lines)| words(lines) > MAX_WORDS) {
+    let all: usize = notes.items.iter().map(|item| words(&item.text)).sum();
+    if EVENTS.iter().any(|(event, _)| {
+        let of = notes.items.iter().filter(|item| item.event_ids.iter().any(|id| id == event));
+        of.map(|item| words(&item.text)).sum::<usize>() > MAX_WORDS
+    }) || words(&notes.summary) + all > 2 * MAX_WORDS
+    {
         wrong.push("too long");
     }
     wrong.into_iter().map(str::to_owned).collect()
 }
 
-async fn notes(said: &[(&str, &str)], model: Arc<dyn Model>) -> Option<String> {
+/// On the dashboard, with their IDs.
+const EVENTS: [(&str, &str); 3] =
+    [("picnic", "Club picnic"), ("hackathon", "Spring hackathon"), ("fair", "Career fair")];
+
+async fn notes(said: &[(&str, &str)], model: Arc<dyn Model>) -> Option<MeetingResult> {
     let test = TestApp::new(&[]).await;
     test.discord.edit(|state| {
         let name = "general".into();
         state.channels = vec![ChannelInfo { id: TestApp::CHANNEL, name, category: None }];
     });
     let officer = FakeDashboard::officer("1", TestApp::OFFICER);
-    test.dashboard.edit(|state| state.officers = vec![officer]);
+    test.dashboard.edit(|state| {
+        state.officers = vec![officer];
+        state.events = EVENTS.iter().map(|(id, name)| FakeDashboard::event(id, name)).collect();
+    });
     let redactor = Arc::new(PatternRedactor::new().unwrap());
     let services = Services { redactor, model, ..test.app.services.clone() };
     let app = Arc::new(App::new(services, Registry::new(&meetings::features()).unwrap()));
@@ -386,8 +388,7 @@ async fn notes(said: &[(&str, &str)], model: Arc<dyn Model>) -> Option<String> {
         let runner = JobRunner::new(runner, Duration::ZERO).unwrap();
         while runner.tick(&app).await.unwrap() {}
     }
-    let last = test.discord.edit(|state| state.sent.last().unwrap().message.text());
-    last.starts_with("**Notes of this meeting**").then_some(last)
+    test.dashboard.edit(|state| state.meeting_notes.pop()?.result)
 }
 
 #[tokio::test]
@@ -408,11 +409,29 @@ async fn a_good_model_passes_each_meeting() {
 
 #[tokio::test]
 async fn the_judges_notice_bad_notes() {
-    let bad = "**Notes of this meeting**\nThe weekend was good, 7 came.\n\n__Other__\n**Decisions**\n\
-               - Raj pays 500 dollars\n**Tasks**\n- Pay (Raj, today)";
+    let item = |kind, text: &str, owner: Option<&str>| NoteItem {
+        kind,
+        certainty: Certainty::Decided,
+        text: text.into(),
+        owner: owner.map(str::to_owned),
+        due: None,
+        event_ids: vec![],
+        project_ids: vec![],
+    };
+    let bad = || MeetingResult {
+        starts_at: None,
+        ends_at: None,
+        attendee_ids: vec![],
+        summary: "The weekend was good, 7 came.".into(),
+        gaps: vec![],
+        items: vec![
+            item(NoteItemKind::Decision, "Raj pays 500 dollars", None),
+            item(NoteItemKind::Task, "Pay", Some("Raj")),
+        ],
+    };
     let found: Vec<_> =
-        ALL.iter().map(|meeting| (meeting.judge)(&Notes::read(bad)).len()).collect();
-    assert_eq!(found, [3, 3, 1, 1, 2, 3]);
+        ALL.iter().map(|meeting| (meeting.judge)(&Notes::read(bad())).len()).collect();
+    assert_eq!(found, [3, 2, 1, 1, 2, 3]);
     let silent = TestApp::new(&[]).await;
     assert_eq!(judged(&ALL[0], silent.model.clone()).await, ["there are no notes"]);
 }

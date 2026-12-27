@@ -37,6 +37,9 @@ impl Discord for NotBuilt {
     async fn seen_only_by(&self, _: ChannelId, _: &BTreeSet<RoleId>) -> Result<bool> {
         Err(DISCORD)
     }
+    async fn roles_can_read(&self, _: ChannelId, _: &BTreeSet<RoleId>) -> Result<bool> {
+        Err(DISCORD)
+    }
     async fn can_write(&self, _: ChannelId) -> Result<bool> {
         Err(DISCORD)
     }

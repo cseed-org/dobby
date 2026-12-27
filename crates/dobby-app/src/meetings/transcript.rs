@@ -1,10 +1,12 @@
 //! What was said in a meeting, wherever it comes from: numbered pieces with their time and speaker, and the
 //! gaps between them. Only ever in memory.
 
+use super::deliver::Source;
 use crate::App;
+use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
-    ids::MessageId,
+    ids::{MessageId, UserId},
     ports::discord::{MessageRange, MessageRef, PostedMessage},
 };
 use dobby_store::{Fingerprint, meetings::Meeting};
@@ -23,6 +25,8 @@ pub struct Piece {
     pub at: Timestamp,
     /// `None` if nobody knows who spoke, as in a recording.
     pub speaker: Option<Sensitive>,
+    /// Who that is on Discord.
+    pub author: Option<UserId>,
     pub text: Sensitive,
     /// The message it is, as it was read. `None` in a recording.
     pub source: Option<(MessageId, Fingerprint)>,
@@ -59,8 +63,17 @@ impl Transcript {
         chunks
     }
 
+    /// Which messages it is made of, as they were. Empty for a recording, which never changes.
+    pub(super) fn version(&self) -> Vec<u8> {
+        let sources = self.pieces.iter().filter_map(|piece| piece.source.as_ref());
+        let version = sources.flat_map(|(id, version)| {
+            id.get().to_be_bytes().into_iter().chain(version.clone().into_bytes())
+        });
+        version.collect()
+    }
+
     /// Leaves out what is too much for the model, and notes that something is missing.
-    fn shorten(mut self) -> Self {
+    pub(super) fn shorten(mut self) -> Self {
         if let Some(rest) = self.chunks().get(MAX_CHUNKS) {
             self.gaps.push(Gap { from: self.pieces[rest.start].at });
             self.pieces.truncate(rest.start);
@@ -75,8 +88,15 @@ fn size(piece: &Piece) -> usize {
     piece.text.expose().chars().count() + name + 30
 }
 
-/// Reads an ended meeting in Discord, as its messages are now.
-pub async fn read(app: &App, meeting: &Meeting) -> Result<Transcript> {
+/// One that was held in writing: its messages, as they are now.
+#[async_trait]
+impl Source for Meeting {
+    async fn read(&self, app: &App) -> Result<Transcript> {
+        read(app, self).await
+    }
+}
+
+async fn read(app: &App, meeting: &Meeting) -> Result<Transcript> {
     let context = "reading a meeting";
     let missing = || Error::new(ErrorKind::NotFound, context);
     let place = meeting.place.ok_or_else(missing)?;
@@ -108,7 +128,7 @@ pub async fn read(app: &App, meeting: &Meeting) -> Result<Transcript> {
         // Without the permission to read the history, a page can come empty. Asking for one message fails.
         discord.message(MessageRef { channel: place.id, message: first }).await?;
     }
-    Ok(transcript.shorten())
+    Ok(transcript)
 }
 
 fn piece(message: PostedMessage) -> Piece {
@@ -116,6 +136,7 @@ fn piece(message: PostedMessage) -> Piece {
         at: message.sent_at,
         source: Some((message.at.message, Fingerprint::of(&message))),
         speaker: Some(message.author_name),
+        author: Some(message.author),
         text: message.content,
     }
 }

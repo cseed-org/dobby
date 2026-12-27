@@ -280,6 +280,22 @@ impl Discord for FakeDiscord {
         })
     }
 
+    /// A role can read what everyone who has it can. A thread with rules of its own is a private one.
+    async fn roles_can_read(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
+        self.0.call(|state| {
+            let is_private =
+                state.threads.contains_key(&channel) && state.rules_of(channel) == channel;
+            let place = ChannelPlace { id: channel, parent: None };
+            let can_read = |role: &RoleId| {
+                let mut with =
+                    state.members.values().filter(|it| it.roles.contains(role)).peekable();
+                with.peek().is_some()
+                    && with.all(|member| !state.readable(member.user, &[place]).is_empty())
+            };
+            Ok(!is_private && !roles.is_empty() && roles.iter().all(can_read))
+        })
+    }
+
     async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
         self.0.call(|state| {
             let only = |channel: ChannelId| {

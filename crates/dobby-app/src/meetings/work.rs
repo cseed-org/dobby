@@ -1,24 +1,29 @@
-//! Writing the notes of ended meetings, one after the other, and trying again for a day.
+//! Filing the notes of ended meetings as drafts on the dashboard, one after the other, and trying again for a
+//! day.
 
 use super::{
-    about::{self, Topic},
-    notes::{self, Item, Notes, Section},
-    transcript::{self, Transcript},
+    about::Topic,
+    deliver::{self, Delivery, Draft, Progress},
 };
-use crate::{
-    App, agent,
-    jobs::JobHandler,
-    memory::{is_model_away, links::Links},
-};
+use crate::{App, agent, app::ACCESS_POLICY, jobs::JobHandler, memory::is_model_away};
 use async_trait::async_trait;
 use dobby_core::{
-    ErrorKind, Result,
-    ids::MeetingId,
-    output::Message,
-    ports::discord::{ChannelPlace, Destination},
+    Error, ErrorKind, Result,
+    ids::{MeetingId, UserId},
+    output::{LinkPolicy, Message},
+    ports::{
+        dashboard::{
+            Filing, NewMeetingNote, NoteAnswer, NoteEnd, NoteState, NoteTarget, Recording,
+        },
+        discord::{ChannelPlace, Destination},
+    },
 };
-use dobby_store::{ClaimedJob, NewJob, meetings::Meeting};
+use dobby_store::{
+    ClaimedJob, NewJob,
+    meetings::{DraftRequest, Meeting},
+};
 use jiff::{SignedDuration, Timestamp};
+use reqwest::Url;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -39,33 +44,42 @@ const TRY_AGAIN: SignedDuration = SignedDuration::from_mins(5);
 const GO_ON: SignedDuration = SignedDuration::from_mins(1);
 /// How often the notes of one meeting may fail on their own before Dobby gives up.
 const MAX_FAILURES: u32 = 3;
-/// How often in a row they begin anew because someone changed a message, before that waits for an hour.
-const MAX_CHANGES: u32 = 3;
 /// A run stops itself after this long. At five minutes its runner would.
 const LONGEST_RUN: Duration = Duration::from_secs(270);
 /// No other request begins after this long, so that the last one has time.
 const LAST_START: Duration = Duration::from_secs(2 * 60);
 
-const NOTHING: &str = "**Notes of this meeting**\nDobby found nothing to note: nothing was decided, changed or taken on.";
-const GIVEN_UP: &str = "Dobby couldn't write the notes of the last meeting here. The messages are still in this \
-                        channel.";
+/// Of a draft's title.
+const MAX_TITLE_CHARS: usize = 200;
+
+const READY: &str = "**Your draft is ready.** Only you see it. Check the notes of your meeting, then share them on the \
+                     officer dashboard.";
+const NOTHING: &str = "**Your draft is ready, but it is empty.** Dobby found nothing to note in your meeting: nothing was \
+                       decided, changed or taken on.";
+const WAITS: &str = "Dobby can't put the notes of your meeting on the officer dashboard yet, and tries again for a day.";
+const GIVEN_UP: &str = "Dobby couldn't make the notes of your meeting. The messages are still in the channel where it was.";
+/// The dashboard shows it to the officer.
+const FAILED: &str = "Dobby couldn't write the notes.";
+const CHANNEL_GONE: &str = "The channel was deleted before Dobby had written the notes.";
+/// How often the dashboard hears that Dobby is still at it. Otherwise it shows the draft as failed after 28
+/// hours.
+const SAY_AGAIN: SignedDuration = SignedDuration::from_hours(1);
+/// Then the dashboard has said so by itself.
+const LONGEST_ABANDONED: SignedDuration = SignedDuration::from_hours(72);
 
 /// Handles [`JOB`] and [`HOURLY`]; a clone shares what it knows.
 #[derive(Clone, Default)]
-pub struct WriteNotes(Arc<Mutex<HashMap<MeetingId, Progress>>>);
+pub struct WriteNotes(Arc<Mutex<HashMap<MeetingId, Arc<tokio::sync::Mutex<Work>>>>>);
 
-/// What was done for one meeting. It holds what people said, so it is only in memory: a restart begins
-/// anew.
-#[derive(Clone, Default)]
-struct Progress {
-    transcript: Transcript,
-    /// By chunk.
-    found: Vec<Vec<Item>>,
-    /// Once everything was found.
-    sections: Option<Vec<Section>>,
-    written: Option<Notes>,
+/// Of one meeting. Only in memory, like all that people said.
+#[derive(Default)]
+struct Work {
+    progress: Progress,
     failures: u32,
-    changes: u32,
+    /// The organizer knows that the dashboard is in the way.
+    was_told: bool,
+    /// When the dashboard last heard that Dobby is at it.
+    said_at: Option<Timestamp>,
 }
 
 /// What comes next for a meeting that isn't done.
@@ -76,130 +90,244 @@ enum Next {
 }
 
 impl WriteNotes {
-    fn known(&self) -> MutexGuard<'_, HashMap<MeetingId, Progress>> {
+    fn known(&self) -> MutexGuard<'_, HashMap<MeetingId, Arc<tokio::sync::Mutex<Work>>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Nothing of the meeting is kept when it is done, however it ended.
     async fn write_one(&self, app: &App, meeting: &Meeting, started: Instant) -> Result<Next> {
-        let ended_at = meeting.ended_at.unwrap_or(meeting.ends_at);
-        let Some(place) = meeting.place else { return Ok(Next::Done) };
-        if app.now().duration_since(ended_at) >= LONGEST_WAIT {
-            return self.give_up(app, meeting.id, place).await;
+        let work = Arc::clone(self.known().entry(meeting.id).or_default());
+        let next = write(app, meeting, &mut work.lock().await, started).await?;
+        if matches!(next, Next::Done) {
+            self.known().remove(&meeting.id);
         }
-        let failed = match self.steps(app, meeting, place, started).await {
-            Ok(next) => return Ok(next),
-            Err(error) => error,
-        };
-        tracing::warn!(meeting = %meeting.id, error = %failed, "a meeting's notes have to wait");
-        let kind = failed.kind();
-        if matches!(kind, ErrorKind::NotFound | ErrorKind::NotAllowed) {
-            // Perhaps someone changes that within the day.
-            return Ok(Next::InAnHour);
-        }
-        // A limit that is reached, or a service that is away, says nothing about this meeting.
-        let may_pass = is_model_away(kind) || kind.may_pass();
-        if agent::is_unusable(&failed) || !may_pass {
-            let failures = {
-                let mut known = self.known();
-                let progress = known.entry(meeting.id).or_default();
-                progress.failures += 1;
-                progress.failures
-            };
-            if failures >= MAX_FAILURES {
-                return self.give_up(app, meeting.id, place).await;
-            }
-        }
-        Ok(Next::InAnHour)
-    }
-
-    async fn give_up(&self, app: &App, id: MeetingId, place: ChannelPlace) -> Result<Next> {
-        self.known().remove(&id);
-        if app.services.store.meetings().finish(id, false).await? {
-            tracing::warn!(meeting = %id, "giving up on a meeting's notes");
-            let to = Destination::Channel(place.id);
-            if let Err(error) = app.services.discord.send(to, &Message::new(GIVEN_UP)).await {
-                tracing::warn!(%error, "a channel wasn't told that a meeting has no notes");
-            }
-        }
-        Ok(Next::Done)
-    }
-
-    /// Keeps each answer of the model, so that a slow one is not asked for the same again.
-    async fn steps(
-        &self,
-        app: &App,
-        meeting: &Meeting,
-        place: ChannelPlace,
-        started: Instant,
-    ) -> Result<Next> {
-        let is_late = || started.elapsed() >= LAST_START;
-        let id = meeting.id;
-        let save = |progress: &Progress| self.known().insert(id, progress.clone());
-        let mut progress = self.known().get(&id).cloned().unwrap_or_default();
-        let transcript = transcript::read(app, meeting).await?;
-        if progress.transcript != transcript {
-            let Progress { failures, changes, .. } = progress;
-            progress = Progress { transcript, failures, changes, ..Progress::default() };
-            save(&progress);
-        }
-        for chunk in progress.transcript.chunks().into_iter().skip(progress.found.len()) {
-            if is_late() {
-                return Ok(Next::InAMinute);
-            }
-            let found = notes::find(app, place, &progress.transcript, chunk).await?;
-            progress.found.push(found);
-            save(&progress);
-        }
-        let about =
-            meeting.target.clone().map(|target| Topic { target, name: meeting.title.clone() });
-        let sections = match progress.sections.take() {
-            Some(sections) => sections,
-            None => {
-                let items = progress.found.iter().flatten().cloned().collect();
-                notes::group(items, about.as_ref(), &topics(app, meeting).await)
-            }
-        };
-        progress.sections = Some(sections.clone());
-        let written = match progress.written.take() {
-            Some(written) => written,
-            None if is_late() => {
-                save(&progress);
-                return Ok(Next::InAMinute);
-            }
-            None => notes::write(app, place, meeting, &progress.transcript, sections).await?,
-        };
-        progress.written = Some(written.clone());
-        save(&progress);
-        // What was changed or deleted meanwhile must not be in them.
-        if transcript::read(app, meeting).await? != progress.transcript {
-            let changes = progress.changes + 1;
-            let is_often = changes.is_multiple_of(MAX_CHANGES);
-            save(&Progress { changes, failures: progress.failures, ..Progress::default() });
-            return Ok(if is_often { Next::InAnHour } else { Next::InAMinute });
-        }
-        let message = if written.is_empty() {
-            Message::new(NOTHING)
-        } else {
-            let links = Links::new(app, None).await?;
-            // The full name of a draft event is for officers.
-            let may_name = app.only_officers_see(place.id).await?;
-            let transcript = &progress.transcript;
-            notes::message(&written, about.as_ref(), transcript, place, &links, may_name)
-        };
-        // Shown twice, should Dobby stop right here, is better than never.
-        app.services.discord.send(Destination::Channel(place.id), &message).await?;
-        app.services.store.meetings().finish(id, true).await?;
-        self.known().remove(&id);
-        Ok(Next::Done)
+        Ok(next)
     }
 }
 
-/// The events and projects that the notes can be about. Without the dashboard, only what was said counts.
-async fn topics(app: &App, meeting: &Meeting) -> Vec<Topic> {
-    about::topics(app, meeting.organizer).await.unwrap_or_else(|error| {
-        tracing::warn!(%error, "a meeting's notes can't be matched to events");
-        vec![]
-    })
+async fn write(app: &App, meeting: &Meeting, work: &mut Work, started: Instant) -> Result<Next> {
+    let ended_at = meeting.ended_at.unwrap_or(meeting.ends_at);
+    let Some(place) = meeting.place else { return Ok(Next::Done) };
+    if app.now().duration_since(ended_at) >= LONGEST_WAIT {
+        return give_up(app, meeting).await;
+    }
+    let failed = match steps(app, meeting, place, work, started).await {
+        Ok(next) => return Ok(next),
+        Err(error) => error,
+    };
+    tracing::warn!(meeting = %meeting.id, error = %failed, "a meeting's notes have to wait");
+    let kind = failed.kind();
+    if matches!(kind, ErrorKind::NotFound | ErrorKind::NotAllowed) {
+        // Perhaps someone changes that within the day.
+        return Ok(Next::InAnHour);
+    }
+    // A limit that is reached, or a service that is away, says nothing about this meeting.
+    let may_pass = is_model_away(kind) || kind.may_pass();
+    if agent::is_unusable(&failed) || !may_pass {
+        work.failures += 1;
+        if work.failures >= MAX_FAILURES {
+            return give_up(app, meeting).await;
+        }
+    }
+    Ok(Next::InAnHour)
+}
+
+/// First the draft, so that nothing is written for a dashboard that can't take it, then its notes.
+async fn steps(
+    app: &App,
+    meeting: &Meeting,
+    place: ChannelPlace,
+    work: &mut Work,
+    started: Instant,
+) -> Result<Next> {
+    let id = match &meeting.draft {
+        Some(id) => id.clone(),
+        None => match make_draft(app, meeting, place).await {
+            Ok(Some(id)) => {
+                work.said_at = Some(app.now());
+                id
+            }
+            Ok(None) => return finish(app, meeting, false).await,
+            Err(error) => return Err(waits(app, meeting, work, error).await),
+        },
+    };
+    if work.said_at.is_none_or(|said_at| app.now().duration_since(said_at) >= SAY_AGAIN) {
+        match say_state(app, meeting.organizer, &id, Recording::Processing, None).await {
+            Ok(NoteAnswer::Over(NoteEnd::Done) | NoteAnswer::Now(_)) => {
+                work.said_at = Some(app.now())
+            }
+            Ok(NoteAnswer::Over(_)) => return finish(app, meeting, false).await,
+            Err(error) => {
+                tracing::warn!(%error, "the dashboard doesn't know that notes are coming")
+            }
+        }
+    }
+    let about = meeting.target.clone().map(|target| Topic { target, name: meeting.title.clone() });
+    let give_up_at = meeting.ended_at.unwrap_or(meeting.ends_at) + LONGEST_WAIT;
+    // The dashboard knows the times already.
+    let (starts_at, ends_at) = (None, None);
+    let draft = Draft { officer: meeting.organizer, id, about, starts_at, ends_at, give_up_at };
+    let until = started + LAST_START;
+    match deliver::deliver(app, &draft, meeting, &mut work.progress, until).await {
+        Ok(Delivery::Filed { url, has_notes }) => {
+            let next = finish(app, meeting, true).await?;
+            let message = Message::new(if has_notes { READY } else { NOTHING });
+            tell(app, meeting.organizer, with_link(message, &url)).await;
+            Ok(next)
+        }
+        // Whoever changed, shared or deleted it knows that.
+        Ok(Delivery::Over(_)) => finish(app, meeting, false).await,
+        Ok(Delivery::GoOn) => Ok(Next::InAMinute),
+        Ok(Delivery::Wait) => Ok(Next::InAnHour),
+        Err(error) if work.progress.is_written() => Err(waits(app, meeting, work, error).await),
+        Err(error) => Err(error),
+    }
+}
+
+async fn say_state(
+    app: &App,
+    officer: UserId,
+    draft: &str,
+    recording: Recording,
+    reason: Option<&'static str>,
+) -> Result<NoteAnswer> {
+    let key = deliver::key()?;
+    let state = NoteState { recording, reason };
+    app.services.dashboard.set_note_state(Filing::new(officer, &key), draft, &state).await
+}
+
+/// Nothing is kept for a draft that nobody wants notes for.
+async fn finish(app: &App, meeting: &Meeting, has_notes: bool) -> Result<Next> {
+    if let Some(draft) = &meeting.draft {
+        app.services.store.meetings().delete_notes(draft).await?;
+    }
+    app.services.store.meetings().finish(meeting.id, has_notes).await?;
+    Ok(Next::Done)
+}
+
+/// Makes the draft that the notes will be in, and gives its ID. `None` if it is gone already.
+async fn make_draft(app: &App, meeting: &Meeting, place: ChannelPlace) -> Result<Option<String>> {
+    let meetings = app.services.store.meetings();
+    let request = match &meeting.request {
+        Some(request) => request.clone(),
+        None => {
+            let restricted = !can_all_officers_read(app, place).await.unwrap_or_else(|error| {
+                tracing::warn!(%error, "nobody can tell who reads a meeting's channel");
+                false
+            });
+            let request = DraftRequest { key: deliver::key()?, restricted };
+            // First, so that asking again is the same request.
+            meetings.draft_requested(meeting.id, request.clone()).await?;
+            request
+        }
+    };
+    let event_id = match &meeting.target {
+        Some(NoteTarget::Event(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let new = NewMeetingNote {
+        title: title(meeting),
+        starts_at: meeting.started_at,
+        ends_at: Some(meeting.ended_at.unwrap_or(meeting.ends_at)),
+        recording: Recording::Processing,
+        restricted: request.restricted,
+        // They come with the notes, when it is known who wrote something.
+        attendee_ids: vec![],
+        event_id,
+    };
+    let by = Filing::new(meeting.organizer, &request.key);
+    match app.services.dashboard.new_meeting_note(by, &new).await? {
+        NoteAnswer::Now(note) => {
+            meetings.draft_made(meeting.id, note.id.clone()).await?;
+            Ok(Some(note.id))
+        }
+        NoteAnswer::Over(_) => Ok(None),
+    }
+}
+
+fn title(meeting: &Meeting) -> String {
+    let name = meeting.title.expose().split_whitespace().collect::<Vec<_>>().join(" ");
+    if meeting.target.is_none() || name.is_empty() {
+        return "Meeting in Discord".into();
+    }
+    name.chars().take(MAX_TITLE_CHARS).collect()
+}
+
+/// Only if that is certain: every role that makes an officer is enough to read there, and every officer whom
+/// Dobby knows on Discord can. Never for a private thread. Officers without a linked account don't count,
+/// or every meeting would be restricted.
+async fn can_all_officers_read(app: &App, place: ChannelPlace) -> Result<bool> {
+    let discord = &app.services.discord;
+    let policy = app.services.store.settings().get(&ACCESS_POLICY).await?.unwrap_or_default();
+    if !discord.roles_can_read(place.id, &policy.officers()).await? {
+        return Ok(false);
+    }
+    for officer in app.services.dashboard.officers().await? {
+        if let Some(person) = officer.discord_id.filter(|_| officer.active)
+            && !discord.visible_channels(person, &[place]).await?.contains(place.id)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Says once that the dashboard is in the way. Never in the channel.
+async fn waits(app: &App, meeting: &Meeting, work: &mut Work, error: Error) -> Error {
+    if !work.was_told {
+        work.was_told = true;
+        let message = Message::new(WAITS).then(" ").then(error.user_text());
+        tell(app, meeting.organizer, message).await;
+    }
+    error
+}
+
+async fn give_up(app: &App, meeting: &Meeting) -> Result<Next> {
+    let meetings = app.services.store.meetings();
+    if let Some(draft) = &meeting.draft {
+        meetings.delete_notes(draft).await?;
+    }
+    if meetings.give_up(meeting.id).await? {
+        tracing::warn!(meeting = %meeting.id, "giving up on a meeting's notes");
+        tell(app, meeting.organizer, Message::new(GIVEN_UP)).await;
+    }
+    Ok(Next::Done)
+}
+
+/// Tells the dashboard which drafts get no notes, each until it knows.
+async fn say_abandoned(app: &App) -> Result<()> {
+    let meetings = app.services.store.meetings();
+    for draft in meetings.abandoned().await? {
+        let reason = if draft.was_deleted { CHANNEL_GONE } else { FAILED };
+        let (officer, state) = (draft.organizer, Recording::Failed);
+        let said = say_state(app, officer, &draft.draft, state, Some(reason)).await;
+        let is_old = app.now().duration_since(draft.ended_at) >= LONGEST_ABANDONED;
+        match said {
+            Err(error) if !is_old => {
+                tracing::warn!(%error, "the dashboard doesn't know that a meeting has no notes");
+            }
+            _ => meetings.forget_draft(draft.meeting).await?,
+        }
+    }
+    Ok(())
+}
+
+/// Someone who takes no DMs still finds the draft on the dashboard.
+async fn tell(app: &App, person: UserId, message: Message) {
+    if let Err(error) = app.services.discord.send(Destination::Person(person), &message).await {
+        tracing::warn!(%error, "an officer wasn't told about the notes of a meeting");
+    }
+}
+
+fn with_link(message: Message, url: &str) -> Message {
+    let host = Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned));
+    match LinkPolicy::new(host).link("Open the draft", url) {
+        Ok(link) => message.link(link),
+        Err(error) => {
+            tracing::warn!(%error, "the link to a draft can't be used");
+            message
+        }
+    }
 }
 
 #[async_trait]
@@ -220,16 +348,21 @@ impl JobHandler for WriteNotes {
                 }
             };
             let ended_at = meeting.ended_at.unwrap_or(meeting.ends_at);
-            let is_new = app.now().duration_since(ended_at) < WAKING;
+            let passed = app.now().duration_since(ended_at);
+            let left = LONGEST_WAIT - passed;
             let wait = match next {
                 Next::Done => continue,
                 Next::InAMinute => GO_ON,
-                Next::InAnHour if is_new => TRY_AGAIN,
+                Next::InAnHour if passed < WAKING => TRY_AGAIN,
+                // Nothing is kept longer than that.
+                Next::InAnHour if left < SignedDuration::from_hours(1) => left,
                 Next::InAnHour => continue,
             };
             let at = app.now() + wait;
             next_run = Some(next_run.map_or(at, |known| known.min(at)));
         }
+        say_abandoned(app).await?;
+        app.services.store.meetings().delete_expired_notes(app.now()).await?;
         match next_run {
             Some(at) => plan(app, at).await,
             None => Ok(()),

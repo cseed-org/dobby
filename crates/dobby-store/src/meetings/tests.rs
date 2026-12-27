@@ -46,6 +46,8 @@ async fn one_is_open_at_a_time_in_a_channel_and_a_thread_is_a_place_of_its_own()
         first_message: Some(MessageId::new(7)),
         ended_at: None,
         last_message: None,
+        request: None,
+        draft: None,
     };
     assert_eq!(open, expected);
     let in_thread = meetings.open_in(THREAD.id).await.unwrap().unwrap();
@@ -94,6 +96,104 @@ async fn it_waits_for_its_notes_until_they_are_there_or_given_up() {
     assert!(meetings.without_notes().await.unwrap().is_empty());
     assert_eq!(state(&store, ids[0]).await.0, "filed");
     assert_eq!(state(&store, ids[1]).await.0, "failed");
+}
+
+/// One that ended and whose draft is made.
+async fn with_draft(store: &Store, draft: &str) -> MeetingId {
+    let meetings = store.meetings();
+    let request = DraftRequest { key: "synthetic-key".into(), restricted: false };
+    let id = meetings.open(here()).await.unwrap().unwrap();
+    meetings.announced(id, MessageId::new(7)).await.unwrap();
+    meetings.end(id, at(150)).await.unwrap();
+    meetings.draft_requested(id, request.clone()).await.unwrap();
+    meetings.draft_made(id, draft.into()).await.unwrap();
+    let waiting = meetings.without_notes().await.unwrap();
+    let waiting = waiting.iter().find(|meeting| meeting.id == id).unwrap();
+    assert_eq!((&waiting.request, waiting.draft.as_deref()), (&Some(request), Some(draft)));
+    id
+}
+
+#[tokio::test]
+async fn an_abandoned_draft_is_known_until_the_dashboard_knows_too() {
+    let (store, _folder) = store();
+    let meetings = store.meetings();
+    let filed = with_draft(&store, "draft-1").await;
+    assert!(meetings.finish(filed, true).await.unwrap());
+    let given_up = with_draft(&store, "draft-2").await;
+    assert!(meetings.give_up(given_up).await.unwrap());
+    assert!(
+        !meetings.give_up(given_up).await.unwrap()
+            && !meetings.finish(given_up, true).await.unwrap()
+    );
+    let cancelled = with_draft(&store, "draft-3").await;
+    meetings.channel_deleted(HERE, at(160)).await.unwrap();
+    let abandoned = |meeting, draft: &str, was_deleted| AbandonedDraft {
+        meeting,
+        organizer: SAM,
+        draft: draft.into(),
+        ended_at: at(150),
+        was_deleted,
+    };
+    let all = [abandoned(given_up, "draft-2", false), abandoned(cancelled, "draft-3", true)];
+    assert_eq!(meetings.abandoned().await.unwrap(), all);
+    for draft in all {
+        meetings.forget_draft(draft.meeting).await.unwrap();
+    }
+    assert!(meetings.abandoned().await.unwrap().is_empty());
+    let find = "SELECT count(*) FROM meetings
+                WHERE coalesce(draft_key, draft_restricted, draft_id) IS NOT NULL";
+    let kept = store.read("a test", |db| db.query_row(find, [], |row| row.get::<_, i64>(0)));
+    assert_eq!(kept.await.unwrap(), 0);
+}
+
+fn notes() -> UnsentNotes {
+    let result = MeetingResult {
+        starts_at: None,
+        ends_at: Some(at(150)),
+        attendee_ids: vec![],
+        summary: "The quokka comes.".into(),
+        gaps: vec!["Synthetic".into()],
+        items: vec![],
+    };
+    UnsentNotes { key: "synthetic-key".into(), made_from: vec![1, 2], result }
+}
+
+#[tokio::test]
+async fn finished_notes_are_in_no_file_once_they_are_sent_expired_or_without_a_channel() {
+    let (store, folder) = store();
+    let meetings = store.meetings();
+    let in_a_file = || {
+        std::fs::read_dir(folder.path()).unwrap().any(|entry| {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            bytes.windows(6).any(|part| part == b"quokka")
+        })
+    };
+    for way in 0..3 {
+        with_draft(&store, "draft-1").await;
+        meetings.keep_notes("draft-1", notes(), at(500)).await.unwrap();
+        assert_eq!(meetings.unsent_notes("draft-1", at(499)).await.unwrap(), Some(notes()));
+        assert_eq!(meetings.unsent_notes("draft-1", at(500)).await.unwrap(), None);
+        assert_eq!(meetings.unsent_notes("draft-2", at(400)).await.unwrap(), None);
+        meetings.delete_expired_notes(at(499)).await.unwrap();
+        assert!(in_a_file(), "it was looked for in the right place");
+        match way {
+            0 => meetings.delete_notes("draft-1").await.unwrap(),
+            1 => meetings.delete_expired_notes(at(500)).await.unwrap(),
+            _ => meetings.channel_deleted(HERE, at(160)).await.unwrap(),
+        }
+        assert!(!in_a_file(), "{way}");
+        meetings.channel_deleted(HERE, at(160)).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn finished_notes_are_not_in_a_backup() {
+    let (store, folder) = store();
+    store.meetings().keep_notes("draft-1", notes(), at(500)).await.unwrap();
+    let copy = folder.path().join("copy.sqlite3");
+    store.backup(&copy).await.unwrap();
+    let bytes = std::fs::read(&copy).unwrap();
+    assert!(!bytes.windows(6).any(|part| part == b"quokka"));
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod notes;
+mod recorded;
 
 use dobby_app::{
     App,

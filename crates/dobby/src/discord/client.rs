@@ -552,6 +552,16 @@ impl Discord for Rest {
         Ok(VisibleChannels::from_access(access))
     }
 
+    async fn roles_can_read(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
+        let server = self.server().await?;
+        // Without a reader, a private thread has no place.
+        let Some((channel, place)) = self.place(&server, channel, None).await? else {
+            return Ok(false);
+        };
+        Ok(!roles.is_empty()
+            && roles.iter().all(|role| server.role_can_read(*role, channel, place)))
+    }
+
     async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
         let server = self.server().await?;
         let place =

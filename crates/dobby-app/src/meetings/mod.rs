@@ -2,13 +2,19 @@
 //! began and ended, and reads what stands between in Discord. So an edit or a deletion before the end counts,
 //! and a restart loses nothing.
 //!
-//! [`transcript`] is all that the notes know of where a text comes from, so that speech can be added.
+//! The notes go to the dashboard as a draft of whoever started it, never to the channel. [`deliver()`] makes and
+//! files them for any meeting, so that a recording can use it too.
 
 mod about;
 mod budget;
+mod deliver;
 mod notes;
 mod transcript;
 mod work;
+
+pub use about::Topic;
+pub use deliver::{Delivery, Draft, Progress, Source, deliver, deliver_unsent};
+pub use transcript::{Gap, Piece, Transcript};
 
 use crate::{
     App, Caller, Feature, HelpEntry,
@@ -40,7 +46,7 @@ const LONGEST: SignedDuration = SignedDuration::from_hours(3);
 const END: &str = "meeting_end";
 
 const ENDED: &str = "**Dobby has stopped noting this meeting.** What you write from now on is not part of it. \
-                     The notes follow here in a few minutes.";
+                     The notes go to the officer dashboard, as a draft for whoever started it.";
 const NOT_STARTED: &str = "This meeting is not being noted: something went wrong at the start.";
 
 pub fn features() -> Vec<Box<dyn Feature>> {
@@ -101,7 +107,12 @@ impl EventListener for Meetings {
     async fn hear(&self, app: &App, event: &DiscordEvent) -> Result<()> {
         match event {
             DiscordEvent::ChannelDeleted { channel } => {
-                app.services.store.meetings().channel_deleted(*channel, app.now()).await
+                app.services.store.meetings().channel_deleted(*channel, app.now()).await?;
+                // The dashboard has to hear of a draft that gets no notes.
+                if app.services.store.meetings().abandoned().await?.is_empty() {
+                    return Ok(());
+                }
+                work::plan(app, app.now()).await
             }
             _ => Ok(()),
         }
@@ -224,8 +235,9 @@ fn announcement(about: Option<&str>, ends_at: Timestamp) -> Message {
     Message::new(format!(
         "**Dobby is noting this meeting{about}.** That is everything written here from now until an \
          officer uses `/meeting stop`, at the latest until <t:{0}:t> (<t:{0}:R>).\nThe text goes to the \
-         club's language model, which writes short notes for the officers. If something should not be in \
-         them, don't write it here, or delete it before the end.",
+         club's language model, which writes short notes. Whoever started this checks them on the \
+         officer dashboard and can then share them with all officers. If something should not be in them, don't \
+         write it here, or delete it before the end.",
         ends_at.as_second()
     ))
 }
@@ -243,7 +255,11 @@ async fn stop(app: &App, caller: &Caller) -> Result<Message> {
     }
     say_ended(app, &ended).await;
     work::plan(app, app.now()).await?;
-    Ok(Message::new("The meeting has ended. Dobby writes the notes now and shows them here."))
+    let whom = if ended.organizer == caller.user { "you" } else { "whoever started it" };
+    Ok(Message::new(format!(
+        "The meeting has ended. Dobby writes the notes now and tells {whom} in a DM when the draft is ready. It \
+         will be under Meeting Notes on the officer dashboard."
+    )))
 }
 
 /// Tells the channel. The meeting has ended all the same if this fails.

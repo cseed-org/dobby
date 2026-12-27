@@ -9,7 +9,7 @@ mod catch_up;
 mod channels;
 mod compare;
 mod grouping;
-pub(crate) mod links;
+mod links;
 pub(crate) mod sources;
 mod summarize;
 

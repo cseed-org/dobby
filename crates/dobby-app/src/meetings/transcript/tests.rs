@@ -4,6 +4,7 @@ fn said(chars: usize) -> Piece {
     Piece {
         at: Timestamp::UNIX_EPOCH,
         speaker: None,
+        author: None,
         text: "x".repeat(chars - 30).into(),
         source: None,
     }

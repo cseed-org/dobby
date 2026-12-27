@@ -9,23 +9,14 @@ use super::{
 use crate::{
     App,
     agent::{self, Extraction},
-    features::tasks::plain,
-    memory::{
-        links::Links,
-        sources::{Quote, Sources, object, one_line, quotes_schema},
-    },
+    memory::sources::{Quote, Sources, object, one_line, quotes_schema},
 };
-use dobby_core::{
-    Result, Sensitive, ids::MessageId, output::Message, ports::discord::ChannelPlace,
-    redaction::Audience,
-};
-use dobby_store::meetings::Meeting;
-use jiff::Timestamp;
+use dobby_core::{Result, ids::UserId, redaction::Audience};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::ops::Range;
 
-/// For what is said on one event or project, with its headings and the summary of the meeting.
+/// For what is said on one event or project, with the summary of the meeting.
 pub const MAX_WORDS: usize = 120;
 /// Of the first line. A longer one is left out.
 const MAX_SUMMARY_WORDS: usize = 40;
@@ -183,14 +174,8 @@ struct WrittenLine {
 }
 
 /// All that is noted of one meeting. Nothing here depends on where it is shown or kept.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Notes {
-    /// The event or project that it was started for.
-    pub title: Option<Sensitive>,
-    pub started_at: Timestamp,
-    pub ended_at: Timestamp,
-    /// Who said something, in the order in which they first did.
-    pub people: Vec<Sensitive>,
     pub summary: Option<String>,
     pub sections: Vec<Section>,
 }
@@ -245,13 +230,13 @@ async fn ask<T: DeserializeOwned>(
 /// What matters in one part of the meeting, and nothing that isn't proven there.
 pub async fn find(
     app: &App,
-    place: ChannelPlace,
+    officer: UserId,
     transcript: &Transcript,
     chunk: Range<usize>,
 ) -> Result<Vec<Item>> {
     let pieces = &transcript.pieces[chunk.clone()];
-    // Whoever can see the notes can see the channel.
-    let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(place.id))?;
+    // The draft is theirs alone, and it was their meeting.
+    let mut sources = Sources::new(&*app.services.redactor, Audience::Person(officer))?;
     let zone = app.time_zone().await?;
     for piece in pieces {
         let at = piece.at.to_zoned_datetime(zone.clone()).strftime("%a %Y-%m-%d %H:%M");
@@ -308,7 +293,7 @@ const VAGUE_STARTS: [&str; 24] = [
 /// Words that stand for something said elsewhere.
 const VAGUE_WORDS: [&str; 7] = ["it", "its", "they", "them", "both", "there", "one"];
 
-/// Whether a text may need another one to be understood. Rather too often: then it only gets a name.
+/// Whether a text may need another one to be understood. Rather too often: then it keeps its longer wording.
 fn is_vague(text: &str) -> bool {
     let text = normal(text);
     let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
@@ -323,9 +308,9 @@ fn names_one_of(text: &str, about: &[About]) -> bool {
     about.iter().filter_map(About::name).any(|name| has_words(&text, &normal(name)))
 }
 
-/// The text with what it is about in front, if it doesn't say so and may not be understood alone.
+/// The text with what it is about in front, if it doesn't say so.
 fn standing_alone(text: String, about: &[About]) -> String {
-    if names_one_of(&text, about) || !is_vague(&text) {
+    if names_one_of(&text, about) {
         return text;
     }
     let names: Vec<&str> = about.iter().filter_map(About::name).collect();
@@ -391,33 +376,14 @@ pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<S
 }
 
 /// Writes the notes on what was found, always within [`MAX_WORDS`].
-pub async fn write(
-    app: &App,
-    place: ChannelPlace,
-    meeting: &Meeting,
-    transcript: &Transcript,
-    sections: Vec<Section>,
-) -> Result<Notes> {
-    let mut people: Vec<Sensitive> = Vec::new();
-    for speaker in transcript.pieces.iter().filter_map(|piece| piece.speaker.as_ref()) {
-        if !people.contains(speaker) {
-            people.push(speaker.clone());
-        }
-    }
-    let found = Notes {
-        title: meeting.target.is_some().then(|| meeting.title.clone()),
-        started_at: meeting.started_at,
-        ended_at: meeting.ended_at.unwrap_or(meeting.ends_at),
-        people,
-        summary: None,
-        sections,
-    };
+pub async fn write(app: &App, officer: UserId, sections: Vec<Section>) -> Result<Notes> {
+    let found = Notes { summary: None, sections };
     if found.sections.is_empty() {
         return Ok(found);
     }
     let mut last = None;
     for task in [&NOTES, &SHORT_NOTES] {
-        let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(place.id))?;
+        let mut sources = Sources::new(&*app.services.redactor, Audience::Person(officer))?;
         for section in &found.sections {
             let names: Vec<_> =
                 section.about.iter().filter_map(|it| it.called.as_deref()).collect();
@@ -493,7 +459,7 @@ fn apply(found: &Notes, written: Written) -> Notes {
             && count(text) <= MAX_SUMMARY_WORDS
             && has_numbers_of(text, &proof)
     });
-    Notes { summary, sections, ..found.clone() }.without_points()
+    Notes { summary, sections }.without_points()
 }
 
 fn count(text: &str) -> usize {
@@ -501,11 +467,7 @@ fn count(text: &str) -> usize {
 }
 
 impl Notes {
-    pub fn is_empty(&self) -> bool {
-        self.summary.is_none() && self.sections.is_empty()
-    }
-
-    /// In the order in which they are shown, and without what has nothing to show.
+    /// In the order in which they are read, and without what has nothing to say.
     fn without_points(mut self) -> Self {
         for section in &mut self.sections {
             section.items.retain(|item| item.kind != Kind::Point);
@@ -550,93 +512,16 @@ impl Notes {
 
 impl Section {
     fn words(&self) -> usize {
-        self.lines().iter().map(|(line, _)| count(line)).sum()
-    }
-
-    /// The text, line by line, each with the pieces that prove it.
-    fn lines(&self) -> Vec<(String, &[usize])> {
-        let mut lines: Vec<(String, &[usize])> = Vec::new();
-        for (kind, title) in
-            [(Kind::Decision, "Decisions"), (Kind::Change, "What changed"), (Kind::Task, "Tasks")]
-        {
-            let mut items = self.items.iter().filter(|item| item.kind == kind).peekable();
-            if items.peek().is_some() {
-                lines.push((format!("**{title}**"), &[]));
-            }
-            lines.extend(items.map(|item| (line(item), &*item.pieces)));
-        }
-        if self.left_out > 0 {
-            lines.push((format!("And {} more, left out to stay short.", self.left_out), &[]));
-        }
-        lines
+        self.items.iter().map(Item::words).sum()
     }
 }
 
-/// Which status goes without saying depends on the kind, but a doubt is always said.
-fn line(item: &Item) -> String {
-    let status = match item.status {
-        Status::Decided => "",
-        Status::Proposed => "Proposed: ",
-        Status::Unclear => "Unclear: ",
-    };
-    let more: Vec<String> =
-        [&item.owner, &item.due].into_iter().flatten().map(|it| plain(it)).collect();
-    let more = if more.is_empty() { String::new() } else { format!(" ({})", more.join(", ")) };
-    format!("- {status}{}{more}", plain(&item.text))
-}
-
-/// The notes as a message for the place where the meeting was. An event's full name is said only if
-/// `may_name`, or if people said it there.
-pub fn message(
-    notes: &Notes,
-    about: Option<&Topic>,
-    transcript: &Transcript,
-    place: ChannelPlace,
-    links: &Links,
-    may_name: bool,
-) -> Message {
-    let was_said = |name: &str| {
-        transcript.pieces.iter().any(|piece| has_words(&normal(piece.text.expose()), &normal(name)))
-    };
-    let title = notes.title.as_ref().map(|title| format!(": {}", plain(title.expose())));
-    let people: Vec<String> = notes.people.iter().map(|name| plain(name.expose())).collect();
-    let mut message = Message::new(format!(
-        "**Notes of this meeting{}**\n-# <t:{}:f> to <t:{}:t>, with {}",
-        title.unwrap_or_default(),
-        notes.started_at.as_second(),
-        notes.ended_at.as_second(),
-        people.join(", ")
-    ));
-    if let Some(summary) = &notes.summary {
-        message = message.then(format!("\n{}", plain(summary)));
+impl Item {
+    /// With what the dashboard shows beside the text: how certain it is, whose, and by when.
+    fn words(&self) -> usize {
+        let more = [&self.owner, &self.due].into_iter().flatten();
+        1 + count(&self.text) + more.map(|text| count(text)).sum::<usize>()
     }
-    for group in &notes.sections {
-        let name = |one: &About| {
-            let full = one.topic.as_ref();
-            let full = full
-                .filter(|topic| may_name || about == Some(*topic) || was_said(topic.name.expose()));
-            let name = full.map(|topic| topic.name.expose()).or(one.called.as_deref());
-            name.map(plain)
-        };
-        let names: Vec<String> = group.about.iter().filter_map(name).collect();
-        let name = if names.is_empty() { "Other".into() } else { names.join(", ") };
-        message = message.then(format!("\n\n__{name}__"));
-        for (line, pieces) in group.lines() {
-            message = message.then(format!("\n{line}"));
-            let sources: Vec<MessageId> = pieces
-                .iter()
-                .filter_map(|index| Some(transcript.pieces.get(*index)?.source.as_ref()?.0))
-                .collect();
-            message = links.cite(message, place.id, &sources);
-        }
-    }
-    for gap in &transcript.gaps {
-        let from = gap.from.as_second();
-        message = message.then(format!(
-            "\n\nThis was too long for Dobby: what came after <t:{from}:t> is not in the notes."
-        ));
-    }
-    message
 }
 
 #[cfg(test)]

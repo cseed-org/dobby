@@ -15,24 +15,22 @@ fn section(items: Vec<Item>) -> Section {
 }
 
 fn notes(items: Vec<Item>) -> Notes {
-    Notes {
-        title: None,
-        started_at: Timestamp::UNIX_EPOCH,
-        ended_at: Timestamp::UNIX_EPOCH,
-        people: vec![],
-        summary: None,
-        sections: vec![section(items)],
-    }
+    Notes { summary: None, sections: vec![section(items)] }
 }
 
 fn shown(notes: &Notes) -> String {
-    let lines = notes.sections.iter().flat_map(Section::lines).map(|(line, _)| line);
+    let items = notes.sections.iter().flat_map(|section| &section.items);
+    let lines = items.map(|item| {
+        let more: String =
+            [&item.owner, &item.due].into_iter().flatten().map(|it| format!(", {it}")).collect();
+        format!("{:?} {:?}: {}{more}", item.status, item.kind, item.text)
+    });
     notes.summary.iter().cloned().chain(lines).collect::<Vec<_>>().join("\n")
 }
 
 #[test]
 fn they_have_a_fixed_order_leave_out_what_is_empty_and_say_what_is_uncertain() {
-    let mut task = item(Kind::Task, Status::Decided, "Book *the* room");
+    let mut task = item(Kind::Task, Status::Decided, "Book the room");
     (task.owner, task.due) = (Some("Robin".into()), Some("Friday".into()));
     let mut all = notes(vec![
         task,
@@ -44,14 +42,12 @@ fn they_have_a_fixed_order_leave_out_what_is_empty_and_say_what_is_uncertain() {
     all.summary = Some("The picnic is on the lawn.".into());
     assert_eq!(
         shown(&all),
-        "The picnic is on the lawn.\n**Decisions**\n- Hold it on the lawn\n- Proposed: Invite alumni\n\
-         - Unclear: Start at 6\n**Tasks**\n- Book \\*the\\* room (Robin, Friday)"
+        "The picnic is on the lawn.\nDecided Decision: Hold it on the lawn\nProposed Decision: Invite alumni\n\
+         Unclear Decision: Start at 6\nDecided Task: Book the room, Robin, Friday"
     );
-    assert_eq!(
-        all.sections[0].words() + count(all.summary.as_deref().unwrap()),
-        6 + 1 + 5 + 3 + 4 + 1 + 5
-    );
-    assert!(notes(vec![]).without_points().is_empty());
+    // Each with a word for how certain it is.
+    assert_eq!(all.sections[0].words(), 6 + 3 + 4 + 6);
+    assert_eq!(notes(vec![]).without_points(), Notes::default());
 }
 
 #[test]
@@ -64,7 +60,6 @@ fn what_is_too_long_loses_the_least_certain_and_says_so() {
     assert!(short.words() <= MAX_WORDS, "{}", short.words());
     assert_eq!((short.items.len(), short.left_out), (10, 3));
     assert!(short.items.iter().all(|item| item.kind != Kind::Decision));
-    assert_eq!(short.lines().pop().unwrap().0, "And 3 more, left out to stay short.");
 }
 
 fn written(summary: &str, sources: Vec<usize>, lines: &[(usize, &str)]) -> Written {
@@ -86,7 +81,7 @@ fn the_model_only_words_what_was_found() {
     );
     let good = apply(&group, answer);
     assert_eq!(good.summary.as_deref(), Some("Pizza for 200 may come."));
-    assert_eq!(shown(&good), "Pizza for 200 may come.\n**Decisions**\n- Proposed: Pizza for 200");
+    assert_eq!(shown(&good), "Pizza for 200 may come.\nProposed Decision: Pizza for 200");
 
     // Another amount: what was found is shown instead.
     for (summary, sources) in [
@@ -97,7 +92,7 @@ fn the_model_only_words_what_was_found() {
         (&*"word ".repeat(MAX_SUMMARY_WORDS + 1), vec![2]),
     ] {
         let bad = apply(&group, written(summary, sources, &[(2, "Pizza for 300")]));
-        assert_eq!(shown(&bad), "**Decisions**\n- Proposed: Spend 200 dollars on pizza");
+        assert_eq!(shown(&bad), "Proposed Decision: Spend 200 dollars on pizza");
     }
 }
 
@@ -108,7 +103,7 @@ fn a_wording_stays_with_the_event_of_its_source() {
     found.sections[1].about = vec![called("fair")];
     let good = apply(&found, written("Meet at 6.", vec![2], &[(2, "Meeting at 6"), (2, "At 6")]));
     assert_eq!((good.sections.len(), &*good.sections[0].about), (1, &[called("fair")][..]));
-    assert_eq!(shown(&good), "Meet at 6.\n**Decisions**\n- Meeting at 6");
+    assert_eq!(shown(&good), "Meet at 6.\nDecided Decision: Meeting at 6");
 }
 
 #[test]
@@ -117,32 +112,31 @@ fn a_wording_that_loses_the_name_of_the_event_is_not_used() {
     fair.about = vec![called("Career fair")];
     let found = notes(vec![fair]);
     let said = |text| shown(&apply(&found, written("", vec![], &[(1, text)])));
-    assert_eq!(said("Career fair at 6"), "**Decisions**\n- Career fair at 6");
-    assert_eq!(said("Starts at 6"), "**Decisions**\n- The career fair starts at 6");
+    assert_eq!(said("Career fair at 6"), "Decided Decision: Career fair at 6");
+    assert_eq!(said("Starts at 6"), "Decided Decision: The career fair starts at 6");
 }
 
 #[test]
-fn a_text_that_needs_another_one_gets_the_name_of_its_event() {
+fn a_text_without_the_name_of_its_event_gets_it() {
     let topic = Topic { target: NoteTarget::Event("1".into()), name: "Spring mixer".into() };
     let text = |text: &str, names: &[&str], about: Option<&Topic>| {
         let about_names = names.iter().map(|name| called(name)).collect();
         let item = Item { about: about_names, ..item(Kind::Decision, Status::Decided, text) };
         group(vec![item], about, &[]).remove(0).items.remove(0).text
     };
-    for vague in ["It is on the lawn", "On the lawn", "14 companies come", "Now they start at 6"] {
+    for vague in ["It is on the lawn", "On the lawn", "14 companies come", "Book the room"] {
         assert_eq!(text(vague, &["fair"], None), format!("fair: {vague}"));
         assert_eq!(text(vague, &[], Some(&topic)), format!("Spring mixer: {vague}"));
         assert_eq!(text(vague, &[], None), vague, "nobody knows what it is about");
     }
     assert_eq!(text("Same for both", &["mixer", "fair"], None), "mixer and fair: Same for both");
-    for clear in ["The Fair starts at 6 and it is free", "Book the room by Friday"] {
-        assert_eq!(text(clear, &["fair"], None), clear);
-    }
+    let clear = "The Fair starts at 6 and it is free";
+    assert_eq!(text(clear, &["fair"], None), clear);
     // A shorter wording doesn't lose the subject either.
     let found = notes(vec![item(Kind::Decision, Status::Decided, "The room costs 200 dollars")]);
     let said = |text| shown(&apply(&found, written("", vec![], &[(1, text)])));
-    assert_eq!(said("It costs 200"), "**Decisions**\n- The room costs 200 dollars");
-    assert_eq!(said("Room: 200 dollars"), "**Decisions**\n- Room: 200 dollars");
+    assert_eq!(said("It costs 200"), "Decided Decision: The room costs 200 dollars");
+    assert_eq!(said("Room: 200 dollars"), "Decided Decision: Room: 200 dollars");
 }
 
 #[test]

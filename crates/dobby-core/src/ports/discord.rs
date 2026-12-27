@@ -42,6 +42,10 @@ pub trait Discord: Send + Sync {
     /// channel. For a private one, its members must have such a role too. In doubt the answer is no.
     async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool>;
 
+    /// Whether each of these roles is enough by itself to read the channel, or the public thread. Never for a
+    /// private thread, and not without any role. In doubt the answer is no.
+    async fn roles_can_read(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool>;
+
     /// Whether Dobby may send messages and files in this channel now, and read them again. Not for
     /// threads. No if there is no such channel, or if it holds no messages, as a category.
     async fn can_write(&self, channel: ChannelId) -> Result<bool>;
