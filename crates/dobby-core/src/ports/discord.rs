@@ -49,6 +49,9 @@ pub trait Discord: Send + Sync {
     /// The server's channels, without its threads.
     async fn channels(&self) -> Result<Vec<ChannelInfo>>;
 
+    /// The channel's threads that Dobby can see: all open ones, and those archived since then.
+    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ChannelPlace>>;
+
     async fn roles(&self) -> Result<Vec<RoleInfo>>;
 
     /// Starts a thread that everyone who sees the channel can see.
@@ -119,7 +122,8 @@ pub enum DiscordEvent {
     ChannelDeleted {
         channel: ChannelId,
     },
-    /// Events may have been missed: compare what is stored with Discord.
+    /// Events may have been missed: compare what is stored with Discord. Also comes after each
+    /// start, and when a change could not be stored.
     Reconnected,
 }
 

@@ -1,13 +1,29 @@
 //! What Dobby does with an event from Discord.
 
 use crate::{App, feature::EventListener};
-use dobby_core::{Result, ports::discord::DiscordEvent, ports::discord::MessageRef};
+use dobby_core::{
+    Error, ErrorKind, Result,
+    ports::discord::{DiscordEvent, MessageRef},
+};
 use dobby_store::{MessageChange, PendingChange};
+use jiff::{SignedDuration, Timestamp};
 use std::{sync::Arc, time::Duration};
-use tokio::task::JoinHandle;
+use tokio::{sync::Mutex, task::JoinHandle, time::Instant};
 
-/// For one listener and event. Later events wait meanwhile.
+/// For one listener and event, and for reading one message again. Later events wait meanwhile.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
+/// Before each new try to list a change. Later events wait meanwhile.
+const LIST_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// How long one round of retries goes on. Reminders wait meanwhile.
+const RETRY_TIME: Duration = Duration::from_secs(2);
+const COMPARE_AGAIN: SignedDuration = SignedDuration::from_mins(1);
+
+/// Held while the listeners hear one event, and for a retry already from reading the message in
+/// Discord. Otherwise a listener could hear a deletion first, and the older text after it.
+///
+/// Inside is when to tell the listeners to compare with Discord, if they missed something that is
+/// listed nowhere.
+pub(crate) type Turn = Mutex<Option<Timestamp>>;
 
 impl App {
     /// Handles one event. The connection calls this for each event in the order they came, and waits
@@ -16,19 +32,17 @@ impl App {
     /// An edit or deletion first hides what it touches. It stays hidden until every listener handled
     /// it, however often that has to be tried. Answering a message happens in the returned task.
     pub async fn receive(self: &Arc<Self>, event: DiscordEvent) -> Option<JoinHandle<()>> {
-        let changes =
-            if self.registry.listeners().next().is_some() { changes(&event) } else { vec![] };
-        let begun = if changes.is_empty() {
-            vec![]
-        } else {
-            let begun = self.services.store.changes().begin(changes, self.now()).await;
-            begun.unwrap_or_else(|error| {
-                tracing::error!(%error, "a change in Discord could not be recorded");
-                vec![]
-            })
-        };
-        if self.hear(&event).await {
-            self.finish(&begun).await;
+        // Before waiting for the turn, so that it is hidden at once.
+        let listed = self.list(&event).await;
+        {
+            let mut compare_at = self.turn.lock().await;
+            let handled = self.hear(&event).await;
+            match listed {
+                Ok(changes) if handled => self.finish(&changes).await,
+                Ok(_) if event != DiscordEvent::Reconnected => {}
+                _ if handled => {}
+                _ => *compare_at = Some(self.now() + COMPARE_AGAIN),
+            }
         }
         let DiscordEvent::Posted(message) = event else { return None };
         if message.author_is_bot {
@@ -38,27 +52,74 @@ impl App {
         Some(tokio::spawn(async move { app.converse(message).await }))
     }
 
-    /// Tries the edits and deletions again that a listener could not handle.
-    pub(crate) async fn retry_changes(&self) -> Result<()> {
-        while let Some(pending) = self.services.store.changes().retry(self.now()).await? {
-            let event = match pending.change {
-                MessageChange::ChannelDeleted(channel) => DiscordEvent::ChannelDeleted { channel },
-                MessageChange::Deleted(at) => deleted(at),
-                // Only its ID was kept, so ask for the text as it is now.
-                MessageChange::Edited(at) => match self.services.discord.message(at).await {
+    /// Lists the event's changes, so that what they touch is hidden. The disk may be full for a
+    /// moment, so it tries more than once.
+    async fn list(&self, event: &DiscordEvent) -> Result<Vec<PendingChange>> {
+        let changes = changes(event);
+        if changes.is_empty() || self.registry.listeners().next().is_none() {
+            return Ok(vec![]);
+        }
+        let mut pauses = LIST_AGAIN.into_iter();
+        loop {
+            let error = match self.services.store.changes().begin(changes.clone(), self.now()).await
+            {
+                Ok(listed) => return Ok(listed),
+                Err(error) => error,
+            };
+            tracing::error!(%error, "a change in Discord could not be recorded");
+            let Some(pause) = pauses.next() else { return Err(error) };
+            tokio::time::sleep(pause).await;
+        }
+    }
+
+    /// Tries again what a listener could not handle, for a short time and until something fails:
+    /// the rest comes in the next round. Returns whether nothing is left that is due.
+    pub(crate) async fn retry_changes(&self) -> Result<bool> {
+        let started = Instant::now();
+        while started.elapsed() < RETRY_TIME {
+            match self.retry_one().await? {
+                Some(true) => {}
+                Some(false) => return Ok(false),
+                None => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Returns whether the next one was handled, or `None` if nothing is due.
+    async fn retry_one(&self) -> Result<Option<bool>> {
+        let mut compare_at = self.turn.lock().await;
+        if compare_at.is_some_and(|at| at <= self.now()) {
+            let handled = self.hear(&DiscordEvent::Reconnected).await;
+            *compare_at = (!handled).then(|| self.now() + COMPARE_AGAIN);
+            return Ok(Some(handled));
+        }
+        let Some(pending) = self.services.store.changes().retry(self.now()).await? else {
+            return Ok(None);
+        };
+        let event = match pending.change {
+            MessageChange::ChannelDeleted(channel) => DiscordEvent::ChannelDeleted { channel },
+            MessageChange::Deleted(at) => deleted(at),
+            // Only its ID was kept, so ask for the text as it is now.
+            MessageChange::Edited(at) => {
+                let reading = self.services.discord.message(at);
+                let read = tokio::time::timeout(TIME_LIMIT, reading).await;
+                let too_slow = |_| Err(Error::new(ErrorKind::Timeout, "reading a message again"));
+                match read.unwrap_or_else(too_slow) {
                     Ok(Some(message)) => DiscordEvent::Edited(message),
                     Ok(None) => deleted(at),
                     Err(error) => {
                         tracing::warn!(%error, "an edited message could not be read again");
-                        continue;
+                        return Ok(Some(false));
                     }
-                },
-            };
-            if self.hear(&event).await {
-                self.finish(&[pending]).await;
+                }
             }
+        };
+        let handled = self.hear(&event).await;
+        if handled {
+            self.finish(&[pending]).await;
         }
-        Ok(())
+        Ok(Some(handled))
     }
 
     /// Tells every listener. One that fails does not stop the others. Returns whether none did.
@@ -74,9 +135,9 @@ impl App {
     }
 
     async fn tell(&self, listener: &dyn EventListener, event: &DiscordEvent) -> Result<()> {
-        tokio::time::timeout(TIME_LIMIT, listener.hear(self, event)).await.unwrap_or_else(|_| {
-            Err(dobby_core::Error::internal("handling a Discord event: too slow"))
-        })
+        tokio::time::timeout(TIME_LIMIT, listener.hear(self, event))
+            .await
+            .unwrap_or_else(|_| Err(Error::internal("handling a Discord event: too slow")))
     }
 
     async fn finish(&self, changes: &[PendingChange]) {
