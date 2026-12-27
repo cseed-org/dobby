@@ -44,7 +44,7 @@ sent on the day of the restore.
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
 | Channel for what a second officer has to approve, such as public posts | The channel where someone asked |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
-| Where Dobby says that something for an event is late | Nowhere. Each late thing is posted once, between 9:00 and 20:00 |
+| Where Dobby says that something for an event is late | Nowhere. Each late thing is posted once, between 9:00 and 20:00. Dobby checks before each post that only officers can see the channel, and posts nothing if others can or if it can't tell. Drafts are never named |
 | Welcome for new officers: what to do first, and links | A short list, and no links. Sent once by DM to officers who are added to the dashboard after Dobby's first start |
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |

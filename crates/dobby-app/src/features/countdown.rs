@@ -241,8 +241,20 @@ fn late(event: &Event, today: Date) -> Vec<Late> {
     late.filter(|late| late.due < today).collect()
 }
 
+/// Whether everyone who sees the channel is an officer, now. In doubt no.
+async fn may_post(app: &App, channel: ChannelId) -> bool {
+    let answer = app.only_officers_see(channel).await;
+    match &answer {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!("not only officers see the channel for late events"),
+        Err(error) => tracing::warn!(%error, "who sees the channel for late events is not known"),
+    }
+    answer.unwrap_or(false)
+}
+
 /// Posts what became late since the last time, in one message. What was posted once is never
-/// repeated.
+/// repeated. Only published events are named, and only where nobody but officers can read it. What is
+/// held back is not lost: it is posted when both are so.
 #[async_trait]
 impl JobHandler for Countdown {
     async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
@@ -259,9 +271,18 @@ impl JobHandler for Countdown {
             Err(error) if error.kind() == ErrorKind::NotConfigured => return Ok(()),
             events => events?,
         };
+        let published = |event: &&Event| event.status == EventStatus::Published;
+        let events: Vec<_> = events.iter().rev().filter(published).collect();
+        if events.iter().all(|event| late(event, now.date()).is_empty()) {
+            return Ok(());
+        }
+        // Last, because roles and channels change.
+        if !may_post(app, channel).await {
+            return Ok(());
+        }
         let mut text = String::new();
         let mut claimed = vec![];
-        for event in events.iter().rev() {
+        for event in events {
             for late in late(event, now.date()) {
                 let id = late.id(event);
                 if store.notices().claim(LATE, &id, "", None, app.now()).await? {
