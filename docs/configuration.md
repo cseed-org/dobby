@@ -47,6 +47,20 @@ sent on the day of the restore.
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 
+## The model
+
+`dobby.toml` has its address and name under `[model]`, and `thinking` for models that think before they answer:
+
+| `thinking` | For |
+| --- | --- |
+| `"off"`, the default | Tells the server to switch thinking off, in the way that vLLM takes (`enable_thinking`). Models that never think ignore it |
+| `"on"` | A model whose thinking can't be switched off. Dobby leaves room for it, and answers take longer |
+| `"never"` | A server that refuses the switch as an unknown setting, with a model that doesn't think |
+
+In chat, Dobby answers 20 questions an hour for each person and 300 a day for the whole club, because every question costs
+time on the endpoint. A restart starts the count again. Commands still work after that. An answer that isn't there within ten
+minutes is given up.
+
 ## What each officer may do
 
 Your Discord roles decide what you may do, and Dobby answers you only from channels you can see. For anything in the officer
