@@ -39,6 +39,37 @@ async fn is_waiting(test: &TestApp, channel: ChannelId, id: u64) -> bool {
     waiting.iter().any(|message| message.at.message.get() == id)
 }
 
+/// Which requests, by their number, had this text in them.
+fn asked_about(test: &TestApp, words: &str) -> Vec<usize> {
+    texts(test)
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.contains(words))
+        .map(|(n, _)| n)
+        .collect()
+}
+
+fn texts(test: &TestApp) -> Vec<String> {
+    let text = |request: &ModelRequest| {
+        let ModelMessage::User(text) = &request.messages[1] else { panic!() };
+        text.as_str().to_owned()
+    };
+    test.model.edit(|state| state.requests.iter().map(text).collect())
+}
+
+/// Needs so long for each answer that a run has time for only one.
+struct Slow(Arc<FakeModel>);
+
+#[async_trait]
+impl Model for Slow {
+    async fn complete(&self, request: &ModelRequest) -> Result<ModelReply> {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(130)).await;
+        tokio::time::resume();
+        self.0.complete(request).await
+    }
+}
+
 async fn delete(test: &TestApp, channel: ChannelId, id: u64) {
     let messages = vec![MessageId::new(id)];
     test.app.receive(DiscordEvent::Deleted { channel, messages }).await;
@@ -243,12 +274,7 @@ async fn one_that_met_a_sleeping_model_does_not_wait_behind_a_backlog() {
         test.model.will_say(budget());
     }
     summarize(&test).await;
-    let about_posters = |request: &ModelRequest| {
-        let ModelMessage::User(text) = &request.messages[1] else { panic!() };
-        text.as_str().contains("The posters")
-    };
-    let turn = test.model.edit(|state| state.requests[1..].iter().position(about_posters));
-    assert_eq!(turn, Some(4), "after four others");
+    assert_eq!(asked_about(&test, "The posters"), [0, 4], "every fifth is one that failed");
     assert!(!is_waiting(&test, GENERAL, 100).await);
 }
 
@@ -280,4 +306,49 @@ async fn the_log_counts_what_no_summary_had_read_after_90_days() {
     let everyday = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
     while everyday.tick(&test.app).await.unwrap() {}
     assert_eq!(log.count("messages reached 90 days before a summary could read them unread=2"), 1);
+}
+
+#[tokio::test]
+async fn a_slow_model_also_gets_the_newest_and_the_failed_ones_in_turn() {
+    let mut test = world().await;
+    let model = Arc::new(Slow(Arc::clone(&test.model)));
+    let services = Services { model, ..test.app.services.clone() };
+    test.app = Arc::new(App::new(services, Registry::new(&memory::features()).unwrap()));
+    post(&test, GENERAL, 100, "The posters are still at the printer").await;
+    // The model gives no answer.
+    summarize(&test).await;
+    for id in 101..=110 {
+        post(&test, BOARD, id, &format!("The budget for item {id} is tight")).await;
+        test.clock.advance(HOUR);
+        test.model.will_say(json!({"topics": []}).to_string());
+    }
+    summarize(&test).await;
+    for _ in 0..5 {
+        a_minute_later(&test).await;
+    }
+    let turns = ["The posters", "item 110", "item 101", "item 109"];
+    assert_eq!(turns.map(|words| asked_about(&test, words)[0]), [0, 1, 2, 3]);
+    assert_eq!(asked_about(&test, "The posters"), [0, 4]);
+}
+
+#[tokio::test]
+async fn a_long_backlog_of_one_channel_cuts_no_conversation_in_two() {
+    let test = world().await;
+    // More messages than are read at once.
+    let (all, each) = (40, 14);
+    for conversation in 0..all {
+        for message in 1..=each {
+            post(&test, GENERAL, conversation * each + message, BUDGET).await;
+        }
+        test.clock.advance(HOUR);
+        test.model.will_say(budget());
+    }
+    summarize(&test).await;
+    assert!(requests(&test) < 40, "those in the middle wait");
+    for _ in 0..2 {
+        a_minute_later(&test).await;
+    }
+    assert_eq!(requests(&test), 40);
+    // The first line says that these are sources.
+    assert!(texts(&test).iter().all(|text| text.lines().count() == 1 + 14));
 }

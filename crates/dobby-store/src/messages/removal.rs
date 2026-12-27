@@ -58,13 +58,19 @@ pub(super) fn take_apart(
     )?
     .execute(params![id, hash])?;
     for topic in topics {
-        let can_build_again = !db
-            .prepare_cached(
-                "SELECT 1 FROM topic_messages AS s WHERE s.topic_id = ?1 AND s.message_id <> ?2
+        // A note of what was read, for decisions that stay: they would be found once more without it.
+        let is_note = db
+            .prepare_cached("SELECT 1 FROM topics WHERE id = ?1 AND hidden_at IS NOT NULL")?
+            .exists([topic])?
+            && has_decisions(db, topic)?;
+        let can_build_again = !is_note
+            && !db
+                .prepare_cached(
+                    "SELECT 1 FROM topic_messages AS s WHERE s.topic_id = ?1 AND s.message_id <> ?2
                      AND NOT EXISTS (SELECT 1 FROM messages AS m
                          WHERE m.id = s.message_id AND m.expires_at > ?3)",
-            )?
-            .exists([topic, id, to_ms(now + TOO_LATE_TO_REBUILD)])?;
+                )?
+                .exists([topic, id, to_ms(now + TOO_LATE_TO_REBUILD)])?;
         db.prepare_cached(
             "UPDATE messages SET rebuilt_at = 0 WHERE rebuilt_at IS NULL
                  AND id IN (SELECT message_id FROM topic_messages WHERE topic_id = ?1)",
@@ -78,6 +84,15 @@ pub(super) fn take_apart(
     Ok(())
 }
 
+/// Whether a decision rests on a message of this topic. One that stayed is no longer tied to the topic.
+fn has_decisions(db: &Connection, topic: i64) -> rusqlite::Result<bool> {
+    db.prepare_cached(
+        "SELECT 1 FROM decision_sources AS d JOIN topic_messages AS s ON s.message_id = d.message_id
+         WHERE s.topic_id = ?1",
+    )?
+    .exists([topic])
+}
+
 /// Moves what does not cite the message to a new topic: topics are immutable.
 fn reduce(db: &Connection, topic: i64, message: i64) -> rusqlite::Result<()> {
     db.prepare_cached(
@@ -89,9 +104,7 @@ fn reduce(db: &Connection, topic: i64, message: i64) -> rusqlite::Result<()> {
         .prepare_cached("SELECT text FROM claims WHERE topic_id = ?1 ORDER BY id")?
         .query_map([topic], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let has_decisions =
-        db.prepare_cached("SELECT 1 FROM decisions WHERE topic_id = ?1")?.exists([topic])?;
-    let new = if claims.is_empty() && !has_decisions {
+    let new = if claims.is_empty() && !has_decisions(db, topic)? {
         None
     } else {
         // Without claims it is hidden, and only says that its messages were read: otherwise the decisions

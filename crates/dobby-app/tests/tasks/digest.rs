@@ -174,14 +174,17 @@ async fn it_is_short_and_uses_only_what_all_its_readers_can_see() {
 
 #[tokio::test]
 async fn it_says_when_decisions_can_be_missing_in_a_channel_its_readers_see() {
-    for (behind, expected) in [
-        (vec![SECRET], vec![]),
-        (
-            vec![SECRET, TestApp::CHANNEL],
-            vec!["**Weekly digest**\n\nSummaries are behind, so decisions can be missing."],
-        ),
+    let decisions = vec![(TestApp::CHANNEL, "Mixer: May 9", "")];
+    let (both, only_secret) = (vec![SECRET, TestApp::CHANNEL], vec![SECRET]);
+    let post = "**Weekly digest**\n\n**Decided**\n- Mixer: May 9";
+    let behind_too = format!("{post}\n\nSummaries are behind, so decisions can be missing.");
+    for (decisions, behind, expected) in [
+        (decisions.clone(), only_secret, vec![post.to_owned()]),
+        (decisions, both.clone(), vec![behind_too]),
+        // Nothing else to say means no post.
+        (vec![], both, vec![]),
     ] {
-        let (world, _) = world(Fixture { behind, ..Fixture::default() }).await;
+        let (world, _) = world(Fixture { decisions, behind, ..Fixture::default() }).await;
         world.set("2026-12-28T17:00:00Z");
         world.work().await;
         assert_eq!(posts(&world), expected);

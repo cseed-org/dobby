@@ -135,6 +135,9 @@ struct Known {
     slow_runs: u8,
     /// The last day on which the log said that a limit was reached.
     limit_noted: Option<Date>,
+    /// Counts the conversations the model was asked about. When it is slow, a run has only one or two, so
+    /// the next run goes on with the turns.
+    turn: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -198,8 +201,16 @@ impl Summarize {
         for place in places {
             let waiting =
                 messages.unsummarized(place.channel, rebuilt_before, READ_OF_EACH_END).await?;
-            is_all &= waiting.len() < 2 * READ_OF_EACH_END as usize;
+            let half = READ_OF_EACH_END as usize;
+            let is_whole = waiting.len() < 2 * half;
+            is_all &= is_whole;
+            // Between the two halves there can be more messages, also of the conversations there.
+            let middle = if is_whole { None } else { waiting.get(half - 1..=half) };
+            let middle: Vec<_> = middle.into_iter().flatten().map(|one| one.at.message).collect();
             for conversation in conversations(waiting) {
+                if conversation.iter().any(|message| middle.contains(&message.at.message)) {
+                    continue;
+                }
                 if !is_small(&conversation) && !budget.allows(work(place, &conversation)) {
                     run.over_limit += 1;
                 } else if let Some(before) = self.last_try(&conversation) {
@@ -220,13 +231,14 @@ impl Summarize {
         }
         again.sort_by_key(|(before, ..)| before.at);
         let (mut new, mut again) = (VecDeque::from(new), VecDeque::from(again));
-        for turn in 0_usize.. {
+        loop {
+            let turn = self.known().turn;
             let next = if (turn % 5 == 4 || new.is_empty())
                 && let Some((before, place, conversation)) = again.pop_front()
             {
                 self.try_again(app, before, place, &conversation, run).await?
             } else {
-                let one = if turn % 2 == 0 { new.pop_front() } else { new.pop_back() };
+                let one = if turn.is_multiple_of(2) { new.pop_front() } else { new.pop_back() };
                 let Some((place, conversation)) = one else { break };
                 self.summarize_one(app, place, &conversation, run).await?
             };
@@ -296,6 +308,7 @@ impl Summarize {
             let mut known = self.known();
             let before = known.tries.insert(first, Try { at: run.now, ended: Ended::Not });
             known.asking = Some((first, before));
+            known.turn += 1;
             before
         };
         let written = write(app, place, conversation).await;

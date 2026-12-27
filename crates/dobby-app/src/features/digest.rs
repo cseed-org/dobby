@@ -239,11 +239,12 @@ impl Post {
             [("Decided", decisions), ("Due this week", due), ("Late", late), ("Coming up", events)];
         let mut text: String =
             sections.iter().map(|(title, lines)| section(title, lines)).collect();
-        if is_behind {
-            text.push_str("\n\nSummaries are behind, so decisions can be missing.");
-        }
         if !could_read {
             text.push_str("\n\nDobby couldn't read the events from the dashboard.");
+        }
+        // On its own that is no reason for a post. The log tells an admin.
+        if is_behind && !text.is_empty() {
+            text.push_str("\n\nSummaries are behind, so decisions can be missing.");
         }
         Ok((!text.is_empty()).then(|| Message::new(format!("**Weekly digest**{text}"))))
     }

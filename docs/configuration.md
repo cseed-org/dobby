@@ -132,8 +132,8 @@ still summarized meanwhile.
 After messages of a conversation were edited or deleted, it is summarized again within about an hour, but at most once in
 24 hours. At most 100 of the 300 are for conversations that had a summary before, so many edits can make this take longer.
 
-`/catchup` and the weekly digest say when summaries are behind. The log says, once a day, when a limit was reached, and also
-how many messages reached 90 days before a summary had read them.
+`/catchup` says when summaries are behind, and so does the weekly digest if it has something else to say. The log says, once a
+day, when a limit was reached, and also how many messages reached 90 days before a summary had read them.
 
 ## What each officer may do
 
