@@ -534,7 +534,7 @@ async fn a_file_that_came_too_late_is_said_not_to_be_in_it() {
         hold.wait().await;
         card
     };
-    let (_, card) = tokio::join!(world.send_file(30, "receipt.pdf", PDF), done);
+    let (told, card) = tokio::join!(world.send_file(30, "receipt.pdf", PDF), done);
     assert!(card.contains("Title: Pizza") && !card.contains("File:"), "{card}");
-    assert!(dms(&world).last().unwrap().contains("this file isn't in it"));
+    assert!(told.contains("this file isn't in it"), "{told}");
 }
