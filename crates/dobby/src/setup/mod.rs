@@ -16,7 +16,7 @@ use console::Console;
 use dobby_app::agent::Thinking;
 use dobby_core::{Error, ErrorKind, ExposeSecret, Result, SecretString};
 use files::SettingEdit;
-use live::{Access, Checked, Live, Problem};
+use live::{Access, Bot, Checked, Live, Problem, Server};
 use std::path::{Path, PathBuf};
 
 const OTHER_TOKEN: (&str, &str) = ("new", "to give another bot token");

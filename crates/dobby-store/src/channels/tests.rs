@@ -132,7 +132,7 @@ async fn what_nobody_accepted_goes_also_from_a_thread_whose_messages_are_gone() 
         })
         .await
         .unwrap();
-    store.channels().forget([ChannelId::new(7)].into(), ADMIN, at(9)).await.unwrap();
+    store.channels().forget([ChannelId::new(7)].into(), Some(ADMIN), at(9)).await.unwrap();
     assert_eq!(count(&store, "SELECT sum(id) FROM tasks").await, 2 + 8 + 16);
     assert_eq!(count(&store, "SELECT sum(task_id) FROM task_sources").await, 16);
     let with_a_place = "SELECT sum(id) FROM tasks WHERE channel_id IS NOT NULL";

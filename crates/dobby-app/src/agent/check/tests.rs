@@ -1,6 +1,6 @@
 use super::*;
 use dobby_core::{ports::model::ModelToolCall, redaction::FromModel};
-use dobby_testkit::FakeModel;
+use dobby_testkit::fakes::FakeModel;
 
 fn says(text: &str) -> ModelReply {
     ModelReply { text: FromModel::received(text), ..ModelReply::default() }
