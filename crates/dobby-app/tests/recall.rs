@@ -280,8 +280,12 @@ async fn without_proof_it_does_not_know() {
         assert!(answer.starts_with("I don't know: I found no clear answer. This looks closest:"));
         assert!(answer.contains(&link(GENERAL, 1)) && answer.contains('…'), "{answer}");
     }
-    let too_long = ask(&test, &"mixer ".repeat(100)).await;
-    assert_eq!(too_long, "That question is too long for me. Try it in one or two sentences.");
+    // Discord limits the command's option. What the model passes on is limited by nobody else.
+    let long = json!({"question": "mixer ".repeat(100)});
+    let caller = TestApp::caller(AccessLevel::Officer);
+    let refused = test.app.read_with_tool(memory::ASK_TOOL, caller, long).await.unwrap_err();
+    let told = "That question is too long for me. Try it in one or two sentences.";
+    assert_eq!(refused.user_text(), told);
     test.model.fail_next(ErrorKind::Internal);
     assert_eq!(ask(&test, "mixer").await, "Something went wrong on Dobby's side.");
 }

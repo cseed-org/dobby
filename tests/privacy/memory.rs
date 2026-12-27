@@ -202,7 +202,7 @@ impl Model for Meanwhile {
         let event = self.event.lock().unwrap().take();
         match event {
             Some(event) => drop(self.test.app.receive(event).await),
-            None => drop(self.test.discord.edit(|state| state.access.clear())),
+            None => self.test.discord.edit(|state| state.access.clear()),
         }
         self.test.model.complete(request).await
     }
