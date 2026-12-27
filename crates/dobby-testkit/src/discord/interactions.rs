@@ -115,7 +115,7 @@ fn is_valid(command: &Value) -> bool {
         && (1..=100).contains(&length(description))
         && options.len() <= 25
         && names.len() == options.len()
-        && (options.is_sorted_by_key(is_optional) || name == "probe")
+        && options.is_sorted_by_key(is_optional)
         && choices.len() <= 25
         && choices.iter().all(is_choice)
         && options.iter().all(is_valid)

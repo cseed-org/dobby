@@ -125,7 +125,7 @@ async fn respond(
 ) -> Response {
     let mut script = lock(&shared);
     let authorization = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
-    if !body.is_empty() && authorization != Some("Bearer wrong") {
+    if !body.is_empty() {
         let sent = serde_json::from_slice(&body);
         let as_text = |_| Value::String(String::from_utf8_lossy(&body).into_owned());
         script.requests.push(sent.unwrap_or_else(as_text));
@@ -238,7 +238,7 @@ fn check_tools(request: &Value) -> Result<(), &'static str> {
         if !(1..=64).contains(&name.len()) || !name.bytes().all(is_plain) {
             return Err("a tool or schema has an invalid name");
         }
-        if described["strict"] == "never" {
+        if described["strict"] == true {
             check_strict(&described[schema])?;
         }
     }
