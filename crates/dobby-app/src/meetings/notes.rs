@@ -348,7 +348,7 @@ fn sentence<'a>(
     quote: &Quote,
 ) -> Option<(Option<&'a Sensitive>, String)> {
     let (number, quote) = quote.said();
-    let text = sources.text(number)?;
+    let text = sources.source(number)?;
     let piece = pieces.get(number.checked_sub(1)?)?;
     // Only the message has its lines. If something in it is private, it isn't used.
     let lines = Some(piece.text.expose()).filter(|lines| one_line(lines) == text);

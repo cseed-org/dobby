@@ -114,7 +114,7 @@ impl<'a> Sources<'a> {
     }
 
     /// All that this source says, on one line, as `audience` may see it.
-    pub fn text(&self, number: usize) -> Option<&str> {
+    pub fn source(&self, number: usize) -> Option<&str> {
         self.texts.get(number.checked_sub(1)?).map(String::as_str)
     }
 
