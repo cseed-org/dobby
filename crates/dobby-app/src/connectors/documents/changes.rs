@@ -6,7 +6,7 @@ use crate::{
     App,
     connectors::{
         actions::{docs, drive, notion},
-        answer,
+        answer, is_email,
     },
     tool::{ApprovedCall, Proposal, ToolCall, ToolOutput, WriteTool},
 };
@@ -187,15 +187,6 @@ fn named(question: &str, document: &Document) -> Result<Message> {
     Ok(card.exact(&document.title))
 }
 
-/// One address, and nothing that could be read as two.
-fn is_email(text: &str) -> bool {
-    let Some((name, host)) = text.split_once('@') else { return false };
-    let plain = |part: &str, others: &str| {
-        !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || others.contains(c))
-    };
-    text.len() <= 254 && plain(name, "._%+-'") && plain(host, ".-") && host.contains('.')
-}
-
 pub struct Share;
 
 #[async_trait]
@@ -273,14 +264,5 @@ mod tests {
         assert_eq!(blocks[0]["paragraph"]["rich_text"][0]["text"]["content"], "one");
         assert_eq!(blocks[1]["paragraph"]["rich_text"], json!([]));
         assert_eq!(blocks[2]["paragraph"]["rich_text"].as_array().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn an_email_address_is_one_plain_address() {
-        assert!(is_email("ada.l+club@mail.example.org"));
-        for bad in ["", "ada", "ada@example", "@example.org", "a@b@example.org", "a, b@example.org"]
-        {
-            assert!(!is_email(bad), "{bad}");
-        }
     }
 }
