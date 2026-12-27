@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     access::AccessLevel,
+    action::ApprovalRule,
     ids::{ChannelId, UserId},
     output::{LinkPolicy, Message, Visibility},
     ports::{
@@ -394,10 +395,21 @@ async fn use_tool(
     // The model can take minutes, and they may have lost a role meanwhile.
     let caller = Caller { level: app.access_level(caller.user, None).await?, ..caller };
     let answered = Some(Answered::Tool(name));
-    match app.registry.tool(name).map(|tool| &tool.effect) {
-        Some(Effect::Read(tool)) => {
+    let tool = app.registry.tool(name).ok_or(Error::new(ErrorKind::NotFound, "running a tool"))?;
+    // Checked again where it runs. Here it is told where they asked, because it gives nothing away.
+    if tool.access > caller.level {
+        return Err(Error::new(ErrorKind::NotAllowed, "running a tool"));
+    }
+    match &tool.effect {
+        Effect::Read(tool) => {
             let visibility = tool.visibility();
-            let answer = app.read_with_tool(name, caller, arguments).await?.message;
+            let answer = match app.read_with_tool(name, caller, arguments).await {
+                Ok(output) => output.message,
+                Err(error) if visibility == Visibility::Private => {
+                    return Ok((failed_for_them(app, caller, error).await?, None));
+                }
+                Err(error) => return Err(error),
+            };
             if visibility == Visibility::Public {
                 return Ok((answer, answered));
             }
@@ -413,16 +425,32 @@ async fn use_tool(
             })?;
             Ok((reply, answered))
         }
-        Some(Effect::Write(..)) => {
+        Effect::Write(rule, _) => {
             // Without buttons nobody could approve it.
             if app.registry.buttons("confirmations").is_none() {
                 return Err(Error::not_built("proposing a change from chat"));
             }
             let files = std::mem::take(&mut turn.files);
-            Ok((app.ask_approval(name, caller, arguments, files).await?, answered))
+            match app.ask_approval(name, caller, arguments, files).await {
+                Ok(answer) => Ok((answer, answered)),
+                Err(error) if *rule == ApprovalRule::Requester => {
+                    Ok((failed_for_them(app, caller, error).await?, None))
+                }
+                Err(error) => Err(error),
+            }
         }
-        None => Err(Error::new(ErrorKind::NotFound, "running a tool")),
     }
+}
+
+/// Tells the asker alone why it didn't work, where the answer or the card would have gone: the reason
+/// can say what exists, such as a document's title.
+async fn failed_for_them(app: &App, caller: Caller, error: Error) -> Result<Message> {
+    // Closed DMs can be explained only where they asked, and say nothing of what they asked for.
+    if caller.guild.is_none() || error.kind() == ErrorKind::Unreachable {
+        return Err(error);
+    }
+    tracing::warn!(%error, "a tool failed");
+    app.answer_in_dm(caller, Message::error(&error)).await
 }
 
 async fn talk(

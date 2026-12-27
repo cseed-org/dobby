@@ -1,6 +1,6 @@
 use crate::{
     Registry,
-    agent::Questions,
+    agent::{Commands, Questions},
     events::Turn,
     jobs::{Answer, Answering},
 };
@@ -60,6 +60,8 @@ pub struct App {
     pub(crate) sending_card: Arc<tokio::sync::Mutex<()>>,
     /// How much was asked, in chat and with `/ask` together.
     pub(crate) questions: Arc<Questions>,
+    /// How many other commands were used.
+    pub(crate) commands: Arc<Commands>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -95,6 +97,7 @@ impl App {
             answering: Arc::default(),
             sending_card: Arc::default(),
             questions: Arc::default(),
+            commands: Arc::default(),
         }
     }
 

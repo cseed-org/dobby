@@ -10,7 +10,7 @@ use dobby_app::{
     tool::{ApprovedCall, Effect, Proposal, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
-    ErrorKind, Result,
+    Error, ErrorKind, Result,
     access::AccessLevel,
     action::ApprovalRule,
     ids::{ChannelId, GuildId, UserId},
@@ -55,9 +55,20 @@ impl Feature for Tools {
     }
 }
 
+const SEVERAL: &str = "Several documents have that title.";
+
+/// As a tool that finds something out before it answers.
+fn check(call: &ToolCall) -> Result<()> {
+    if call.arguments.0["for"] == "plans" {
+        return Err(Error::new(ErrorKind::InvalidInput, "looking for it").told(SEVERAL));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl ReadTool for Lookup {
     async fn run(&self, _: &App, call: ToolCall) -> Result<ToolOutput> {
+        check(&call)?;
         Ok(Message::new(format!("Found $4321 for {}", call.arguments.0["for"])).into())
     }
 
@@ -69,6 +80,7 @@ impl ReadTool for Lookup {
 #[async_trait]
 impl WriteTool for Book {
     async fn prepare(&self, _: &App, call: ToolCall) -> Result<Proposal> {
+        check(&call)?;
         Ok(Proposal { parameters: call.arguments, card: Message::new("Book it?") })
     }
 
@@ -400,6 +412,30 @@ async fn a_plain_fact_is_corrected_only_after_a_card() {
     chat.hear(in_thread(thread, mention(2, "book the room"))).await;
     chat.model_says([picks("chat", &[]), says(fact)]);
     assert!(chat.ask(3, "is it booked?").await.contains("(This answer changed nothing."));
+}
+
+#[tokio::test]
+async fn why_something_private_failed_is_told_in_a_dm() {
+    let chat = Chat::with_tools().await;
+    let about_plans = |tool: &str| {
+        let mut reply = calls(&[tool]);
+        reply.tool_calls[0].arguments = FromModel::received(r#"{"for": "plans"}"#);
+        reply
+    };
+    // What the asker alone confirms, and what only they may read.
+    for (id, lane, tool) in [(1, "change", "book"), (2, "read", "budget")] {
+        chat.model_says([picks(lane, &[tool]), about_plans(tool)]);
+        let place = Destination::Channel(ChannelId::new(id));
+        let sent = chat.hear(mention(id, "about the plans")).await;
+        assert_eq!(sent, [(IN_DM, SEVERAL.into()), (place, "I sent you a DM.".into())]);
+    }
+    // In a DM it is simply the answer there.
+    chat.model_says([picks("change", &["book"]), about_plans("book")]);
+    assert_eq!(chat.hear(dm(3, "about the plans")).await, [(IN_CHANNEL, SEVERAL.into())]);
+    // What everyone there may read can fail there.
+    chat.model_says([picks("read", &["events"]), about_plans("events")]);
+    let place = Destination::Channel(ChannelId::new(4));
+    assert_eq!(chat.hear(mention(4, "about the plans")).await, [(place, SEVERAL.into())]);
 }
 
 #[tokio::test]

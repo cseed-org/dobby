@@ -1,4 +1,4 @@
-//! Every tool's schema is sent as strict, and endpoints refuse one that isn't.
+//! What every registered tool and command must have: strict schemas, which endpoints insist on, and a limit.
 #![allow(clippy::unwrap_used)]
 
 use dobby_app::{Registry, features};
@@ -98,4 +98,13 @@ fn a_loose_schema_is_noticed() {
     for name in ["", "ask", "create event", "a.b", &"a".repeat(65)] {
         assert_eq!(wrong_with(name, &good).len(), 1, "{name}");
     }
+}
+
+#[test]
+fn every_command_has_a_limit_for_each_person() {
+    let commands = features::all().into_iter().flat_map(|feature| feature.commands());
+    let free: Vec<_> =
+        commands.filter(|spec| !spec.is_counted).map(|spec| spec.command.name).collect();
+    // `/help` asks nobody, and `/ask` counts with the questions in chat.
+    assert_eq!(BTreeSet::from_iter(free), ["ask", "help"].map(String::from).into());
 }

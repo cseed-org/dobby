@@ -37,7 +37,10 @@ impl Feature for Help {
     }
 
     fn commands(&self) -> Vec<CommandSpec> {
-        vec![CommandSpec::new::<HelpCommand>(AccessLevel::Guest, Visibility::Private, Help)]
+        vec![
+            CommandSpec::new::<HelpCommand>(AccessLevel::Guest, Visibility::Private, Help)
+                .uncounted(),
+        ]
     }
 }
 

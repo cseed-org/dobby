@@ -405,15 +405,23 @@ async fn a_task_is_handed_over_from_the_list_and_stays_until_accepted() {
         ..FakeDashboard::officer(&format!("officer-{id}"), UserId::new(id))
     };
     world.test.dashboard.edit(|state| {
+        // Two who left, one of them with the name of someone who is here.
+        let left = [officer(7, "Lee"), officer(8, "Robin")];
+        let left = left.map(|officer| Officer { active: false, ..officer });
         state.officers =
             vec![officer(1, "Sam"), officer(3, "Robin"), officer(5, "Kim"), officer(6, "kim")];
+        state.officers.extend(left);
     });
     let options = [("title", text("Book the room")), ("due", text("Dec 30"))];
     world.task(SAM, "new", &options).await;
     let list = world.task(SAM, "list", &[]).await;
     let choice = message(world.press(SAM, &list, "Reassign #1").await);
     let labels: Vec<_> = choice.buttons().iter().map(|button| button.label.as_str()).collect();
-    assert_eq!(labels, ["Robin", "Back"], "not Sam, and neither of the two called Kim");
+    assert_eq!(
+        labels,
+        ["Robin", "Back"],
+        "not Sam, no one who left, and neither of the two called Kim"
+    );
     assert!(choice.text().contains("/task reassign number:1"));
     let after = message(world.press(SAM, &choice, "Robin").await).text();
     assert!(after.contains("Offered to Robin") && after.contains("you asked Robin"), "{after}");
