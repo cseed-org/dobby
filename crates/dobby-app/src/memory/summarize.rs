@@ -15,15 +15,21 @@ use dobby_core::{
 use dobby_store::{
     ClaimedJob, Decision, DecisionStatus, NewClaim, NewDecision, NewTopic, Quiet, StoredMessage,
 };
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::json;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 pub const JOB: &str = "memory_summarize";
 /// A channel that never goes quiet is summarized after this long.
 const LONGEST_WAIT: SignedDuration = SignedDuration::from_hours(6);
 /// Requests in one run. A run may take five minutes; the next one goes on.
 const MAX_CONVERSATIONS: usize = 8;
+/// Requests an hour for the same message: each edit asks for a new summary of its conversation.
+const MAX_AN_HOUR: usize = 3;
 const READ_AT_ONCE: u32 = 500;
 /// Earlier decisions that a new one is compared with.
 const OPEN_DECISIONS: u32 = 40;
@@ -76,7 +82,34 @@ struct Same {
     pairs: Vec<[usize; 2]>,
 }
 
-pub struct Summarize;
+/// Remembers when it last gave each message to the model. A restart may forget it.
+#[derive(Default)]
+pub struct Summarize(Mutex<HashMap<MessageId, Vec<Timestamp>>>);
+
+impl Summarize {
+    fn recent(&self, now: Timestamp) -> MutexGuard<'_, HashMap<MessageId, Vec<Timestamp>>> {
+        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.retain(|_, times| {
+            times.retain(|time| now.duration_since(*time) < SignedDuration::from_hours(1));
+            !times.is_empty()
+        });
+        recent
+    }
+
+    fn may_ask(&self, conversation: &[StoredMessage], now: Timestamp) -> bool {
+        let recent = self.recent(now);
+        conversation.iter().all(|message| {
+            recent.get(&message.at.message).is_none_or(|times| times.len() < MAX_AN_HOUR)
+        })
+    }
+
+    fn asked(&self, conversation: &[StoredMessage], now: Timestamp) {
+        let mut recent = self.recent(now);
+        for message in conversation {
+            recent.entry(message.at.message).or_default().push(now);
+        }
+    }
+}
 
 #[async_trait]
 impl JobHandler for Summarize {
@@ -90,6 +123,10 @@ impl JobHandler for Summarize {
                 if left == 0 {
                     return Ok(());
                 }
+                if !self.may_ask(&conversation, now) {
+                    // It waits, and does not hold up the others.
+                    continue;
+                }
                 left -= 1;
                 match summarize(app, place, &conversation).await {
                     // The messages stay where they are, and the next run tries again.
@@ -97,7 +134,10 @@ impl JobHandler for Summarize {
                         tracing::warn!(%error, "no summaries now: the model can't be used");
                         return Ok(());
                     }
-                    ended => ended?,
+                    ended => {
+                        self.asked(&conversation, now);
+                        ended?;
+                    }
                 }
             }
         }

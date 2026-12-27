@@ -184,7 +184,7 @@ struct Read {
     messages: BTreeMap<MessageId, (Vec<u8>, i64)>,
 }
 
-/// A source: the message, its hash and when it was sent.
+/// A source: the message, its fingerprint and when it was sent.
 pub(crate) type Source = (MessageId, Vec<u8>, i64);
 
 impl Read {

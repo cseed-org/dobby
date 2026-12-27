@@ -2,8 +2,11 @@ use super::*;
 use crate::testing::{at, posted, seeing, with_messages};
 
 fn read(messages: &[(u64, &str)]) -> Vec<(MessageId, Fingerprint)> {
+    // Only the time of an edit counts, not the text.
     let of = |(id, text): &(u64, &str)| {
-        (MessageId::new(*id), Fingerprint::of(MessageId::new(*id), text))
+        let mut message = posted(*id, 2, text);
+        message.edited_at = (*text == "edited").then(|| at(8));
+        (message.at.message, Fingerprint::of(&message))
     };
     messages.iter().map(of).collect()
 }
@@ -110,14 +113,14 @@ async fn a_summary_made_before_the_channel_was_turned_off_does_not_come_back() {
     let begun = store.messages().to_summarize(at(9), at(0)).await.unwrap();
     assert_eq!(begun, [quiet(2), quiet(21)]);
     let (channel, by) = (ChannelId::new(2), dobby_core::ids::UserId::new(1));
-    store.messages().turn_off(channel, by, at(10)).await.unwrap();
+    store.channels().forget([channel].into(), by, at(10)).await.unwrap();
     let add = async |place, id| {
         let new = vec![topic("Mixer", "It moved", id)];
         store.topics().add(place, read(&[(id, "a")]), new, at(12)).await.unwrap()
     };
     assert_eq!(add(begun[0], 5).await, None);
     // On again, and the same messages were read from Discord again.
-    store.messages().turn_on(channel, by, at(11)).await.unwrap();
+    store.channels().remember([channel].into(), by, at(11)).await.unwrap();
     store.messages().save(messages(), at(11)).await.unwrap();
     assert_eq!(add(begun[0], 5).await, None);
     assert_eq!(add(begun[1], 6).await, None, "the same for its thread");

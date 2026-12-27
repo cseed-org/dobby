@@ -88,6 +88,35 @@ impl Jobs<'_> {
         self.0.write("adding a job", move |db| insert(db, &job)).await
     }
 
+    /// Adds these in one transaction. If a run of the same key waits already, it does for both: with
+    /// all its tries again, and not later than the new one would be.
+    pub async fn add_unless_waiting(self, new: Vec<NewJob>) -> Result<()> {
+        self.0
+            .write("adding jobs", move |db| {
+                for mut job in new {
+                    let waiting = db
+                        .prepare_cached(
+                            "UPDATE jobs SET run_at = min(run_at, ?2), attempts = 0
+                             WHERE schedule_key = ?1 AND state = 'pending'",
+                        )?
+                        .execute(params![job.key, to_ms(job.run_at)])?;
+                    if waiting > 0 {
+                        continue;
+                    }
+                    let last: Option<i64> = db
+                        .prepare_cached("SELECT max(occurrence) FROM jobs WHERE schedule_key = ?1")?
+                        .query_row([&job.key], |row| row.get(0))?;
+                    if let Some(last) = last {
+                        // One that runs now may be past what the new one is for.
+                        job.occurrence = job.occurrence.max(from_ms(last + 1)?);
+                    }
+                    insert(db, &job)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
     /// Makes `next` the only planned run of its schedule after `now`, for example after the
     /// schedule's setting changed. Runs already due stay.
     pub async fn plan(self, next: NewJob, now: Timestamp) -> Result<()> {
@@ -280,6 +309,27 @@ mod tests {
         jobs.finish(&claims[0], JobOutcome::Done, at(11)).await.unwrap();
         assert!(jobs.finish(&claims[0], JobOutcome::Done, at(11)).await.is_err());
         assert!(!jobs.add(job("a", 10, 3)).await.unwrap(), "a finished run is not repeated");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_waits_already_does_for_a_second_one() {
+        let (store, _folder) = store();
+        let (jobs, me) = (store.jobs(), LeaseOwner::new().unwrap());
+        let next = async |now| jobs.claim(&me, at(now), LEASE, ALL).await.unwrap();
+        jobs.add_unless_waiting(vec![job("a", 10, 2), job("b", 11, 2)]).await.unwrap();
+        jobs.add_unless_waiting(vec![job("a", 10, 2)]).await.unwrap();
+        let first = next(12).await.unwrap();
+        // It failed once and would wait long: the second one hurries it.
+        jobs.finish(&first, JobOutcome::RetryAt(at(900)), at(12)).await.unwrap();
+        jobs.add_unless_waiting(vec![job("a", 13, 2)]).await.unwrap();
+        assert_ne!(next(13).await.unwrap().id, first.id, "the other key");
+        let again = next(13).await.unwrap();
+        assert_eq!((again.id, again.attempt), (first.id, 1));
+        assert_eq!(next(13).await, None);
+        // It runs now, so it does not count, not even for the same occurrence.
+        jobs.add_unless_waiting(vec![job("a", 10, 2)]).await.unwrap();
+        let second = next(13).await.unwrap();
+        assert!(second.id != first.id && second.occurrence > first.occurrence);
     }
 
     #[tokio::test]

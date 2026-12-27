@@ -1,5 +1,5 @@
 -- What a decision said that a later one replaced, once the decision itself was removed with its topic. When
--- the message is summarized again, the outdated decision must not come back from it. IDs and hashes only.
+-- the message is summarized again, the outdated decision must not come back from it. IDs and edit times only.
 CREATE TABLE replaced_sources (
     message_id INTEGER NOT NULL,
     content_hash BLOB NOT NULL,

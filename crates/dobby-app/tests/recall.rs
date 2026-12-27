@@ -6,6 +6,7 @@ use dobby_app::{
     jobs::{JobRunner, Runner},
     memory,
     router::{Plan, Request, RequestKind},
+    tool::Effect,
 };
 use dobby_core::{
     ErrorKind,
@@ -204,6 +205,36 @@ async fn a_model_that_is_away_costs_nothing_but_time() {
 }
 
 #[tokio::test]
+async fn a_message_that_is_edited_all_day_gets_a_few_summaries_an_hour() {
+    let test = world().await;
+    let text = "The plan is ready to go";
+    post(&test, GENERAL, 1, text).await;
+    for _ in 0..4 {
+        test.model.will_say(summary("Plan", "It is ready.", &[quote(1, text)], None));
+    }
+    summarize(&test).await;
+    let ten_minutes = SignedDuration::from_mins(10);
+    let edit = async || {
+        test.clock.advance(ten_minutes);
+        let sent_at = test.clock.now() - HOUR * 2;
+        let edited_at = Some(test.clock.now());
+        let message = PostedMessage { sent_at, edited_at, ..TestApp::posted(1, text) };
+        test.app.receive(DiscordEvent::Edited(message)).await;
+        for runner in [Runner::Everyday, Runner::Model] {
+            let runner = JobRunner::new(runner, Duration::ZERO).unwrap();
+            while runner.tick(&test.app).await.unwrap() {}
+        }
+    };
+    for _ in 0..4 {
+        edit().await;
+    }
+    assert_eq!(requests(&test), 3);
+    test.clock.advance(HOUR);
+    edit().await;
+    assert_eq!(requests(&test), 4);
+}
+
+#[tokio::test]
 async fn a_later_decision_replaces_an_earlier_one_in_answers() {
     let test = world().await;
     for (id, day) in [(1, "Friday"), (2, "Monday")] {
@@ -247,6 +278,10 @@ async fn an_answer_cites_what_was_found() {
     let arguments = json!({"question": "When is the mixer?"});
     let output = test.app.read_with_tool(memory::ASK_TOOL, caller, arguments).await.unwrap();
     assert_eq!(output.message.text(), answer, "in a DM the server is known too");
+    let Effect::Read(tool) = &test.app.registry.tool(memory::ASK_TOOL).unwrap().effect else {
+        panic!("asking changes nothing");
+    };
+    assert_eq!(tool.visibility(), Visibility::Public, "answers where it was asked");
     for wrong in [json!({}), json!({"question": 4}), json!({"question": "a", "user": "1"})] {
         let refused = test.app.read_with_tool(memory::ASK_TOOL, caller, wrong).await.unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::InvalidInput);

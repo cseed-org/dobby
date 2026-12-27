@@ -14,7 +14,7 @@ mod summarize;
 
 pub use ask::TOOL as ASK_TOOL;
 pub use audience::{audience, sources_for};
-pub use channels::{GUILD, turn_off, turn_on};
+pub use channels::{GUILD, keep_relay_out, turn_off, turn_on};
 
 use crate::{
     App, Feature, HelpEntry,
@@ -80,20 +80,22 @@ impl Feature for Memory {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let everyday = |name, when, handler| JobSpec {
+        let job = |name, when, runner, handler| JobSpec {
             name,
             when,
             missed: MissedRun::RunOnce,
             max_attempts: 5,
-            runner: Runner::Everyday,
+            runner,
             handler,
         };
-        let every_hour = Schedule::Minutes { minutes: 60 };
-        let every_week = Schedule::Minutes { minutes: 7 * 24 * 60 };
+        let every = |hours: u32| When::Every(Schedule::Minutes { minutes: hours * 60 });
+        let everyday = |name, when, handler| job(name, when, Runner::Everyday, handler);
+        let recheck = |reach| Box::new(Recheck(reach));
         vec![
-            everyday("memory_expire", When::Every(every_hour), Box::new(Expire)),
-            everyday("memory_recheck", When::Every(every_week), Box::new(Recheck)),
-            everyday(compare::JOB, When::OnDemand, Box::new(compare::Compare)),
+            everyday("memory_expire", every(1), Box::new(Expire)),
+            everyday("memory_recheck_recent", every(24), recheck(compare::Reach::Kept)),
+            everyday("memory_recheck", every(7 * 24), recheck(compare::Reach::Everything)),
+            job(compare::JOB, When::OnDemand, Runner::Reading, Box::new(compare::Compare)),
             JobSpec {
                 name: summarize::JOB,
                 when: When::Every(Schedule::Minutes { minutes: 10 }),
@@ -101,7 +103,7 @@ impl Feature for Memory {
                 // The next run does what this one could not.
                 max_attempts: 1,
                 runner: Runner::Model,
-                handler: Box::new(summarize::Summarize),
+                handler: Box::new(summarize::Summarize::default()),
             },
         ]
     }
@@ -113,11 +115,10 @@ impl EventListener for Memory {
         let (messages, now) = (app.services.store.messages(), app.now());
         match event {
             DiscordEvent::Posted(message) => {
+                keep_relay_out(app).await?;
                 // Dobby hears of a thread by its first message, so it may have missed some.
-                for thread in messages.save(vec![message.clone()], now).await? {
-                    compare::plan(app, thread, compare::Reach::Kept).await?;
-                }
-                Ok(())
+                let threads = messages.save(vec![message.clone()], now).await?;
+                compare::plan(app, threads, compare::Reach::Kept).await
             }
             DiscordEvent::Edited(message) => messages.edit(message.clone(), now).await,
             DiscordEvent::Deleted { channel, messages: gone } => {
@@ -126,7 +127,10 @@ impl EventListener for Memory {
             DiscordEvent::ChannelDeleted { channel } => {
                 messages.delete_channel(*channel, now).await
             }
-            DiscordEvent::Reconnected => compare::plan_all(app, compare::Reach::Kept).await,
+            DiscordEvent::Reconnected => {
+                keep_relay_out(app).await?;
+                compare::plan_all(app, compare::Reach::Kept).await
+            }
         }
     }
 }
@@ -143,19 +147,18 @@ impl JobHandler for Expire {
             tracing::info!(removed, "removed messages after 90 days");
         }
         // After a restore nothing may have asked for this yet.
-        if messages.has_unchecked().await? {
-            compare::plan_all(app, compare::Reach::Everything).await?;
-        }
-        Ok(())
+        compare::plan_unchecked(app).await
     }
 }
 
-/// Finds deletions of messages that only a summary still points to, if Dobby was offline for them.
-struct Recheck;
+/// Finds what no event told and no comparison after a reconnect could: Discord sends nothing from a
+/// channel that Dobby can't see for a while, and its API can be away for longer. Once a week also for
+/// older messages that only a summary points to.
+struct Recheck(compare::Reach);
 
 #[async_trait]
 impl JobHandler for Recheck {
     async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
-        compare::plan_all(app, compare::Reach::Everything).await
+        compare::plan_all(app, self.0).await
     }
 }

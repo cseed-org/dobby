@@ -47,7 +47,7 @@ pub(crate) async fn with_messages(messages: Vec<PostedMessage>) -> (Store, tempf
     let (store, folder) = store();
     for channel in [2, 3] {
         let by = UserId::new(1);
-        store.messages().turn_on(ChannelId::new(channel), by, at(0)).await.unwrap();
+        store.channels().remember([ChannelId::new(channel)].into(), by, at(0)).await.unwrap();
     }
     store.messages().save(messages, at(10)).await.unwrap();
     (store, folder)

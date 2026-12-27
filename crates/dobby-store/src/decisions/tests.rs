@@ -16,7 +16,7 @@ async fn decide(store: &Store, channel: u64, message: u64, value: &str) -> Decis
     };
     let claims = vec![NewClaim { text: value.into(), sources: vec![id] }];
     let topic = NewTopic { title: "Mixer".into(), claims, decisions: vec![decision] };
-    let read = vec![(id, Fingerprint::of(id, "a"))];
+    let read = vec![(id, Fingerprint::of(&posted(message, channel, "a")))];
     let added = store
         .topics()
         .add(Quiet { channel: ChannelId::new(channel), enabled_at: 0 }, read, vec![topic], at(9))
@@ -103,6 +103,10 @@ async fn an_outdated_decision_comes_back_only_from_another_message() {
     store.write("removing", |db| db.execute(remove, [])).await.unwrap();
     let quiet = Quiet { channel, enabled_at: 0 };
     let add = async |ids: &[u64]| {
+        let read = ids
+            .iter()
+            .map(|id| (MessageId::new(*id), Fingerprint::of(&posted(*id, channel.get(), "a"))));
+        let read = read.collect();
         let ids: Vec<_> = ids.iter().map(|id| MessageId::new(*id)).collect();
         let decision = NewDecision {
             subject: "Mixer date".into(),
@@ -112,7 +116,6 @@ async fn an_outdated_decision_comes_back_only_from_another_message() {
         };
         let claims = vec![NewClaim { text: "Friday".into(), sources: ids.clone() }];
         let topic = NewTopic { title: "Mixer".into(), claims, decisions: vec![decision] };
-        let read = ids.iter().map(|id| (*id, Fingerprint::of(*id, "a"))).collect();
         store.topics().add(quiet, read, vec![topic], at(11)).await.unwrap().unwrap().len()
     };
     assert_eq!(add(&[5]).await, 0, "not from its own old message");
@@ -121,7 +124,7 @@ async fn an_outdated_decision_comes_back_only_from_another_message() {
     assert_eq!(add(&[9]).await, 1);
 
     // Forgetting the channel leaves no trace of it.
-    store.messages().turn_off(channel, UserId::new(1), at(12)).await.unwrap();
+    store.channels().forget([channel].into(), UserId::new(1), at(12)).await.unwrap();
     let left = "SELECT count(*) FROM replaced_sources";
     let left = store.read("counting", |db| db.query_row(left, [], |row| row.get::<_, i64>(0)));
     assert_eq!(left.await.unwrap(), 0);

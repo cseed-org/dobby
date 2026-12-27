@@ -1,3 +1,8 @@
+-- In every content_hash column there is no hash but when the message was last edited: see Fingerprint.
+
+-- To compare a channel with Discord page by page.
+CREATE INDEX messages_by_id ON messages (channel_id, id);
+
 -- Channels and threads that are gone from Discord. Without it, a page of history that was read
 -- before the deletion could bring their messages back.
 CREATE TABLE deleted_channels (

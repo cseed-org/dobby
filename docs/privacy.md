@@ -9,9 +9,11 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 ## In short
 
 - Dobby remembers only channels that an admin turned on, with their threads. It then also reads what was posted there in the
-  last 90 days. `/meeting start` also reads the channel it is used in.
+  last 90 days. That includes private threads that Dobby can read. Only people who can read such a thread get answers from it.
+  `/meeting start` also reads the channel it is used in.
 - It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
-- It answers you only from channels you can see at that moment.
+- It answers you only from channels you can see at that moment. If you ask in a channel, everyone there can read the
+  answer, so it uses only what all of them can see.
 - Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. Dobby never writes it to
   disk or sends it to the model. **The transcript's text does go to the model.**
 - What you delete in Discord is hidden in Dobby at once, then removed from its summaries and search. An older backup
@@ -23,8 +25,8 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | --- | --- |
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages, channels and threads were deleted | Only their IDs and when, so that nothing late brings them back and a restored summary can be checked. For the whole server |
-| Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
-| Which messages held a decision that a later one replaced | Only their IDs and fingerprints, so that an outdated decision doesn't come back. Until their channel is turned off or deleted |
+| Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and the time of the last edit, without quotes or a hash. This list has every message the model read for a summary, not only the quoted ones |
+| Which messages held a decision that a later one replaced | Only their IDs and the time of their last edit, so that an outdated decision doesn't come back. Until their channel is turned off or deleted |
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
@@ -33,6 +35,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Meeting audio | In memory only, until the notes are made |
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Meeting notes | In the officer dashboard |
+| What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
 | Log of actions | Who did what and when, never the content |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. No messages and no search index of them. They stay until an admin deletes them |
@@ -45,6 +48,8 @@ question, and memory reads nothing else there.
 Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
 
 - your question or request, and the messages or summaries needed to answer it;
+- when you mention Dobby or write it a DM: that message, and your own last exchanges with it there, at most six from the
+  last 30 minutes. Nobody else's messages go along. What a tool answered is left out: the model only learns which tool it was;
 - messages from remembered channels with their authors' names and times, when Dobby summarizes them, and the messages of a
   `/meeting`;
 - decisions of one channel, when Dobby checks whether a new one replaces an earlier one;
@@ -52,8 +57,14 @@ Dobby uses a language model on the club's Modal endpoint. Modal is a hosted serv
 - text from Notion or Drive, when your request needs it;
 - the text of a meeting transcript, when Dobby writes the notes.
 
-Before sending, Dobby replaces emails, phone numbers, Discord IDs and links with placeholders, and puts them back on the
-machine afterwards. **Names and everything else in the text are not replaced.**
+Before sending, Dobby replaces emails, phone and card numbers, Discord IDs and links with placeholders, and puts them back
+on the machine afterwards, only where the people who read the answer could already see them. **Names and everything else in
+the text are not replaced.**
+
+Dobby finds these values by their form, so some are sent as they are: seven-digit phone numbers without a dash and without a
+word such as "call" nearby, foreign ones without `+` or a leading 0, phone numbers with slashes, card numbers with a typing
+error or with anything but single spaces or dashes between the digits, a card's expiry date and security code, web addresses
+with a rare ending and without a `/`, and anything split over two lines.
 
 **Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
@@ -103,10 +114,16 @@ This describes how Dobby works. It is not legal advice.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
 - **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
   restore, Dobby reads recent messages from Discord again and compares the summaries' messages with it.
+- **Search:** a deleted message, or what you edited out, can't be found any more at once. Single words of it can stay
+  inside the search index's file, unreadable through Dobby, until the index is made again: within ten minutes, or at the
+  next start.
+- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
+  that backup brings them back and turns the channel on again, so turn it off again right after the restore.
 
 **While Dobby is offline** it hears nothing. When it is back, it compares the last 90 days of every remembered channel with
 Discord and handles what changed as above. Until that is done, which can take a few minutes, an answer can still use a
-message you deleted meanwhile. Older messages, which only a summary points to, are compared once a week. After a restore,
+message you deleted meanwhile. If Discord is away for longer, or Dobby can't see a channel for a while, it follows within a
+day after that has passed. Older messages, which only a summary points to, are compared once a week. After a restore,
 summaries and decisions stay hidden until their messages were compared.
 
 **When an admin turns a channel off**, Dobby removes its messages, summaries and decisions at once. Decisions from a meeting

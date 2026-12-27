@@ -44,10 +44,29 @@ mod tests {
     use super::*;
     use dobby_core::{
         ids::{ChannelId, MessageId, UserId},
-        ports::discord::MessageRef,
+        ports::discord::{MessageRef, PostedMessage},
     };
     use dobby_store::Fingerprint;
     use jiff::Timestamp;
+
+    /// Grouping does not look at it.
+    fn any_fingerprint() -> Fingerprint {
+        Fingerprint::of(&PostedMessage {
+            at: MessageRef { channel: ChannelId::new(1), message: MessageId::new(1) },
+            guild: None,
+            parent: None,
+            author: UserId::new(1),
+            author_name: "Sam".into(),
+            author_roles: None,
+            author_is_bot: false,
+            mentions_dobby: false,
+            reply_to: None,
+            sent_at: Timestamp::UNIX_EPOCH,
+            edited_at: None,
+            content: "a".into(),
+            attachments: vec![],
+        })
+    }
 
     fn message(id: u64, minute: i64, reply_to: Option<u64>, content: &str) -> StoredMessage {
         StoredMessage {
@@ -57,7 +76,7 @@ mod tests {
             reply_to: reply_to.map(MessageId::new),
             sent_at: Timestamp::from_second(minute * 60).unwrap(),
             content: content.into(),
-            fingerprint: Fingerprint::of(MessageId::new(id), content),
+            fingerprint: any_fingerprint(),
         }
     }
 

@@ -77,9 +77,12 @@ async fn a_deleted_message_stays_gone_whatever_arrives_late() {
     let late = PostedMessage { edited_at: Some(test.app.now()), ..message.clone() };
     test.app.receive(DiscordEvent::Edited(late)).await;
     test.app.receive(DiscordEvent::Posted(message)).await;
-    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let runners = [Runner::Everyday, Runner::Reading];
+    let runners = runners.map(|one| JobRunner::new(one, Duration::ZERO).unwrap());
     for _ in 0..3 {
-        while runner.tick(&test.app).await.unwrap() {}
+        for runner in &runners {
+            while runner.tick(&test.app).await.unwrap() {}
+        }
         test.clock.advance(SignedDuration::from_hours(1));
     }
     assert_eq!(stored(&test, TestApp::CHANNEL).await, 0);
@@ -99,8 +102,8 @@ async fn with_a_hidden_channel() -> TestApp {
     for (id, text) in [(11, "The zanzibar budget is 900 dollars"), (12, "zanzibar again")] {
         let at = MessageRef { channel: BOARD, message: MessageId::new(id) };
         let message = PostedMessage { at, ..TestApp::posted(id, text) };
+        read.push((at.message, Fingerprint::of(&message)));
         test.app.receive(DiscordEvent::Posted(message)).await;
-        read.push((at.message, Fingerprint::of(at.message, text)));
     }
     let sources = vec![MessageId::new(11)];
     let decision = NewDecision {

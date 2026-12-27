@@ -18,7 +18,7 @@ use dobby_core::{
     Error, ErrorKind, Result,
     access::AccessLevel,
     ids::{ChannelId, DecisionId, MessageId, TopicId},
-    output::Message,
+    output::{Message, Visibility},
     ports::model::{OutputFormat, ToolDefinition},
     redaction::Audience,
 };
@@ -115,6 +115,11 @@ impl ReadTool for AskTool {
             Error::new(ErrorKind::InvalidInput, "reading a question").caused_by(error)
         })?;
         Ok(answer(app, &call.caller, audience(&call.caller), &question).await?.into())
+    }
+
+    /// In a channel it uses only what everyone there can see.
+    fn visibility(&self) -> Visibility {
+        Visibility::Public
     }
 }
 
