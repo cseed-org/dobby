@@ -259,6 +259,7 @@ async fn a_late_version_changes_nothing_about_a_mention_of_dobby() {
     let mentions = "SELECT 'one' FROM dobby_mentions";
     assert_eq!(all(&store, mentions).await.len(), 2);
     store.messages().save(vec![message(60, "last")], at(60)).await.unwrap();
+    assert_eq!(MESSAGES_KEPT, SignedDuration::from_hours(90 * 24), "docs/privacy.md promises it");
     store.messages().expire(at(61) + MESSAGES_KEPT).await.unwrap();
     assert!(all(&store, mentions).await.is_empty());
 }

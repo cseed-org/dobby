@@ -47,8 +47,8 @@ impl Channels<'_> {
                         [to_db(channel.get())],
                     )?;
                     if added > 0 {
-                        let subject = format!("channel:{channel}");
-                        audit::insert(db, now, Some(by), "memory.on", &subject, "done")?;
+                        let subject = ("channel", to_db(channel.get()));
+                        audit::insert(db, now, Some(by), "memory.on", subject, "done")?;
                     }
                 }
                 Ok(())
@@ -76,8 +76,8 @@ impl Channels<'_> {
             .purge("turning memory off", Reindex::Now, move |db| {
                 for channel in channels {
                     if remove(db, channel, false, now)? {
-                        let subject = format!("channel:{channel}");
-                        audit::insert(db, now, by, "memory.off", &subject, "done")?;
+                        let subject = ("channel", to_db(channel.get()));
+                        audit::insert(db, now, by, "memory.off", subject, "done")?;
                     }
                 }
                 Ok(())

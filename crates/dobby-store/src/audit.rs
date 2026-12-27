@@ -23,21 +23,6 @@ pub struct AuditEntry {
 pub struct Audit<'a>(pub(crate) &'a Store);
 
 impl Audit<'_> {
-    pub async fn record(
-        self,
-        at: Timestamp,
-        actor: Option<UserId>,
-        action: &'static str,
-        subject: String,
-        outcome: &'static str,
-    ) -> Result<()> {
-        self.0
-            .write("writing the audit log", move |db| {
-                insert(db, at, actor, action, &subject, outcome)
-            })
-            .await
-    }
-
     /// Newest first.
     pub async fn latest(self, limit: u32) -> Result<Vec<AuditEntry>> {
         self.0
@@ -63,15 +48,17 @@ impl Audit<'_> {
     }
 }
 
-/// For writes that record themselves in their own transaction.
+/// For writes that record themselves in their own transaction. Every text is part of the program and what
+/// it is about is a number, so that nothing people wrote fits in.
 pub(crate) fn insert(
     db: &Connection,
     at: Timestamp,
     actor: Option<UserId>,
-    action: &str,
-    subject: &str,
-    outcome: &str,
+    action: &'static str,
+    (kind, id): (&'static str, i64),
+    outcome: &'static str,
 ) -> rusqlite::Result<()> {
+    let subject = format!("{kind}:{}", id.cast_unsigned());
     db.prepare_cached(
         "INSERT INTO audit_log (at, actor_id, action, subject, outcome) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?
@@ -84,7 +71,7 @@ pub(crate) fn insert_setting(
     db: &Connection,
     at: Timestamp,
     actor: Option<UserId>,
-    key: &str,
+    key: &'static str,
     (before, after): (Option<&str>, Option<&str>),
 ) -> rusqlite::Result<()> {
     db.prepare_cached(

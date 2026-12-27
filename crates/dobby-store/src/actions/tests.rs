@@ -119,6 +119,41 @@ async fn an_end_stays_untold_until_someone_says_it_was_told() {
 }
 
 #[tokio::test]
+async fn content_is_forgotten_however_it_ended() {
+    let (store, _folder) = store();
+    let actions = store.actions();
+    let mut cards = vec![];
+    for _ in 0..5 {
+        cards.push(actions.propose(action(ApprovalRule::Requester), at(1)).await.unwrap());
+    }
+    for (card, outcome) in cards.iter().zip([ActionOutcome::Done, ActionOutcome::Failed]) {
+        let Ok(Approval::Claimed(claimed)) = approve(&store, card, ASKER, 2).await else {
+            panic!()
+        };
+        actions.finish(claimed, outcome, None, at(3)).await.unwrap();
+    }
+    approve(&store, &cards[2], ASKER, 2).await.unwrap();
+    actions.recover(at(3)).await.unwrap();
+    actions.cancel(cards[3].id, cards[3].nonce.clone(), ASKER, at(3)).await.unwrap();
+    actions.expire(at(100)).await.unwrap();
+    let mut states = vec![];
+    actions.forget_content(at(101)).await.unwrap();
+    for card in cards {
+        let kept = actions.get(card.id).await.unwrap().unwrap();
+        assert_eq!(kept.parameters.as_json(), "{}", "{:?}", kept.state);
+        states.push(kept.state);
+    }
+    let all = [
+        ActionState::Done,
+        ActionState::Failed,
+        ActionState::Unknown,
+        ActionState::Cancelled,
+        ActionState::Expired,
+    ];
+    assert_eq!(states, all);
+}
+
+#[tokio::test]
 async fn old_content_leaves_the_files_and_waiting_content_stays() {
     let (store, folder) = store();
     let actions = store.actions();
