@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use dobby_app::{
     App, Feature, Registry, Services,
     agent::{self, PatternRedactor},
-    command::{Answer, ButtonCall, ButtonHandler, ButtonSpec},
+    features::confirmations,
     tool::{ApprovedCall, Effect, Proposal, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
@@ -80,26 +80,6 @@ impl WriteTool for Book {
     }
 }
 
-/// Stands for the feature with the approval buttons.
-struct Confirmations;
-
-impl Feature for Confirmations {
-    fn name(&self) -> &'static str {
-        "confirmations"
-    }
-
-    fn buttons(&self) -> Option<ButtonSpec> {
-        Some(ButtonSpec { access: AccessLevel::Guest, handler: Box::new(Confirmations) })
-    }
-}
-
-#[async_trait]
-impl ButtonHandler for Confirmations {
-    async fn run(&self, _: &App, _: ButtonCall) -> Result<Answer> {
-        Err(ErrorKind::NotBuilt.into())
-    }
-}
-
 /// With the real redactor.
 struct Chat {
     test: TestApp,
@@ -117,7 +97,9 @@ impl Chat {
     }
 
     async fn with_tools() -> Self {
-        Self::new(vec![Box::new(Tools), Box::new(Confirmations)]).await
+        let mut features = confirmations::features();
+        features.push(Box::new(Tools));
+        Self::new(features).await
     }
 
     fn model_says(&self, replies: impl IntoIterator<Item = ModelReply>) {
@@ -285,7 +267,7 @@ async fn a_private_answer_goes_to_a_dm_and_none_goes_to_the_model() {
     chat.model_says([picks("read", &["budget"]), calls(&["budget"])]);
     let sent = chat.hear(mention(1, "how much is left for shirts?")).await;
     assert_eq!((sent[0].0, &*sent[0].1), (IN_DM, "Found $4321 for \"shirts\""));
-    assert_eq!((sent[1].0, &*sent[1].1), (IN_CHANNEL, "Dobby has sent you the answer in a DM."));
+    assert_eq!((sent[1].0, &*sent[1].1), (IN_CHANNEL, "I sent you a DM."));
 
     chat.model_says([picks("read", &["events"]), calls(&["events"])]);
     assert!(chat.ask(2, "any events?").await.contains("Found"));
@@ -406,6 +388,10 @@ async fn a_change_is_only_proposed() {
     assert!(sent[1].0 == IN_DM && sent[1].1.contains("Shall I?"), "{sent:?}");
     assert!(sent[2].0 == IN_CHANNEL && sent[2].1.contains("sent you a DM"), "{sent:?}");
     assert_eq!(sent.len(), 3);
+    // Nobody could see a card in a closed DM. Nothing is booked, and they hear why.
+    chat.test.discord.edit(|state| state.closed_dms.insert(TestApp::OFFICER));
+    chat.model_says([picks("change", &["book"]), calls(&["book"])]);
+    assert!(chat.ask(2, "book the room").await.contains("Allow DMs"));
     // Without buttons nobody could approve it, so it is not even offered.
     let chat = Chat::new(vec![Box::new(Tools)]).await;
     chat.model_says([picks("change", &["book"]), calls(&["book"])]);

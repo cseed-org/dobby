@@ -50,7 +50,6 @@ const GREETING: &str = "Hello! Dobby is at your service. Ask away, or try /help.
 const THINKING: &str = "Dobby is waking up his thinking-magic. This can take a few minutes…";
 const STILL_BUSY: &str = "One moment, if you please! Dobby is still working on your last question.";
 const SEVERAL: &str = "That is more than one thing at once. Please ask Dobby for them one by one.";
-const SENT_PRIVATELY: &str = "Dobby has sent you the answer in a DM.";
 const CUT_OFF: &str = "… (Dobby ran out of breath there.)";
 /// Stands before every question about a request, because the model may word it as if it had acted.
 const FIRST: &str = "Nothing is done yet. Dobby needs to know first:\n";
@@ -378,23 +377,22 @@ async fn use_tool(
     let answered = Some(Answered::Tool(name));
     match app.registry.tool(name).map(|tool| &tool.effect) {
         Some(Effect::Read(tool)) => {
-            let is_private = tool.visibility() == Visibility::Private && caller.guild.is_some();
-            let output = app.read_with_tool(name, caller, arguments).await?;
-            if !is_private {
-                return Ok((output.message, answered));
+            let visibility = tool.visibility();
+            let answer = app.read_with_tool(name, caller, arguments).await?.message;
+            if visibility == Visibility::Public {
+                return Ok((answer, answered));
             }
-            let to = Destination::Person(caller.user);
-            app.services.discord.send(to, &output.message).await.map_err(|error| {
-                // After any other failure it may have arrived.
-                let text = if error.kind() == ErrorKind::Unreachable {
-                    "Dobby couldn't send you a DM. Allow DMs from this server and ask again."
-                } else {
+            let reply = app.answer_in_dm(caller, answer).await.map_err(|error| {
+                if error.kind() == ErrorKind::Unreachable {
+                    return error;
+                }
+                // It may have arrived.
+                error.told(
                     "Something went wrong with the DM that Dobby sent you. If it isn't there, please \
-                     ask again."
-                };
-                error.told(text)
+                     ask again.",
+                )
             })?;
-            Ok((Message::new(SENT_PRIVATELY), answered))
+            Ok((reply, answered))
         }
         Some(Effect::Write(..)) => {
             // Without buttons nobody could approve it.

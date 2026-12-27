@@ -14,6 +14,7 @@ use case::{Case, Reply, Said};
 use dobby_app::{
     App, Registry, Services,
     agent::{self, PatternRedactor},
+    features::confirmations,
 };
 use dobby_core::{
     ErrorKind, Result,
@@ -60,7 +61,7 @@ async fn run(case: &Case, model: Arc<dyn Model>) -> Vec<String> {
     let calls = Calls::default();
     let mut features = agent::features();
     features.push(Box::new(StandIns { calls: calls.clone(), fail: case.fail_tools }));
-    features.push(Box::new(tools::Buttons));
+    features.extend(confirmations::features());
     let services = Services {
         redactor: Arc::new(PatternRedactor::new().unwrap()),
         model: model.clone(),
