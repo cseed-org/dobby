@@ -1,6 +1,6 @@
 use super::{
     CONTEXT, NOTION_PARENT, argument, invalid,
-    places::{Document, Kind, Place, link},
+    places::{Document, Kind, Place, document, link},
 };
 use crate::{
     App,
@@ -26,13 +26,18 @@ fn title(arguments: &Value) -> Result<&str> {
         .ok_or(invalid("Give a title of at most 200 characters."))
 }
 
+/// How they named a document that exists.
+fn name(arguments: &Value) -> Result<&str> {
+    argument(arguments, "title").ok_or(invalid("Say which document."))
+}
+
 fn text(arguments: &Value) -> Result<&str> {
     argument(arguments, "text")
         .filter(|text| text.chars().count() <= MAX_TEXT_CHARS)
         .ok_or(invalid("Give a text of at most 20,000 characters."))
 }
 
-fn parameter<'a>(parameters: &'a Value, name: &str) -> Result<&'a str> {
+pub fn parameter<'a>(parameters: &'a Value, name: &str) -> Result<&'a str> {
     parameters[name].as_str().ok_or(Error::new(ErrorKind::InvalidInput, CONTEXT))
 }
 
@@ -41,11 +46,11 @@ fn place(parameters: &Value) -> Result<Place> {
 }
 
 /// The existing document that the parameters name.
-fn target(parameters: &Value) -> Result<String> {
+pub fn target(parameters: &Value) -> Result<String> {
     Ok(format!("document:{}", parameter(parameters, "document")?))
 }
 
-fn done(text: &str, place: Place, id: Option<String>) -> Result<ToolOutput> {
+pub fn done(text: &str, place: Place, id: Option<String>) -> Result<ToolOutput> {
     let mut message = Message::new(text);
     if let Some(id) = &id {
         message = message.link(link(place, id)?);
@@ -54,7 +59,7 @@ fn done(text: &str, place: Place, id: Option<String>) -> Result<ToolOutput> {
 }
 
 /// Otherwise the person could believe that their file is part of it.
-fn only_text(call: &ToolCall) -> Result<()> {
+pub fn only_text(call: &ToolCall) -> Result<()> {
     if call.files.is_empty() {
         return Ok(());
     }
@@ -76,8 +81,12 @@ impl WriteTool for Create {
             Place::Notion => {
                 card = card.then("Notion page?");
                 if let Some(parent) = argument(arguments, "parent") {
-                    let parent = Place::Notion.find(app, parent).await?;
-                    card = card.then(" It goes under this page:").exact(&parent.title);
+                    let parent = document(app, Place::Notion, parent).await?;
+                    if parent.place != Place::Notion {
+                        return Err(invalid("That is a link to Google. Give a page in Notion."));
+                    }
+                    card = card.then(" It goes under this page: ").cite(parent.link()?);
+                    card = card.exact(&parent.title);
                     parameters["parent"] = json!(parent.id);
                 } else {
                     let parent = app.services.store.settings().get(&NOTION_PARENT).await?;
@@ -151,17 +160,17 @@ impl WriteTool for Add {
         let arguments = &call.arguments.0;
         let text = text(arguments)?;
         let place = place(arguments)?;
+        let document = document(app, place, name(arguments)?).await?;
+        let place = document.place;
         if place == Place::Notion && text.lines().count() > NOTION_PARAGRAPHS {
             return Err(invalid("Notion takes 100 lines at a time. Shorten the text."));
         }
-        let document = place.find(app, title(arguments)?).await?;
         if document.kind != Kind::Text {
             return Err(invalid("Dobby can add text only to a Google Doc, not to that file."));
         }
         let card = named("Add text to the end of this document?", &document)?;
         let card = card.then("\nText to add:").exact(text);
-        let parameters =
-            json!({"place": arguments["place"], "document": document.id, "text": text});
+        let parameters = json!({"place": place.as_str(), "document": document.id, "text": text});
         Ok(Proposal { parameters: Hidden(parameters), card })
     }
 
@@ -193,7 +202,7 @@ impl WriteTool for Add {
 }
 
 /// The question, with the document's exact title and a link to check that it is the right one.
-fn named(question: &str, document: &Document) -> Result<Message> {
+pub fn named(question: &str, document: &Document) -> Result<Message> {
     let card = Message::new(question).then(" ").cite(document.link()?);
     let card = card.exact(&document.title);
     Ok(match document.owner.warning() {
@@ -202,9 +211,12 @@ fn named(question: &str, document: &Document) -> Result<Message> {
     })
 }
 
-/// The one file in Drive with this title. Not a folder: the card would not show what is in it.
-async fn file(app: &App, title: &str) -> Result<Document> {
-    let document = Place::Google.find(app, title).await?;
+/// The one file in Drive with this title or link. Not a folder: the card would not show what is in it.
+async fn file(app: &App, name: &str) -> Result<Document> {
+    let document = document(app, Place::Google, name).await?;
+    if document.place != Place::Google {
+        return Err(invalid("That is a page in Notion. Dobby does this only in Google Drive."));
+    }
     match document.kind {
         Kind::Text | Kind::Other => Ok(document),
         Kind::Folder => Err(invalid("That is a folder. Do this in Google Drive.")),
@@ -229,7 +241,7 @@ impl WriteTool for Share {
             "writer" => "change it",
             _ => return Err(invalid("Say whether they may read, comment or change it.")),
         };
-        let document = file(app, title(arguments)?).await?;
+        let document = file(app, name(arguments)?).await?;
         let card = named("Share this file?", &document)?;
         let card = card.then(format!("This person can then {may}, and gets an email:"));
         let card = card.exact(email);
@@ -261,7 +273,7 @@ pub struct Trash;
 #[async_trait]
 impl WriteTool for Trash {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
-        let document = file(app, title(&call.arguments.0)?).await?;
+        let document = file(app, name(&call.arguments.0)?).await?;
         let question = "Move this to the trash? Google deletes it for good after 30 days.";
         let card = named(question, &document)?;
         Ok(Proposal { parameters: Hidden(json!({"document": document.id})), card })

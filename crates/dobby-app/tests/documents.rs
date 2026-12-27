@@ -112,7 +112,10 @@ async fn both_places_are_searched_and_the_model_sees_nothing() {
     for hidden in ["evil.example", "Old plan", "Odd ID"] {
         assert!(!text.contains(hidden), "{text}");
     }
-    assert_eq!(last_call(&test).1["q"], r"name contains 'Ada\'s plan' and trashed = false");
+    assert_eq!(
+        last_call(&test).1["q"],
+        r"(name contains 'Ada\'s plan' or fullText contains 'Ada\'s plan') and trashed = false"
+    );
     assert_eq!(find(&test, AccessLevel::Member).await.unwrap_err().kind(), ErrorKind::NotAllowed);
 }
 

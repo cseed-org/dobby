@@ -31,6 +31,15 @@ impl Space {
         }
     }
 
+    /// What `doctor` and Dobby's page say when space is short.
+    pub fn shortage(self) -> Option<String> {
+        match self {
+            Self::AlmostNone(left) => Some(format!("only {left} MB left, so Dobby may lose data")),
+            Self::Low(left) => Some(format!("only {left} MB left")),
+            Self::Unknown | Self::Enough(_) => None,
+        }
+    }
+
     fn log(self) {
         match self {
             Self::AlmostNone(megabytes) => {
