@@ -197,14 +197,14 @@ async fn an_endpoint_that_hangs_is_left_alone_too() {
     let server = MockServer::start().await;
     let late = answer(&json!({"content": "late"}), "stop").set_delay(Duration::from_secs(60));
     Mock::given(method("POST")).respond_with(late).mount(&server).await;
-    let client = client(&server);
+    let (client, question) = (client(&server), question());
     for _ in 0..3 {
         assert!(client.ready().is_ok());
         // Whoever asks stops waiting before the client's own two seconds are over.
-        let waited = tokio::time::timeout(Duration::from_millis(50), client.complete(&question()));
+        let waited = tokio::time::timeout(Duration::from_millis(50), client.complete(&question));
         assert!(waited.await.is_err());
     }
-    let asked = tokio::time::timeout(Duration::from_secs(1), client.complete(&question())).await;
+    let asked = tokio::time::timeout(Duration::from_secs(1), client.complete(&question)).await;
     assert_eq!(asked.expect("at once").unwrap_err().kind(), ErrorKind::Unavailable);
 }
 
