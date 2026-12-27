@@ -12,9 +12,14 @@ pub mod relay;
 use crate::{App, Feature};
 use dobby_core::{
     Result,
+    ids::ChannelId,
     ports::connectors::{ConnectorCall, Service},
 };
+use dobby_store::Setting;
 use serde_json::Value;
+
+/// Where the Instagram DM relay opens its threads. Unset: the relay is off.
+pub const INSTAGRAM_RELAY_CHANNEL: Setting<ChannelId> = Setting::new("instagram_relay_channel");
 
 pub fn features() -> Vec<Box<dyn Feature>> {
     vec![

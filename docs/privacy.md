@@ -22,7 +22,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | --- | --- |
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages were deleted | Only their IDs, so that a restored summary can be checked |
-| Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
+| Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
@@ -46,8 +46,13 @@ Dobby uses a language model on the club's Modal endpoint. Modal is a hosted serv
 - text from Notion or Drive, when your request needs it;
 - the text of a meeting transcript, when Dobby writes the notes.
 
-Before sending, Dobby replaces emails, phone numbers, Discord IDs and links with placeholders, and puts them back on the
-machine afterwards. **Names and everything else in the text are not replaced.**
+Before sending, Dobby replaces emails, phone and card numbers, Discord IDs and links with placeholders, and puts them back
+on the machine afterwards, only where the people who read the answer could already see them. **Names and everything else in
+the text are not replaced.**
+
+Dobby finds these values by their form, so some are sent as they are: seven-digit phone numbers without a dash and without a
+word such as "call" nearby, foreign ones without `+` or a leading 0, phone numbers with slashes, card numbers with a typing
+error, web addresses with a rare ending and nothing after it, and anything split over two lines.
 
 **Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
@@ -95,6 +100,11 @@ This describes how Dobby works. It is not legal advice.
 - **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
   restore, Dobby reads recent messages from Discord again and checks the summaries against the deletions it knows of.
   This check comes with the memory stage.
+
+- **Search:** a deleted message can't be found any more at once. Single words of it can stay inside the search
+  index's file, unreadable through Dobby, until the index is made again: within ten minutes, or at the next start.
+- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
+  that backup brings them back and turns the channel on again, so turn it off again right after the restore.
 
 **To fill in** (memory stage): how Dobby finds messages that were edited or deleted while it was offline.
 

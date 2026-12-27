@@ -2,6 +2,7 @@
   "overall": 85,
   "files": {
     "crates/dobby-app/src/actions.rs": 95,
+    "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
     "crates/dobby-app/src/connectors/relay/answers.rs": 95,
     "crates/dobby-app/src/connectors/relay/incoming.rs": 95,
@@ -12,6 +13,7 @@
     "crates/dobby-core/src/action.rs": 95,
     "crates/dobby-core/src/redaction.rs": 95,
     "crates/dobby-core/src/visibility.rs": 95,
-    "crates/dobby-store/src/actions.rs": 95
+    "crates/dobby-store/src/actions.rs": 95,
+    "crates/dobby-store/src/channels.rs": 95
   }
 }
