@@ -5,6 +5,7 @@ use super::*;
 use dobby_core::{ErrorKind, transcription::Segment};
 use dobby_testkit::fakes::FakeMeetingNotes;
 use serde_json::{Value, json};
+use tokio::sync::Barrier;
 
 const PAGE: &str = "/recorder?meeting=m1";
 const FIVE_SECONDS: usize = 5 * 16_000 * 2;
@@ -293,13 +294,20 @@ async fn a_failed_start_says_why_and_leaves_nothing_open() {
 #[tokio::test]
 async fn the_next_recording_waits_until_the_last_one_is_text() {
     let mut recorder = Recorder::started().await;
-    let test = &recorder.browser.test;
-    let recordings = test.app.services.store.recordings();
-    let open = recordings.open().await.unwrap().unwrap();
-    recordings.stop(open.id, None, test.app.now()).await.unwrap();
+    let hold = Arc::new(Barrier::new(2));
+    recorder.browser.test.transcriber.edit(|state| state.hold_next_finish = Some(hold.clone()));
+    let stopped = recorder.ask(Method::POST, "/recorder/stop?pieces=0", vec![]).await;
+    assert_eq!(stopped.1, json!({ "ended": true }));
+    hold.wait().await;
     let (status, busy) = recorder.start("m2", "yes").await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(busy["says"].as_str().unwrap().contains("still turning"), "{busy}");
+    hold.wait().await;
+    let tasks = &recorder.browser.test.app.tasks;
+    tasks.close();
+    tasks.wait().await;
+    tasks.reopen();
+    assert_eq!(recorder.start("m2", "yes").await.0, StatusCode::OK);
 }
 
 #[tokio::test]

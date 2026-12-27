@@ -6,6 +6,7 @@ use dobby_core::{
     transcription::Segment,
 };
 use std::sync::Arc;
+use tokio::sync::Barrier;
 
 #[derive(Clone, Default)]
 pub struct FakeTranscriber(Arc<Shared<TranscriberState>>);
@@ -19,6 +20,8 @@ pub struct TranscriberState {
     /// What is finished already while the recording goes on.
     pub finished: Vec<Segment>,
     pub starts: usize,
+    /// The next finish waits here twice: once it has begun, and before it answers.
+    pub hold_next_finish: Option<Arc<Barrier>>,
 }
 
 #[async_trait]
@@ -47,6 +50,11 @@ impl TranscriptionSession for FakeSession {
     }
 
     async fn finish(self: Box<Self>) -> Result<Vec<Segment>> {
+        let hold = self.0.edit(|state| state.hold_next_finish.take());
+        if let Some(hold) = hold {
+            hold.wait().await;
+            hold.wait().await;
+        }
         self.0.0.call(|state| Ok(std::mem::take(&mut state.segments)))
     }
 }
