@@ -5,6 +5,7 @@ pub mod console;
 mod files;
 pub mod live;
 mod model;
+mod page;
 
 use crate::{
     config::{
@@ -175,7 +176,7 @@ impl Setup<'_, '_> {
             Step::Server => self.server().await,
             Step::Model => self.model().await,
             Step::Dashboard => self.dashboard().await,
-            Step::Page => self.page(),
+            Step::Page => self.page().await,
             Step::Composio => self.composio().await,
             Step::Luma => self.luma().await,
         }
@@ -522,27 +523,6 @@ impl Setup<'_, '_> {
         Ok(true)
     }
 
-    fn page(&mut self) -> Result<()> {
-        self.console.say(
-            "Dobby has a page for its settings and for recording meetings. It needs an HTTPS address, \
-             best a subdomain next to the dashboard's. docs/install.md shows how to make one.\n\
-             Without it, press Enter: Dobby answers, but remembers no channel until it has a page.",
-        )?;
-        match self.existing(self.config.site.url.is_some())? {
-            Existing::Change => {}
-            Existing::Keep => return self.console.say("Nothing was changed."),
-            Existing::Remove => {
-                self.save(&[], &[("site", "url", None)])?;
-                return self.console.say("Removed.");
-            }
-        }
-        let Some(address) = self.optional_address("Address of Dobby's page")? else {
-            return self.console.say("Nothing was changed.");
-        };
-        self.save(&[], &[("site", "url", Some(&address))])?;
-        self.console.say("Saved. doctor checks it once Dobby runs.")
-    }
-
     async fn composio(&mut self) -> Result<()> {
         self.console.say(
             "Composio connects Notion, Google Drive, Instagram and LinkedIn. Its key is in the project's \
@@ -656,19 +636,6 @@ impl Setup<'_, '_> {
                     }
                     return Ok(address);
                 }
-                Err(why) => self.console.say(why)?,
-            }
-        }
-    }
-
-    fn optional_address(&mut self, question: &str) -> Result<Option<String>> {
-        loop {
-            let answer = self.console.ask(question)?;
-            if answer.is_empty() {
-                return Ok(None);
-            }
-            match live::address(&answer, false) {
-                Ok(address) => return Ok(Some(address)),
                 Err(why) => self.console.say(why)?,
             }
         }

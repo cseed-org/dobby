@@ -123,6 +123,7 @@ pub struct Live {
     discord: String,
     composio: String,
     luma: String,
+    tunnel: String,
 }
 
 struct Answer {
@@ -155,6 +156,7 @@ impl Live {
             discord: or(&config.discord.api_url, "https://discord.com"),
             composio: or(&config.connectors.composio_url, "https://backend.composio.dev"),
             luma: or(&config.connectors.luma_url, "https://public-api.luma.com"),
+            tunnel: or(&config.site.tunnel_url, "http://tunnel:20241"),
         })
     }
 
@@ -368,6 +370,24 @@ impl Live {
             200 => Ok(()),
             400 | 401 | 403 => Err(refused(format!("{service} doesn't accept the key"), fix)),
             status => Err(failing(service, status)),
+        }
+    }
+
+    /// Whether the tunnel beside Dobby is connected to Cloudflare. It gets no secret, and is on this
+    /// machine, so this one goes without HTTPS.
+    pub async fn tunnel(&self) -> Checked<()> {
+        let request = self.http.request(Method::GET, &format!("{}/ready", self.tunnel));
+        match Http::reply(CHECKING, request, MAX_BYTES).await {
+            Ok(answer) if answer.status.is_success() => Ok(()),
+            Ok(_) => Err(unsure(
+                "The tunnel runs, but isn't connected to Cloudflare",
+                "Look at ./dobby logs. The network has to let port 7844 out.",
+            )),
+            Err(_) => Err(unsure(
+                "The tunnel isn't running",
+                "./dobby start. If it doesn't stay, ./dobby logs says why, such as a wrong token: \
+                 ./dobby setup page",
+            )),
         }
     }
 

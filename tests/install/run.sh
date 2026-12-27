@@ -22,6 +22,8 @@ release() {
 git -C "$work/files" init --quiet
 release "$version"
 sed -i "s/$version/99.0.0/" "$work/files/compose.yaml" "$work/files/install.sh"
+# With a tunnel that nobody can download.
+sed -i "s|cloudflared:[0-9.]*@sha256:[0-9a-f]*|cloudflared:99.0.0@sha256:$(printf '%064d' 0)|" "$work/files/compose.yaml"
 release 99.0.0
 git clone --quiet --bare "$work/files" "$work/dobby.git"
 cp install.sh tests/install/inside.sh "$work/"

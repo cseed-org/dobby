@@ -14,7 +14,7 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
     let settings = format!(
         "data_dir = '{}'\n[discord]\nguild_id = '9'\napi_url = '{uri}'\n\
          [model]\nbase_url = '{uri}/v1'\nname = 'small'\n\
-         [dashboard]\nurl = '{uri}'\nsign_in_key = '{}'\n[site]\nurl = '{uri}'\n\
+         [dashboard]\nurl = '{uri}'\nsign_in_key = '{}'\n[site]\nurl = '{uri}'\ntunnel_url = '{uri}'\n\
          [connectors]\ncomposio_url = '{uri}'\nluma_url = '{uri}'\n",
         folder.path().display(),
         "A".repeat(43),
@@ -43,6 +43,7 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
         ),
         ("/api/agent/dobby/request-options", json!({"funds": []})),
         ("/api/agent/dobby/sign-in-key", json!({"publicKey": "A".repeat(43)})),
+        ("/ready", json!({"status": 200, "readyConnections": 4})),
         ("/health/live", serde_json::from_str(crate::health::ALIVE).unwrap()),
         ("/api/v3.1/connected_accounts", json!({})),
         ("/v1/api-keys/get-self", json!({})),
@@ -69,12 +70,13 @@ async fn look(check: Check, config: &Config) -> Finding {
 }
 
 /// All but the settings, which have simulated addresses here, and this computer's own swap.
-const CHECKS: [Check; 8] = [
+const CHECKS: [Check; 9] = [
     Check::Files,
     Check::Database,
     Check::Discord,
     Check::Model,
     Check::Dashboard,
+    Check::Tunnel,
     Check::Page,
     Check::Composio,
     Check::Luma,
@@ -264,6 +266,30 @@ fn it_says_whether_dobby_runs_with_the_settings_as_they_are() {
     assert!(is_old());
     drop(lock);
     assert!(matches!(look(), Finding::Unused(_)));
+}
+
+#[tokio::test]
+async fn the_tunnel_and_the_page_are_told_apart() {
+    let (_folder, services, mut config) = healthy().await;
+    let page = Mock::given(path("/health/live")).respond_with(ResponseTemplate::new(502));
+    page.with_priority(2).mount(&services).await;
+    let line = look(Check::Page, &config).await.line(Check::Page);
+    assert!(line.starts_with("BROKEN") && line.contains("http://dobby:8080"), "{line}");
+    assert!(matches!(look(Check::Tunnel, &config).await, Finding::Good(_)));
+
+    let tunnel = Mock::given(path("/ready")).respond_with(ResponseTemplate::new(503));
+    tunnel.with_priority(2).mount(&services).await;
+    let line = look(Check::Tunnel, &config).await.line(Check::Tunnel);
+    assert!(!line.starts_with("ok ") && line.contains("7844"), "{line}");
+    // Nothing listens there.
+    config.site.tunnel_url = Some("http://127.0.0.1:1".into());
+    let line = look(Check::Tunnel, &config).await.line(Check::Tunnel);
+    assert!(!line.starts_with("ok ") && line.contains("isn't running"), "{line}");
+
+    config.secrets = crate::config::Secrets::default();
+    assert!(matches!(look(Check::Tunnel, &config).await, Finding::Unused(_)));
+    let line = look(Check::Page, &config).await.line(Check::Page);
+    assert!(!line.starts_with("ok ") && !line.contains("http://dobby:8080"), "{line}");
 }
 
 #[tokio::test]

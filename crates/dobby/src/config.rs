@@ -26,10 +26,12 @@ pub const DASHBOARD_ACCESS_ID: &str = "DASHBOARD_ACCESS_CLIENT_ID_FILE";
 pub const DASHBOARD_ACCESS_SECRET: &str = "DASHBOARD_ACCESS_CLIENT_SECRET_FILE";
 pub const COMPOSIO_API_KEY: &str = "COMPOSIO_API_KEY_FILE";
 pub const LUMA_API_KEY: &str = "LUMA_API_KEY_FILE";
+/// For the tunnel beside Dobby, which reads the file itself. Dobby never sends it anywhere.
+pub const TUNNEL_TOKEN: &str = "TUNNEL_TOKEN_FILE";
 
 /// The variables that name a secret's file, what the secret is, and the file's name in the data
 /// folder's `secrets` when the variable is not set.
-pub const SECRET_FILES: [(&str, &str, &str); 7] = [
+pub const SECRET_FILES: [(&str, &str, &str); 8] = [
     (DISCORD_TOKEN, "Discord bot token", "discord-token"),
     (MODEL_API_KEY, "model key", "model-api-key"),
     (DASHBOARD_TOKEN, "dashboard token", "dashboard-token"),
@@ -37,6 +39,7 @@ pub const SECRET_FILES: [(&str, &str, &str); 7] = [
     (DASHBOARD_ACCESS_SECRET, "Cloudflare Access client secret", "dashboard-access-client-secret"),
     (COMPOSIO_API_KEY, "Composio key", "composio-api-key"),
     (LUMA_API_KEY, "Luma key", "luma-api-key"),
+    (TUNNEL_TOKEN, "tunnel's token", "tunnel-token"),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +102,8 @@ pub struct DashboardConfig {
 pub struct SiteConfig {
     /// Where officers open Dobby's page, for example `https://dobby.example.org`.
     pub url: Option<String>,
+    /// In place of the tunnel in `compose.yaml`, for tests.
+    pub tunnel_url: Option<String>,
 }
 
 /// In place of the services' own addresses, for tests.
@@ -208,6 +213,7 @@ impl Config {
             (self.model.api_url.is_some(), "the model's provider is at another address"),
             (self.connectors.composio_url.is_some(), "Composio is at another address"),
             (self.connectors.luma_url.is_some(), "Luma is at another address"),
+            (self.site.tunnel_url.is_some(), "the tunnel is at another address"),
         ]
         .into_iter()
         .filter_map(|(is_set, what)| is_set.then_some(what))
