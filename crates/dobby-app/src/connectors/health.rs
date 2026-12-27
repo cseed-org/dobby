@@ -47,7 +47,7 @@ impl Feature for Health {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let time = jiff::civil::time(0, 29, 0, 0);
+        let time = jiff::civil::time(0, 30, 0, 0);
         vec![JobSpec {
             name: "connector_health_tidy",
             when: When::Every(Schedule::Day { zone: "UTC".into(), time }),
