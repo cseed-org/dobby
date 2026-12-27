@@ -4,7 +4,7 @@
 
 use dobby_app::connectors::actions;
 use dobby_core::{
-    ErrorKind,
+    ErrorKind, Sensitive,
     ids::{ChannelId, MessageId, UserId},
     output::Message,
     ports::{
@@ -127,6 +127,8 @@ pub async fn connectors(port: &dyn Connectors) {
 /// What is on the dashboard before [`dashboard`] begins, by its ID there. The officer has no requests.
 pub struct OnDashboard {
     pub officer: UserId,
+    /// The officer's, in lower case.
+    pub email: String,
     /// Has no account.
     pub stranger: UserId,
     /// With a lead, a team and a place, on 8 January 2027 at 18:00 for the club. That is the 9th in UTC.
@@ -140,7 +142,13 @@ pub struct OnDashboard {
 
 pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     let OnDashboard {
-        officer, stranger, event: id, event_without_lead, project: project_id, ..
+        officer,
+        email,
+        stranger,
+        event: id,
+        event_without_lead,
+        project: project_id,
+        ..
     } = there;
     let (officer, stranger) = (*officer, *stranger);
     let reader = Reader::Officer(officer);
@@ -150,6 +158,8 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     assert!(!port.changes(Some(&start.cursor)).await.unwrap().reset);
     let officers = port.officers().await.unwrap();
     assert!(officers.iter().any(|known| known.discord_id == Some(officer) && known.active));
+    let asked = ["nobody@example.org", email, &email.to_uppercase()].map(Sensitive::from);
+    assert_eq!(port.are_active_officers(&asked).await.unwrap(), [false, true, true]);
 
     let event = port.event(reader, id).await.unwrap().unwrap();
     assert_eq!(port.event(Reader::Dobby, id).await.unwrap().unwrap(), event);

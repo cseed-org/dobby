@@ -4,6 +4,7 @@ use super::{
     CONTEXT, argument,
     changes::{done, file, name, named, only_text, parameter, target, title},
     edit::unchanged,
+    insiders::only_officers_open,
     invalid,
     places::{Document, Kind, Owner, Place, folder, has_folder},
 };
@@ -29,10 +30,10 @@ fn show(card: Message, folder: &Document) -> Result<Message> {
 }
 
 /// The folder on the card can be gone or in the trash by now. Checked before anything is written.
-async fn check_folder(app: &App, id: &str) -> Result<()> {
+async fn check_folder(app: &App, id: &str) -> Result<Document> {
     let folder = Place::Google.open(app, id).await.map_err(unchanged)?;
     if is_folder(&folder) {
-        Ok(())
+        Ok(folder)
     } else {
         Err(Error::new(ErrorKind::Conflict, CONTEXT).told(
             "Dobby can't tell that this is still a folder, so nothing was changed. Ask once more.",
@@ -114,12 +115,28 @@ impl WriteTool for Move {
             "The file then has the new folder's sharing: whoever can open or edit that folder can do the \
              same with the file. People who had it only through the old folder lose it.",
         );
-        let parameters = json!({"document": file.id, "from": file.folder, "to": to.id});
+        let only_officers = only_officers_open(app, &to).await;
+        let card = if only_officers {
+            card
+        } else {
+            card.then(
+                "\n**A second officer has to approve this:** people who aren't active officers can open that \
+                 folder, or Dobby can't tell. Open it and check who can.",
+            )
+        };
+        let parameters = json!({
+            "document": file.id, "from": file.folder, "to": to.id, "only_officers": only_officers,
+        });
         Ok(Proposal { parameters: Hidden(parameters), card })
     }
 
     fn target(&self, parameters: &Value) -> Result<String> {
         target(parameters)
+    }
+
+    /// Otherwise moving would be a way to share without one.
+    fn needs_second(&self, parameters: &Value) -> bool {
+        parameters["only_officers"] != true
     }
 
     async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput> {
@@ -133,7 +150,13 @@ impl WriteTool for Move {
                 "Dobby can't see that file in the folder on the card any more, so it moved nothing. Ask once more.",
             ));
         }
-        check_folder(app, to).await?;
+        let folder = check_folder(app, to).await?;
+        if !self.needs_second(parameters) && !only_officers_open(app, &folder).await {
+            return Err(Error::new(ErrorKind::Conflict, CONTEXT).told(
+                "Dobby can't tell any more that only active officers can open that folder, so it moved \
+                 nothing. Ask once more, then a second officer has to approve it too.",
+            ));
+        }
         let mut arguments = json!({"file_id": id, "add_parents": to, "supports_all_drives": true});
         if let Some(from) = from {
             arguments["remove_parents"] = json!(from);

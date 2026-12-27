@@ -1,5 +1,7 @@
 use super::{
-    CONTEXT, NOTION_PARENT, argument, invalid,
+    CONTEXT, NOTION_PARENT, argument,
+    insiders::are_officers,
+    invalid,
     places::{Document, Kind, Place, document, link},
 };
 use crate::{
@@ -245,7 +247,18 @@ impl WriteTool for Share {
         let card = named("Share this file?", &document)?;
         let card = card.then(format!("This person can then {may}, and gets an email:"));
         let card = card.exact(email);
-        let parameters = json!({"document": document.id, "email": email, "role": role});
+        let is_officer = are_officers(app, vec![email.into()]).await;
+        let card = if is_officer {
+            card
+        } else {
+            card.then(
+                "**A second officer has to approve this:** that isn't an active officer's address, or Dobby \
+                 can't tell.",
+            )
+        };
+        let parameters = json!({
+            "document": document.id, "email": email, "role": role, "to_officer": is_officer,
+        });
         Ok(Proposal { parameters: Hidden(parameters), card })
     }
 
@@ -253,14 +266,26 @@ impl WriteTool for Share {
         target(parameters)
     }
 
+    fn needs_second(&self, parameters: &Value) -> bool {
+        parameters["to_officer"] != true
+    }
+
     async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput> {
         let parameters = &call.parameters.0;
         let id = parameter(parameters, "document")?;
+        let email = parameter(parameters, "email")?;
+        // They can have left since the card.
+        if !self.needs_second(parameters) && !are_officers(app, vec![email.into()]).await {
+            return Err(Error::new(ErrorKind::Conflict, CONTEXT).told(
+                "Dobby can't tell any more that this is an active officer's address, so it shared nothing. \
+                 Ask once more, then a second officer has to approve it too.",
+            ));
+        }
         let arguments = json!({
             "file_id": id,
             "type": "user",
             "role": parameter(parameters, "role")?,
-            "email_address": parameter(parameters, "email")?,
+            "email_address": email,
             "supports_all_drives": true,
         });
         app.call_service(Service::GoogleDrive, drive::SHARE, arguments).await?;
@@ -281,6 +306,12 @@ impl WriteTool for Trash {
 
     fn target(&self, parameters: &Value) -> Result<String> {
         target(parameters)
+    }
+
+    /// Always. The tool's own rule asks only for the requester, so that others in the channel learn from no
+    /// answer which files there are.
+    fn needs_second(&self, _: &Value) -> bool {
+        true
     }
 
     async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput> {
