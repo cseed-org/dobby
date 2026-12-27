@@ -12,7 +12,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use dobby_core::{
-    Error, ErrorKind, Result,
+    ErrorKind, Result,
     ids::MeetingId,
     output::Message,
     ports::discord::{ChannelPlace, Destination},
