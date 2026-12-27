@@ -42,10 +42,12 @@ impl Feature for Tools {
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
-        let tool = |name, effect| ToolSpec {
-            definition: ToolDefinition { name, description: "Synthetic", parameters: json!({}) },
-            access: AccessLevel::Officer,
-            effect,
+        let tool = |name, effect| {
+            let parameters = json!({
+                "type": "object", "properties": {}, "required": [], "additionalProperties": false,
+            });
+            let definition = ToolDefinition { name, description: "Synthetic", parameters };
+            ToolSpec { definition, access: AccessLevel::Officer, effect }
         };
         vec![
             tool("budget", Effect::Read(Box::new(Lookup(Visibility::Private)))),
