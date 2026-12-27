@@ -45,6 +45,8 @@ pub struct DiscordState {
     pub hold_next_read: Option<Arc<Barrier>>,
     /// Makes the next lookup of a member this slow.
     pub next_member_takes: Option<Duration>,
+    /// Once this many members were looked up, every further lookup fails.
+    pub member_lookups_left: Option<usize>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
     pub sent: Vec<SentMessage>,
 }
@@ -153,6 +155,11 @@ impl Discord for FakeDiscord {
 
     async fn member(&self, person: UserId) -> Result<Option<Member>> {
         let (pause, member) = self.0.call(|state| {
+            if let Some(left) = &mut state.member_lookups_left {
+                *left = left
+                    .checked_sub(1)
+                    .ok_or(Error::new(ErrorKind::Unavailable, "a fake that was told to fail"))?;
+            }
             Ok((state.next_member_takes.take(), state.members.get(&person).cloned()))
         })?;
         if let Some(pause) = pause {

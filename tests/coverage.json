@@ -14,6 +14,8 @@
     "crates/dobby-app/src/dashboard/shared.rs": 95,
     "crates/dobby-app/src/features/confirmations.rs": 95,
     "crates/dobby-app/src/features/requests/submit.rs": 90,
+    "crates/dobby-app/src/features/tasks/offers.rs": 90,
+    "crates/dobby-app/src/features/tasks/propose.rs": 95,
     "crates/dobby-app/src/registry.rs": 95,
     "crates/dobby-app/src/router.rs": 95,
     "crates/dobby-core/src/access.rs": 95,
@@ -23,6 +25,8 @@
     "crates/dobby-store/src/actions.rs": 95,
     "crates/dobby-store/src/channels.rs": 95,
     "crates/dobby-store/src/dashboard.rs": 95,
+    "crates/dobby-store/src/tasks.rs": 95,
+    "crates/dobby-store/src/tasks/removal.rs": 95,
     "crates/dobby/src/discord/access.rs": 95,
     "crates/dobby/src/discord/client.rs": 95
   }
