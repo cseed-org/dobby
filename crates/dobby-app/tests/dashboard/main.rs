@@ -15,6 +15,7 @@ use dobby_app::{
     router::{Plan, Request, RequestKind},
 };
 use dobby_core::{
+    form::{AnswerValue, Answers, FieldKind},
     ids::{ChannelId, GuildId, MessageId, UserId},
     ports::{
         dashboard::{ChangeKind, Changed},
@@ -130,12 +131,44 @@ impl World {
         sent.map(|sent| sent.message.text()).collect()
     }
 
+    /// The last card, and what a press of its button asks.
+    fn card(&self, label: &str) -> (SentMessage, RequestKind) {
+        let mut sent = self.sent();
+        sent.retain(|sent| !sent.message.buttons().is_empty());
+        let card = sent.pop().unwrap();
+        let button = card.message.buttons().iter().find(|button| button.label == label);
+        let kind = RequestKind::Button { id: button.unwrap().id.to_string(), message: card.at };
+        (card, kind)
+    }
+
+    /// Changes fields in the last card's form and leaves the others as they are filled in. Returns
+    /// the new card, or why there is none.
+    async fn edit(&self, changes: &[(&str, &str)]) -> Result<String, String> {
+        let (card, kind) = self.card("Edit");
+        let request = Request {
+            user: OFFICER,
+            roles: Some([TestApp::OFFICER_ROLE].into()),
+            channel: DM,
+            guild: None,
+            kind,
+        };
+        let Plan::Ask(form) = self.test.app.plan(request).await else { panic!("no form") };
+        let filled = form.fields().iter().map(|field| {
+            let (FieldKind::Line(now) | FieldKind::Text(now)) = &field.kind else { panic!() };
+            let change = changes.iter().find(|(name, _)| *name == field.name);
+            let text = change.map_or(now.expose(), |(_, text)| text);
+            (field.name.to_owned(), AnswerValue::Text(text.to_owned()))
+        });
+        let answers = Answers::new(filled.collect::<Vec<_>>());
+        let id = form.id.to_string();
+        let kind = RequestKind::Form { id, answers, message: Some(card.at) };
+        self.request(None, kind).await?;
+        Ok(self.card("Approve").0.message.text())
+    }
+
     /// Approves the last card, and returns what is there afterwards.
     async fn approve(&self) -> String {
-        let sent = self.sent();
-        let card = sent.iter().rev().find(|sent| !sent.message.buttons().is_empty()).unwrap();
-        let button = card.message.buttons().iter().find(|button| button.label == "Approve");
-        let kind = RequestKind::Button { id: button.unwrap().id.to_string(), message: card.at };
+        let (card, kind) = self.card("Approve");
         let answer = self.request(None, kind).await.unwrap_or_else(|refusal| refusal);
         if !answer.is_empty() {
             return answer;

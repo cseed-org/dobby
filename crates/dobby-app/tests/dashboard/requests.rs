@@ -225,6 +225,122 @@ async fn answers_survive_a_card_that_could_not_be_sent() {
 }
 
 #[tokio::test]
+async fn an_edited_purchase_is_what_goes_out() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.send_file(30, "receipt.pdf", PDF).await;
+    world.say(31, "done").await;
+    let unclear = world.edit(&[("unit", "a lot")]).await.unwrap_err();
+    assert!(unclear.contains("couldn't read that amount"), "{unclear}");
+    let card = world.edit(&[("title", "Better pizza"), ("unit", "$10")]).await.unwrap();
+    for line in [
+        "Title: Better pizza",
+        "Shop: Synthetic Pizza",
+        "Price: 3 × $10.00",
+        "Tax and shipping: $4.00",
+        "Total: $34.00",
+        "Reason: Dinner",
+        "File: receipt.pdf",
+    ] {
+        assert!(card.contains(line), "{line}: {card}");
+    }
+    assert!(world.approve().await.contains("is on its way"));
+    let sent = world.test.dashboard.edit(|state| state.purchases.clone());
+    let [(_, sent)] = sent.as_slice() else { panic!("one request, not {}", sent.len()) };
+    assert_eq!((sent.title.expose(), sent.total_cents), ("Better pizza", 3400));
+    assert_eq!((sent.status, sent.attachments), (PurchaseStatus::Submitted, 1));
+}
+
+#[tokio::test]
+async fn an_edited_design_is_what_goes_out() {
+    let world = world().await;
+    world.command("request", Some(("kind", "design"))).await;
+    let answers = ["1", "Poster", "Big letters", "A4", "skip", "skip", "2"];
+    for (id, answer) in (10..).zip(answers) {
+        world.say(id, answer).await;
+    }
+    let card = world.edit(&[("brief", "Small letters"), ("formats", " ")]).await.unwrap();
+    assert!(card.contains("Title: Poster") && card.contains("Small letters"), "{card}");
+    assert!(!card.contains("Formats") && !card.contains("Big letters"), "{card}");
+    assert!(world.approve().await.contains("The designers have your request!"));
+    assert_eq!(world.test.dashboard.edit(|state| state.designs.len()), 1);
+}
+
+#[tokio::test]
+async fn a_purchase_by_the_club_needs_no_receipt() {
+    let world = world().await;
+    world.command("request", Some(("kind", "purchase"))).await;
+    let link = "https://shop.example/pizza";
+    let answers = [
+        "2",
+        "Pizza",
+        "Synthetic Pizza",
+        link,
+        "1",
+        "12.50",
+        "0",
+        "Food",
+        "skip",
+        "skip",
+        "Dinner",
+    ];
+    for (id, answer) in (10..).zip(answers) {
+        let said = world.say(id, answer).await;
+        assert!(said.contains(" of 12.**"), "{answer}: {said}");
+    }
+    let card = world.say(31, "done").await;
+    assert!(card.contains("Paid by: the club") && card.contains(link), "{card}");
+    assert!(!card.contains("Event:") && !card.contains("Needed by:"), "{card}");
+    assert!(world.approve().await.contains("is on its way"));
+    assert_eq!(purchases(&world), [(PurchaseStatus::Submitted, 0)]);
+}
+
+#[tokio::test]
+async fn what_is_gone_from_the_dashboard_is_noticed_before_the_card() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    let events = world.test.dashboard.edit(|state| std::mem::take(&mut state.events));
+    let told = world.say(31, "done").await;
+    assert!(told.contains("event isn't on the dashboard any more"), "{told}");
+    world.test.dashboard.edit(|state| {
+        state.events = events;
+        state.options.as_mut().unwrap().funds.clear();
+    });
+    let told = world.say(32, "done").await;
+    assert!(told.contains("can't be used any more"), "{told}");
+    assert_eq!(purchases(&world), []);
+}
+
+#[tokio::test]
+async fn a_receipt_that_cannot_be_read_stops_the_request() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.send_file(30, "receipt.pdf", PDF).await;
+    world.test.discord.edit(|state| state.fail_next_read = Some(ErrorKind::Unavailable));
+    let told = world.say(31, "done").await;
+    assert!(told.contains("couldn't read a receipt from Discord"), "{told}");
+    assert!(world.say(32, "done").await.contains("Title: Pizza"));
+    world.test.discord.edit(|state| state.files.clear());
+    let answer = world.approve().await;
+    assert!(answer.contains("nothing was sent"), "{answer}");
+    assert_eq!(purchases(&world), []);
+}
+
+#[tokio::test]
+async fn a_receipt_that_became_something_else_is_not_sent() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.send_file(30, "receipt.pdf", PDF).await;
+    world.say(31, "done").await;
+    world.test.discord.edit(|state| {
+        state.files.values_mut().for_each(|file| *file = b"MZ program".to_vec());
+    });
+    let answer = world.approve().await;
+    assert!(answer.contains("nothing was sent"), "{answer}");
+    assert_eq!(purchases(&world), []);
+}
+
+#[tokio::test]
 async fn only_someone_the_dashboard_knows_can_start() {
     let world = world().await;
     world.test.dashboard.edit(|state| state.officers.clear());
