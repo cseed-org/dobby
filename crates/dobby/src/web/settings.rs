@@ -23,7 +23,7 @@ use dobby_core::{
     access::{AccessLevel, AccessPolicy},
     ids::{ChannelId, RoleId, UserId},
 };
-use dobby_store::{LastDigest, Setting, SettingChange};
+use dobby_store::{LastDigest, SettingChange};
 use std::collections::{BTreeMap, BTreeSet};
 
 const AUDIT_ENTRIES: u32 = 50;
@@ -64,7 +64,7 @@ impl Current {
             digest: DigestPlan::read(&services.store).await?,
             last_digest: services.store.digests().last().await?,
             late_events: settings.get(&LATE_EVENT_CHANNEL).await?,
-            approvals: settings.get(&APPROVALS_CHANNEL).await?,
+            approvals: settings.get(&APPROVALS_CHANNEL).await?.flatten(),
             relay: site.app.dm_relay().await?,
             zone: settings.get(&TIME_ZONE).await?.unwrap_or_else(|| DEFAULT_TIME_ZONE.into()),
         })
@@ -152,6 +152,20 @@ pub async fn save(
         }
         let outcome = match what.as_str() {
             "memory" => change_memory(&site, &visitor, &current, &fields).await?,
+            "approvals" => match chosen_channel(&current, &fields, current.approvals) {
+                Ok(channel) => {
+                    match site.app.set_approvals_channel(channel, visitor.session.user).await {
+                        Err(error) if error.kind() == ErrorKind::NotAllowed => {
+                            Outcome::Refused(error.user_text())
+                        }
+                        saved => {
+                            saved?;
+                            Outcome::Saved
+                        }
+                    }
+                }
+                Err(text) => Outcome::Refused(text),
+            },
             "relay" => match chosen_channel(&current, &fields, current.relay) {
                 // Everything remembered from it would go, and only turning it off asks first.
                 Ok(Some(channel)) if current.remembered.contains(&channel) => {
@@ -194,7 +208,7 @@ enum Outcome {
 }
 
 const NOT_ONLY_OFFICERS: &str = "People who aren't officers can read that channel, or Dobby can't tell. \
-     Officers' drafts and events would show there, so nothing was saved.";
+     What is late for an event would show there, so nothing was saved.";
 const REMEMBERED: &str = "Dobby remembers that channel, and may never remember what people outside the \
      club write. Turn its memory off first, or choose another channel. Nothing was saved.";
 const NO_CHANNEL: &str = "Dobby can't see that channel. Nothing was saved.";
@@ -223,17 +237,15 @@ async fn change(
 ) -> Result<std::result::Result<Vec<SettingChange>, &'static str>> {
     let store = &site.app.services.store;
     let channel = |before| chosen_channel(current, fields, before);
-    let for_officers = async |setting: &Setting<ChannelId>, before| match channel(before) {
-        Ok(Some(chosen)) if !site.app.only_officers_see(chosen).await? => {
-            Ok(Err(NOT_ONLY_OFFICERS))
-        }
-        Ok(Some(chosen)) => SettingChange::set(setting, &chosen).map(|change| Ok(vec![change])),
-        Ok(None) => Ok(Ok(vec![SettingChange::clear(setting)])),
-        Err(text) => Ok(Err(text)),
-    };
     match what {
-        "late-events" => for_officers(&LATE_EVENT_CHANNEL, current.late_events).await,
-        "approvals" => for_officers(&APPROVALS_CHANNEL, current.approvals).await,
+        "late-events" => match channel(current.late_events) {
+            Ok(Some(chosen)) if !site.app.only_officers_see(chosen).await? => {
+                Ok(Err(NOT_ONLY_OFFICERS))
+            }
+            Ok(Some(chosen)) => Ok(Ok(vec![SettingChange::set(&LATE_EVENT_CHANNEL, &chosen)?])),
+            Ok(None) => Ok(Ok(vec![SettingChange::clear(&LATE_EVENT_CHANNEL)])),
+            Err(text) => Ok(Err(text)),
+        },
         "roles" => match policy(current, fields) {
             Ok(policy) => Ok(Ok(vec![SettingChange::set(&ACCESS_POLICY, &policy)?])),
             Err(text) => Ok(Err(text)),

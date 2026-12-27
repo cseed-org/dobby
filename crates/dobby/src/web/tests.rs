@@ -336,6 +336,7 @@ async fn what_the_server_does_not_have_is_refused() {
         ("digest", ("time", "25:00")),
         ("digest", ("channel", "99")),
         ("late-events", ("channel", "99")),
+        ("approvals", ("channel", "99")),
     ] {
         let refused = browser.save(what, &[field]).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{what} {field:?}");
@@ -404,18 +405,22 @@ async fn a_channel_that_others_than_officers_read_is_refused_for_what_only_offic
     let refused = browser.save("approvals", &[("channel", "8")]).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     browser.save("roles", &[("role-50", "Officer"), ("role-51", "Member")]).await;
-    for (what, setting) in [("approvals", &APPROVALS_CHANNEL), ("late-events", &LATE_EVENT_CHANNEL)]
-    {
+    let store = browser.test.app.services.store.clone();
+    let chosen = async || {
+        let settings = store.settings();
+        let approvals = settings.get(&APPROVALS_CHANNEL).await.unwrap().flatten();
+        [approvals, settings.get(&LATE_EVENT_CHANNEL).await.unwrap()]
+    };
+    for (index, what) in ["approvals", "late-events"].into_iter().enumerate() {
         let refused = browser.save(what, &[("channel", "7")]).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-        assert!(refused.text.contains("People who aren"), "{}", refused.text);
-        let store = browser.test.app.services.store.clone();
-        assert_eq!(store.settings().get(setting).await.unwrap(), None);
+        assert!(refused.text.contains("officer"), "{}", refused.text);
+        assert_eq!(chosen().await[index], None);
 
         assert_eq!(browser.save(what, &[("channel", "8")]).await.status, StatusCode::OK);
-        assert_eq!(store.settings().get(setting).await.unwrap(), Some(ChannelId::new(8)));
+        assert_eq!(chosen().await[index], Some(ChannelId::new(8)));
         assert_eq!(browser.save(what, &[("channel", "")]).await.status, StatusCode::OK);
-        assert_eq!(store.settings().get(setting).await.unwrap(), None);
+        assert_eq!(chosen().await[index], None);
     }
 }
 
