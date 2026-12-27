@@ -40,16 +40,13 @@ fn a_new_officer_is_welcomed_once_also_after_a_crash() {
     club.end();
 }
 
-/// The request to the dashboard went wrong after it was saved there. Dobby starts again, and a day
-/// passes with all its jobs.
+/// The request to the dashboard went wrong after it was saved there. A day passes with all Dobby's jobs.
 fn a_day_later(
     dashboard: &SimulatedDashboard,
     club: &mut Simulation,
     sam: UserId,
     card: &Seen,
 ) -> Vec<Seen> {
-    club.dobby.kill();
-    club.start();
     for time in ["2026-12-26T20:06:00Z", "2026-12-26T23:00:00Z", "2026-12-27T21:00:00Z"] {
         dashboard.set_time(time);
         club.set_time(time);
@@ -81,6 +78,8 @@ fn a_purchase_whose_answer_was_lost_is_sent_once_and_the_person_told() {
     club.discord.wait_for_message(club.discord.dm(sam), told);
     club.discord.wait_for_message(club.discord.dm(sam), UNSURE);
 
+    club.dobby.kill();
+    club.start();
     let seen = a_day_later(&dashboard, &mut club, sam, &card);
     assert_eq!((count(&seen, told), count(&seen, UNSURE)), (1, 1), "{seen:?}");
     club.end();
@@ -94,6 +93,11 @@ fn a_purchase_that_a_crash_interrupted_is_sent_once_and_the_person_told() {
     dashboard.fail_when("POST purchase-requests", Failure::Hangs);
     club.discord.press(sam, card.at.message, "Approve");
     dashboard.wait_for_request("POST purchase-requests");
+    club.dobby.kill();
+    club.start();
+    // The card still has its buttons.
+    let again = club.discord.press(sam, card.at.message, "Approve");
+    assert_eq!(club.discord.answer(again).private_to, Some(sam));
 
     let seen = a_day_later(&dashboard, &mut club, sam, &card);
     // On the card, and in a message of its own, because an edit notifies nobody.
