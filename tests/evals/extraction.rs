@@ -109,7 +109,7 @@ async fn text_becomes_fields_with_their_private_values() {
 async fn fields_that_do_not_fit_are_refused() {
     let test = TestApp::new(&[]).await;
     let invented = r#"{"summary": "[[email:00000001:9]]", "decisions": [], "tasks": []}"#;
-    for answer in ["{}", "not JSON", invented] {
+    for answer in ["{}", "", "not JSON", invented] {
         test.model
             .edit(|state| state.replies.extend([answer, answer].map(|text| reply(text.into()))));
         assert_eq!(notes(&test).await.unwrap_err().kind(), ErrorKind::Unavailable);

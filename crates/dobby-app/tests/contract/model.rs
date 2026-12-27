@@ -148,8 +148,6 @@ async fn a_failed_question_can_be_asked_again_and_quotes_nothing() {
         (status(500), Unavailable),
         (status(307).insert_header("location", "/other"), Unavailable),
         (status(200), Unavailable),
-        (ResponseTemplate::new(200).set_body_json(json!({"choices": []})), Unavailable),
-        (answer(&json!({"content": null}), "stop"), Unavailable),
         (late, Timeout),
     ];
     for (number, (response, kind)) in cases.into_iter().enumerate() {
@@ -191,6 +189,34 @@ async fn a_dead_endpoint_is_left_alone_after_three_tries() {
         let error = client.complete(&question()).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Unavailable);
     }
+    assert_eq!(client.ready().unwrap_err().kind(), ErrorKind::Unavailable);
+}
+
+#[tokio::test]
+async fn an_endpoint_that_hangs_is_left_alone_too() {
+    let server = MockServer::start().await;
+    let late = answer(&json!({"content": "late"}), "stop").set_delay(Duration::from_secs(60));
+    Mock::given(method("POST")).respond_with(late).mount(&server).await;
+    let (client, question) = (client(&server), question());
+    for _ in 0..3 {
+        assert!(client.ready().is_ok());
+        // Whoever asks stops waiting before the client's own two seconds are over.
+        let waited = tokio::time::timeout(Duration::from_millis(50), client.complete(&question));
+        assert!(waited.await.is_err());
+    }
+    let asked = tokio::time::timeout(Duration::from_secs(1), client.complete(&question)).await;
+    assert_eq!(asked.expect("at once").unwrap_err().kind(), ErrorKind::Unavailable);
+}
+
+#[tokio::test]
+async fn an_empty_answer_is_not_a_model_that_is_away() {
+    let nothing = ResponseTemplate::new(200).set_body_json(json!({"choices": []}));
+    for response in [nothing, answer(&json!({"content": null}), "stop")] {
+        let server = MockServer::start().await;
+        respond_once(&server, response).await;
+        let reply = client(&server).complete(&question()).await.unwrap();
+        assert!(reply.text.as_str().is_empty() && reply.tool_calls.is_empty() && !reply.cut_off);
+    }
 }
 
 #[tokio::test]
@@ -204,7 +230,8 @@ async fn an_answer_that_is_no_use_does_not_switch_the_model_off() {
     respond_once(&server, answer(&json!({"content": "pong"}), "stop")).await;
     let client = client(&server);
     for _ in 0..12 {
-        assert!(client.complete(&question()).await.is_err());
+        let reply = client.complete(&question()).await;
+        assert!(reply.is_err() || reply.unwrap().text.as_str().is_empty());
     }
     assert_eq!(client.complete(&question()).await.unwrap().text.as_str(), "pong");
 }
