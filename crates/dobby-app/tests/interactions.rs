@@ -67,6 +67,23 @@ fn a_command_in_the_server_brings_the_roles() {
     assert_eq!((name.as_str(), options.len()), ("greet", 1));
 }
 
+#[test]
+fn only_a_thread_brings_the_channel_it_belongs_to() {
+    let thread = Some(ChannelId::new(8));
+    // A public and a private thread, and one without its channel. A channel's parent is its category.
+    for (channel, parent) in [
+        (json!({"id": "7", "type": 11, "parent_id": "8"}), thread),
+        (json!({"id": "7", "type": 12, "parent_id": "8"}), thread),
+        (json!({"id": "7", "type": 11}), None),
+        (json!({"id": "7", "type": 0, "parent_id": "8"}), None),
+    ] {
+        let data = json!({"id": "102", "name": "greet", "type": 1});
+        let more = json!({"user": user(), "channel": channel, "data": data});
+        let request = Request::from_interaction(interaction(2, more)).unwrap();
+        assert_eq!((request.channel, request.parent), (ChannelId::new(7), parent), "{channel}");
+    }
+}
+
 #[derive(CommandModel, CreateCommand)]
 #[command(name = "receipt", desc = "Synthetic")]
 struct Receipt {
@@ -228,8 +245,14 @@ impl ButtonHandler for Forms {
 async fn a_form_is_shown_at_once_and_comes_back_to_its_feature() {
     let test = TestApp::new(&[Box::new(Forms)]).await;
     let app = &test.app;
-    let request =
-        |user, kind| Request { user, roles: None, channel: TestApp::CHANNEL, guild: None, kind };
+    let request = |user, kind| Request {
+        user,
+        roles: None,
+        channel: TestApp::CHANNEL,
+        parent: None,
+        guild: None,
+        kind,
+    };
     let message = MessageRef { channel: TestApp::CHANNEL, message: MessageId::new(1) };
     let press = |id: &str| RequestKind::Button { id: id.into(), message };
     let open = RequestKind::Command { name: "open".into(), options: vec![], resolved: None };
@@ -262,7 +285,7 @@ async fn a_failure_is_told_and_what_dobby_does_not_know_is_refused() {
     let app = &test.app;
     let plan = async |kind| {
         let (user, channel) = (TestApp::OFFICER, TestApp::CHANNEL);
-        app.plan(Request { user, roles: None, channel, guild: None, kind }).await
+        app.plan(Request { user, roles: None, channel, parent: None, guild: None, kind }).await
     };
     let command =
         |name: &str| RequestKind::Command { name: name.into(), options: vec![], resolved: None };

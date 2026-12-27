@@ -123,8 +123,10 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see. The chat of a voice
   channel is left out, unless the digest is posted in that channel. It names the club's events only if everyone who can see
   its channel is an officer, except where someone wrote one into a task's title.
-  It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
-  with `/task`, or at a meeting recorded in person is not in it.
+  It shows decisions, and accepted tasks that are due or late with their owners' names. A decision
+  that was only proposed, or is unclear, is marked so. What comes from a public thread counts like what comes from its
+  channel. Nothing from a private thread is in it, and no task made in a DM, in the Instagram DM
+  relay or its threads, or at a meeting recorded in person.
 - On Dobby's page, officers see whether the connections work. Only dashboard admins see and change the settings: the names of all
   channels that Dobby can see, also private ones, the server's roles, and the log of actions with names.
 - **Documents:** any officer can find, and ask about, every document that the club's Notion and Google accounts can open,
