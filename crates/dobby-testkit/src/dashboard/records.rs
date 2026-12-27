@@ -135,7 +135,7 @@ impl World {
         let sees_requests = self.scopes.contains(&SCOPES[2]);
         for change in &self.changes[seen..until] {
             let is_request = change["type"].as_str().is_some_and(|it| it.ends_with("_request"));
-            if is_request && !sees_requests {
+            if is_request && !sees_requests && self.changes.is_empty() {
                 continue;
             }
             if !items.contains(&change) {

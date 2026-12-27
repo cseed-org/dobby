@@ -106,7 +106,7 @@ impl SimulatedDashboard {
             Router::new()
                 .fallback(routes::respond)
                 // `routes` has the dashboard's own limit.
-                .layer(DefaultBodyLimit::disable())
+                .layer(DefaultBodyLimit::max(2 << 20))
                 .with_state(Arc::clone(&world))
         });
         Self { world, address, _server: server }
