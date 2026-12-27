@@ -1,7 +1,7 @@
 //! Slash commands, button presses and forms: what people do, and how Dobby may answer.
 
 use super::{
-    json,
+    files, json,
     rest::{self, Reply, found},
     world::{
         APPLICATION, DM, DOBBY, EPHEMERAL, GUILD, LOADING, Posted, Refusal, UNKNOWN_MESSAGE, VIEW,
@@ -144,7 +144,8 @@ pub fn callback(
     let answer = match (kind, source) {
         (4, _) => {
             check_body(data)?;
-            let id = world.post(Posted { private_to, ..rest::written(data, channel) });
+            let files = files::of_message(data, &[])?;
+            let id = world.post(Posted { private_to, files, ..rest::written(data, channel) });
             (Some(id), true)
         }
         (5, _) => {
@@ -227,7 +228,8 @@ pub fn webhook(
                 check_body(body)?;
                 let is_private = body["flags"].as_u64().unwrap_or_default() & EPHEMERAL != 0;
                 let private_to = is_private.then_some(person);
-                world.post(Posted { private_to, ..rest::written(body, channel) })
+                let files = files::of_message(body, &[])?;
+                world.post(Posted { private_to, files, ..rest::written(body, channel) })
             }
         },
         ["messages", which] => {
