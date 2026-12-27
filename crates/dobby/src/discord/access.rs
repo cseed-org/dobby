@@ -182,6 +182,11 @@ impl Server {
         let (Some((from, from_rules)), Some((to, to_rules))) = (find(audience), find(other)) else {
             return false;
         };
+        // Someone in time-out sees the audience's channel but can't join a voice channel, and the rules
+        // don't say who that is.
+        if audience != other && needed(to).contains(Permissions::CONNECT) {
+            return false;
+        }
         needed(to).iter().all(|bit| {
             // What they have for certain.
             let held = if to_see(from).contains(bit) { bit } else { Permissions::VIEW_CHANNEL };

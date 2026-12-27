@@ -62,3 +62,21 @@ async fn only_officers_see_a_channel_if_everyone_who_does_is_one() {
     let_in(TestApp::STRANGER);
     assert!(!only().await);
 }
+
+#[tokio::test]
+async fn a_history_that_dobby_may_not_read_is_refused() {
+    use dobby_core::{ErrorKind, ports::discord::MessageRange};
+    use dobby_testkit::TestApp;
+    let test = TestApp::new(&[]).await;
+    let posted = TestApp::posted(1, "text");
+    let (at, discord) = (posted.at, &test.app.services.discord);
+    test.discord.edit(|state| {
+        state.posted.push(posted);
+        state.unreadable.insert(at.channel);
+    });
+    let page = discord.messages(at.channel, MessageRange::Latest).await.unwrap_err();
+    let one = discord.message(at).await.unwrap_err();
+    assert_eq!((page.kind(), one.kind()), (ErrorKind::NotAllowed, ErrorKind::NotAllowed));
+    test.discord.edit(|state| state.unreadable.clear());
+    assert_eq!(discord.messages(at.channel, MessageRange::Latest).await.unwrap().len(), 1);
+}

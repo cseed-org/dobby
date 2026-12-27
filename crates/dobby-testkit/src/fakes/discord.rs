@@ -47,6 +47,8 @@ pub struct DiscordState {
     pub next_member_takes: Option<Duration>,
     /// Once this many members were looked up, every further lookup fails.
     pub member_lookups_left: Option<usize>,
+    /// Channels and threads whose history Dobby may not read.
+    pub unreadable: BTreeSet<ChannelId>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
     pub sent: Vec<SentMessage>,
 }
@@ -218,6 +220,9 @@ impl Discord for FakeDiscord {
             if let Some(kind) = state.fail_next_read.take() {
                 return Err(Error::new(kind, "a fake that was told to fail"));
             }
+            if state.unreadable.contains(&at.channel) {
+                return Err(Error::new(ErrorKind::NotAllowed, "reading a message"));
+            }
             let found = state.history(at.channel).into_iter().find(|message| message.at == at);
             Ok((state.hold_next_read.take(), found))
         })?;
@@ -234,6 +239,9 @@ impl Discord for FakeDiscord {
         range: MessageRange,
     ) -> Result<Vec<PostedMessage>> {
         self.0.call(|state| {
+            if state.unreadable.contains(&channel) {
+                return Err(Error::new(ErrorKind::NotAllowed, "reading a channel's messages"));
+            }
             let mut found = state.history(channel);
             match range {
                 MessageRange::Latest => {}

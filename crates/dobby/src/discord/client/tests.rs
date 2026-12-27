@@ -12,12 +12,16 @@ const CHANNEL: ChannelId = ChannelId::new(7);
 const PERSON: UserId = UserId::new(1);
 
 async fn rest(server: &MockServer) -> Rest {
+    let clock = Arc::new(FakeClock::at("2026-01-02T00:00:00Z".parse().unwrap()));
+    rest_at(server, clock)
+}
+
+fn rest_at(server: &MockServer, clock: Arc<FakeClock>) -> Rest {
     let http = Client::builder()
         .token("synthetic".into())
         .proxy(server.address().to_string(), true)
         .build();
     let origin = Url::parse(&server.uri()).unwrap();
-    let clock = Arc::new(FakeClock::at("2026-01-02T00:00:00Z".parse().unwrap()));
     Rest::new(Arc::new(http), GuildId::new(GUILD), clock, Some(origin)).unwrap()
 }
 
@@ -357,10 +361,27 @@ async fn an_empty_page_is_told_apart_from_a_history_dobby_may_not_read() {
         answer(&server, "GET", &format!("channels/{id}"), 200, channel).await;
         answer(&server, "GET", &format!("channels/{id}/messages"), 200, json!([])).await;
     }
-    let rest = rest(&server).await;
-    assert!(rest.messages(CHANNEL, MessageRange::Latest).await.unwrap().is_empty());
-    let hidden = rest.messages(ChannelId::new(8), MessageRange::Latest).await.unwrap_err();
-    assert_eq!(hidden.kind(), ErrorKind::NotAllowed);
+    let clock = Arc::new(FakeClock::at("2026-01-02T00:00:00Z".parse().unwrap()));
+    let rest = rest_at(&server, clock.clone());
+    let read = async |id| rest.messages(ChannelId::new(id), MessageRange::Latest).await;
+    let asked = async || {
+        let requests = server.received_requests().await.unwrap();
+        requests.iter().filter(|request| request.url.path().ends_with("/members/1")).count()
+    };
+    assert!(read(7).await.unwrap().is_empty() && read(7).await.unwrap().is_empty());
+    assert_eq!(asked().await, 1, "Dobby's own access is kept for a minute");
+    assert_eq!(read(8).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+    assert_eq!(read(8).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+    assert_eq!(asked().await, 3, "a no is asked for again each time");
+    clock.advance(SignedDuration::from_mins(1));
+    assert!(read(7).await.unwrap().is_empty());
+    assert_eq!(asked().await, 4);
+    // A person's access is never kept, not even that of Dobby's own account.
+    let place = [ChannelPlace { id: CHANNEL, parent: None }];
+    for _ in 0..2 {
+        assert!(!rest.visible_channels(PERSON, &place).await.unwrap().is_empty());
+    }
+    assert_eq!(asked().await, 6);
 }
 
 #[tokio::test]
