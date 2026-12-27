@@ -4,6 +4,7 @@ pub mod actions;
 mod answer;
 pub mod client;
 pub mod documents;
+mod guests;
 pub mod health;
 mod luma;
 mod posts;

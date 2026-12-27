@@ -196,6 +196,49 @@ fn a_disk_that_fills_up_is_named_before_it_is_full() {
 }
 
 #[test]
+fn it_says_whether_dobby_runs_with_the_settings_as_they_are() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("dobby.toml");
+    let write = |text: &str| {
+        std::fs::write(&file, format!("data_dir = '{}'\n{text}", folder.path().display())).unwrap();
+    };
+    let look = || running(&Config::load(Some(&file)).unwrap());
+    write("");
+    assert!(matches!(look(), Finding::Unused(_)), "nothing is set up yet");
+    let secret = folder.path().join("secrets/discord-token");
+    std::fs::create_dir(secret.parent().unwrap()).unwrap();
+    std::fs::write(&secret, "synthetic").unwrap();
+    assert!(matches!(look(), Finding::Warning(text) if text.contains("docker compose up -d")));
+
+    let start = || {
+        let lock = lock::DataLock::take(folder.path()).unwrap();
+        lock.note_settings(&Config::load(Some(&file)).unwrap()).unwrap();
+        lock
+    };
+    let is_old = || matches!(look(), Finding::Broken(text) if text.contains("compose restart"));
+    let back = |file: &Path| {
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(long_ago).unwrap();
+    };
+    let lock = start();
+    assert!(matches!(look(), Finding::Good(_)));
+    // Also when the clock went back in between.
+    back(&secret);
+    assert!(is_old());
+    drop(lock);
+    let lock = start();
+    assert!(matches!(look(), Finding::Good(_)));
+    back(&file);
+    assert!(is_old());
+    drop(lock);
+    let lock = start();
+    std::fs::remove_file(&secret).unwrap();
+    assert!(is_old());
+    drop(lock);
+    assert!(matches!(look(), Finding::Unused(_)));
+}
+
+#[test]
 fn swap_on_a_disk_or_unknown_fails() {
     assert!(matches!(judge(&Swap::OnDisk), Finding::Broken(_)));
     assert!(matches!(judge(&Swap::Unknown), Finding::Broken(_)));

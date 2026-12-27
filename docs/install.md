@@ -53,7 +53,15 @@ already prints 2 or higher, go on with step 3.
    sudo usermod -aG docker $USER
    ```
 
-4. Keep memory off the disk: do the steps under [Swap](#swap). They end with a restart, which step 3 needs too.
+4. Keep memory off the disk, and restart, which step 3 needs too. This is for a new Raspberry Pi OS; [Swap](#swap) says why,
+   and what to do on an older one or another Linux.
+
+   ```sh
+   sudo mkdir -p /etc/rpi/swap.conf.d
+   printf '[Main]\nMechanism=zram\n' | sudo tee /etc/rpi/swap.conf.d/80-dobby.conf
+   sudo reboot
+   ```
+
 5. After the restart, this must print 2 or higher:
 
    ```sh
@@ -75,6 +83,8 @@ docker compose up -d
 
 This installs exactly that version, and it stays until you [update](#update). Git's note about a "detached HEAD" is
 expected.
+
+If Dobby was already running before `setup`, the last command changes nothing: run `docker compose restart` instead.
 
 `setup` goes through seven parts, tries each value for real and saves it as soon as it works:
 
@@ -146,6 +156,8 @@ then treat the two as one site, and the sign-in works inside the dashboard.
 
 ## Check it
 
+Run this in the `dobby` folder, like every `docker compose` command here:
+
 ```sh
 docker compose run --rm dobby doctor
 ```
@@ -153,6 +165,21 @@ docker compose run --rm dobby doctor
 `doctor` tries each part and prints one line for it: `ok`, `unused`, `WARNING` (Dobby works, but not all of it) or `BROKEN`,
 with the fix. It also asks the model, which wakes one that is asleep: that can take minutes, and cost a little. `doctor --list` lists the checks, and `doctor swap` does only that one. If you are still stuck, see
 [Support](../SUPPORT.md).
+
+### Every day
+
+| To | Run |
+| --- | --- |
+| See whether Dobby runs | `docker compose ps` |
+| See what it did last | `docker compose logs --tail 50 dobby` |
+| Stop it, and start it again | `docker compose stop`, then `docker compose up -d` |
+
+Dobby starts again by itself after the machine restarts or loses power, unless you stopped it. Without the internet it keeps running, and
+connects by itself when the internet is back. `docker compose ps` calls it healthy meanwhile, but `doctor` names what it can't
+reach.
+
+Dobby goes by the machine's clock. If reminders come at the wrong time or its page doesn't let anyone in, look at `timedatectl`: it
+should say `System clock synchronized: yes`. If it doesn't, run `sudo timedatectl set-ntp true`.
 
 ### Disk space
 
@@ -165,15 +192,8 @@ limits, and dashboard admins see it on the status page of Dobby's page. Free som
 When memory runs short, Linux can move parts of it to disk, which is called swap. A recording must never end up there, so
 `doctor` fails if swap is on a disk, even if you don't record. Raspberry Pi OS uses the disk by default.
 
-**A new Raspberry Pi OS** has the `rpi-swap` package. Keep swap in compressed memory only, and restart:
-
-```sh
-sudo mkdir -p /etc/rpi/swap.conf.d
-printf '[Main]\nMechanism=zram\n' | sudo tee /etc/rpi/swap.conf.d/80-dobby.conf
-sudo reboot
-```
-
-This also removes the old swap file. The setting is from the package's
+**A new Raspberry Pi OS** has the `rpi-swap` package. Step 4 of [Prepare the machine](#prepare-the-machine) keeps swap in
+compressed memory only. This also removes the old swap file. The setting is from the package's
 [manual](https://github.com/raspberrypi/rpi-swap/blob/HEAD/man/man5/swap.conf.5).
 
 **An older Raspberry Pi OS** has `dphys-swapfile`, which turns swap on at every start. If
@@ -212,7 +232,42 @@ docker compose run --rm dobby doctor
 
 [Backups](configuration.md#backups) says where the backup is and how to restore it.
 
-**To fill in** (hardening stage): how to go back a version.
+### Go back a version
+
+Put the version you had in place of `X.Y.Z`:
+
+```sh
+docker compose stop
+git checkout vX.Y.Z
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+If `docker compose ps` says `Restarting`, the newer version has changed the database, and the old one can't read it. Then restore
+the backup you made before the update. **What came after that backup is lost.**
+
+```sh
+docker compose stop
+docker compose run --rm dobby restore --discard-current dobby-20270115-180000.sqlite3
+docker compose up -d
+```
+
+With a wrong name, `restore` lists the backups there are.
+
+## Uninstall
+
+This deletes everything Dobby knows, with its keys and backups. To keep a backup, first
+[copy one to the machine itself](configuration.md#backups), outside this folder.
+
+```sh
+docker compose down --volumes --rmi all
+cd ..
+rm -rf dobby
+```
+
+Then take away its access: delete the application in Discord's [Developer Portal](https://discord.com/developers/applications),
+have a dashboard admin revoke Dobby's token, and delete its Composio and Luma keys if it had any. If it had a page, remove its address from the tunnel.
 
 ## Move from the Python version
 

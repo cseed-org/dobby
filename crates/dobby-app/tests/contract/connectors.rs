@@ -272,6 +272,8 @@ async fn every_action_goes_to_its_service_by_name_and_version() {
         (Service::Notion, "notion", "20261211_00", "NOTION_APPEND_TEXT_BLOCKS"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_FIND_FILE"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_GET_FILE_METADATA"),
+        (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_CREATE_FOLDER"),
+        (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_MOVE_FILE"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_TRASH_FILE"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_CREATE_PERMISSION"),
         (Service::GoogleDocs, "googledocs", "20261214_00", "GOOGLEDOCS_GET_DOCUMENT_PLAINTEXT"),
@@ -349,6 +351,13 @@ async fn luma_is_asked_directly() {
     assert_eq!(port.status(Service::Luma).await.unwrap(), ConnectionStatus::Connected);
     assert_eq!(port.status(Service::Notion).await.unwrap(), ConnectionStatus::NotConnected);
     call(&port, Service::Luma, actions::luma::EVENTS).await.unwrap();
+    // Written out again, so that a slip in the list is noticed.
+    for (verb, place) in
+        [("GET", "/v1/events/guests/get"), ("POST", "/v1/events/guests/update-status")]
+    {
+        given(verb, place).respond_with(ok()).expect(1).mount(&server).await;
+        call(&port, Service::Luma, place).await.unwrap();
+    }
     let lost = call(&port, Service::Luma, actions::luma::INVITE).await.unwrap_err();
     assert!(may_have_happened(&lost));
 }

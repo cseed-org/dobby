@@ -18,6 +18,10 @@ use std::{
 };
 use url::Url;
 
+const NEW_TOKEN: &str = "Ask a dashboard admin whether the token was revoked, and for a new one.";
+const FULL_TOKEN: &str =
+    "Ask a dashboard admin for a token with all three dobby permissions, and give it to setup.";
+const NEW_KEY: &str = "Ask whoever runs the endpoint for a key that works, and run setup again.";
 const CHECKING: &str = "checking a connection";
 const MODEL: &str = "The model";
 const TIME_LIMIT: Duration = Duration::from_secs(20);
@@ -45,6 +49,13 @@ pub struct Problem {
     pub fix: &'static str,
     /// The value is certainly wrong. Otherwise the service couldn't be asked, and it may be right.
     pub refused: bool,
+}
+
+impl Problem {
+    /// The address is right, and another token or key is needed.
+    pub fn blames_the_key(&self) -> bool {
+        [NEW_TOKEN, FULL_TOKEN, NEW_KEY].contains(&self.fix)
+    }
 }
 
 pub type Checked<T> = std::result::Result<T, Problem>;
@@ -235,10 +246,7 @@ impl Live {
                 let models = answer.list("data").ok_or_else(no_model)?;
                 Ok(models.iter().map(|model| readable(&model["id"])).collect())
             }
-            401 | 403 => Err(refused(
-                "The model endpoint doesn't accept the key",
-                "Ask whoever runs the endpoint for a key that works, and run setup again.",
-            )),
+            401 | 403 => Err(refused("The model endpoint doesn't accept the key", NEW_KEY)),
             404 | 405 => Err(no_model()),
             status => Err(failing(MODEL, status)),
         }
@@ -449,14 +457,14 @@ fn judge(answer: &Answer) -> Checked<()> {
     match answer.status {
         200 | 404 => Ok(()),
         // Without the dashboard's own kind of error, Cloudflare Access answered.
-        401 if answer.code().is_some() => Err(refused(
-            "The dashboard doesn't accept Dobby's token",
-            "Ask a dashboard admin whether the token was revoked, and for a new one.",
-        )),
+        401 if answer.code().is_some() => {
+            Err(refused("The dashboard doesn't accept Dobby's token", NEW_TOKEN))
+        }
         403 if answer.code().is_some() => Err(lacks("dobby:read")),
         300..=399 | 401 | 403 => Err(refused(
-            "Cloudflare Access stopped Dobby on the way to the dashboard",
-            "Check the service token's client ID and secret, and that it may use /api/agent.",
+            "Something in front of the dashboard, such as Cloudflare Access, stopped Dobby",
+            "Check the address. If Cloudflare Access is there, Dobby needs the client ID and secret of \
+             a service token that may use /api/agent.",
         )),
         status => Err(failing("The dashboard", status)),
     }
@@ -467,7 +475,7 @@ fn lacks(permission: &str) -> Problem {
         format!(
             "Dobby's token may not use {permission}, or whoever made the token is no longer an admin"
         ),
-        "Ask a dashboard admin for a token with all three dobby permissions, and give it to setup.",
+        FULL_TOKEN,
     )
 }
 

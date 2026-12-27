@@ -1,6 +1,6 @@
 //! Finding documents. The services search; this code decides which one was meant.
 
-use super::{CONTEXT, invalid, links};
+use super::{CONTEXT, folders::is_folder, invalid, links};
 use crate::{
     App,
     connectors::{
@@ -20,8 +20,9 @@ const SHOWN: usize = 10;
 const LOOKED_AT: usize = 50;
 const MAX_PAGES: usize = 5;
 const GOOGLE_DOC: &str = "application/vnd.google-apps.document";
-const FIELDS: &str = "nextPageToken,incompleteSearch,files(id,name,mimeType,ownedByMe,driveId)";
-const FILE_FIELDS: &str = "id,name,mimeType,ownedByMe,driveId,trashed";
+const FIELDS: &str =
+    "nextPageToken,incompleteSearch,files(id,name,mimeType,ownedByMe,driveId,parents)";
+const FILE_FIELDS: &str = "id,name,mimeType,ownedByMe,driveId,parents,trashed";
 const FOLDER: &str = "application/vnd.google-apps.folder";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +37,8 @@ pub struct Document {
     pub title: String,
     pub kind: Kind,
     pub owner: Owner,
+    /// The ID of the folder it is in, if Google told it.
+    pub folder: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,11 +117,15 @@ impl Place {
             Self::Notion => title.to_owned(),
             Self::Google => format!("name = '{}' and trashed = false", quoted(title)),
         };
+        self.only(app, title, &query).await
+    }
+
+    async fn only(self, app: &App, title: &str, query: &str) -> Result<Document> {
         let wanted = title.trim().to_lowercase();
         let mut only: Option<Document> = None;
         let mut page = None;
         for _ in 0..MAX_PAGES {
-            let found = self.ask(app, &query, LOOKED_AT, page.as_deref()).await?;
+            let found = self.ask(app, query, LOOKED_AT, page.as_deref()).await?;
             for document in found.documents {
                 let is_same = document.title.trim().to_lowercase() == wanted;
                 if !is_same || only.as_ref().is_some_and(|only| only.id == document.id) {
@@ -240,7 +247,9 @@ impl Place {
             }
         };
         let title = if title.trim().is_empty() { "Untitled".to_owned() } else { title };
-        Some(Document { place: self, id, title, kind, owner })
+        let folder = item["parents"][0].as_str().filter(|id| answer::is_id(id));
+        let folder = folder.map(str::to_owned);
+        Some(Document { place: self, id, title, kind, owner, folder })
     }
 }
 
@@ -253,6 +262,30 @@ pub async fn document(app: &App, place: Place, name: &str) -> Result<Document> {
         Some((place, id)) => place.open(app, &id).await,
         None => place.find(app, name).await,
     }
+}
+
+/// The one folder in Drive with this exact title or link. A file with the same title doesn't count.
+pub async fn folder(app: &App, name: &str) -> Result<Document> {
+    let folder = match links::named_by(name)? {
+        Some((place, id)) => place.open(app, &id).await?,
+        None => Place::Google.only(app, name, &folders_named(name)).await?,
+    };
+    if is_folder(&folder) {
+        Ok(folder)
+    } else {
+        Err(invalid("That is not a folder in Google Drive."))
+    }
+}
+
+fn folders_named(name: &str) -> String {
+    format!("name = '{}' and mimeType = '{FOLDER}' and trashed = false", quoted(name))
+}
+
+/// Whether Drive has a folder with this name, wherever it is.
+pub async fn has_folder(app: &App, name: &str) -> Result<bool> {
+    let found = Place::Google.ask(app, &folders_named(name), LOOKED_AT, None).await?;
+    let wanted = name.trim().to_lowercase();
+    Ok(found.documents.iter().any(|folder| folder.title.trim().to_lowercase() == wanted))
 }
 
 impl Owner {

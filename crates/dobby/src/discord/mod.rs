@@ -106,7 +106,10 @@ pub fn connect(config: &Config) -> Result<Arc<dyn Discord>> {
 /// Hears and answers people until `stop` turns true.
 pub async fn run(config: &Config, app: &Arc<App>, stop: watch::Receiver<bool>) -> Result<()> {
     let Some(connection) = Connection::new(config)? else {
-        tracing::warn!("Discord is not set up: only jobs and health checks run");
+        tracing::warn!(
+            "Discord is not set up, so Dobby answers nobody. Run docker compose run --rm dobby setup, \
+             then docker compose restart"
+        );
         return Ok(());
     };
     gateway::run(Arc::new(connection), Arc::clone(app), stop).await;
