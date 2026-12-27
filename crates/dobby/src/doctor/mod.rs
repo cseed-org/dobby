@@ -9,6 +9,7 @@ use crate::{
         DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY, SECRET_FILES,
     },
     disk::Space,
+    lock::{self, InUse},
     setup::live::{Access, Live, Outsiders, Problem},
 };
 use dobby_app::{app::ACCESS_POLICY, features::confirmations::APPROVALS_CHANNEL};
@@ -20,6 +21,7 @@ use swap::Swap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Check {
     Settings,
+    Running,
     Files,
     Database,
     Disk,
@@ -34,8 +36,9 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Settings,
+        Self::Running,
         Self::Files,
         Self::Database,
         Self::Disk,
@@ -52,6 +55,7 @@ impl Check {
     pub const fn about(self) -> &'static str {
         match self {
             Self::Settings => "dobby.toml can be read, and nothing in it is for tests only",
+            Self::Running => "Dobby runs, and with the settings as they are now",
             Self::Files => "only Dobby can read its secrets",
             Self::Database => "the database is whole",
             Self::Disk => "the disk has space left",
@@ -114,6 +118,7 @@ const NOT_SET_UP: &str = "docker compose run --rm dobby setup";
 pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
     match check {
         Check::Settings => settings(config),
+        Check::Running => running(config),
         Check::Files => files(config),
         Check::Database => database(config).await,
         Check::Disk => space(Space::in_folder(&config.data_dir)),
@@ -152,6 +157,20 @@ fn settings(config: &Config) -> Finding {
             &format!("for tests only: {}", simulated.join(", ")),
             "remove these settings from dobby.toml",
         ),
+    }
+}
+
+fn running(config: &Config) -> Finding {
+    match lock::settings_in_use(config) {
+        InUse::These => Finding::Good("with the settings as they are now".into()),
+        InUse::Older => broken(
+            "Dobby still runs with the settings from before the last change",
+            "docker compose restart",
+        ),
+        InUse::Nothing if config.secrets.is_set(DISCORD_TOKEN) => {
+            warning("Dobby isn't running", "docker compose up -d")
+        }
+        InUse::Nothing => Finding::Unused("not started. Run setup first"),
     }
 }
 
@@ -198,7 +217,8 @@ async fn database(config: &Config) -> Finding {
         Ok(Ok(_)) => Finding::Good("whole".into()),
         _ => broken(
             "the database is damaged, or from a newer Dobby",
-            "update Dobby, or restore a backup: docs/configuration.md#backups",
+            "if you went back a version: docs/install.md#go-back-a-version. Otherwise restore a \
+             backup: docs/configuration.md#backups",
         ),
     }
 }

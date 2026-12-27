@@ -1,17 +1,20 @@
 //! Keeps two Dobbys from working on one data folder. Unlike an address, a lock on a file is also seen
 //! from another container that shares the folder.
 
+use crate::config::Config;
 use dobby_core::{Error, ErrorKind, Result};
 use std::{
     fs::{File, TryLockError},
+    io::Write,
     path::Path,
 };
 
 const LOCKING: &str = "locking the data folder";
+const FILE: &str = "dobby.lock";
 
 /// Held until it is dropped, or the process ends in any way.
 #[derive(Debug)]
-pub struct DataLock(#[allow(dead_code)] File);
+pub struct DataLock(File);
 
 impl DataLock {
     /// `ErrorKind::Conflict` when another process has it.
@@ -21,7 +24,7 @@ impl DataLock {
                 .caused_by(error)
         };
         let mut options = File::options();
-        let file = options.create(true).append(true).open(data_dir.join("dobby.lock"));
+        let file = options.create(true).append(true).open(data_dir.join(FILE));
         let file = file.map_err(failed)?;
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
@@ -29,6 +32,34 @@ impl DataLock {
                 .told("Dobby is running on this data folder. Stop it first: docker compose stop")),
             Err(TryLockError::Error(error)) => Err(failed(error)),
         }
+    }
+
+    /// Leaves word of the settings that this process runs with, for [`settings_in_use`].
+    pub fn note_settings(&self, config: &Config) -> Result<()> {
+        let mut file = &self.0;
+        let noted = file.set_len(0).and_then(|()| file.write_all(config.changed.as_bytes()));
+        noted.map_err(|error| Error::internal("noting which settings are in use").caused_by(error))
+    }
+}
+
+/// What a running Dobby works with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InUse {
+    /// None runs.
+    Nothing,
+    These,
+    /// They were changed since it started.
+    Older,
+}
+
+pub fn settings_in_use(config: &Config) -> InUse {
+    if !is_running(&config.data_dir) {
+        return InUse::Nothing;
+    }
+    match std::fs::read_to_string(config.data_dir.join(FILE)) {
+        Ok(noted) if !noted.is_empty() && noted != config.changed => InUse::Older,
+        // Without a note, a command such as `restore` has the lock.
+        _ => InUse::These,
     }
 }
 

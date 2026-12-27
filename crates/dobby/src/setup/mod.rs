@@ -310,6 +310,7 @@ impl Setup<'_, '_> {
     }
 
     async fn server(&mut self) -> Result<()> {
+        let mut was_asked = false;
         loop {
             let Some(token) = self.config.secrets.get(DISCORD_TOKEN).cloned() else {
                 return self.console.say("Set up the Discord bot first.");
@@ -325,7 +326,11 @@ impl Setup<'_, '_> {
                 }
             };
             let invite = live::invite(bot.id);
+            if servers.is_empty() && was_asked {
+                self.console.say("The bot isn't in any server yet.")?;
+            }
             let Some(index) = self.choose_server(&servers)? else {
+                was_asked = true;
                 self.console.say(&format!(
                     "Add the bot to Dobby's server: open this link, choose the server and press \
                      Authorize.\n  {invite}\nYou need the Manage Server permission there."
@@ -348,7 +353,7 @@ impl Setup<'_, '_> {
             [] => Ok(None),
             [only] => {
                 let question = format!("Is \"{}\" Dobby's server?", only.name);
-                Ok(self.console.agree(&question)?.then_some(0))
+                Ok(self.console.confirm(&question)?.then_some(0))
             }
             _ => {
                 let names = servers.iter().map(|server| server.name.clone());
@@ -391,8 +396,12 @@ impl Setup<'_, '_> {
             "Dobby thinks with a language model behind an OpenAI-compatible address. Ask a maintainer \
              for the club's address and key.",
         )?;
+        let mut known = None;
         loop {
-            let mut address = self.address("Model address", true)?;
+            let mut address = match known.take() {
+                Some(address) => address,
+                None => self.address("Model address", true)?,
+            };
             let Some(key) = self.secret_or_back("Model key")? else { continue };
             self.console.say("Asking the model. If it is asleep, this takes a few minutes…")?;
             let mut found = self.live.models(&address, &key).await;
@@ -418,7 +427,10 @@ impl Setup<'_, '_> {
                 Err(problem) if self.keeps_anyway(&problem)? => {
                     self.required("The model's name")?
                 }
-                Err(_) => continue,
+                Err(problem) => {
+                    known = problem.blames_the_key().then_some(address);
+                    continue;
+                }
             };
             // The person here can seldom change the endpoint, so what it lacks doesn't stop them.
             let thinking = if answers {
@@ -453,25 +465,22 @@ impl Setup<'_, '_> {
              the token: one for Dobby, with all three dobby permissions and no end date. Best an admin who \
              stays and doesn't approve purchases: they can't approve those made through Dobby.",
         )?;
+        let mut known = None;
         loop {
-            let address = self.address("Dashboard address", false)?;
-            let behind =
-                "Is the dashboard behind Cloudflare Access? If you don't know, ask who set it up";
-            let access = if self.console.agree(behind)? {
-                self.console
-                    .say("Dobby then needs the client ID and secret of a service token.")?;
-                let Some(id) = self.secret_or_back("Client ID")? else { continue };
-                let Some(secret) = self.secret_or_back("Client secret")? else { continue };
-                Some(Access { id, secret })
-            } else {
-                None
+            let (address, access) = match known.take() {
+                Some(known) => known,
+                None => match self.way_to_dashboard()? {
+                    Some(way) => way,
+                    None => continue,
+                },
             };
             let Some(token) = self.secret_or_back("Dashboard token")? else { continue };
             let found = self.live.officers(&address, access.as_ref(), &token).await;
             let key = match found {
                 Ok(officers) => {
-                    let active = officers.active;
-                    self.console.say(&format!("Works: it lists {active} active officers."))?;
+                    let (active, s) =
+                        (officers.active, if officers.active == 1 { "" } else { "s" });
+                    self.console.say(&format!("Works: it lists {active} active officer{s}."))?;
                     if !officers.tried_all {
                         self.console.say(NO_OFFICER_TO_TRY)?;
                     }
@@ -479,7 +488,10 @@ impl Setup<'_, '_> {
                     key.map_err(Some)
                 }
                 Err(problem) if self.keeps_anyway(&problem)? => Err(None),
-                Err(_) => continue,
+                Err(problem) => {
+                    known = problem.blames_the_key().then_some((address, access));
+                    continue;
+                }
             };
             let key = match key {
                 Ok(Some(key)) => Some(key),
@@ -514,6 +526,20 @@ impl Setup<'_, '_> {
             ];
             return self.save(&[(DASHBOARD_TOKEN, &token)], &settings);
         }
+    }
+
+    /// Its address, and the service token if it is behind Cloudflare Access. `None` to start again.
+    fn way_to_dashboard(&mut self) -> Result<Option<(String, Option<Access>)>> {
+        let address = self.address("Dashboard address", false)?;
+        let behind =
+            "Is the dashboard behind Cloudflare Access? If you don't know, ask who set it up";
+        if !self.console.agree(behind)? {
+            return Ok(Some((address, None)));
+        }
+        self.console.say("Dobby then needs the client ID and secret of a service token.")?;
+        let Some(id) = self.secret_or_back("Client ID")? else { return Ok(None) };
+        let Some(secret) = self.secret_or_back("Client secret")? else { return Ok(None) };
+        Ok(Some((address, Some(Access { id, secret }))))
     }
 
     /// Without Cloudflare Access, an earlier service token must not be sent any more.
@@ -568,7 +594,7 @@ impl Setup<'_, '_> {
         self.console.say(
             "Dobby has a page for its settings and for recording meetings. It needs an HTTPS address, \
              best a subdomain next to the dashboard's. docs/install.md shows how to make one.\n\
-             Without it, press Enter: Dobby works, but nobody can change its settings yet.",
+             Without it, press Enter: Dobby answers, but remembers no channel until it has a page.",
         )?;
         match self.existing(self.config.site.url.is_some())? {
             Existing::Change => {}
