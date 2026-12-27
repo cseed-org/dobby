@@ -174,6 +174,17 @@ impl Club {
                     *reminders += 1;
                     assert_eq!(*reminders, 1, "one reminder a day");
                 }
+                if message.text.contains("Will you take") {
+                    for title in &self.offered {
+                        let name = format!("**{title}**");
+                        let is_repeat = message.text.contains(&name)
+                            && self
+                                .dms
+                                .iter()
+                                .any(|dm| dm.contains("Will you take") && dm.contains(&name));
+                        assert!(!is_repeat, "{title} was offered in two DMs");
+                    }
+                }
                 self.waiting.retain(|title, _| !message.text.contains(&format!("**{title}**")));
                 self.dms.push(message.text);
             }
@@ -184,12 +195,6 @@ impl Club {
         // Everything that waits gets the time it needs.
         for _ in 0..24 {
             self.wait(SignedDuration::from_hours(2));
-        }
-        for title in &self.offered {
-            let name = format!("**{title}**");
-            let is_offer = |dm: &&String| dm.contains("Will you take") && dm.contains(&name);
-            let offers = self.dms.iter().filter(is_offer).count();
-            assert!(offers <= 1, "{title} came in {offers} DMs");
         }
         assert!(!self.offered.is_empty() && !self.reminders.is_empty(), "too short a run");
         self.simulation.end();
