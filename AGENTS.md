@@ -81,8 +81,10 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
   parameters, also the channel. Give `ApprovedCall::key` to services that ignore a repeat.
 - **HTTP** goes through `dobby_app::http`, which maps failures to an `ErrorKind` and never repeats a write. `Http::new`
   follows no redirect; `Http::following_results` is for the model only.
-- **What the model gets** is `RedactedText`, from a `RedactionScope` made for that one request. What it returns is
-  untrusted: check it, and restore placeholders only for the audience that will see them.
+- **What the model gets** is `RedactedText`, from an `agent::redaction_scope()` made for that one request. What it returns
+  is untrusted: check it, and restore placeholders only for the audience that will see them. Only `agent` asks the model
+  (tested): turn text into fields with `agent::extract`, and offer actions as tools. A tool that reads answers in a DM,
+  unless its `visibility` says that everyone in the channel may see it.
 - **Remembered messages**: ask `Discord::visible_channels` first and pass the result to the query. Never cache it. Read
   through the `readable_` views, which hide what was just edited or deleted. Delete with `Store::purge`.
 - **Errors**: `Error::new(kind, "what Dobby was doing")`. People see only `user_text()`. For a write, use a kind that
@@ -106,6 +108,7 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
 | `store` | `dobby-store` | Queries, migrations, reopening and backup, on real SQLite |
 | `contract` | `dobby-app/tests/contract/` | `dobby_testkit::contract` on each fake and on each real client in front of a mock server |
 | `e2e` | `tests/e2e/` | The real program against simulated services |
+| `unit` | `tests/evals/` | How Dobby behaves in chat, with a scripted model |
 | `privacy` | `tests/privacy/` | Promises to people: a failure blocks every merge |
 | `coverage` | `tests/coverage.json` | The least coverage, overall and for sensitive files. Raise a number, never lower it. Add new files that decide about access, approvals or private text, with their tests in a sibling `tests.rs`, which does not count |
 

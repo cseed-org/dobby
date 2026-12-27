@@ -9,7 +9,7 @@ use dobby_core::{
     action::ApprovalRule,
     form::{Answers, Field},
     ids::{ActionId, UserId},
-    output::Message,
+    output::{Message, Visibility},
     ports::model::ToolDefinition,
     redaction::RedactedText,
 };
@@ -32,6 +32,13 @@ pub enum Effect {
 pub trait ReadTool: Send + Sync {
     /// Checks the arguments again: a model wrote them.
     async fn run(&self, app: &App, call: ToolCall) -> Result<ToolOutput>;
+
+    /// Who sees the answer when someone asks in a channel. A private one goes to their DMs. A public
+    /// one is read by everyone there: use only what `Discord::visible_to_all_of` that channel
+    /// allows, and nothing about the asker's own requests.
+    fn visibility(&self) -> Visibility {
+        Visibility::Private
+    }
 }
 
 #[async_trait]

@@ -42,6 +42,10 @@ name = "e2e"
 path = "../../tests/e2e/main.rs"
 
 [[test]]
+name = "evals"
+path = "../../tests/evals/main.rs"
+
+[[test]]
 name = "privacy"
 path = "../../tests/privacy/main.rs"
 
