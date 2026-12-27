@@ -330,8 +330,8 @@ async fn a_question_is_answered_from_the_document_by_a_model_without_tools() {
     // JSON is the kind of output that has no tools.
     assert!(matches!(requests[0].output, OutputFormat::Json { .. }));
 
-    let page = json!({"markdown": "Something else", "truncated": true});
-    let test = world(NOTION, [pages(&[page("p1", "Plan")]), page]).await;
+    let content = json!({"markdown": "Something else", "truncated": true});
+    let test = world(NOTION, [pages(&[page("p1", "Plan")]), content]).await;
     model_says(&test, "");
     let text = read(&test, "notion").await.unwrap().message.text();
     assert!(text.contains("doesn't say") && text.contains("only the beginning"), "{text}");
