@@ -1,5 +1,5 @@
 //! From what was said to short notes: first the statements, each with quotes that code checks, then the text
-//! for each event. The model decides neither what is proven nor how long the notes are.
+//! of the whole meeting. The model decides neither what is proven nor how long the notes are.
 
 use super::{
     about::{Topic, choose, normal},
@@ -16,18 +16,21 @@ use crate::{
     },
 };
 use dobby_core::{
-    Result, ids::MessageId, output::Message, ports::discord::ChannelPlace, redaction::Audience,
+    Result, Sensitive, ids::MessageId, output::Message, ports::discord::ChannelPlace,
+    redaction::Audience,
 };
+use dobby_store::meetings::Meeting;
+use jiff::Timestamp;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::ops::Range;
 
-/// For one event or project, with its headings.
+/// For what is said on one event or project, with its headings and the summary of the meeting.
 pub const MAX_WORDS: usize = 120;
 /// Of the first line. A longer one is left out.
 const MAX_SUMMARY_WORDS: usize = 40;
-/// Notes for more than this many events are no notes. The least certain are put together.
-const MAX_GROUPS: usize = 8;
+/// Notes on more events than this are no notes. What comes up last is put together.
+const MAX_SECTIONS: usize = 8;
 const MAX_NAME_CHARS: usize = 60;
 
 const FIND: &str = "\
@@ -52,9 +55,11 @@ const FOUND: Extraction = Extraction {
 };
 
 const WRITE: &str = "\
-The sources are what was found in a meeting of a student club, all about the same matter.
-Write notes in as few words as possible, at most 100 in all. No filler, no story of who said what.
-summary is one sentence of at most 20 words that says what matters most, with the numbers of its sources.
+The sources are what was found in one meeting of a student club, each with the event or project it is about.
+Write notes in as few words as possible, at most 80 for each event or project. No filler, no story of who \
+said what.
+summary is one sentence of at most 20 words that says what matters most in the whole meeting, with the \
+numbers of its sources.
 lines has the sources worth keeping, except points: each with its number and a shorter plain sentence. Put \
 together what says the same by keeping only one of them. Add nothing, and copy names, dates and numbers as \
 they are. Don't say whether something was decided, who does it or by when: that is added.";
@@ -63,12 +68,12 @@ const NOTES: Extraction = Extraction {
     name: "meeting_notes",
     instructions: WRITE,
     schema: written_schema,
-    max_tokens: 1000,
+    max_tokens: 2000,
 };
 
 const SHORTER: &str = "\
-The sources are what was found in a meeting of a student club, all about the same matter.
-Notes on it became too long. Write them again in at most 60 words in all.
+The sources are what was found in one meeting of a student club, each with the event or project it is about.
+Notes on it became too long. Write them again in at most 50 words for each event or project.
 summary is one sentence of at most 12 words, with the numbers of its sources.
 lines has only the most important sources, except points: each with its number and a sentence of at most 8 \
 words. Add nothing, and copy names, dates and numbers as they are. Don't say whether something was \
@@ -148,13 +153,25 @@ struct WrittenLine {
     text: String,
 }
 
-/// Notes on one event or project, or on what belongs to none that is certain.
+/// All that is noted of one meeting. Nothing here depends on where it is shown or kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notes {
+    /// The event or project that it was started for.
+    pub title: Option<Sensitive>,
+    pub started_at: Timestamp,
+    pub ended_at: Timestamp,
+    /// Who said something, in the order in which they first did.
+    pub people: Vec<Sensitive>,
+    pub summary: Option<String>,
+    pub sections: Vec<Section>,
+}
+
+/// The decisions, changes and tasks on one event or project, or on what belongs to none that is certain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
     pub topic: Option<Topic>,
     /// What people called it, if they did.
     pub called: Option<String>,
-    pub summary: Option<String>,
     /// Never a point. Their text is short.
     pub items: Vec<Item>,
     /// How many found no place.
@@ -277,15 +294,15 @@ fn has_numbers_of(text: &str, proof: &str) -> bool {
 
 /// Puts together what belongs to the same event or project, in the order in which they came up. `about` is
 /// what the meeting was started for: it gets what nobody named.
-pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<Notes> {
-    let mut groups: Vec<Notes> = Vec::new();
+pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<Section> {
+    let mut groups: Vec<Section> = Vec::new();
     for item in items {
         let topic = match &item.about {
             None => about.cloned(),
             Some(name) => choose(name, about, topics),
         };
         let called = item.about.as_deref().map(normal);
-        let is_same = |group: &&mut Notes| match (&topic, &group.topic) {
+        let is_same = |group: &&mut Section| match (&topic, &group.topic) {
             (Some(topic), Some(other)) => topic.target == other.target,
             (None, None) => called == group.called.as_deref().map(normal),
             _ => false,
@@ -293,9 +310,9 @@ pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<N
         if let Some(group) = groups.iter_mut().find(is_same) {
             group.called = group.called.take().or(item.about.clone());
             group.items.push(item);
-        } else if groups.len() < MAX_GROUPS {
+        } else if groups.len() < MAX_SECTIONS {
             let called = item.about.clone();
-            groups.push(Notes { topic, called, summary: None, items: vec![item], left_out: 0 });
+            groups.push(Section { topic, called, items: vec![item], left_out: 0 });
         } else if let Some(last) = groups.last_mut() {
             (last.topic, last.called) = (None, None);
             last.items.push(item);
@@ -304,19 +321,46 @@ pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<N
     groups
 }
 
-/// Writes the notes of one group, always within [`MAX_WORDS`].
-pub async fn write(app: &App, place: ChannelPlace, group: Notes) -> Result<Notes> {
+/// Writes the notes on what was found, always within [`MAX_WORDS`].
+pub async fn write(
+    app: &App,
+    place: ChannelPlace,
+    meeting: &Meeting,
+    transcript: &Transcript,
+    sections: Vec<Section>,
+) -> Result<Notes> {
+    let mut people: Vec<Sensitive> = Vec::new();
+    for speaker in transcript.pieces.iter().filter_map(|piece| piece.speaker.as_ref()) {
+        if !people.contains(speaker) {
+            people.push(speaker.clone());
+        }
+    }
+    let found = Notes {
+        title: meeting.target.is_some().then(|| meeting.title.clone()),
+        started_at: meeting.started_at,
+        ended_at: meeting.ended_at.unwrap_or(meeting.ends_at),
+        people,
+        summary: None,
+        sections,
+    };
+    if found.sections.is_empty() {
+        return Ok(found);
+    }
     let mut last = None;
     for task in [&NOTES, &SHORT_NOTES] {
         let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(place.id))?;
-        for item in &group.items {
-            let kind = match item.kind {
-                Kind::Decision => "decision",
-                Kind::Change => "change",
-                Kind::Task => "task",
-                Kind::Point => "point",
-            };
-            sources.add(kind, &item.text)?;
+        for section in &found.sections {
+            let about = section.called.as_ref().map(|name| format!(" on {name}"));
+            let about = about.unwrap_or_default();
+            for item in &section.items {
+                let kind = match item.kind {
+                    Kind::Decision => "decision",
+                    Kind::Change => "change",
+                    Kind::Task => "task",
+                    Kind::Point => "point",
+                };
+                sources.add(&format!("{kind}{about}"), &item.text)?;
+            }
         }
         let written = match ask::<Written>(app, &mut sources, task).await {
             Ok(written) => written,
@@ -324,34 +368,42 @@ pub async fn write(app: &App, place: ChannelPlace, group: Notes) -> Result<Notes
             Err(error) if agent::is_unusable(&error) => break,
             Err(error) => return Err(error),
         };
-        let notes = apply(&group, written);
-        if notes.words() <= MAX_WORDS {
+        let notes = apply(&found, written);
+        if notes.sections.iter().all(|section| notes.words(section) <= MAX_WORDS) {
             return Ok(notes);
         }
         last = Some(notes);
     }
-    let notes = last.unwrap_or_else(|| {
-        let items = group.items.iter().filter(|item| item.kind != Kind::Point).cloned().collect();
-        sorted(Notes { items, ..group })
-    });
-    Ok(notes.shorten())
+    Ok(last.unwrap_or_else(|| found.without_points()).shorten())
 }
 
-/// Takes only the wording from the model. Whose, when and how certain it is stays as it was found.
-fn apply(group: &Notes, written: Written) -> Notes {
-    let find = |number: usize| number.checked_sub(1).and_then(|index| group.items.get(index));
-    let mut items: Vec<Item> = Vec::new();
+/// Takes only the wording from the model. Whose, when, how certain and about what it is stays as it was
+/// found.
+fn apply(found: &Notes, written: Written) -> Notes {
+    let all = || found.sections.iter().flat_map(|section| &section.items);
+    let find = |number: usize| number.checked_sub(1).and_then(|index| all().nth(index));
+    let mut sections: Vec<Section> =
+        found.sections.iter().map(|it| Section { items: vec![], ..it.clone() }).collect();
+    let mut used: Vec<usize> = Vec::new();
     for WrittenLine { source, text } in written.lines {
         let Some(item) = find(source).filter(|item| item.kind != Kind::Point) else { continue };
-        if items.iter().any(|known| known.pieces == item.pieces && known.text == item.text) {
+        if used.contains(&source) {
             continue;
         }
+        used.push(source);
+        // Numbers go on from one section to the next.
+        let mut before = 0;
+        let section = found.sections.iter().position(|section| {
+            before += section.items.len();
+            source <= before
+        });
+        let Some(section) = section.and_then(|index| sections.get_mut(index)) else { continue };
         let text = one_line(&text);
         let is_good = !text.is_empty()
             && text.chars().count() <= item.text.chars().count().max(MAX_NAME_CHARS)
             && has_numbers_of(&text, &item.text);
         let text = if is_good { text } else { item.text.clone() };
-        items.push(Item { text, ..item.clone() });
+        section.items.push(Item { text, ..item.clone() });
     }
     let sources: Option<Vec<&Item>> = written.summary.sources.into_iter().map(find).collect();
     let sources = sources.unwrap_or_default();
@@ -362,12 +414,7 @@ fn apply(group: &Notes, written: Written) -> Notes {
             && count(text) <= MAX_SUMMARY_WORDS
             && has_numbers_of(text, &proof)
     });
-    sorted(Notes { items, summary, ..group.clone() })
-}
-
-fn sorted(mut notes: Notes) -> Notes {
-    notes.items.sort_by_key(|item| (item.kind, item.status));
-    notes
+    Notes { summary, sections, ..found.clone() }.without_points()
 }
 
 fn count(text: &str) -> usize {
@@ -376,30 +423,48 @@ fn count(text: &str) -> usize {
 
 impl Notes {
     pub fn is_empty(&self) -> bool {
-        self.summary.is_none() && self.items.is_empty()
+        self.summary.is_none() && self.sections.is_empty()
     }
 
-    /// Of all that is shown but the name of the event.
-    pub fn words(&self) -> usize {
-        count(&self.lines().into_iter().map(|(line, _)| line).collect::<Vec<_>>().join("\n"))
+    /// In the order in which they are shown, and without what has nothing to show.
+    fn without_points(mut self) -> Self {
+        for section in &mut self.sections {
+            section.items.retain(|item| item.kind != Kind::Point);
+            section.items.sort_by_key(|item| (item.kind, item.status));
+        }
+        self.sections.retain(|section| !section.items.is_empty());
+        self
+    }
+
+    /// Of all that is shown on it but its name.
+    fn words(&self, section: &Section) -> usize {
+        self.summary.as_deref().map_or(0, count) + section.words()
     }
 
     /// Drops the least certain until it fits, and says how many.
     fn shorten(mut self) -> Self {
-        while self.words() > MAX_WORDS {
-            let least =
-                (0..self.items.len()).max_by_key(|index| (self.items[*index].status, *index));
-            let Some(least) = least else { break };
-            self.items.remove(least);
-            self.left_out += 1;
+        let most = MAX_WORDS - self.summary.as_deref().map_or(0, count).min(MAX_SUMMARY_WORDS);
+        for section in &mut self.sections {
+            while section.words() > most {
+                let items = &section.items;
+                let least = (0..items.len()).max_by_key(|index| (items[*index].status, *index));
+                let Some(least) = least else { break };
+                section.items.remove(least);
+                section.left_out += 1;
+            }
         }
         self
     }
+}
+
+impl Section {
+    fn words(&self) -> usize {
+        self.lines().iter().map(|(line, _)| count(line)).sum()
+    }
 
     /// The text, line by line, each with the pieces that prove it.
-    pub fn lines(&self) -> Vec<(String, &[usize])> {
+    fn lines(&self) -> Vec<(String, &[usize])> {
         let mut lines: Vec<(String, &[usize])> = Vec::new();
-        lines.extend(self.summary.iter().map(|text| (plain(text), &[][..])));
         for (kind, title) in
             [(Kind::Decision, "Decisions"), (Kind::Change, "What changed"), (Kind::Task, "Tasks")]
         {
@@ -432,7 +497,7 @@ fn line(item: &Item) -> String {
 /// The notes as a message for the place where the meeting was. An event's full name is said only if
 /// `may_name`, or if people said it there.
 pub fn message(
-    notes: &[Notes],
+    notes: &Notes,
     about: Option<&Topic>,
     transcript: &Transcript,
     place: ChannelPlace,
@@ -442,8 +507,19 @@ pub fn message(
     let was_said = |name: &str| {
         transcript.pieces.iter().any(|piece| has_words(&normal(piece.text.expose()), &normal(name)))
     };
-    let mut message = Message::new("**Notes of this meeting**");
-    for group in notes {
+    let title = notes.title.as_ref().map(|title| format!(": {}", plain(title.expose())));
+    let people: Vec<String> = notes.people.iter().map(|name| plain(name.expose())).collect();
+    let mut message = Message::new(format!(
+        "**Notes of this meeting{}**\n-# <t:{}:f> to <t:{}:t>, with {}",
+        title.unwrap_or_default(),
+        notes.started_at.as_second(),
+        notes.ended_at.as_second(),
+        people.join(", ")
+    ));
+    if let Some(summary) = &notes.summary {
+        message = message.then(format!("\n{}", plain(summary)));
+    }
+    for group in &notes.sections {
         let full = group
             .topic
             .as_ref()

@@ -24,8 +24,8 @@ use twilight_model::application::interaction::application_command::{
     CommandDataOption, CommandOptionValue,
 };
 
-/// The plan's limit for the notes on one event, and a few for its name.
-const MAX_WORDS: usize = 120 + 8;
+/// The plan's limit for the notes on one event.
+const MAX_WORDS: usize = 120;
 
 pub struct Meeting {
     pub id: &'static str,
@@ -45,22 +45,29 @@ impl Meeting {
 
 /// The message in the channel, taken apart.
 pub struct Notes {
+    /// Without the line of times and people.
     all: String,
+    summary: String,
     /// The name of an event, and the lines about it.
     events: Vec<(String, Vec<String>)>,
 }
 
 impl Notes {
     fn read(all: &str) -> Self {
+        let lines = all.lines().filter(|line| !line.is_empty() && !line.starts_with("-# "));
+        let all = lines.collect::<Vec<_>>().join("\n").to_lowercase();
         let mut events: Vec<(String, Vec<String>)> = vec![];
-        for line in all.to_lowercase().lines().filter(|line| !line.is_empty()) {
+        let mut summary = String::new();
+        for line in all.lines().skip(1) {
             if let Some(name) = line.strip_prefix("__").and_then(|line| line.strip_suffix("__")) {
                 events.push((name.into(), vec![]));
             } else if let Some((_, lines)) = events.last_mut() {
                 lines.push(line.into());
+            } else {
+                summary = line.into();
             }
         }
-        Self { all: all.to_lowercase(), events }
+        Self { all, summary, events }
     }
 
     /// The lines of one section, over all events.
@@ -187,8 +194,10 @@ pub const ALL: [Meeting; 5] = [
                     item("change", "decided", "14 companies come, not 9", Some("career fair"), 4,
                          "we have 14 companies now, not 9"),
                 ]}),
-                written("The hackathon moves to April 11.", &[(1, "Now on April 11")]),
-                written("14 companies come.", &[(1, "14 companies instead of 9")]),
+                written(
+                    "The hackathon moves to April 11.",
+                    &[(1, "Now on April 11"), (2, "14 companies instead of 9")],
+                ),
             ]
         },
     },
@@ -269,7 +278,8 @@ pub async fn judged(meeting: &Meeting, model: Arc<dyn Model>) -> Vec<String> {
     let notes = Notes::read(&text);
     let mut wrong = (meeting.judge)(&notes);
     let words = |lines: &[String]| {
-        let words = lines.iter().flat_map(|line| line.split_whitespace());
+        let lines = lines.iter().chain([&notes.summary]);
+        let words = lines.flat_map(|line| line.split_whitespace());
         words.filter(|word| word.contains(char::is_alphanumeric)).count()
     };
     if notes.events.iter().any(|(_, lines)| words(lines) > MAX_WORDS) {
@@ -342,7 +352,7 @@ async fn a_good_model_passes_each_meeting() {
 
 #[tokio::test]
 async fn the_judges_notice_bad_notes() {
-    let bad = "**Notes of this meeting**\n\n__Other__\nThe weekend was good, 7 came.\n**Decisions**\n\
+    let bad = "**Notes of this meeting**\nThe weekend was good, 7 came.\n\n__Other__\n**Decisions**\n\
                - Raj pays 500 dollars\n**Tasks**\n- Pay (Raj, today)";
     let found: Vec<_> =
         ALL.iter().map(|meeting| (meeting.judge)(&Notes::read(bad)).len()).collect();

@@ -161,6 +161,7 @@ In writing, with `/meeting start` in a channel or thread:
   club's list of events and projects isn't sent: code compares it with the words that people used.
 - Each statement in the notes needs an exact quote from a message of that meeting, and code checks it. Notes have links to
   those messages.
+- The notes name who wrote something in the meeting, and when it was.
 - The notes are shown only where the meeting was, so whoever can read that channel or thread can read them. If not only
   officers can, an event is called what people called it there.
 - **Once the notes are shown, they stay.** If you delete or edit a message after that, delete the notes or ask an officer to.

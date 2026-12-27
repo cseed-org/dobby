@@ -2,7 +2,7 @@
 
 use super::{
     about::{self, Topic},
-    notes::{self, Item, Notes},
+    notes::{self, Item, Notes, Section},
     transcript::{self, Transcript},
 };
 use crate::{
@@ -61,9 +61,9 @@ struct Progress {
     transcript: Transcript,
     /// By chunk.
     found: Vec<Vec<Item>>,
-    /// By group, once everything was found.
-    groups: Option<Vec<Notes>>,
-    written: Vec<Notes>,
+    /// Once everything was found.
+    sections: Option<Vec<Section>>,
+    written: Option<Notes>,
     failures: u32,
     changes: u32,
 }
@@ -152,21 +152,24 @@ impl WriteNotes {
         }
         let about =
             meeting.target.clone().map(|target| Topic { target, name: meeting.title.clone() });
-        let groups = match progress.groups.take() {
-            Some(groups) => groups,
+        let sections = match progress.sections.take() {
+            Some(sections) => sections,
             None => {
                 let items = progress.found.iter().flatten().cloned().collect();
                 notes::group(items, about.as_ref(), &topics(app, meeting).await)
             }
         };
-        progress.groups = Some(groups.clone());
-        for group in groups.into_iter().skip(progress.written.len()) {
-            if is_late() {
+        progress.sections = Some(sections.clone());
+        let written = match progress.written.take() {
+            Some(written) => written,
+            None if is_late() => {
+                save(&progress);
                 return Ok(Next::InAMinute);
             }
-            progress.written.push(notes::write(app, place, group).await?);
-            save(&progress);
-        }
+            None => notes::write(app, place, meeting, &progress.transcript, sections).await?,
+        };
+        progress.written = Some(written.clone());
+        save(&progress);
         // What was changed or deleted meanwhile must not be in them.
         if transcript::read(app, meeting).await? != progress.transcript {
             let changes = progress.changes + 1;
@@ -174,8 +177,6 @@ impl WriteNotes {
             save(&Progress { changes, failures: progress.failures, ..Progress::default() });
             return Ok(if is_often { Next::InAnHour } else { Next::InAMinute });
         }
-        let written: Vec<Notes> =
-            progress.written.iter().filter(|notes| !notes.is_empty()).cloned().collect();
         let message = if written.is_empty() {
             Message::new(NOTHING)
         } else {

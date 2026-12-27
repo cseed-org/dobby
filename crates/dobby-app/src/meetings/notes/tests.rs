@@ -6,32 +6,45 @@ fn item(kind: Kind, status: Status, text: &str) -> Item {
     Item { kind, status, text: text.into(), about, owner, due, pieces: vec![0] }
 }
 
+fn section(items: Vec<Item>) -> Section {
+    Section { topic: None, called: None, items, left_out: 0 }
+}
+
 fn notes(items: Vec<Item>) -> Notes {
-    Notes { topic: None, called: None, summary: None, items, left_out: 0 }
+    Notes {
+        title: None,
+        started_at: Timestamp::UNIX_EPOCH,
+        ended_at: Timestamp::UNIX_EPOCH,
+        people: vec![],
+        summary: None,
+        sections: vec![section(items)],
+    }
 }
 
 fn shown(notes: &Notes) -> String {
-    notes.lines().into_iter().map(|(line, _)| line).collect::<Vec<_>>().join("\n")
+    let lines = notes.sections.iter().flat_map(Section::lines).map(|(line, _)| line);
+    notes.summary.iter().cloned().chain(lines).collect::<Vec<_>>().join("\n")
 }
 
 #[test]
 fn they_have_a_fixed_order_leave_out_what_is_empty_and_say_what_is_uncertain() {
     let mut task = item(Kind::Task, Status::Decided, "Book *the* room");
     (task.owner, task.due) = (Some("Robin".into()), Some("Friday".into()));
-    let mut all = sorted(notes(vec![
+    let mut all = notes(vec![
         task,
         item(Kind::Decision, Status::Unclear, "Start at 6"),
         item(Kind::Decision, Status::Proposed, "Invite alumni"),
         item(Kind::Decision, Status::Decided, "Hold it on the lawn"),
-    ]));
+    ])
+    .without_points();
     all.summary = Some("The picnic is on the lawn.".into());
     assert_eq!(
         shown(&all),
         "The picnic is on the lawn.\n**Decisions**\n- Hold it on the lawn\n- Proposed: Invite alumni\n\
          - Unclear: Start at 6\n**Tasks**\n- Book \\*the\\* room (Robin, Friday)"
     );
-    assert_eq!(all.words(), 6 + 1 + 5 + 3 + 4 + 1 + 5);
-    assert!(notes(vec![]).is_empty() && shown(&notes(vec![])).is_empty());
+    assert_eq!(all.words(&all.sections[0]), 6 + 1 + 5 + 3 + 4 + 1 + 5);
+    assert!(notes(vec![]).without_points().is_empty());
 }
 
 #[test]
@@ -40,11 +53,11 @@ fn what_is_too_long_loses_the_least_certain_and_says_so() {
     let mut items = vec![item(Kind::Decision, Status::Unclear, ten)];
     items.extend(vec![item(Kind::Change, Status::Proposed, ten); 3]);
     items.extend(vec![item(Kind::Task, Status::Decided, ten); 9]);
-    let short = notes(items).shorten();
+    let short = notes(items).shorten().sections.remove(0);
     assert!(short.words() <= MAX_WORDS, "{}", short.words());
     assert_eq!((short.items.len(), short.left_out), (10, 3));
     assert!(short.items.iter().all(|item| item.kind != Kind::Decision));
-    assert!(shown(&short).ends_with("\nAnd 3 more, left out to stay short."));
+    assert_eq!(short.lines().pop().unwrap().0, "And 3 more, left out to stay short.");
 }
 
 fn written(summary: &str, sources: Vec<usize>, lines: &[(usize, &str)]) -> Written {
@@ -82,6 +95,16 @@ fn the_model_only_words_what_was_found() {
 }
 
 #[test]
+fn a_wording_stays_with_the_event_of_its_source() {
+    let mut found = notes(vec![item(Kind::Point, Status::Decided, "The gym is closed")]);
+    found.sections.push(section(vec![item(Kind::Decision, Status::Decided, "Meet at 6")]));
+    found.sections[1].called = Some("fair".into());
+    let good = apply(&found, written("Meet at 6.", vec![2], &[(2, "At 6"), (2, "At 6")]));
+    assert_eq!((good.sections.len(), good.sections[0].called.as_deref()), (1, Some("fair")));
+    assert_eq!(shown(&good), "Meet at 6.\n**Decisions**\n- At 6");
+}
+
+#[test]
 fn words_and_numbers_count_only_whole() {
     assert!(has_words("we meet robin, on friday", "robin"));
     assert!(!has_words("robins nest", "robin") && !has_words("robin", ""));
@@ -101,8 +124,8 @@ fn what_nobody_named_belongs_to_what_the_meeting_is_about() {
     };
     let items =
         || vec![about(None), about(Some("mixer")), about(Some("gala")), about(Some("Gala"))];
-    let sizes = |groups: Vec<Notes>| -> Vec<(Option<String>, usize)> {
-        let name = |it: &Notes| it.topic.as_ref().map(|topic| topic.name.expose().to_owned());
+    let sizes = |groups: Vec<Section>| -> Vec<(Option<String>, usize)> {
+        let name = |it: &Section| it.topic.as_ref().map(|topic| topic.name.expose().to_owned());
         groups.iter().map(|it| (name(it), it.items.len())).collect()
     };
     let (mixer, fair) = (Some("Spring mixer".into()), Some("Career fair".into()));
@@ -113,7 +136,7 @@ fn what_nobody_named_belongs_to_what_the_meeting_is_about() {
 
     let many = (0..20).map(|number| about(Some(&format!("thing {number}")))).collect();
     let groups = group(many, None, &topics);
-    assert_eq!(groups.len(), MAX_GROUPS);
-    assert_eq!(groups[MAX_GROUPS - 1].called, None);
+    assert_eq!(groups.len(), MAX_SECTIONS);
+    assert_eq!(groups[MAX_SECTIONS - 1].called, None);
     assert_eq!(groups.iter().map(|it| it.items.len()).sum::<usize>(), 20);
 }

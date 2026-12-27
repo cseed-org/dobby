@@ -78,6 +78,13 @@ fn last(test: &TestApp) -> String {
     test.discord.edit(|state| state.sent.last().unwrap().message.text())
 }
 
+/// The line with the times of a meeting that just ended by itself.
+fn when(test: &TestApp) -> String {
+    let ended_at = test.clock.now() - SignedDuration::from_mins(5);
+    let started_at = ended_at - SignedDuration::from_hours(3);
+    format!("\n-# <t:{}:f> to <t:{}:t>", started_at.as_second(), ended_at.as_second())
+}
+
 /// What the model got, one text for each request.
 fn requests(test: &TestApp) -> Vec<String> {
     use dobby_core::ports::model::ModelMessage;
@@ -99,7 +106,7 @@ async fn is_waiting(test: &TestApp) -> bool {
 }
 
 #[tokio::test]
-async fn two_events_get_notes_of_their_own_with_what_is_only_proposed_marked() {
+async fn two_events_are_kept_apart_and_what_is_only_proposed_is_marked() {
     let test = world().await;
     test.dashboard.edit(|state| {
         state.events.truncate(1);
@@ -119,15 +126,17 @@ async fn two_events_get_notes_of_their_own_with_what_is_only_proposed_marked() {
             task,
         ],
     );
-    written(&test, "The mixer is on the lawn.", &[(1, "On the lawn")]);
-    written(&test, "The start is open.", &[(1, "Start at 6")]);
-    written(&test, "The room gets booked.", &[(1, "Book the room")]);
+    let lines = [(1, "On the lawn"), (2, "Start at 6"), (3, "Book the room")];
+    written(&test, "The mixer is on the lawn.", &lines);
     write(&test).await;
     assert_eq!(
         last(&test),
-        "**Notes of this meeting**\n\n__the mixer__\nThe mixer is on the lawn.\n**Decisions**\n\
-         - On the lawn\n\n__career fair__\nThe start is open.\n**Decisions**\n- Proposed: Start at 6\
-         \n\n__Other__\nThe room gets booked.\n**Tasks**\n- Book the room (Robin, friday)"
+        format!(
+            "**Notes of this meeting**{}, with Sam, Robin\nThe mixer is on the lawn.\n\n__the mixer__\n\
+             **Decisions**\n- On the lawn\n\n__career fair__\n**Decisions**\n- Proposed: Start at 6\n\n\
+             __Other__\n**Tasks**\n- Book the room (Robin, friday)",
+            when(&test)
+        )
     );
     assert!(!is_waiting(&test).await);
     let first = &requests(&test)[0];
@@ -188,7 +197,11 @@ async fn what_is_not_proven_is_left_out() {
     // No "gala" was named, nor Ada, nor Monday.
     assert_eq!(
         last(&test),
-        "**Notes of this meeting**\n\n__Spring mixer__\nThe room gets booked.\n**Tasks**\n- Book the room"
+        format!(
+            "**Notes of this meeting: Spring mixer**{}, with Sam, Robin, Eve\nThe room gets booked.\n\n\
+             __Spring mixer__\n**Tasks**\n- Book the room",
+            when(&test)
+        )
     );
 }
 
@@ -211,7 +224,8 @@ async fn notes_that_are_too_long_are_asked_for_once_more_and_then_cut() {
     assert_eq!(requests(&test).len(), 3);
     assert!(text.contains("left out to stay short."), "{text}");
     let words = text.split_whitespace().filter(|word| word.contains(char::is_alphanumeric)).count();
-    assert!(words <= 120 + 5, "{words}");
+    // The title, the times, the people and the name of the section come on top.
+    assert!(words <= 120 + 12, "{words}");
 }
 
 #[tokio::test]
