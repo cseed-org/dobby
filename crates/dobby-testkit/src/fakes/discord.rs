@@ -164,7 +164,11 @@ fn arrive(
     channel: ChannelId,
     message: Message,
 ) -> MessageRef {
-    let at = MessageRef { channel, message: MessageId::new(FIRST_SENT + state.sent.len() as u64) };
+    // As on Discord, a later message has a higher ID.
+    let known =
+        state.posted.iter().map(|message| message.at).chain(state.sent.iter().map(|it| it.at));
+    let last = known.map(|at| at.message.get()).max().unwrap_or(0);
+    let at = MessageRef { channel, message: MessageId::new(FIRST_SENT.max(last + 1)) };
     for file in message.files() {
         state.files.insert(address(at, file), file.bytes().to_vec());
     }

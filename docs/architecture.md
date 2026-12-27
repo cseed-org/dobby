@@ -149,6 +149,17 @@ A meeting in writing is a row with the place, the organizer, and the IDs of Dobb
 What people wrote is not stored: Dobby reads what stands between those messages once the meeting has ended. A job ends one that
 nobody stopped, and a restart changes nothing.
 
+1. The text becomes a transcript: numbered pieces with a time and a speaker or "unknown", and the gaps between them. The steps
+   after this don't know where it came from.
+2. The extractor lane lists decisions, changes and tasks, each with quotes and with "decided", "proposed" or "unclear". Code
+   drops what has no exact quote, or a number, owner or date that isn't in it.
+3. Code groups them by event or project, from the words people used. If more than one fits, none is chosen.
+4. For each group the model writes a shorter wording. Status, owner and date stay as they were found. Code counts the words,
+   asks once for a shorter version above 120, and then drops the least certain and says how many.
+5. Dobby reads the meeting again. If anything changed, it begins anew. Then it shows the notes.
+
+Each answer stays in memory until the notes are shown, so a slow model isn't asked for the same twice.
+
 A recorded meeting:
 
 1. The recorder is its own HTTPS page, opened from Dobby's page. It sends audio in short numbered pieces.

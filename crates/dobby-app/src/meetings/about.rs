@@ -19,7 +19,7 @@ pub struct Topic {
 }
 
 /// The events and projects that this officer can choose from: first what comes soonest, then what is over.
-async fn topics(app: &App, officer: UserId) -> Result<Vec<Topic>> {
+pub async fn topics(app: &App, officer: UserId) -> Result<Vec<Topic>> {
     let today: Date = app.time_zone().await?.to_datetime(app.now()).date();
     let (dashboard, reader) = (&app.services.dashboard, Reader::Officer(officer));
     // Without dates: a search between two leaves out the events that have none yet.
@@ -33,6 +33,36 @@ async fn topics(app: &App, officer: UserId) -> Result<Vec<Topic>> {
     let projects = dashboard.projects(reader).await?;
     let projects = projects.into_iter().map(|it| (NoteTarget::Project(it.id), it.name));
     Ok(events.chain(projects).map(|(target, name)| Topic { target, name }).collect())
+}
+
+/// Words that are in no name, or in any.
+const EMPTY_WORDS: [&str; 8] = ["the", "a", "an", "our", "this", "event", "project", "meeting"];
+
+/// The one that people mean with `name`, if only one can be meant: the one with that name, or the only one
+/// whose name has all these words. What the meeting is `about` comes first.
+pub fn choose(name: &str, about: Option<&Topic>, topics: &[Topic]) -> Option<Topic> {
+    let wanted = normal(name);
+    let words: Vec<&str> = words(&wanted).filter(|word| !EMPTY_WORDS.contains(word)).collect();
+    if words.is_empty() {
+        return about.filter(|_| !wanted.is_empty()).cloned();
+    }
+    let exact: Vec<_> = topics.iter().filter(|it| normal(it.name.expose()) == wanted).collect();
+    if let [topic] = exact[..] {
+        return Some(topic.clone());
+    }
+    let fits = |topic: &&Topic| {
+        let name = normal(topic.name.expose());
+        words.iter().all(|word| self::words(&name).any(|known| known == *word))
+    };
+    if let Some(about) = about.filter(|about| exact.is_empty() && fits(about)) {
+        return Some(about.clone());
+    }
+    let mut fitting = topics.iter().filter(fits);
+    fitting.next().filter(|_| exact.is_empty() && fitting.next().is_none()).cloned()
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty())
 }
 
 /// The one with exactly this name, or an error that asks for another.
@@ -66,6 +96,42 @@ pub async fn find(app: &App, officer: UserId, name: &str) -> Result<Topic> {
     refuse(format!("Which one? Nothing was started. Use its full name:{}", close.concat()))
 }
 
-fn normal(text: &str) -> String {
+pub fn normal(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_people_call_it_is_matched_only_when_nothing_else_can_be_meant() {
+        let topic = |id: &str, name: &str| Topic {
+            target: NoteTarget::Event(id.into()),
+            name: name.into(),
+        };
+        let topics = [
+            topic("1", "Spring mixer"),
+            topic("2", "Career fair"),
+            topic("3", "Spring picnic"),
+            topic("4", "Picnic"),
+            topic("5", "Hack night"),
+            topic("6", "Hack Night"),
+        ];
+        let find = |name: &str, about: Option<&Topic>| {
+            choose(name, about, &topics).map(|topic| match topic.target {
+                NoteTarget::Event(id) | NoteTarget::Project(id) => id,
+            })
+        };
+        let is = |id: &str| Some(id.to_owned());
+        assert_eq!(find("the Mixer", None), is("1"));
+        assert_eq!(find("career-fair event", None), is("2"));
+        assert_eq!(find("picnic", None), is("4"), "its whole name");
+        for unclear in ["spring", "hack night", "gala", "mix", "", "the event", "mixer picnic"] {
+            assert_eq!(find(unclear, None), None, "{unclear}");
+        }
+        assert_eq!(find("spring", Some(&topics[2])), is("3"));
+        assert_eq!(find("the event", Some(&topics[2])), is("3"));
+        assert_eq!(find("mixer", Some(&topics[2])), is("1"));
+    }
 }

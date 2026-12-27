@@ -1,8 +1,14 @@
 //! Noting a meeting that is held in writing. What people write is not stored: Dobby keeps where the meeting
 //! began and ended, and reads what stands between in Discord. So an edit or a deletion before the end counts,
 //! and a restart loses nothing.
+//!
+//! [`transcript`] is all that the notes know of where a text comes from, so that speech can be added.
 
 mod about;
+mod budget;
+mod notes;
+mod transcript;
+mod work;
 
 use crate::{
     App, Caller, Feature, HelpEntry,
@@ -18,7 +24,7 @@ use dobby_core::{
     ids::MeetingId,
     output::{Message, Visibility},
     ports::discord::{ChannelPlace, Destination, DiscordEvent, MessageRange, MessageRef},
-    schedule::MissedRun,
+    schedule::{MissedRun, Schedule},
 };
 use dobby_store::{
     ClaimedJob,
@@ -33,8 +39,8 @@ const ACCESS: AccessLevel = AccessLevel::Officer;
 const LONGEST: SignedDuration = SignedDuration::from_hours(3);
 const END: &str = "meeting_end";
 
-const ENDED: &str =
-    "**Dobby has stopped noting this meeting.** What you write from now on is not part of it.";
+const ENDED: &str = "**Dobby has stopped noting this meeting.** What you write from now on is not part of it. \
+                     The notes follow here in a few minutes.";
 const NOT_STARTED: &str = "This meeting is not being noted: something went wrong at the start.";
 
 pub fn features() -> Vec<Box<dyn Feature>> {
@@ -62,7 +68,7 @@ impl Feature for Meetings {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        vec![JobSpec {
+        let end = JobSpec {
             name: END,
             when: When::OnDemand,
             missed: MissedRun::RunOnce,
@@ -70,7 +76,19 @@ impl Feature for Meetings {
             max_attempts: 5,
             runner: Runner::Everyday,
             handler: Box::new(EndForgotten),
-        }]
+        };
+        let writer = work::WriteNotes::default();
+        // The next hourly run does what one could not.
+        let write = |name, when| JobSpec {
+            name,
+            when,
+            missed: MissedRun::RunOnce,
+            max_attempts: 1,
+            runner: Runner::Model,
+            handler: Box::new(writer.clone()),
+        };
+        let hourly = When::Every(Schedule::Minutes { minutes: 60 });
+        vec![end, write(work::JOB, When::OnDemand), write(work::HOURLY, hourly)]
     }
 
     fn listener(&self) -> Option<Box<dyn EventListener>> {
@@ -224,9 +242,8 @@ async fn stop(app: &App, caller: &Caller) -> Result<Message> {
         return Ok(Message::new(NOT_STARTED));
     }
     say_ended(app, &ended).await;
-    Ok(Message::new(
-        "The meeting has ended. Dobby can't write its notes yet: that part is still being built.",
-    ))
+    work::plan(app, app.now()).await?;
+    Ok(Message::new("The meeting has ended. Dobby writes the notes now and shows them here."))
 }
 
 /// Tells the channel. The meeting has ended all the same if this fails.
@@ -256,6 +273,7 @@ impl JobHandler for EndForgotten {
         {
             say_ended(app, &meeting).await;
         }
-        Ok(())
+        // Also for one that was stopped just before Dobby was.
+        work::plan(app, app.now()).await
     }
 }

@@ -1,5 +1,7 @@
 //! `/meeting` in a channel: who is told, when it ends, and what is refused.
 
+mod notes;
+
 use dobby_app::{
     App,
     command::Answer,
