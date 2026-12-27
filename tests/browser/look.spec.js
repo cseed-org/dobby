@@ -16,9 +16,8 @@ for (const colorScheme of ["light", "dark"]) {
             await expectGoodPage(page, where);
             const dark = await where.evaluate(() => getComputedStyle(document.body).backgroundColor);
             expect(dark).toBe(colorScheme === "dark" ? "rgb(24, 26, 24)" : "rgb(255, 255, 255)");
-            const path = info.outputPath(`${title}.png`);
-            await page.screenshot({ path, fullPage: !framed });
-            await info.attach(title, { path });
+            const picture = info.outputPath(`${title}.png`);
+            await page.screenshot({ path: picture, fullPage: !framed });
           }
         });
       });

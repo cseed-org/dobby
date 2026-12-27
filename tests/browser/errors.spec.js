@@ -82,8 +82,9 @@ test("the recorder opens in a tab of its own and never in a frame", async ({ pag
   await expect(recorder.getByRole("heading", { level: 1 })).toHaveText("Recorder");
   await expectGoodPage(recorder);
 
-  await page.goto("https://officers.club.test/dobby?page=/recorder");
-  // Firefox has a page of its own there, which says why.
-  await expect(page.frameLocator("iframe").getByRole("heading", { name: "Recorder" })).toHaveCount(0);
+  // Each browser shows something else instead, but all say why.
+  complaints.splice(0);
+  await page.goto("https://officers.club.test/dobby?page=/recorder", { waitUntil: "commit" });
+  await expect.poll(() => complaints.some((one) => /frame-ancestors/.test(one))).toBe(true);
   complaints.splice(0);
 });

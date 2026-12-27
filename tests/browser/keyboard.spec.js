@@ -2,13 +2,22 @@
 import { expect, open, test } from "./club.js";
 
 const focused = (where) =>
-  where.evaluate(() => {
+  where.evaluate(async () => {
     const one = document.activeElement;
     if (!one || one === document.body) return null;
     const { outlineStyle, outlineWidth } = getComputedStyle(one);
+    // Also counts what a box that scrolls hides.
+    const seen = await new Promise((resolve) => {
+      const observer = new IntersectionObserver(([entry]) => {
+        observer.disconnect();
+        resolve(entry.isIntersecting);
+      });
+      observer.observe(one);
+    });
     return {
       what: one.outerHTML.slice(0, 160),
       index: [...document.querySelectorAll("*")].indexOf(one),
+      seen,
       ring: outlineStyle !== "none" && parseFloat(outlineWidth) >= 2,
     };
   });
@@ -29,8 +38,7 @@ test("Tab reaches everything, in order, and shows where it is", async ({ page, b
       await page.keyboard.press(next);
       const now = await focused(page);
       if (!now) continue;
-      expect(now, now.what).toMatchObject({ ring: true });
-      await expect(page.locator(":focus")).toBeInViewport();
+      expect(now, now.what).toMatchObject({ ring: true, seen: true });
       if (reached.at(-1) !== now.index) reached.push(now.index);
     }
     expect(all.filter((one) => !reached.includes(one)), `left out on ${path}`).toEqual([]);
