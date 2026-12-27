@@ -16,6 +16,8 @@ const COPIED: &[&str] = &[
     "decision_sources",
     "decisions",
     "deleted_messages",
+    "dm_conversations",
+    "dm_threads",
     "executions",
     "jobs",
     "meetings",

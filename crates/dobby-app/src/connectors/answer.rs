@@ -32,6 +32,14 @@ pub fn list<'a>(answer: &'a Value, names: &[&str]) -> Option<&'a Vec<Value>> {
     names.iter().find_map(|name| answer.get(name)?.as_array())
 }
 
+/// Where the next page starts, in the way of Meta's API. `None` on the last page.
+pub fn after(answer: &Value) -> Option<&str> {
+    // Next to a `data` that is the list itself, or in the wrapper.
+    let paging = [answer, inner(answer)].into_iter().find_map(|value| value.get("paging"))?;
+    paging.get("next")?;
+    paging["cursors"]["after"].as_str()
+}
+
 /// An ID that can go into an address or another request as it is.
 pub fn is_id(id: &str) -> bool {
     !id.is_empty()

@@ -7,6 +7,7 @@ pub mod documents;
 pub mod health;
 mod luma;
 mod posts;
+pub mod relay;
 
 use crate::{App, Feature};
 use dobby_core::{
@@ -16,7 +17,7 @@ use dobby_core::{
 use serde_json::Value;
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    vec![Box::new(posts::Posts), Box::new(documents::Documents), Box::new(luma::Luma)]
+    vec![Box::new(posts::Posts), Box::new(documents::Documents), Box::new(luma::Luma), Box::new(relay::Relay)]
 }
 
 impl App {
