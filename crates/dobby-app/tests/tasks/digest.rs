@@ -1,13 +1,13 @@
 //! The weekly digest: what is in it, for whom, and when.
 
-use crate::world::{ROBIN, SAM, World, message, text};
+use crate::world::{GUEST, ROBIN, SAM, World, message, text};
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature,
     features::digest::{Digest, DigestPlan, DigestSources},
 };
 use dobby_core::{
-    Error, ErrorKind, Result, Sensitive,
+    ErrorKind, Result, Sensitive,
     clock::Clock,
     ids::{ChannelId, UserId},
     ports::{
@@ -34,9 +34,8 @@ struct Fixture {
     decisions: Vec<(ChannelId, &'static str)>,
     /// On the dashboard, the latest first as it gives them.
     events: Vec<Event>,
-    /// Someone who is no officer reads the digest's channel.
+    /// Someone who is no officer reads the digest's channel and the test channel.
     has_guests: bool,
-    readers_fail: bool,
     made: Mutex<Option<Range<Timestamp>>>,
 }
 
@@ -55,14 +54,6 @@ impl DigestSources for Fixture {
     ) -> Result<Vec<Sensitive>> {
         let visible = self.decisions.iter().filter(|(channel, _)| channels.contains(*channel));
         Ok(visible.map(|(_, text)| (*text).into()).collect())
-    }
-
-    async fn only_officers_read(&self, _: &App, channel: ChannelId) -> Result<bool> {
-        assert_eq!(channel, DIGEST);
-        if self.readers_fail {
-            return Err(Error::new(ErrorKind::Unavailable, "asking who reads the digest"));
-        }
-        Ok(!self.has_guests)
     }
 }
 
@@ -91,6 +82,11 @@ async fn world(fixture: Fixture) -> (World, Arc<Fixture>) {
             (SAM, SECRET),
         ] {
             state.access.insert((person, channel), access);
+        }
+        if fixture.has_guests {
+            for channel in [DIGEST, TestApp::CHANNEL] {
+                state.access.insert((GUEST, channel), access);
+            }
         }
     });
     world.test.dashboard.edit(|state| {
@@ -203,12 +199,16 @@ async fn long_sections_are_counted() {
 
 #[tokio::test]
 async fn events_are_left_out_unless_certainly_only_officers_read() {
-    for (has_guests, readers_fail) in [(true, false), (false, true)] {
+    for has_guests in [true, false] {
         let events = vec![event("Demo day", "2027-01-02T02:00:00Z")];
-        let fixture = Fixture { events, has_guests, readers_fail, ..Fixture::default() };
+        let fixture = Fixture { events, has_guests, ..Fixture::default() };
         let (world, _) = world(fixture).await;
         world.own(SAM, "Book the room", "Dec 30").await;
         world.set("2026-12-28T17:00:00Z");
+        if !has_guests {
+            // The digest asks that first.
+            world.test.discord.fail_next(ErrorKind::Unavailable);
+        }
         world.work().await;
         let [post] = posts(&world).try_into().unwrap();
         assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");

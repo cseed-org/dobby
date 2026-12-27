@@ -36,7 +36,7 @@ assert!(discord.unexpected().is_empty());
 - **That Dobby did not answer:** an answer comes a moment later, so a check right after `post` proves nothing. Call
   `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered all it heard. Dobby
   never hears messages that Discord wrote itself, or what was posted while it was off: post an ordinary message afterwards
-  and wait for that one. For a command, a button or a form, wait for its `answer`.
+  and wait for that one. For a command, a button or a form, wait for its `answer`. While one runs, Dobby isn't idle either.
 - **`unexpected()`** lists what only a mistake of Dobby's can cause, such as a message that is too long or a second answer to
   a command. End each test with a check that it is empty. Does the test provoke such a refusal? Announce it with
   `expect_refusal(code)`. What people can cause, such as closed DMs or missing permissions, is not in it.

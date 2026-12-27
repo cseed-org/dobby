@@ -21,7 +21,7 @@ use dobby_core::{
     ids::UserId,
     output::{LinkPolicy, Message, Visibility},
     ports::{
-        discord::{Destination, MessageRange, MessageRef, PostedMessage},
+        discord::{Attachment, Destination, MessageRange, MessageRef, PostedMessage},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
     redaction::{Audience, FromModel, RedactedText, RedactionScope, Restored},
@@ -143,6 +143,8 @@ struct Turn<'a> {
     scope: RedactionScope,
     /// Who sees the question, and where the answer is posted.
     audience: Audience,
+    /// What the person attached. The model doesn't see them.
+    files: Vec<Attachment>,
 }
 
 impl Turn<'_> {
@@ -244,7 +246,8 @@ impl Talk {
             Some(_) => Audience::Channel(caller.channel),
             None => Audience::Person(caller.user),
         };
-        let mut turn = Turn { app, caller, scope: redaction_scope()?, audience };
+        let files = message.attachments.clone();
+        let mut turn = Turn { app, caller, scope: redaction_scope()?, audience, files };
         let (earlier, from) = self.earlier(app, caller, message.at).await;
         let request = asked(&mut turn, &earlier, question)?;
         let (lane, tools) = route(app, caller, &turn.scope, &request, audience).await?;
@@ -390,12 +393,12 @@ async fn use_tool(
             Ok((Message::new(SENT_PRIVATELY), answered))
         }
         Some(Effect::Write(..)) => {
-            // Nobody could approve it yet. Lane A's feature brings the buttons.
+            // Without buttons nobody could approve it.
             if app.registry.buttons("confirmations").is_none() {
                 return Err(Error::not_built("proposing a change from chat"));
             }
-            let proposed = app.propose(name, caller, arguments).await?;
-            Ok((proposed.card, answered))
+            let files = std::mem::take(&mut turn.files);
+            Ok((app.ask_approval(name, caller, arguments, files).await?, answered))
         }
         None => Err(Error::new(ErrorKind::NotFound, "running a tool")),
     }

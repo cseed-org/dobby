@@ -4,12 +4,13 @@
 use crate::{App, Caller};
 use async_trait::async_trait;
 use dobby_core::{
-    Hidden, Result,
+    Error, ErrorKind, Hidden, Result,
     access::AccessLevel,
     action::ApprovalRule,
+    form::{Answers, Field},
     ids::{ActionId, UserId},
     output::{Message, Visibility},
-    ports::{dashboard::Approved, model::ToolDefinition},
+    ports::{dashboard::Approved, discord::Attachment, model::ToolDefinition},
     redaction::RedactedText,
 };
 use serde_json::Value;
@@ -54,6 +55,18 @@ pub trait WriteTool: Send + Sync {
     /// derived again before [`run`](Self::run).
     fn target(&self, parameters: &Value) -> Result<String>;
 
+    /// What people can change on the card before they approve it, filled in with these parameters.
+    /// `None` if nothing. A file can't be changed.
+    fn fields(&self, _: &Value) -> Option<Vec<Field>> {
+        None
+    }
+
+    /// The arguments for a new [`prepare`](Self::prepare), from the old parameters and what someone
+    /// filled in the [`fields`](Self::fields).
+    fn edited(&self, _: Value, _: &Answers) -> Result<Value> {
+        Err(Error::new(ErrorKind::InvalidInput, "editing an action"))
+    }
+
     /// Does what was approved. Everything it needs, such as the channel to post in, is in the
     /// parameters. A failure after which it may have happened needs a kind that says so.
     async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput>;
@@ -64,6 +77,8 @@ pub trait WriteTool: Send + Sync {
 pub struct ToolCall {
     pub caller: Caller,
     pub arguments: Hidden<Value>,
+    /// What the person attached to their message or command. Code fills it in, never the model.
+    pub files: Vec<Attachment>,
 }
 
 /// What people are asked to approve.
@@ -72,7 +87,9 @@ pub struct Proposal {
     /// All that [`WriteTool::run`] will get.
     pub parameters: Hidden<Value>,
     /// Shows every parameter that matters, and for a change the old value too. Use
-    /// [`Message::exact`] for what will be posted or sent. The buttons are added later.
+    /// [`Message::exact`] for what will be posted or sent, [`Message::link`] for a document that people
+    /// should open first, and [`Message::file`] for a file that is part of it. The buttons are added
+    /// later.
     pub card: Message,
 }
 
@@ -86,6 +103,9 @@ pub struct ApprovedCall {
     /// The requester's level now.
     pub level: AccessLevel,
     pub parameters: Hidden<Value>,
+    /// The files on the card, exactly as the approvers saw them, with addresses that work now. Empty if
+    /// the card is gone or can't be read: a tool that needs one then does nothing.
+    pub files: Vec<Attachment>,
 }
 
 impl ApprovedCall {

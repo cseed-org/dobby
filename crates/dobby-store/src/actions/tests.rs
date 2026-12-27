@@ -99,3 +99,42 @@ async fn a_restart_makes_a_running_action_unknown_and_old_cards_expire() {
     assert_eq!(store.actions().expire(at(99)).await.unwrap(), []);
     assert_eq!(store.actions().expire(at(100)).await.unwrap(), [waiting.id]);
 }
+
+#[tokio::test]
+async fn an_end_stays_untold_until_someone_says_it_was_told() {
+    let (store, _folder) = store();
+    let actions = store.actions();
+    let card = actions.propose(action(ApprovalRule::Requester), at(1)).await.unwrap();
+    let place = MessageRef { channel: ChannelId::new(u64::MAX), message: MessageId::new(8) };
+    actions.sent(card.id, place).await.unwrap();
+    assert!(actions.untold(at(0), at(1000)).await.unwrap().is_empty(), "it has not ended");
+    actions.expire(at(200)).await.unwrap();
+    assert!(actions.untold(at(201), at(1000)).await.unwrap().is_empty());
+    let untold = actions.untold(at(0), at(200)).await.unwrap();
+    assert_eq!((untold.len(), untold[0].card), (1, Some(place)));
+    assert_eq!(untold[0].state, ActionState::Expired);
+    actions.told(card.id, at(201)).await.unwrap();
+    assert!(actions.untold(at(0), at(1000)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn old_content_leaves_the_files_and_waiting_content_stays() {
+    let (store, folder) = store();
+    let actions = store.actions();
+    let old = actions.propose(action(ApprovalRule::Requester), at(1)).await.unwrap();
+    actions.cancel(old.id, old.nonce, ASKER, at(2)).await.unwrap();
+    assert_eq!(actions.forget_content(at(2)).await.unwrap(), 0, "not old enough");
+    assert_eq!(actions.forget_content(at(3)).await.unwrap(), 1);
+    assert_eq!(actions.forget_content(at(3)).await.unwrap(), 0, "once");
+    let in_files = || {
+        std::fs::read_dir(folder.path()).unwrap().any(|entry| {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            bytes.windows(9).any(|part| part == b"synthetic")
+        })
+    };
+    assert!(!in_files());
+    let waiting = actions.propose(action(ApprovalRule::Requester), at(4)).await.unwrap();
+    assert_eq!(actions.forget_content(at(1000)).await.unwrap(), 0);
+    let kept = actions.get(waiting.id).await.unwrap().unwrap();
+    assert!(kept.parameters.as_json().contains("synthetic"));
+}

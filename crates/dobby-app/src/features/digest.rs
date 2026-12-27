@@ -61,12 +61,6 @@ pub trait DigestSources: Send + Sync {
         made: Range<Timestamp>,
         channels: &VisibleChannels,
     ) -> Result<Vec<Sensitive>>;
-
-    /// Whether everyone who can read the channel is an officer, asked for afresh each time. False until
-    /// the Discord port can tell, so events stay out of the digest.
-    async fn only_officers_read(&self, _app: &App, _channel: ChannelId) -> Result<bool> {
-        Ok(false)
-    }
 }
 
 /// Until the memory lane reads decisions.
@@ -170,7 +164,7 @@ impl Post {
         let made = since - UNTIL_FOUND..job.occurrence - UNTIL_FOUND;
 
         // What takes long comes first, and texts last: they can be deleted meanwhile.
-        let mut only_officers = self.only_officers_read(app, channel).await;
+        let mut only_officers = only_officers_see(app, channel).await;
         let mut events = if only_officers { events(app, job, today, until).await? } else { vec![] };
         let (mut names, mut officers) = (text::Names::default(), BTreeMap::new());
         for owner in store.tasks().owners(until).await? {
@@ -189,7 +183,7 @@ impl Post {
         } else {
             app.services.discord.visible_to_all_of(channel, &places).await?
         };
-        only_officers = only_officers && self.only_officers_read(app, channel).await;
+        only_officers = only_officers && only_officers_see(app, channel).await;
         if !only_officers {
             events.clear();
         }
@@ -220,15 +214,15 @@ impl Post {
         let text: String = sections.iter().map(|(title, lines)| section(title, lines)).collect();
         Ok((!text.is_empty()).then(|| Message::new(format!("**Weekly digest**{text}"))))
     }
+}
 
-    /// In doubt no.
-    async fn only_officers_read(&self, app: &App, channel: ChannelId) -> bool {
-        let answer = self.sources.only_officers_read(app, channel).await;
-        if let Err(error) = &answer {
-            tracing::warn!(%error, "who reads the digest is not known, so it names no events");
-        }
-        answer.unwrap_or(false)
+/// Whether everyone who sees the channel is an officer. In doubt no.
+async fn only_officers_see(app: &App, channel: ChannelId) -> bool {
+    let answer = app.only_officers_see(channel).await;
+    if let Err(error) = &answer {
+        tracing::warn!(%error, "who reads the digest is not known, so it names no events");
     }
+    answer.unwrap_or(false)
 }
 
 /// The published events of these days that have a time, the first one at the top. Not from the club's
