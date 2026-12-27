@@ -1,6 +1,10 @@
 //! The weekly digest: one short post with decisions, what is due and late, and upcoming events. Code
 //! writes it; the model has no part in it. A week with nothing to say has no post.
 
+mod plan;
+
+pub use plan::DigestPlan;
+
 use super::tasks::{ACCESS, text, today};
 use crate::{
     App, Feature,
@@ -12,21 +16,15 @@ use dobby_core::{
     ids::ChannelId,
     output::Message,
     ports::discord::{ChannelPlace, Destination},
-    schedule::{MissedRun, Schedule},
+    schedule::MissedRun,
     visibility::VisibleChannels,
 };
-use dobby_store::{ClaimedJob, RESTORED_AT, Setting};
+use dobby_store::{ClaimedJob, RESTORED_AT};
 use jiff::{SignedDuration, Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use std::{
     collections::{BTreeMap, HashSet, btree_map::Entry},
     sync::Arc,
 };
-
-/// Where the digest goes. Dobby's page sets it together with [`DIGEST_SCHEDULE`], or clears both.
-pub const DIGEST_CHANNEL: Setting<ChannelId> = Setting::new("digest_channel");
-
-/// When, always a `Schedule::Week` in the club's time zone. A static, for `When::Setting`.
-pub static DIGEST_SCHEDULE: Setting<Schedule> = Setting::new("digest_schedule");
 
 const DAYS_AHEAD: i64 = 7;
 const WEEK: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -105,7 +103,7 @@ impl Feature for Digest {
     fn jobs(&self) -> Vec<JobSpec> {
         vec![JobSpec {
             name: "digest",
-            when: When::Setting(&DIGEST_SCHEDULE),
+            when: When::Setting(&plan::DIGEST_SCHEDULE),
             missed: MissedRun::RunWithinHours(12),
             // Safe to repeat: the digest is claimed before it is posted.
             max_attempts: 3,
@@ -123,8 +121,8 @@ struct Post {
 impl JobHandler for Post {
     async fn run(&self, app: &App, job: &ClaimedJob) -> Result<()> {
         let store = &app.services.store;
-        let Some(channel) = store.settings().get(&DIGEST_CHANNEL).await? else {
-            tracing::warn!("the digest has a time and no channel, so it is not posted");
+        let Some(DigestPlan { channel, .. }) = DigestPlan::read(store).await? else {
+            tracing::warn!("the digest is not set up whole, so it is not posted");
             return Ok(());
         };
         // One from before a restore may have been posted.

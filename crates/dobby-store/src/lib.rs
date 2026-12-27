@@ -7,6 +7,7 @@ mod actions;
 mod audit;
 mod backup;
 mod changes;
+mod channels;
 mod connection;
 mod connector_health;
 pub mod decisions;
@@ -25,16 +26,23 @@ pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, Propose
 pub use audit::{Audit, AuditEntry};
 pub use backup::RESTORED_AT;
 pub use changes::{Changes, MessageChange, PendingChange};
+pub use channels::Channels;
 pub use connector_health::{ConnectorHealth, HealthHour};
 pub use digests::Digests;
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
-pub use settings::{Setting, Settings};
+pub use settings::{Setting, SettingChange, Settings};
 
 use connection::Worker;
 use dobby_core::{Error, Result};
 use jiff::Timestamp;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
 
 /// A handle on the open database. Clones share its threads; they end with the last one.
 #[derive(Clone)]
@@ -43,9 +51,22 @@ pub struct Store(Arc<Threads>);
 struct Threads {
     writer: Worker,
     readers: [Worker; 2],
-    next_reader: std::sync::atomic::AtomicUsize,
+    next_reader: AtomicUsize,
+    /// Words of something deleted may still be in a search index.
+    has_leftovers: AtomicBool,
     #[cfg(feature = "testing")]
     failures: std::sync::atomic::AtomicU32,
+}
+
+/// When [`Store::purge`] makes the search indexes again, which reads everything that is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reindex {
+    /// For large and rare deletions: a forgotten channel, and what is 90 days old.
+    Now,
+    /// With the next [`Store::sweep`]. For single deletions, which can come many at a time.
+    // For the memory lane; its tests hold the promise until then.
+    #[allow(dead_code)]
+    Soon,
 }
 
 impl Store {
@@ -63,6 +84,7 @@ impl Store {
                 Worker::start("store-reader-2", second)?,
             ],
             next_reader: 0.into(),
+            has_leftovers: true.into(),
             #[cfg(feature = "testing")]
             failures: 0.into(),
         })))
@@ -78,6 +100,10 @@ impl Store {
 
     pub fn actions(&self) -> Actions<'_> {
         Actions(self)
+    }
+
+    pub fn channels(&self) -> Channels<'_> {
+        Channels(self)
     }
 
     pub fn changes(&self) -> Changes<'_> {
@@ -156,15 +182,60 @@ impl Store {
     }
 
     /// Like [`write`](Self::write), for work that removes what people wrote. Afterwards no copy of it
-    /// is left in the files: neither in free pages nor in the write-ahead log.
-    // For the memory lane; its tests hold the promise until then.
-    #[allow(dead_code)]
+    /// is left in the files, neither in free pages nor in the write-ahead log. Only single words can
+    /// stay inside a search index, until it is made again: see [`Reindex`].
     pub(crate) async fn purge<T: Send + 'static>(
         &self,
         context: &'static str,
+        reindex: Reindex,
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
+        // Before the deletion, so that nothing can be missed.
+        self.0.has_leftovers.store(true, Ordering::SeqCst);
         let value = self.write(context, work).await?;
+        match reindex {
+            Reindex::Now => self.sweep().await?,
+            Reindex::Soon => self.empty_log(context).await?,
+        }
+        Ok(value)
+    }
+
+    /// Makes the search indexes again if something was deleted since the last time, and once after
+    /// each start, because a crash can come between the two. `dobby run` calls it every ten minutes.
+    ///
+    /// FTS5's `secure-delete` removes a deleted message's entries, but whole words can stay as
+    /// separators between the index's pages. `optimize` leaves them too when the index is already in
+    /// one piece; only `rebuild` removes them.
+    pub async fn sweep(&self) -> Result<()> {
+        const SWEEPING: &str = "removing deleted words from the search";
+        if !self.0.has_leftovers.swap(false, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let swept = self.write(SWEEPING, |db| {
+            let indexes: Vec<String> = db
+                .prepare(
+                    "SELECT name FROM sqlite_schema
+                     WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%USING fts5%'",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            indexes.iter().try_for_each(|index| {
+                db.execute(&format!("INSERT INTO {index} ({index}) VALUES ('rebuild')"), [])
+                    .map(drop)
+            })
+        });
+        let swept = match swept.await {
+            Ok(()) => self.empty_log(SWEEPING).await,
+            Err(error) => Err(error),
+        };
+        if swept.is_err() {
+            self.0.has_leftovers.store(true, Ordering::SeqCst);
+        }
+        swept
+    }
+
+    /// Fails when someone reads for so long that the write-ahead log can't be emptied.
+    async fn empty_log(&self, context: &'static str) -> Result<()> {
         self.0
             .writer
             .run(context, move |db| {
@@ -173,8 +244,7 @@ impl Store {
                     .context(context)?;
                 if busy == 0 { Ok(()) } else { Err(Error::internal(context)) }
             })
-            .await?;
-        Ok(value)
+            .await
     }
 
     pub(crate) async fn read<T: Send + 'static>(
@@ -182,7 +252,7 @@ impl Store {
         context: &'static str,
         work: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
-        let turn = self.0.next_reader.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let turn = self.0.next_reader.fetch_add(1, Ordering::Relaxed);
         self.0.readers[turn % self.0.readers.len()]
             .run(context, move |db| work(db).context(context))
             .await
@@ -236,7 +306,68 @@ fn random_hex() -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::testing::store;
+
+    /// Two channels' messages. The odd ones have a word each that no other message has.
+    async fn talk(store: &Store) {
+        let filled = store.write("filling the test database", |db| {
+            let mut insert = db.prepare(
+                "INSERT INTO messages (id, channel_id, author_id, author_name, content,
+                     content_hash, sent_at, expires_at)
+                 VALUES (?1, 7 + ?1 % 2, 3, 'Sam', ?2, x'00', 0, 1)",
+            )?;
+            (1..=4000_i64).try_for_each(|id| {
+                let word = if id % 2 == 1 { "quokka" } else { "marigold" };
+                let content = format!("{word}{} said thing{id}", id * 7919 % 100_000);
+                insert.execute(rusqlite::params![id, content]).map(drop)
+            })
+        });
+        filled.await.unwrap();
+    }
+
+    fn holds_quokka(folder: &tempfile::TempDir) -> bool {
+        std::fs::read_dir(folder.path()).unwrap().any(|entry| {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            bytes.windows(6).any(|part| part == b"quokka")
+        })
+    }
+
+    #[tokio::test]
+    async fn no_word_stays_in_the_index_when_other_messages_do() {
+        let remove = |db: &Transaction<'_>| db.execute("DELETE FROM messages WHERE id % 2 = 1", []);
+        for reindex in [Reindex::Now, Reindex::Soon] {
+            let (store, folder) = store();
+            talk(&store).await;
+            // In one piece, where `optimize` would do nothing.
+            store.sweep().await.unwrap();
+            assert!(holds_quokka(&folder));
+            store.purge("purging", reindex, remove).await.unwrap();
+            store.sweep().await.unwrap();
+            assert!(!holds_quokka(&folder), "{reindex:?}");
+            let found = store.read("searching", |db| {
+                let sql = "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'said'";
+                db.query_row(sql, [], |row| row.get::<_, i64>(0))
+            });
+            assert_eq!(found.await.unwrap(), 2000, "the others are still found");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_sweeps_what_a_crash_left_behind() {
+        let (store, folder) = store();
+        talk(&store).await;
+        store.sweep().await.unwrap();
+        // The deletion was stored, and nothing after it happened.
+        let remove =
+            store.write("purging", |db| db.execute("DELETE FROM messages WHERE id % 2 = 1", []));
+        remove.await.unwrap();
+        drop(store);
+        assert!(holds_quokka(&folder), "or this test shows nothing");
+        let store = Store::open(&folder.path().join("dobby.sqlite3")).unwrap();
+        store.sweep().await.unwrap();
+        assert!(!holds_quokka(&folder));
+    }
 
     #[tokio::test]
     async fn purged_words_are_in_no_file() {
@@ -254,7 +385,10 @@ mod tests {
             })
         };
         assert!(found());
-        store.purge("purging", |db| db.execute("DELETE FROM messages", [])).await.unwrap();
+        store
+            .purge("purging", Reindex::Now, |db| db.execute("DELETE FROM messages", []))
+            .await
+            .unwrap();
         assert!(!found());
     }
 

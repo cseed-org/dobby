@@ -15,6 +15,8 @@ use std::{fmt, str::FromStr};
 
 mod removal;
 
+pub(crate) use removal::forget_channel;
+
 /// How many tasks one person may offer another in 24 hours. Deleting a task doesn't make room.
 pub const MAX_OFFERS_A_DAY: u32 = 5;
 /// A person gets no two DMs with offers closer together than this, whoever the offers are from.

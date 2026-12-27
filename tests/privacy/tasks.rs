@@ -4,7 +4,7 @@
 use dobby_app::{
     features,
     features::{
-        digest::{DIGEST_CHANNEL, DIGEST_SCHEDULE},
+        digest::DigestPlan,
         tasks::{MeetingTasks, NotedTask, Outcome, propose_from_notes},
     },
     jobs::{JobRunner, Runner},
@@ -13,7 +13,7 @@ use dobby_core::{
     clock::Clock,
     ids::{ChannelId, UserId},
     ports::discord::{ChannelInfo, ChannelPlace, Destination, Member},
-    schedule::{Schedule, Weekday},
+    schedule::Weekday,
     visibility::{ChannelAccess, Place},
 };
 use dobby_testkit::TestApp;
@@ -54,14 +54,10 @@ async fn a_task_reaches_its_owner_and_no_one_else() {
             state.access.insert((person, channel), access);
         }
     });
-    let monday = Schedule::Week {
-        zone: "America/Los_Angeles".into(),
-        day: Weekday::Monday,
-        time: time(9, 0, 0, 0),
-    };
-    let settings = store.settings();
-    settings.set(&DIGEST_CHANNEL, &TestApp::CHANNEL, None, app.now()).await.unwrap();
-    settings.set(&DIGEST_SCHEDULE, &monday, None, app.now()).await.unwrap();
+    let plan =
+        DigestPlan { channel: TestApp::CHANNEL, day: Weekday::Monday, time: time(9, 0, 0, 0) };
+    let changes = DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap();
+    store.settings().apply(changes, None, app.now()).await.unwrap();
     work(&test).await;
 
     let organizer = TestApp::OFFICER;

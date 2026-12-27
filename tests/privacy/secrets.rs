@@ -20,6 +20,8 @@ fn no_command_prints_a_secret_even_at_the_most_detailed_log_level() {
         "DISCORD_TOKEN_FILE",
         "MODEL_API_KEY_FILE",
         "DASHBOARD_TOKEN_FILE",
+        "DASHBOARD_ACCESS_CLIENT_ID_FILE",
+        "DASHBOARD_ACCESS_CLIENT_SECRET_FILE",
         "COMPOSIO_API_KEY_FILE",
         "LUMA_API_KEY_FILE",
     ];

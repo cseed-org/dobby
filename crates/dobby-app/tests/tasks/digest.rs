@@ -4,7 +4,7 @@ use crate::world::{ROBIN, SAM, World, message};
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature,
-    features::digest::{DIGEST_CHANNEL, DIGEST_SCHEDULE, Digest, DigestEvent, DigestSources},
+    features::digest::{Digest, DigestEvent, DigestPlan, DigestSources},
 };
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
@@ -14,7 +14,7 @@ use dobby_core::{
     schedule::{Schedule, Weekday},
     visibility::{ChannelAccess, Place, VisibleChannels},
 };
-use dobby_store::Store;
+use dobby_store::{Setting, Store};
 use dobby_testkit::TestApp;
 use jiff::{
     SignedDuration, Timestamp,
@@ -83,15 +83,9 @@ async fn world(fixture: Fixture) -> (World, Arc<Fixture>) {
             state.access.insert((person, channel), access);
         }
     });
-    let schedule = Schedule::Week {
-        zone: "America/Los_Angeles".into(),
-        day: Weekday::Monday,
-        time: time(9, 0, 0, 0),
-    };
-    let settings = world.app.services.store.settings();
-    let now = world.app.now();
-    settings.set(&DIGEST_CHANNEL, &DIGEST, None, now).await.unwrap();
-    settings.set(&DIGEST_SCHEDULE, &schedule, None, now).await.unwrap();
+    let plan = DigestPlan { channel: DIGEST, day: Weekday::Monday, time: time(9, 0, 0, 0) };
+    let changes = DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap();
+    world.app.services.store.settings().apply(changes, None, world.app.now()).await.unwrap();
     world.work().await;
     (world, fixture)
 }
@@ -265,9 +259,11 @@ async fn without_the_dashboard_it_tries_again_and_then_does_without_events() {
 async fn without_a_channel_or_a_time_nothing_is_posted() {
     let world = World::new().await;
     world.own(SAM, "Book the room", "2027-01-04").await;
+    // Something else than Dobby's page left it half set.
+    const SCHEDULE: Setting<Schedule> = Setting::new("digest_schedule");
     let schedule = Schedule::Day { zone: "UTC".into(), time: time(18, 0, 0, 0) };
     let settings = world.app.services.store.settings();
-    settings.set(&DIGEST_SCHEDULE, &schedule, None, world.app.now()).await.unwrap();
+    settings.set(&SCHEDULE, &schedule, None, world.app.now()).await.unwrap();
     world.work().await;
     world.set("2026-12-27T18:00:00Z");
     world.work().await;

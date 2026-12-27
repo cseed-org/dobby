@@ -2,7 +2,7 @@
 //! `Store::purge`, so that no copy of a title is left in the files.
 
 use super::{KEEP_CLOSED, Tasks, no_such_task, record};
-use crate::{to_db, to_ms};
+use crate::{Reindex, to_db, to_ms};
 use dobby_core::{
     Result, Sensitive,
     ids::{ChannelId, MessageId, TaskId, UserId},
@@ -42,7 +42,7 @@ impl Tasks<'_> {
         const CONTEXT: &str = "removing a task";
         let title: Option<String> = self
             .0
-            .purge(CONTEXT, move |db| {
+            .purge(CONTEXT, Reindex::Soon, move |db| {
                 let sql = format!("DELETE FROM tasks WHERE id = ?1 AND ({filter}) RETURNING title");
                 let title = db
                     .query_row(&sql, params![id.get(), to_db(person.get())], |row| row.get(0))
@@ -66,7 +66,9 @@ impl Tasks<'_> {
         };
         if self.0.read(CONTEXT, find).await? {
             let delete = format!("DELETE FROM tasks WHERE {OLD}");
-            self.0.purge(CONTEXT, move |db| db.execute(&delete, [before]).map(drop)).await?;
+            self.0
+                .purge(CONTEXT, Reindex::Soon, move |db| db.execute(&delete, [before]).map(drop))
+                .await?;
         }
         Ok(())
     }
@@ -108,22 +110,33 @@ impl Tasks<'_> {
             return Ok(());
         }
         self.0
-            .purge(CONTEXT, move |db| {
-                for (id, is_derived) in tasks {
-                    if is_derived {
-                        db.execute(
-                            "DELETE FROM tasks WHERE id = ?1 AND state IN ('offered', 'declined')",
-                            [id],
-                        )?;
-                    }
-                    db.execute(
-                        "UPDATE tasks SET channel_id = NULL, parent_id = NULL WHERE id = ?1",
-                        [id],
-                    )?;
-                    db.execute("DELETE FROM task_sources WHERE task_id = ?1", [id])?;
-                }
-                Ok(())
+            .purge(CONTEXT, Reindex::Soon, move |db| {
+                tasks.iter().try_for_each(|(id, is_derived)| forget_place(db, *id, *is_derived))
             })
             .await
     }
+}
+
+/// What nobody accepted goes if it is `derived` from messages. Anything else stays with its owner only.
+fn forget_place(db: &Connection, id: i64, derived: bool) -> rusqlite::Result<()> {
+    if derived {
+        db.execute("DELETE FROM tasks WHERE id = ?1 AND state IN ('offered', 'declined')", [id])?;
+    }
+    db.execute("UPDATE tasks SET channel_id = NULL, parent_id = NULL WHERE id = ?1", [id])?;
+    db.execute("DELETE FROM task_sources WHERE task_id = ?1", [id]).map(drop)
+}
+
+/// For a channel Dobby stops remembering: as if its messages and those of its threads were deleted.
+/// What people typed there themselves doesn't come from its memory, and stays. Call it while the
+/// messages are still there, inside `Store::purge`.
+pub(crate) fn forget_channel(db: &Connection, channel: i64) -> rusqlite::Result<()> {
+    let tasks: Vec<i64> = db
+        .prepare(
+            "SELECT DISTINCT t.id FROM tasks AS t JOIN task_sources AS s ON s.task_id = t.id
+             WHERE t.channel_id = ?1 OR t.parent_id = ?1
+                 OR s.message_id IN (SELECT id FROM messages WHERE channel_id = ?1 OR parent_id = ?1)",
+        )?
+        .query_map([channel], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    tasks.into_iter().try_for_each(|id| forget_place(db, id, true))
 }

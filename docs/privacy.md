@@ -22,7 +22,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | --- | --- |
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages were deleted | Only their IDs, so that a restored summary can be checked |
-| Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
+| Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
 | Tasks: a title of at most 80 characters, who proposed it, whom it was offered to and what they answered, its dates, event and channel | Until its owner deletes it with `/task remove`, or whoever proposed it does while nobody has it. Finished and declined ones: 30 days |
 | Who offered a deleted task to whom, without its title | About a day, for the daily limit |
 | Whether you turned Dobby's DMs about tasks off, or your DMs were closed, the day of your last reminder, and when you were last asked to take a task | Until removed |
@@ -50,8 +50,13 @@ Dobby uses a language model on the club's Modal endpoint. Modal is a hosted serv
 - text from Notion or Drive, when your request needs it;
 - the text of a meeting transcript, when Dobby writes the notes.
 
-Before sending, Dobby replaces emails, phone numbers, Discord IDs and links with placeholders, and puts them back on the
-machine afterwards. **Names and everything else in the text are not replaced.**
+Before sending, Dobby replaces emails, phone and card numbers, Discord IDs and links with placeholders, and puts them back
+on the machine afterwards, only where the people who read the answer could already see them. **Names and everything else in
+the text are not replaced.**
+
+Dobby finds these values by their form, so some are sent as they are: seven-digit phone numbers without a dash and without a
+word such as "call" nearby, foreign ones without `+` or a leading 0, phone numbers with slashes, card numbers with a typing
+error, web addresses with a rare ending and nothing after it, and anything split over two lines.
 
 **Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
@@ -102,12 +107,18 @@ This describes how Dobby works. It is not legal advice.
 - **Delete:** the message leaves search, and summaries and decisions that used it are hidden at once. They are rebuilt if
   their other messages are still kept. Otherwise the parts that used it are removed.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
-- **Tasks:** one that was found in the message and that nobody accepted yet is deleted, also after an edit. An accepted task
+- **Tasks:** one that was found in the message and that nobody accepted yet is deleted, also after an edit,
+  and when an admin turns off its channel. An accepted task
   stays with its owner, but no longer points to the message and is left out of the weekly digest. **Its title stays too, and
   can repeat what the message said**, until the owner deletes the task. DMs that Dobby already sent are not changed.
 - **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
   restore, Dobby reads recent messages from Discord again and checks the summaries against the deletions it knows of.
   This check comes with the memory stage.
+
+- **Search:** a deleted message can't be found any more at once. Single words of it can stay inside the search
+  index's file, unreadable through Dobby, until the index is made again: within ten minutes, or at the next start.
+- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
+  that backup brings them back and turns the channel on again, so turn it off again right after the restore.
 
 **To fill in** (memory stage): how Dobby finds messages that were edited or deleted while it was offline.
 
