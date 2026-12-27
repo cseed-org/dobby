@@ -27,8 +27,7 @@ const QUESTION: &str = "what does the mixer need?";
 
 struct World {
     club: Simulation,
-    /// Can see everything until something is taken back.
-    sam: UserId,
+    /// Says something when the test needs to know that Dobby is up to date.
     robin: UserId,
     /// Where people ask. Dobby doesn't remember it.
     lobby: ChannelId,
@@ -43,7 +42,7 @@ fn with_store(club: &Simulation, run: impl AsyncFnOnce(Store)) {
 /// What the model makes of the message with this word.
 fn summary(word: &str) -> Answer {
     let sources = json!([{"source": 1, "quote": format!("the mixer needs {word}")}]);
-    let claim = json!({"text": format!("Sam wants {word}."), "sources": sources});
+    let claim = json!({"text": format!("Sam wants {word} for the mixer."), "sources": sources});
     let decision = json!({
         "subject": "Mixer shopping", "value": word, "status": "decided", "sources": sources,
     });
@@ -121,7 +120,7 @@ fn what_is_taken_back_is_not_used(is_missed: bool) {
     let pairs = Answer::Text(json!({"pairs": []}).to_string());
     club.model.answer_when("settle exactly the same question", pairs);
     before.into_iter().chain([NEW]).for_each(|word| club.model.answer_when(word, summary(word)));
-    let mut world = World { club, sam, robin, lobby };
+    let mut world = World { club, robin, lobby };
     world.let_dobby_hear();
     world.club.set_time("2026-12-26T21:30:00Z");
 
