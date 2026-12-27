@@ -17,6 +17,9 @@ pub mod notion {
 pub mod drive {
     pub const FIND: &str = "GOOGLEDRIVE_FIND_FILE";
     pub const FILE: &str = "GOOGLEDRIVE_GET_FILE_METADATA";
+    /// By ID only: it takes the first of several folders with the same name.
+    pub const CREATE_FOLDER: &str = "GOOGLEDRIVE_CREATE_FOLDER";
+    pub const MOVE: &str = "GOOGLEDRIVE_MOVE_FILE";
     pub const TRASH: &str = "GOOGLEDRIVE_TRASH_FILE";
     pub const SHARE: &str = "GOOGLEDRIVE_CREATE_PERMISSION";
 }
@@ -48,6 +51,8 @@ pub mod linkedin {
 pub mod luma {
     pub const EVENTS: &str = "/v1/calendars/events/list";
     pub const GUESTS: &str = "/v1/events/guests/list";
+    pub const GUEST: &str = "/v1/events/guests/get";
+    pub const DECIDE: &str = "/v1/events/guests/update-status";
     pub const INVITE: &str = "/v1/events/guests/send-invites";
 }
 
@@ -66,6 +71,8 @@ const ACTIONS: &[(Service, &str, Effect)] = &[
     (Service::Notion, notion::ADD_TO_PAGE, Effect::Changes),
     (Service::GoogleDrive, drive::FIND, Effect::Reads),
     (Service::GoogleDrive, drive::FILE, Effect::Reads),
+    (Service::GoogleDrive, drive::CREATE_FOLDER, Effect::Changes),
+    (Service::GoogleDrive, drive::MOVE, Effect::Changes),
     (Service::GoogleDrive, drive::TRASH, Effect::Changes),
     (Service::GoogleDrive, drive::SHARE, Effect::Changes),
     (Service::GoogleDocs, docs::READ, Effect::Reads),
@@ -83,6 +90,8 @@ const ACTIONS: &[(Service, &str, Effect)] = &[
     (Service::LinkedIn, linkedin::POST, Effect::Changes),
     (Service::Luma, luma::EVENTS, Effect::Reads),
     (Service::Luma, luma::GUESTS, Effect::Reads),
+    (Service::Luma, luma::GUEST, Effect::Reads),
+    (Service::Luma, luma::DECIDE, Effect::Changes),
     (Service::Luma, luma::INVITE, Effect::Changes),
 ];
 

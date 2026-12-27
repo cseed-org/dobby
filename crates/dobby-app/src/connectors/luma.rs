@@ -1,9 +1,9 @@
 //! What the dashboard does not have: who comes to an event on Luma, and inviting people there.
 //! Guests' names and addresses never go to the model.
 
-use super::{actions::luma, answer, is_email};
+use super::{actions::luma, answer, guests::Decide, is_email};
 use crate::{
-    App, Feature,
+    App, Feature, HelpEntry,
     tool::{ApprovedCall, Effect, Proposal, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use async_trait::async_trait;
@@ -24,7 +24,7 @@ const MAX_PAGES: usize = 20;
 const MAX_INVITED: usize = 50;
 /// Luma's limit.
 const MAX_NOTE_CHARS: usize = 200;
-const CONTEXT: &str = "working with Luma";
+pub const CONTEXT: &str = "working with Luma";
 const STATUSES: &[(&str, &str)] = &[
     ("approved", "Going"),
     ("pending_approval", "Waiting for approval"),
@@ -40,6 +40,14 @@ pub struct Luma;
 impl Feature for Luma {
     fn name(&self) -> &'static str {
         "luma"
+    }
+
+    fn help(&self) -> Vec<HelpEntry> {
+        vec![HelpEntry {
+            usage: "@Dobby, or a DM",
+            description: "Ask who comes to an event on Luma, invite people, or approve or decline a guest",
+            access: AccessLevel::Officer,
+        }]
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -80,22 +88,40 @@ impl Feature for Luma {
                 access: AccessLevel::Officer,
                 effect: Effect::Write(ApprovalRule::Requester, Box::new(Invite)),
             },
+            ToolSpec {
+                definition: ToolDefinition {
+                    name: "decide_luma_guest",
+                    description: "Drafts approving or declining one guest of an event on Luma",
+                    parameters: json!({
+                        "type": "object",
+                        "properties": {
+                            "event": text("The exact title of the event"),
+                            "guest": text("The guest's whole name or email address"),
+                            "decision": {"type": "string", "enum": ["approve", "decline"]},
+                        },
+                        "required": ["event", "guest", "decision"],
+                        "additionalProperties": false,
+                    }),
+                },
+                access: AccessLevel::Officer,
+                effect: Effect::Write(ApprovalRule::Requester, Box::new(Decide)),
+            },
         ]
     }
 }
 
-fn invalid(told: &'static str) -> Error {
+pub fn invalid(told: &'static str) -> Error {
     Error::new(ErrorKind::InvalidInput, CONTEXT).told(told)
 }
 
-struct Event {
-    id: String,
-    name: String,
+pub struct Event {
+    pub id: String,
+    pub name: String,
     starts: Option<Timestamp>,
 }
 
 impl Event {
-    fn day(&self, zone: &TimeZone) -> String {
+    pub fn day(&self, zone: &TimeZone) -> String {
         self.starts.map_or_else(
             || "no date".to_owned(),
             |starts| starts.to_zoned_datetime(zone.clone()).strftime("%B %-d, %Y").to_string(),
@@ -104,7 +130,7 @@ impl Event {
 }
 
 /// Every entry of a list that comes in pages.
-async fn all(app: &App, path: &'static str, mut arguments: Value) -> Result<Vec<Value>> {
+pub async fn all(app: &App, path: &'static str, mut arguments: Value) -> Result<Vec<Value>> {
     let mut entries = Vec::new();
     arguments["pagination_limit"] = json!(PAGE);
     for _ in 0..MAX_PAGES {
@@ -146,6 +172,23 @@ fn no_event() -> Error {
         .told("Dobby found no event with that title on Luma, from the last month on.")
 }
 
+/// The one event with exactly the title in `event`.
+pub async fn one_event(app: &App, arguments: &Value) -> Result<Event> {
+    let title = wanted(arguments)?;
+    let mut found = events(app, |name| name == title).await?;
+    if found.len() > 1 {
+        return Err(invalid("Several events on Luma have that title. Do this on Luma."));
+    }
+    found.pop().ok_or_else(no_event)
+}
+
+/// What a guest's status means.
+pub fn status(guest: &Value) -> &'static str {
+    let status = guest["approval_status"].as_str();
+    let known = STATUSES.iter().find(|(name, _)| status == Some(*name));
+    known.map_or(OTHER, |(_, meaning)| *meaning)
+}
+
 fn wanted(arguments: &Value) -> Result<String> {
     let title = arguments["event"].as_str().unwrap_or_default().trim().to_lowercase();
     if title.is_empty() { Err(invalid("Say which event.")) } else { Ok(title) }
@@ -173,15 +216,10 @@ impl ReadTool for Guests {
         let event = found.pop().ok_or_else(no_event)?;
         let guests = all(app, luma::GUESTS, json!({"event_id": event.id})).await?;
         let mut message = Message::new(format!("{} ({})", event.name, event.day(&zone)));
-        let heading = |guest: &Value| {
-            let status = guest["approval_status"].as_str();
-            let known = STATUSES.iter().find(|(name, _)| status == Some(*name));
-            known.map_or(OTHER, |(_, heading)| *heading)
-        };
         for shown in STATUSES.iter().map(|(_, heading)| *heading).chain([OTHER]) {
             let names: Vec<&str> = guests
                 .iter()
-                .filter(|guest| heading(guest) == shown)
+                .filter(|guest| status(guest) == shown)
                 .map(|guest| guest["user_name"].as_str().unwrap_or("(no name)"))
                 .collect();
             if !names.is_empty() {
@@ -203,7 +241,6 @@ struct Invite;
 impl WriteTool for Invite {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
         let arguments = &call.arguments.0;
-        let title = wanted(arguments)?;
         let zone = app.time_zone().await?;
         let emails = arguments["emails"].as_array().map(Vec::as_slice).unwrap_or_default();
         let mut people: Vec<String> = Vec::new();
@@ -221,11 +258,7 @@ impl WriteTool for Invite {
         if note.chars().count() > MAX_NOTE_CHARS {
             return Err(invalid("Luma allows 200 characters in the note. Shorten it."));
         }
-        let mut found = events(app, |name| name == title).await?;
-        if found.len() > 1 {
-            return Err(invalid("Several events on Luma have that title. Invite people there."));
-        }
-        let event = found.pop().ok_or_else(no_event)?;
+        let event = one_event(app, arguments).await?;
         let question = format!("Send Luma's invitation for this event on {}?", event.day(&zone));
         let mut card = Message::new(question)
             .exact(&event.name)
