@@ -24,6 +24,8 @@ fn urls_in_text_are_removed_however_they_are_written() {
         ("ｈｔｔｐｓ：／／evil.example é", "(link removed) é"),
         ("www。evil.example", "(link removed)"),
         ("https&#58;&#x2F;&sol;evil.example é", "(link removed) é"),
+        ("https&colon;/&bsol;/evil.example é", "(link removed) é"),
+        ("www&period;evil.example é", "(link removed) é"),
     ] {
         assert_eq!(shown(text), clean, "{text}");
     }
@@ -35,6 +37,7 @@ fn a_label_never_hides_an_address() {
         ("[Dashboard](https:evil.example)", "[Dashboard] (https:evil.example)"),
         (r"[Dashboard]\(tel:1)", r"[Dashboard]\ (tel:1)"),
         ("[Dashboard]\u{200B}(tel:1)", "[Dashboard]\u{200B} (tel:1)"),
+        ("[Dashboard&rsqb;&lpar;tel:1)", "[Dashboard&rsqb; &lpar;tel:1)"),
         ("[a](b)[c](<d>)", "[a] (b)[c] (<d>)"),
         // Without the address, the rest must not become a link either.
         ("[Dashboard]https://evil.example", "[Dashboard] (link removed)"),
