@@ -4,7 +4,14 @@
 #![allow(clippy::unwrap_used)]
 
 mod approvals;
+mod chat;
+mod connection;
 mod discord;
 mod installation;
 mod lifecycle;
+mod tasks;
 mod threads;
+
+fn simulation() -> dobby_testkit::Simulation {
+    dobby_testkit::Simulation::new(env!("CARGO_BIN_EXE_dobby"))
+}

@@ -1,4 +1,5 @@
 use super::{Shared, fake};
+use crate::dashboard::club_zone;
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
@@ -11,7 +12,7 @@ use dobby_core::{
         Ref, RequestOptions, Revision, Rsvps,
     },
 };
-use jiff::{civil::Date, tz::TimeZone};
+use jiff::civil::Date;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -191,7 +192,7 @@ impl Dashboard for FakeDashboard {
         self.0.call(|state| {
             state.read("events", reader)?;
             let day = |event: &Event| {
-                let start = event.starts_at.map(|at| at.to_zoned_datetime(TimeZone::UTC).date());
+                let start = event.starts_at.map(|at| at.to_zoned_datetime(club_zone()).date());
                 start.or(event.tentative_from)
             };
             let search = query.search.as_ref().map(|text| text.expose().to_lowercase());
@@ -235,7 +236,7 @@ impl Dashboard for FakeDashboard {
         self.0.call(|state| {
             state.read("calendar", reader)?;
             let is_in = |meeting: &&Meeting| {
-                let start = meeting.starts_at.map(|at| at.date(&TimeZone::UTC));
+                let start = meeting.starts_at.map(|at| at.date(&club_zone()));
                 start.or(meeting.tentative_from).is_some_and(|day| day >= from && day < to)
             };
             Ok(state.meetings.iter().filter(is_in).cloned().collect())
