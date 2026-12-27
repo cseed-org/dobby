@@ -101,3 +101,5 @@ needs only the requester.
 **Chosen:** one combined reminder a day, none from 21:00 to 09:00, with snooze and mute.
 
 - Discord requires permission to contact people. Accepting a task gives it.
+- Dobby notes a reminder as sent just before it sends it. If it stops at that moment, the reminder is lost, not repeated.
+- After a restore, no reminder is sent that day: the backup can't say what was sent since it was made.

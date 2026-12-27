@@ -45,7 +45,7 @@ pub enum OutputFormat {
         name: &'static str,
         schema: Value,
     },
-    /// Text, or calls to these tools with strict arguments.
+    /// Calls to these tools, with strict arguments. The endpoint is told to call at least one.
     Tools(Vec<ToolDefinition>),
 }
 
@@ -53,7 +53,9 @@ pub enum OutputFormat {
 pub struct ToolDefinition {
     pub name: &'static str,
     pub description: &'static str,
-    /// JSON Schema of the arguments.
+    /// JSON Schema of the arguments. It is strict: every object has `additionalProperties: false`
+    /// and lists all its properties in `required`. One that people may leave out also allows `null`,
+    /// which the tool gets as not given. A test holds every tool to this.
     pub parameters: Value,
 }
 

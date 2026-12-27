@@ -49,7 +49,8 @@ Dobby uses a language model on the club's Modal endpoint. Modal is a hosted serv
 
 - your question or request, and the messages or summaries needed to answer it;
 - when you mention Dobby or write it a DM: that message, and your own last exchanges with it there, at most six from the
-  last 30 minutes. Nobody else's messages go along. What a tool answered is left out: the model only learns which tool it was;
+  last 30 minutes. If you delete or edit one of those messages, it is left out, and so is every answer made from it. Nobody
+  else's messages go along. What a tool answered is left out: the model only learns which tool it was;
 - messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
 - text from Notion or Drive, when your request needs it;
 - the text of a meeting transcript, when Dobby writes the notes.
@@ -91,6 +92,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 - Whoever proposed a task sees whether you answered, what you said, and whether Dobby can DM you.
 - If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see.
+  It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
+  with `/task`, or at a meeting recorded in person is not in it.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings

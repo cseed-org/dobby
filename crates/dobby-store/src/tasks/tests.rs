@@ -26,6 +26,7 @@ fn new(title: &str, owner: UserId) -> NewTask {
         place: Some(ChannelPlace { id: ChannelId::new(7), parent: Some(ChannelId::new(70)) }),
         meeting: None,
         sources: vec![],
+        remembered_since: None,
     }
 }
 
@@ -209,14 +210,16 @@ async fn deleting_a_task_does_not_make_room_for_another_offer() {
     let own = add(&store, new("Call me now", SAM)).await;
     let refused = tasks.hand_over(own, SAM, ROBIN, at(1)).await.unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::NotAllowed);
+    // What is left of them goes after a day, also if nobody offers anything again.
+    let left = async || -> i64 {
+        let sql = "SELECT count(*) FROM task_offers";
+        store.read("counting", move |db| db.query_row(sql, [], |row| row.get(0))).await.unwrap()
+    };
+    tasks.tidy(at(-1) + DAY).await.unwrap();
+    assert_eq!(left().await, i64::from(MAX_OFFERS_A_DAY));
+    tasks.tidy(at(0) + DAY).await.unwrap();
+    assert_eq!(left().await, 0);
     assert!(more(at(0) + DAY).await.unwrap().is_some());
-    let left: i64 = store
-        .read("counting", |db| {
-            db.query_row("SELECT count(*) FROM task_offers", [], |row| row.get(0))
-        })
-        .await
-        .unwrap();
-    assert_eq!(left, 1, "those of deleted tasks are gone after a day");
 }
 
 #[tokio::test]
@@ -257,6 +260,28 @@ async fn a_task_is_not_made_from_a_message_that_changed_meanwhile() {
 }
 
 #[tokio::test]
+async fn a_task_is_not_made_from_a_channel_that_was_turned_off_meanwhile() {
+    let (store, _folder) = store();
+    let channels = store.channels();
+    // The parent of the thread the task is from.
+    let channel = || [ChannelId::new(70)].into();
+    channels.remember(channel(), SAM, at(1)).await.unwrap();
+    let propose = |title: &str, since| {
+        let sources = vec![(MessageId::new(12), vec![1])];
+        let task = NewTask { sources, remembered_since: since, ..new(title, ROBIN) };
+        store.tasks().add(task, day(TODAY), at(3))
+    };
+    assert!(propose("In time", Some(at(1))).await.unwrap().is_some());
+    channels.forget(channel(), SAM, at(2)).await.unwrap();
+    let refused = propose("Too late", Some(at(1))).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Conflict);
+    channels.remember(channel(), SAM, at(3)).await.unwrap();
+    assert!(propose("Too late", Some(at(1))).await.is_err(), "it was off in between");
+    assert!(propose("Again", Some(at(3))).await.unwrap().is_some());
+    assert_eq!(store.tasks().open().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn closed_tasks_are_deleted_after_30_days() {
     let (store, folder) = store();
     let tasks = store.tasks();
@@ -270,7 +295,7 @@ async fn closed_tasks_are_deleted_after_30_days() {
     tasks.tidy(at(1) + KEEP_CLOSED).await.unwrap();
     assert_eq!(tasks.owner(done.id).await.unwrap(), None);
     assert_eq!(tasks.owner(declined.id).await.unwrap(), None);
-    assert_eq!(tasks.accepted().await.unwrap()[0].key, open);
+    assert_eq!(tasks.open().await.unwrap()[0].key, open);
     for entry in std::fs::read_dir(folder.path()).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();
         assert!(!bytes.windows(8).any(|part| part == b"zanzibar"));

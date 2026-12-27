@@ -1,6 +1,8 @@
 //! Tasks, the offers to take them, and what each person wants to hear. Who may do what to a task is
 //! decided here, in the same transaction as the change.
 
+mod reminders;
+
 use crate::{DbContext, Store, audit, from_db, from_ms, to_db, to_ms};
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
@@ -71,6 +73,9 @@ pub struct NewTask {
     pub meeting: Option<MeetingId>,
     /// The messages it came from, each with its `Fingerprint`.
     pub sources: Vec<(MessageId, Vec<u8>)>,
+    /// If the messages are from a channel that Dobby remembers: since when it did as the work on them
+    /// began, from [`Channels::remembered`](crate::Channels::remembered).
+    pub remembered_since: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +158,7 @@ pub struct Tasks<'a>(pub(crate) &'a Store);
 impl Tasks<'_> {
     /// Adds a task. One that someone makes for themselves is accepted; every other is an offer. From a
     /// meeting, a repeat of the same task is ignored and gives `None`. Refused if one of its messages
-    /// was edited or deleted meanwhile.
+    /// was edited or deleted meanwhile, or their channel was turned off.
     pub async fn add(self, new: NewTask, today: Date, now: Timestamp) -> Result<Option<TaskKey>> {
         const CONTEXT: &str = "adding a task";
         self.0
@@ -176,6 +181,10 @@ impl Tasks<'_> {
                 if sources_gone(db, &new).context(CONTEXT)? {
                     return Err(Error::new(ErrorKind::Conflict, CONTEXT)
                         .told("The message it came from was edited or deleted."));
+                }
+                if was_forgotten(db, &new).context(CONTEXT)? {
+                    return Err(Error::new(ErrorKind::Conflict, CONTEXT)
+                        .told("Dobby doesn't remember the channel it came from any more."));
                 }
                 let is_own = new.by == new.owner && meeting.is_none();
                 let state = if is_own { "accepted" } else { "offered" };
@@ -361,9 +370,10 @@ impl Tasks<'_> {
             .await
     }
 
-    /// Every accepted task, to find those whose owner can't look after them any more.
-    pub async fn accepted(self) -> Result<Vec<Task>> {
-        self.0.read("listing all tasks", |db| select(db, "t.state = 'accepted'", [])).await
+    /// Every open task, to find those that nobody can look after any more.
+    pub async fn open(self) -> Result<Vec<Task>> {
+        let filter = "t.state IN ('offered', 'accepted')";
+        self.0.read("listing all tasks", move |db| select(db, filter, [])).await
     }
 
     /// The person's own open task with this number.
@@ -493,12 +503,6 @@ fn record(
 
 fn offer(db: &Connection, id: TaskId, from: UserId, to: UserId, now: Timestamp) -> Result<()> {
     const CONTEXT: &str = "offering a task";
-    // Those of deleted tasks are kept for the count below, and for nothing else.
-    db.execute(
-        "DELETE FROM task_offers WHERE task_id IS NULL AND created_at <= ?1",
-        [to_ms(now - DAY)],
-    )
-    .context(CONTEXT)?;
     let recent: u32 = db
         .query_row(
             "SELECT count(*) FROM task_offers WHERE from_id = ?1 AND to_id = ?2 AND created_at > ?3",
@@ -555,6 +559,19 @@ fn sources_gone(db: &Connection, new: &NewTask) -> rusqlite::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Whether the channel was turned off since the work on its messages began, even if it is on again.
+fn was_forgotten(db: &Connection, new: &NewTask) -> rusqlite::Result<bool> {
+    let Some(since) = new.remembered_since else { return Ok(false) };
+    let channel = new.place.map(|place| to_db(place.id.get()));
+    let parent = new.place.and_then(|place| place.parent).map(|id| to_db(id.get()));
+    let is_remembered = db
+        .prepare_cached(
+            "SELECT 1 FROM memory_channels WHERE channel_id IN (?1, ?2) AND enabled_at = ?3",
+        )?
+        .exists(params![channel, parent, to_ms(since)])?;
+    Ok(!is_remembered)
 }
 
 /// By offer, not by task: the task may have been offered to someone else since.
