@@ -14,7 +14,12 @@ GUIDE=https://github.com/cseed-org/dobby/blob/v$VERSION/docs/install.md
 YES=no
 STEP=
 RESTART=no
+ONLY_64_BIT="Dobby needs a 64-bit system, and this one is 32-bit. On a Raspberry Pi, install the 64-bit Raspberry Pi OS."
 SWAP_FILE=/etc/rpi/swap.conf.d/80-dobby.conf
+DOCKER_LIST=/etc/apt/sources.list.d/docker.list
+DOCKER_PACKAGES="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+# Says whose installation it is. Docker's guide makes a file with the same name.
+MARK="# From Dobby's install.sh"
 
 say() { printf '%s\n' "$*"; }
 step() { STEP=$1; say "$1: $2"; }
@@ -47,6 +52,18 @@ docker_() {
 
 is_installed() { dpkg-query -W -f '${Status}' "$1" 2>/dev/null | grep -q '^install ok installed$'; }
 
+# How many of Docker's packages are here, also half, and how many are whole.
+count_dockers_packages() {
+  here=0 whole=0 all=0
+  for package in $DOCKER_PACKAGES; do
+    all=$((all + 1))
+    case $(dpkg-query -W -f '${Status}' "$package" 2>/dev/null) in
+      'install ok installed') here=$((here + 1)) whole=$((whole + 1)) ;;
+      install\ *) here=$((here + 1)) ;;
+    esac
+  done
+}
+
 # One value of /etc/os-release. In a shell of its own: that file also sets VERSION.
 about_the_system() (
   # shellcheck source=/dev/null
@@ -61,12 +78,13 @@ look_at_the_machine() {
   name=$(about_the_system PRETTY_NAME)
   case $SYSTEM in
     debian | ubuntu) ;;
+    raspbian) stop "$ONLY_64_BIT" ;;
     *) stop "This script knows Raspberry Pi OS, Debian and Ubuntu, and this is $name. By hand: $GUIDE" ;;
   esac
   ARCHITECTURE=$(dpkg --print-architecture)
   case $ARCHITECTURE in
     amd64 | arm64) ;;
-    *) stop "Dobby needs a 64-bit system, and this one is $ARCHITECTURE. On a Raspberry Pi, install the 64-bit Raspberry Pi OS." ;;
+    *) stop "$ONLY_64_BIT" ;;
   esac
   if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null; then
     stop "This needs sudo, or run it as root."
@@ -91,8 +109,20 @@ install_tools() {
 }
 
 install_docker() {
+  STEP=Docker
+  count_dockers_packages
+  if [ "$here" -gt 0 ] && [ "$whole" -lt "$all" ] && grep -qsxF "$MARK" "$DOCKER_LIST"; then
+    step "Docker" "its installation was broken off"
+    agree "Finish it?" || stop "Dobby needs it. Nothing was changed."
+    # Says what is missing, and the next line brings that.
+    root dpkg --configure -a || true
+    get_docker
+    return
+  fi
+  if [ "$whole" -lt "$here" ]; then
+    stop "Docker is only half installed here, and not by this script, which leaves it alone. Often this helps: sudo dpkg --configure -a && sudo apt-get install --fix-broken"
+  fi
   if command -v docker >/dev/null; then
-    STEP=Docker
     version=$(docker compose version --short 2>/dev/null || true)
     case ${version#v} in
       [2-9].* | [1-9][0-9]*.*) step "Docker" "already there, left as it is" ;;
@@ -110,13 +140,19 @@ install_docker() {
   source=https://download.docker.com/linux/$SYSTEM
   curl -fsSL --retry 3 -o /dev/null "$source/dists/$CODENAME/Release" ||
     stop "Docker has no packages for $name, or can't be reached. By hand: $GUIDE#prepare-the-machine"
+  get_docker
+}
+
+get_docker() {
+  source=https://download.docker.com/linux/$SYSTEM
   root install -m 0755 -d /etc/apt/keyrings
   root curl -fsSL --retry 3 "$source/gpg" -o /etc/apt/keyrings/docker.asc
   root chmod a+r /etc/apt/keyrings/docker.asc
-  echo "deb [arch=$ARCHITECTURE signed-by=/etc/apt/keyrings/docker.asc] $source $CODENAME stable" |
-    root tee /etc/apt/sources.list.d/docker.list >/dev/null
+  printf '%s\n' "$MARK" "deb [arch=$ARCHITECTURE signed-by=/etc/apt/keyrings/docker.asc] $source $CODENAME stable" |
+    root tee "$DOCKER_LIST" >/dev/null
   root apt-get update -q
-  root apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  # shellcheck disable=SC2086 # one word for each package
+  root apt-get install -y -q $DOCKER_PACKAGES
 }
 
 allow_docker() {
@@ -141,6 +177,8 @@ swap_is_on_a_disk() {
   return 1
 }
 
+swap_settings() { printf '[Main]\nMechanism=zram\n'; }
+
 keep_memory_off_the_disk() {
   if ! swap_is_on_a_disk; then
     step "Swap" "never on a disk"
@@ -148,10 +186,11 @@ keep_memory_off_the_disk() {
   fi
   step "Swap" "this machine moves memory to its disk, where a part of a recording could stay"
   if is_installed rpi-swap; then
-    if [ ! -e "$SWAP_FILE" ]; then
+    # Compared, because a power cut can leave it empty.
+    if [ "$(cat "$SWAP_FILE" 2>/dev/null)" != "$(swap_settings)" ]; then
       agree "Keep it in compressed memory instead, from the next restart on?" || return 0
       root mkdir -p "${SWAP_FILE%/*}"
-      printf '[Main]\nMechanism=zram\n' | root tee "$SWAP_FILE" >/dev/null
+      swap_settings | root tee "$SWAP_FILE" >/dev/null
     fi
     RESTART=yes
   elif is_installed dphys-swapfile; then
@@ -167,12 +206,24 @@ keep_memory_off_the_disk() {
 
 choose_a_folder() {
   STEP=Files
-  if [ -f compose.yaml ] && [ -f dobby ]; then FOLDER=$(pwd); else FOLDER=$HOME/dobby; fi
-  # Two Dobbys would share one name and one database.
+  # Only one's own: what is in a folder like /tmp, someone else may have put there.
+  # shellcheck disable=SC3067 # -O works in the sh of all these systems
+  if [ -O . ] && [ -f compose.yaml ] && [ -O compose.yaml ] && [ -f dobby ] && [ -O dobby ]; then
+    FOLDER=$(pwd)
+  else
+    FOLDER=$HOME/dobby
+  fi
+  # Two Dobbys would share one name and one database. The Python version's containers have other names, and
+  # may come from this same folder.
   other=$(docker_ ps -a --filter label=com.docker.compose.project=dobby \
-    --format '{{.Label "com.docker.compose.project.working_dir"}}' | sort -u | grep -vxF "$FOLDER" || true)
+    --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.service"}}' |
+    grep -vxF -e "$FOLDER|dobby" -e "$FOLDER|tunnel" | sed 's/|[^|]*$//' | sort -u)
   if [ -n "$other" ]; then
-    stop "There already is a Dobby on this machine, in $other. It is left alone. The Python version has to go first: $GUIDE#move-from-the-python-version"
+    stop "There already is a Dobby on this machine, in $other. It is left alone. If it is the Python version, stop it first: $GUIDE#move-from-the-python-version"
+  fi
+  if command -v systemctl >/dev/null &&
+    { systemctl is-enabled --quiet dobby-update.timer || systemctl is-active --quiet dobby-update.timer; } 2>/dev/null; then
+    stop "The Python version's update timer is on, and would start the old bot again. Turn it off, and run this again: sudo systemctl disable --now dobby-update.timer"
   fi
 }
 
@@ -205,7 +256,12 @@ is_taken() {
 }
 
 choose_a_port() {
-  if [ -n "${DOBBY_PORT:-}" ] || { [ -f .env ] && grep -q '^DOBBY_PORT=' .env; }; then return; fi
+  if [ -f .env ] && grep -q '^DOBBY_PORT=' .env; then return; fi
+  if [ -n "${DOBBY_PORT:-}" ]; then
+    # Kept, because the next terminal doesn't know it.
+    echo "DOBBY_PORT=$DOBBY_PORT" >>.env
+    return
+  fi
   port=8080
   while is_taken "$port"; do port=$((port + 1)); done
   [ "$port" -ne 8080 ] || return 0

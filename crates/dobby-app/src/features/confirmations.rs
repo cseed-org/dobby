@@ -5,6 +5,7 @@
 
 use crate::{
     App, Caller, Feature,
+    actions::{Draft, Proposed},
     app::SENT_A_DM,
     command::{Answer, ButtonCall, ButtonHandler, ButtonSpec, FormCall},
     jobs::{JobHandler, JobSpec, Runner, When},
@@ -80,7 +81,9 @@ impl App {
     /// in the place where they asked.
     ///
     /// What only the requester confirms goes to their DMs, because it can be private. What a second
-    /// person approves goes where that person sees it. `files` are what the person attached.
+    /// person approves goes where that person sees it. If a tool needs a second person only sometimes,
+    /// others in the channel don't learn that it does now: it says something about what was asked for.
+    /// `files` are what the person attached.
     pub async fn ask_approval(
         &self,
         tool: &str,
@@ -88,9 +91,29 @@ impl App {
         arguments: Value,
         files: Vec<Attachment>,
     ) -> Result<Message> {
-        let to = card_place(self, tool, caller).await?;
-        let proposed = self.propose_with(tool, caller, arguments, files).await?;
-        let sent = send_card(self, &proposed.action, proposed.card, to, caller, None).await?;
+        let (draft, to) = draft(self, tool, caller, arguments, files).await?;
+        let is_private = always(self, tool)? == ApprovalRule::Requester
+            && matches!(to, Destination::Channel(_))
+            && caller.guild.is_some()
+            && !self.only_officers_see(caller.channel).await?;
+        let Proposed { action, card } = self.store_draft(draft).await?;
+        let sent = send_card(self, &action, card, to, caller, None).await?;
+        if is_private {
+            let mut news = Message::new(format!("Confirm it on the card in <#{}>.", sent.channel));
+            if let Some(guild) = caller.guild {
+                news = news.link(link(guild, sent)?);
+            }
+            if let Err(error) = self.send_dm(caller, &news).await {
+                // They would not know of the card, so it closes, as one does that can't be sent.
+                withdraw(self, action.id, action.nonce, caller.user).await?;
+                let closed = about(action.id, ended(ActionState::Cancelled));
+                if let Err(error) = self.services.discord.edit(sent, &closed).await {
+                    tracing::warn!(%error, "a card could not be changed");
+                }
+                return Err(error);
+            }
+            return Ok(Message::new(SENT_A_DM));
+        }
         Ok(match (to, caller.guild) {
             // The same as when it can't be asked for: the difference would show others what exists.
             (Destination::Person(_), Some(_)) => Message::new(SENT_A_DM),
@@ -141,12 +164,38 @@ fn link(guild: GuildId, card: MessageRef) -> Result<Link> {
     Link::to_message("Open the card", guild, card.channel, card.message)
 }
 
-async fn card_place(app: &App, tool: &str, caller: Caller) -> Result<Destination> {
+/// The rule of this tool, whatever it is asked for.
+fn always(app: &App, tool: &str) -> Result<ApprovalRule> {
+    let refuse = |kind| Err(Error::new(kind, "choosing where a card goes"));
+    match app.registry.tool(tool).map(|tool| &tool.effect) {
+        Some(Effect::Write(rule, _)) => Ok(*rule),
+        Some(Effect::Read(_)) => refuse(ErrorKind::NotAllowed),
+        None => refuse(ErrorKind::NotFound),
+    }
+}
+
+/// Prepares the change, and says where its card goes. Nothing is prepared if there is no place for it in
+/// any case.
+async fn draft(
+    app: &App,
+    tool: &str,
+    caller: Caller,
+    arguments: Value,
+    files: Vec<Attachment>,
+) -> Result<(Draft, Destination)> {
+    let always = always(app, tool)?;
+    let place = card_place(app, always, caller).await?;
+    let draft = app.draft(tool, caller, arguments, files).await?;
+    let place =
+        if draft.rule() == always { place } else { card_place(app, draft.rule(), caller).await? };
+    Ok((draft, place))
+}
+
+async fn card_place(app: &App, rule: ApprovalRule, caller: Caller) -> Result<Destination> {
     let context = "choosing where a card goes";
-    let spec = app.registry.tool(tool).ok_or(Error::new(ErrorKind::NotFound, context))?;
-    let Effect::Write(ApprovalRule::RequesterAndSecond(_), _) = &spec.effect else {
+    if rule == ApprovalRule::Requester {
         return Ok(Destination::Person(caller.user));
-    };
+    }
     let channel = match approvals_channel(app).await? {
         Some(channel) => channel,
         // A thread on their message has the same readers. If it takes no messages, the card goes here.
@@ -424,12 +473,12 @@ impl ButtonHandler for Card {
         let old = editable(app, &call.id, call.caller).await?;
         let spec = app.registry.tool(&old.tool).ok_or_else(unknown_card)?;
         let Effect::Write(_, tool) = &spec.effect else { return Err(unknown_card()) };
-        // Where such cards go now: an admin may have chosen another channel since the old one.
-        let to = card_place(app, &old.tool, call.caller).await?;
         let arguments = tool.edited(old.parameters.value()?, &call.answers)?;
         // Refuses a bad change while the old card still works.
         let files = app.files_on_card(&old).await?;
-        let new = app.propose_with(&old.tool, call.caller, arguments, files).await?;
+        // Where such cards go now: an admin may have chosen another channel since the old one.
+        let (new, to) = draft(app, &old.tool, call.caller, arguments, files).await?;
+        let new = app.store_draft(new).await?;
         let (_, nonce) = read(&call.id)?;
         let mut old = Old { id: old.id, nonce, requester: old.requester, is_closed: false };
         let sent = send_card(app, &new.action, new.card, to, call.caller, Some(&mut old)).await;

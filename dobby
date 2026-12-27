@@ -37,6 +37,7 @@ compose() { docker_ compose "$@"; }
 
 # One of the program's own commands, in a container that is gone afterwards.
 program() {
+  ready
   if [ -t 0 ] && [ -t 1 ]; then compose run --rm dobby "$@"; else compose run --rm -T dobby "$@"; fi
 }
 
@@ -76,19 +77,44 @@ setup() {
   return "$ended"
 }
 
-# The image of this folder's version. A release builds it from the same commit as these files.
+# The image that the files of this commit name.
+image_of() {
+  if [ "$1" = HEAD ]; then
+    compose config --images dobby
+  else
+    git show "$1:compose.yaml" | compose --file - config --images dobby
+  fi
+}
+
+# Whether it is here, and a release built it from the same commit as those files.
+is_from() {
+  built=$(docker_ image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$1" 2>/dev/null) &&
+    commit=$(git rev-parse "$2^{commit}") && [ "$built" = "$commit" ]
+}
+
 pull() {
-  image=$(compose config --images dobby)
+  image=$(image_of "$1") && [ -n "$image" ] || return 1
   case $image in
     "$IMAGE":*) ;;
     *) say "Not downloaded: DOBBY_IMAGE names an image of your own."; return ;;
   esac
-  compose pull || return 1
-  built=$(docker_ image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") || return 1
-  [ "$built" = "$(git rev-parse HEAD)" ] || {
-    say "The image $image was not built from the files in this folder, so it isn't started."
+  docker_ pull "$image" || return 1
+  is_from "$image" "$1" || {
+    say "The image $image was not built from the files of this version, so it isn't started."
     return 1
   }
+}
+
+# Compose would download a missing image by itself, and look at nothing.
+ready() {
+  image=$(image_of HEAD) && [ -n "$image" ] || exit 1
+  case $image in "$IMAGE":*) ;; *) return 0 ;; esac
+  is_from "$image" HEAD || pull HEAD || exit 1
+}
+
+start() {
+  ready
+  compose up -d
 }
 
 newest() {
@@ -102,41 +128,78 @@ update() {
   [ -z "$(git status --porcelain --untracked-files=no)" ] ||
     fail "files in this folder were changed. Look at them with git diff, and undo it with git checkout ."
   version=${1:-$(newest)}
+  [ -n "$version" ] || fail "GitHub can't be reached, so nothing was changed. Try again later."
   version=${version#v}
   printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "that is no version. It looks like 1.2.3"
   if [ "v$version" = "$before" ]; then
-    say "This is $version already."
+    # An update that was broken off may have left the old one running.
+    say "The files are $version already. Looking whether Dobby is too:"
+    pull HEAD || fail "nothing was changed."
+    compose up -d
+    program doctor
     return
   fi
   last=$(printf '%s\n%s\n' "${before#v}" "$version" | sort -V | tail -n 1)
   [ "$last" = "$version" ] || fail "$version is older. docs/install.md#go-back-a-version says how to go back."
   say "From ${before#v} to $version. What changed: https://github.com/cseed-org/dobby/releases"
   [ -n "${1:-}" ] || agree "Go on?" || return 0
-  git fetch --quiet --depth 1 origin "refs/tags/v$version:refs/tags/v$version"
-  program backup
+  git fetch --quiet --depth 1 origin "refs/tags/v$version:refs/tags/v$version" ||
+    fail "GitHub can't be reached. Dobby is still ${before#v}."
+  # The files change only when the image is here: broken off before that, this is still the old version.
+  pull "v$version" || fail "nothing was changed. Dobby is still ${before#v}."
+  said=$(program backup 2>&1) || { say "$said"; fail "there is no backup, so nothing was changed. Dobby is still ${before#v}."; }
+  say "$said"
+  backup=$(printf '%s\n' "$said" | sed -n 's|.*Saved .*/\(dobby-[0-9-]*\.sqlite3\).*|\1|p')
   git checkout --quiet "v$version"
-  if ! pull; then
-    git checkout --quiet "$before"
-    fail "nothing was changed. Dobby is still ${before#v}."
+  if ! compose up -d || ! program doctor; then
+    say "If Dobby worked before and doesn't now: it was ${before#v}, and its backup is $backup."
+    say "The way back: docs/install.md#go-back-a-version"
+    return 1
   fi
-  compose up -d
-  program doctor
 }
 
 restore() {
   [ $# -gt 0 ] || fail "name the backup, for example: ./dobby restore dobby-20270115-180000.sqlite3"
-  ran=no
-  if is_running; then ran=yes; compose stop; fi
-  result=0
-  program restore "$@" || result=$?
-  # Also when nothing was restored: then it goes on with what it had.
-  if [ "$ran" = yes ]; then compose up -d; fi
-  return "$result"
+  ready
+  if ! is_running; then
+    program restore "$@"
+    say "Start Dobby: ./dobby start"
+    return
+  fi
+  # However this ends, also with a closed terminal. The database is replaced in one step, so Dobby goes on
+  # with the old one or the new one.
+  trap start_again EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  compose stop
+  terminal=-T
+  if [ -t 0 ] && [ -t 1 ]; then terminal=; fi
+  # In the background, because Docker outlives a closed terminal, and the shell would first wait for it.
+  exec 3<&0
+  # shellcheck disable=SC2086 # one word or none
+  compose run --rm --name "dobby-restore-$$" $terminal dobby restore "$@" <&3 &
+  wait "$!"
+}
+
+# shellcheck disable=SC2329 # the trap in restore runs it
+start_again() {
+  result=$?
+  trap '' HUP INT TERM
+  # Without its terminal, it would wait for an answer for ever, and keep the database.
+  docker_ rm --force "dobby-restore-$$" >/dev/null 2>&1 || true
+  # That terminal may be gone, so nothing is written to it.
+  if compose up -d >/dev/null 2>&1; then
+    say "Dobby runs again." || true
+  else
+    say "Dobby doesn't run. Start it: ./dobby start" || true
+  fi
+  exit "$result"
 }
 
 uninstall() {
   say "This deletes Dobby, everything it knows, its keys and its backups in $(pwd)."
-  say "To keep a backup, stop here and run: ./dobby backup - > ~/dobby-backup.sqlite3"
+  say "To keep a backup, stop here and run: (umask 077; ./dobby backup - > ~/dobby-backup.sqlite3)"
   agree "Delete all of it?" || { say "Nothing was deleted."; return 0; }
   compose --profile '*' down --volumes --rmi all
   say "Deleted. Docker stays, and so does this folder: delete it with rm -rf '$(pwd)'"
@@ -150,13 +213,13 @@ main() {
   case $command in
     setup) setup "$@" ;;
     doctor | backup) program "$command" "$@" ;;
-    start) compose up -d ;;
+    start) start ;;
     stop) compose stop ;;
     # Not `compose restart`: that would leave a new tunnel out.
-    restart) compose up -d --force-recreate ;;
+    restart) ready; compose up -d --force-recreate ;;
     status) compose ps ;;
     logs) compose logs --tail 100 "$@" ;;
-    pull) pull ;;
+    pull) pull HEAD ;;
     update) update "$@" ;;
     restore) restore "$@" ;;
     uninstall) uninstall ;;

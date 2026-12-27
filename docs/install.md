@@ -173,8 +173,40 @@ Dobby listens on port 8080 of its own machine only. A tunnel or proxy gives it a
 the internet without a proxy. Use a subdomain **of the dashboard's domain**, such as `dobby.example.org` next to
 `dashboard.example.org`: browsers then treat the two as one site, and the sign-in works inside the dashboard.
 
-**With a Cloudflare Tunnel that runs beside Dobby.** Your domain has to be at Cloudflare. The dashboard's own tunnel stays as
-it is.
+#### The dashboard's tunnel, on the same machine
+
+If the officer dashboard runs on this machine with its own Cloudflare Tunnel, add Dobby's address to that one. The dashboard
+itself isn't changed. Its tunnel runs in a container and can't reach `localhost`, so Dobby also listens on that container's
+network. That address is private to this machine, and your router doesn't know it.
+
+1. Look up the gateway of the tunnel's network:
+
+   ```sh
+   docker network inspect officer-dashboard_tunnel --format '{{(index .IPAM.Config 0).Gateway}}'
+   ```
+
+   If there is no such network, `docker network ls` lists the names there are.
+2. In Dobby's folder, write a file `compose.override.yaml` with that address in place of `10.250.89.1`:
+
+   ```yaml
+   services:
+     dobby:
+       ports:
+         - "10.250.89.1:8080:8080"
+   ```
+
+3. In [Cloudflare's dashboard](https://dash.cloudflare.com), open **Networking > Tunnels** and the dashboard's tunnel. On its
+   **Routes** tab, press **Add route**, then **Published application**. Choose the subdomain and the domain, and enter
+   `http://10.250.89.1:8080` as the **Service URL**, with the same address. Don't put Cloudflare Access in front of it:
+   officers sign in through the dashboard.
+4. Run `./dobby setup page`, enter the new address, and run `./dobby restart`.
+
+If someone removes the dashboard's network, Dobby starts again only once it is back. A firewall on this machine has to let that
+network reach the port.
+
+#### A tunnel of Dobby's own
+
+Without another tunnel on this machine, Dobby can run one. Your domain has to be at Cloudflare.
 
 1. Run `./dobby setup page` and type `tunnel`.
 2. In [Cloudflare's dashboard](https://dash.cloudflare.com), open **Networking > Tunnels**, press **Create a tunnel**, name it
@@ -189,9 +221,11 @@ The tunnel is a small container that opens no port on your machine. The network 
 `./dobby doctor tunnel` says whether it is connected, and `./dobby doctor page` whether the page answers from outside. To stop
 using it, run `./dobby setup page` again and choose **Remove it**, and delete the tunnel at Cloudflare.
 
-**With a tunnel or proxy that you have.** Send the address to `http://localhost:8080` on Dobby's machine. One that runs in a
-container can't reach that: put it on Dobby's Docker network and use `http://dobby:8080`. Then run `./dobby setup page`, enter
-the address, and run `./dobby restart`.
+#### Another tunnel or proxy
+
+Send the address to `http://localhost:8080` on Dobby's machine. One that runs in a container can't reach that: put it on
+Dobby's Docker network and use `http://dobby:8080`. Then run `./dobby setup page`, enter the address, and run
+`./dobby restart`.
 
 ## Check it
 
@@ -273,8 +307,9 @@ Read the [release notes](https://github.com/cseed-org/dobby/releases), then:
 ./dobby update
 ```
 
-It names the newest version and asks. Then it makes a backup, gets that version's files and image, starts it and runs `doctor`. If the
-download fails, Dobby stays as it was. `./dobby update X.Y.Z` goes to that version without asking.
+It names the newest version and asks. Then it downloads that version, makes a backup, starts the new version and runs `doctor`.
+If the download fails, Dobby stays as it was. If the update is broken off, run it again. `./dobby update X.Y.Z` goes to that
+version without asking.
 
 `compose.yaml` names the image of its own version. If you set `DOBBY_IMAGE`, that decides instead.
 

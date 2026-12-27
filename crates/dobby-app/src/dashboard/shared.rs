@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use dobby_core::{
-    ErrorKind, Result,
+    ErrorKind, Result, Sensitive,
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
@@ -134,6 +134,11 @@ impl Dashboard for Shared {
 
     async fn officers(&self) -> Result<Vec<Officer>> {
         self.cached(|state| &mut state.officers, (), Reader::Dobby, self.inner.officers()).await
+    }
+
+    /// Asked each time: it decides who has to approve.
+    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>> {
+        self.inner.are_active_officers(addresses).await
     }
 
     async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>> {

@@ -24,8 +24,22 @@ pub struct ToolSpec {
 
 pub enum Effect {
     Read(Box<dyn ReadTool>),
-    /// Changes something. Runs only as an approved action, see [`crate::actions`].
+    /// Changes something. Runs only as an approved action, see [`crate::actions`]. The rule is the least
+    /// that is needed: see [`WriteTool::needs_second`].
     Write(ApprovalRule, Box<dyn WriteTool>),
+}
+
+impl Effect {
+    /// Who has to approve a write with these parameters.
+    pub fn rule_for(&self, parameters: &Value) -> Option<ApprovalRule> {
+        match self {
+            Self::Read(_) => None,
+            Self::Write(ApprovalRule::Requester, tool) if tool.needs_second(parameters) => {
+                Some(ApprovalRule::RequesterAndSecond(AccessLevel::Officer))
+            }
+            Self::Write(rule, _) => Some(*rule),
+        }
+    }
 }
 
 #[async_trait]
@@ -54,6 +68,14 @@ pub trait WriteTool: Send + Sync {
     /// What these parameters change, for example `event:42`. It is stored with the approval and
     /// derived again before [`run`](Self::run).
     fn target(&self, parameters: &Value) -> Result<String>;
+
+    /// Whether a second officer has to approve these parameters, though the tool's rule asks only for the
+    /// requester. It reads what [`prepare`](Self::prepare) found out and put there, never the model's
+    /// words. The rule is stored with the action and derived again before [`run`](Self::run). Without a
+    /// clear answer in the parameters, return true.
+    fn needs_second(&self, _: &Value) -> bool {
+        false
+    }
 
     /// What people can change on the card before they approve it, filled in with these parameters.
     /// `None` if nothing. A file can't be changed.

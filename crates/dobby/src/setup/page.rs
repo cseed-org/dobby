@@ -10,8 +10,8 @@ impl Setup<'_, '_> {
     pub(super) async fn page(&mut self) -> Result<()> {
         self.console.say(
             "Dobby has a page for its settings and for recording meetings. It needs an HTTPS address, \
-             best a subdomain next to the dashboard's. If you have no tunnel or proxy for it, Dobby can \
-             run a Cloudflare Tunnel itself.\n\
+             best a subdomain next to the dashboard's. If the dashboard's tunnel runs on this machine, \
+             use that one: docs/install.md shows how. If there is none, Dobby can run one itself.\n\
              Without an address, Dobby answers, but remembers no channel.",
         )?;
         match self.existing(self.config.site.url.is_some())? {

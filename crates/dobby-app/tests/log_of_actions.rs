@@ -1,7 +1,10 @@
 //! The log of actions says who did what and when, and never the content.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use dobby_app::{features, memory, tool::Effect};
+use dobby_app::{
+    features, memory,
+    tool::{Effect, ToolSpec},
+};
 use dobby_core::{
     access::AccessLevel,
     action::{ActionOutcome, ApprovalRule, NewAction, Parameters, TOOLS, known_tool},
@@ -15,7 +18,7 @@ use dobby_store::{
 use dobby_testkit::TestApp;
 use jiff::SignedDuration;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ROBIN: UserId = UserId::new(2);
 const NOTE: Setting<String> = Setting::new("synthetic.note");
@@ -124,6 +127,37 @@ async fn it_has_ids_and_settings_names_and_no_words() {
         assert!(is_plain && is_name(&entry.outcome), "{entry:?}");
         assert!(entry.tool.as_deref().is_none_or(|tool| known_tool(tool).is_some()), "{entry:?}");
     }
+}
+
+/// The table of who approves what. A new tool goes in here, after thinking about who should. Without
+/// parameters, a tool that decides from them has to choose the second officer.
+#[test]
+fn every_tool_that_changes_something_has_the_approvals_it_should() {
+    let one = ApprovalRule::Requester;
+    let two = ApprovalRule::RequesterAndSecond(AccessLevel::Officer);
+    let expected = BTreeMap::from([
+        ("add_to_document", one),
+        ("change_document_text", one),
+        ("change_meeting", one),
+        ("create_document", one),
+        ("create_folder", one),
+        ("create_meeting", one),
+        ("decide_luma_guest", one),
+        ("delete_meeting", one),
+        ("invite_on_luma", one),
+        ("move_file", two),
+        ("post_instagram_story", two),
+        ("post_to_instagram", two),
+        ("post_to_linkedin", two),
+        ("reply_to_instagram_dm", one),
+        ("share_document", two),
+        ("submit_design_request", one),
+        ("submit_purchase_request", one),
+        ("trash_document", two),
+    ]);
+    let tools = features::all().into_iter().flat_map(|feature| feature.tools());
+    let rule = |tool: ToolSpec| Some((tool.definition.name, tool.effect.rule_for(&json!({}))?));
+    assert_eq!(tools.filter_map(rule).collect::<BTreeMap<_, _>>(), expected);
 }
 
 #[test]
