@@ -84,6 +84,3 @@ async fn ask(
         Err(error) => Err(error),
     }
 }
-
-#[cfg(test)]
-mod tests;

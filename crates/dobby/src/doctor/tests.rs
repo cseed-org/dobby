@@ -123,7 +123,7 @@ async fn each_fault_is_named_with_its_fix() {
             Check::Dashboard,
             "/api/agent/dobby/sign-in-key",
             200,
-            json!({"publicKey": "B".repeat(43)}),
+            json!({"publicKey": format!("{}A", "B".repeat(42))}),
             "another key",
         ),
         (

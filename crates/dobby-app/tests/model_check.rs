@@ -1,5 +1,11 @@
-use super::*;
-use dobby_core::{ports::model::ModelToolCall, redaction::FromModel};
+//! Whether a model can do what Dobby asks of it.
+
+use dobby_app::agent::{ModelCheck, try_model};
+use dobby_core::{
+    ErrorKind,
+    ports::model::{ModelReply, ModelToolCall},
+    redaction::FromModel,
+};
 use dobby_testkit::fakes::FakeModel;
 
 fn says(text: &str) -> ModelReply {
