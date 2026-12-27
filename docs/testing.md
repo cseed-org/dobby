@@ -5,26 +5,26 @@ program, which test holds each privacy promise, and what only a person can check
 
 ## Test the whole program
 
-`DobbyProcess` runs the real program in a folder of its own. It connects to simulated services on the same machine, so a
-test needs no network, account or key.
+`Simulation` runs the real program in a folder of its own, connected to a simulated Discord and model on the same machine.
+A test needs no network, account or key.
 
 ```rust
-let discord = SimulatedDiscord::start();
-let model = SimulatedModel::start();
-let sam = discord.person("Sam", &[]);
-let channel = discord.channel("general");
+let mut club = Simulation::new(env!("CARGO_BIN_EXE_dobby"));
+let (sam, robin) = (club.officer("Sam"), club.officer("Robin"));
+let channel = club.discord.channel("general");
+club.start();
 
-let settings = discord.settings() + &model.settings();
-let mut dobby = DobbyProcess::new(env!("CARGO_BIN_EXE_dobby"), &settings);
-dobby.secret("DISCORD_TOKEN_FILE", SimulatedDiscord::TOKEN);
-dobby.secret("MODEL_API_KEY_FILE", SimulatedModel::KEY);
-dobby.start();
+club.will_say("Half of the members.");
+club.ask(sam, channel, "what is a quorum?");
+assert_eq!(club.discord.seen_by(robin, channel)[1].text, "Half of the members.");
 
-discord.wait_for_command("help");
-let asked = discord.command(sam, channel, "help", &json!({}));
-assert!(discord.answer(asked).text.contains("/help"));
-assert!(discord.unexpected().is_empty());
+club.discord.wait_for_command("task");
+let asked = club.discord.command(sam, channel, "task", &json!({"list": {}}));
+assert!(club.discord.answer(asked).text.starts_with("You have no open tasks."));
+club.end();
 ```
+
+For other settings or services, start `DobbyProcess` yourself with their `settings()`, as `Simulation` does.
 
 - **What people see:** `seen_by(person, channel)` follows Discord's permissions and includes that person's private answers.
   `written_by_dobby()` is everything Dobby said to anyone.
@@ -62,16 +62,20 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Promise | Test |
 | --- | --- |
 | Secrets never show up in output or logs | `secrets.rs` |
-| Text from people or the model can't write, ping or link | `untrusted_text.rs`, `render.rs` in `crates/dobby` |
+| What people write never shows up in logs | `conversations.rs` |
+| Text from people or the model can't write, ping or link | `untrusted_text.rs`, `conversations.rs`, `render.rs` in `crates/dobby` |
 | A private value never moves to a channel | `untrusted_text.rs` |
 | Backups hold no messages | `backup.rs` in `crates/dobby-store` |
 | An edited or deleted message is hidden at once, with all that came from it | `changes.rs` in `crates/dobby-store` |
 | Only channels that an admin turned on are remembered | Waits for memory |
 | Messages are deleted after 90 days, without quotes left in summaries | Waits for memory |
 | Answers use only channels that the person can see at that moment | Waits for memory |
-| A deleted message leaves summaries, search and later answers | Waits for memory |
-| Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs` |
+| A deleted message leaves later answers | `conversations.rs` |
+| A deleted message leaves summaries and search | Waits for memory |
+| Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs`, `conversations.rs` |
+| The model gets a person's own exchanges with Dobby, and nobody else's messages | `conversations.rs` |
 | Finance and member contact records never reach the model | Waits for the dashboard |
+| Dobby sends no DM by itself from 21:00 to 9:00, and offers a task only once | `tasks.rs` in `tests/e2e` |
 | DMs are only about the person's own reminders, requests and onboarding | Waits for reminders |
 | The digest uses only channels that all its readers can see | Waits for the digest |
 | No audio or transcript is left after success, failure or a crash | Waits for meetings |
