@@ -58,7 +58,8 @@ sent on the day of the restore.
 | `"on"` | A model whose thinking can't be switched off. Dobby leaves room for it, and answers take longer |
 | `"never"` | A server that refuses the switch as an unknown setting, with a model that doesn't think |
 
-Mention Dobby in a channel, and it answers in a thread on your message. To go on, mention it again in that thread: there it
+Mention Dobby in a channel with a question, and it answers in a thread on your message. What needs no thought, such as a
+limit that was reached, it says in the channel. To go on, mention it again in that thread: there it
 knows what you two said in the last 30 minutes. A new mention in the channel starts a new thread. In a DM you need no mention.
 
 In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every

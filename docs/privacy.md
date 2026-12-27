@@ -45,7 +45,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 
 ## Where Dobby answers
 
-When you mention Dobby in a channel, it answers in a public thread on your message. Everyone who sees the channel can read
+When you ask Dobby a question in a channel, it answers in a public thread on your message. Everyone who sees the channel can read
 that thread, also people who join later, just as they could read an answer in the channel. The thread is called "Dobby and"
 with your display name. It has no words of your question in its name, because the thread and its name stay when you delete
 your message. Discord archives it after a day without messages. In a DM, Dobby answers there.

@@ -43,7 +43,7 @@ Then open **Dobby** in the officer dashboard's sidebar. Choose the channels Dobb
 goes. Until you choose a channel, Dobby remembers none. [Configuration](configuration.md) covers the rest. In Discord,
 `/help` lists what you can ask.
 
-When someone mentions Dobby in a channel, it answers in a thread on their message. For that it needs **Create Public
+When someone asks Dobby something in a channel, it answers in a thread on their message. For that it needs **Create Public
 Threads** and **Send Messages in Threads**, besides **View Channel**, **Send Messages** and **Read Message History**. Where
 it may not start a thread, it answers in the channel.
 

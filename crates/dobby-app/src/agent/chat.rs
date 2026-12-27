@@ -195,7 +195,7 @@ impl Turn<'_> {
 #[async_trait]
 impl Conversation for Talk {
     async fn run(&self, app: &App, call: ConversationCall) -> Result<Option<Message>> {
-        let ConversationCall { caller, message } = call;
+        let (user, message) = (call.caller.user, &call.message);
         let question = without_mention(message.content.expose());
         if question.is_empty() {
             return Ok(Some(Message::new(GREETING)));
@@ -203,16 +203,18 @@ impl Conversation for Talk {
         if question.chars().count() > MAX_QUESTION_CHARS {
             return Ok(Some(Message::new(TOO_LONG)));
         }
-        let Some(_busy) = Busy::start(&self.busy, caller.user) else {
+        let Some(_busy) = Busy::start(&self.busy, user) else {
             return Ok(Some(Message::new(STILL_BUSY)));
         };
         // Before counting: nobody pays for a question that is not sent.
         app.services.model.ready().map_err(in_voice)?;
-        if let Some(refusal) = self.questions.count(caller.user, app.now()) {
+        if let Some(refusal) = self.questions.count(user, app.now()) {
             return Ok(Some(Message::new(refusal)));
         }
+        // Not before: what Dobby says above is short, and nobody goes on from it.
+        let caller = call.start_thread(app).await;
         let mut work = Box::pin(async {
-            let answer = self.answer(app, caller, &message, question);
+            let answer = self.answer(app, caller, message, question);
             tokio::time::timeout(PATIENCE_IN_ALL, answer).await.unwrap_or_else(|_| {
                 Err(Error::new(ErrorKind::Timeout, "answering in chat").told(ASLEEP))
             })
@@ -503,8 +505,8 @@ fn without_our_words(answer: &str) -> String {
 
 /// Whether this sounds as if Dobby had done something. Here he only talks, so it isn't true. A wrong
 /// hit does no harm, because what is added is always right, but it puzzles people under a plain fact.
-/// So it takes a sentence about Dobby or about nobody, or a card in this conversation (`had_card`),
-/// which "it was booked" can be about.
+/// "It has been booked" is news, so it counts. "It was booked" can be a fact: that takes a sentence
+/// about Dobby or about nobody, or a card in this conversation (`had_card`).
 fn claims_a_change(text: &str, had_card: bool) -> bool {
     const CHANGES: [&str; 31] = [
         "added",
@@ -540,7 +542,8 @@ fn claims_a_change(text: &str, had_card: bool) -> bool {
         "updated",
     ];
     const DOBBY: [&str; 5] = ["dobby", "dobby's", "i", "i've", "i'm"];
-    const BY: [&str; 9] = ["he", "been", "is", "are", "now", "has", "have", "was", "were"];
+    const NEWS: [&str; 4] = ["been", "has", "have", "now"];
+    const BY: [&str; 5] = ["he", "is", "are", "was", "were"];
     /// Can stand before the change in a sentence without a subject.
     const NOBODY: [&str; 9] =
         ["all", "already", "and", "been", "has", "have", "just", "now", "successfully"];
@@ -552,10 +555,11 @@ fn claims_a_change(text: &str, had_card: bool) -> bool {
             // "Done", "All done", "Officer meeting deleted".
             let is_short = words.len() <= 5 && at + 1 == words.len();
             let close = &words[at.saturating_sub(4)..at];
-            let has_helper = close.iter().any(|word| is_in(&BY, word) || is_in(&DOBBY, word));
+            let has = |list: &[&str]| close.iter().any(|word| is_in(list, word));
             is_short
                 || words[..at].iter().all(|word| is_in(&NOBODY, word))
-                || (has_helper && (names_dobby || had_card))
+                || has(&NEWS)
+                || (names_dobby || had_card) && (has(&BY) || has(&DOBBY))
         })
     };
     text.replace('’', "'").to_lowercase().split(['.', '!', '?', '\n', ':', ';']).any(|sentence| {
@@ -626,6 +630,10 @@ mod tests {
             "Dobby put it on the calendar for Friday.",
             "Scheduled the standup for Friday at noon.",
             "Certainly, the meeting was moved to Friday by Dobby.",
+            "Your event has been added to the calendar.",
+            "The meeting has been moved to Friday at noon.",
+            "The invitation has now been sent to all members.",
+            "Your reminder is now set for Friday at noon.",
         ] {
             assert!(claims_a_change(text, false), "{text}");
         }

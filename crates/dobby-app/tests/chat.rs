@@ -122,7 +122,7 @@ impl Chat {
     }
 
     /// Asks in the channel, and from then on in the thread there. Dobby's one answer must be in the
-    /// thread.
+    /// thread, if there is one.
     async fn ask(&self, id: u64, text: &str) -> String {
         let question = match self.thread() {
             Some(thread) => in_thread(thread, mention(id, text)),
@@ -130,7 +130,10 @@ impl Chat {
         };
         let mut sent = self.hear(question).await;
         let (to, answer) = sent.pop().unwrap();
-        assert_eq!((to, sent.len()), (Destination::Channel(self.thread().unwrap()), 0));
+        assert_eq!(
+            (to, sent.len()),
+            (Destination::Channel(self.thread().unwrap_or(TestApp::CHANNEL)), 0)
+        );
         answer
     }
 
@@ -519,8 +522,11 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
         tokio::task::yield_now().await;
     }
     for id in [2, 3] {
-        app.receive(DiscordEvent::Posted(mention(id, "hi?"))).await.unwrap().await.unwrap();
+        let message = mention(id, "hi?");
+        test.discord.edit(|state| state.posted.push(message.clone()));
+        app.receive(DiscordEvent::Posted(message)).await.unwrap().await.unwrap();
     }
+    assert!(test.discord.edit(|state| state.threads.is_empty()), "none for \"one moment\"");
     model.answer.notify_one();
     first.await.unwrap();
     let sent = test
@@ -627,4 +633,33 @@ async fn an_answer_is_not_lost_without_a_thread() {
     chat.test.discord.edit(|state| state.unwritable.insert(ChannelId::new(3)));
     let sent = chat.hear(mention(3, "where are you?")).await;
     assert_eq!(sent, [(IN_CHANNEL, "Here.".into())]);
+}
+
+#[tokio::test]
+async fn only_a_question_for_the_model_starts_a_thread() {
+    let chat = Chat::new(vec![]).await;
+    let threads = || chat.test.discord.edit(|state| state.threads.len());
+    let by_stranger = PostedMessage {
+        author: TestApp::STRANGER,
+        author_roles: Some([].into()),
+        ..mention(101, "hi")
+    };
+    for message in [by_stranger, mention(102, ""), mention(103, &"long ".repeat(1000))] {
+        let sent = chat.hear(message).await;
+        assert_eq!((sent.len(), sent[0].0), (1, IN_CHANNEL));
+    }
+    assert_eq!(threads(), 0);
+
+    chat.model_says((0..19).map(|_| says("Hm.")));
+    for id in 201..=219 {
+        chat.hear(mention(id, "hm?")).await;
+    }
+    // The model is down: that is said in the thread, where the question can be asked again.
+    let sent = chat.hear(mention(220, "hm?")).await;
+    assert_eq!(sent[0].0, Destination::Channel(ChannelId::new(220)));
+    assert!(sent[0].1.contains("isn't answering"), "{sent:?}");
+    assert_eq!(threads(), 20);
+    let sent = chat.hear(mention(221, "hm?")).await;
+    assert!(sent[0].0 == IN_CHANNEL && sent[0].1.contains("a lot of questions"), "{sent:?}");
+    assert_eq!(threads(), 20);
 }

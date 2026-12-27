@@ -10,6 +10,7 @@ use dobby_core::{
     output::Message,
     ports::discord::{Destination, MessageRef, PostedMessage},
 };
+use std::sync::{Arc, OnceLock};
 
 const UNCHECKED: &str = "Dobby couldn't check your access, so it did nothing with your message. \
                          Send it again in a few minutes.";
@@ -33,7 +34,7 @@ pub enum ConversationHandler {
 #[async_trait]
 pub trait Conversation: Send + Sync {
     /// Runs in a task of its own and may take minutes. What it returns is posted where the message
-    /// is, for everyone there to see: for a mention in a channel, in a thread on that message.
+    /// is, for everyone there to see, or in the thread that [`ConversationCall::start_thread`] began.
     async fn run(&self, app: &App, call: ConversationCall) -> Result<Option<Message>>;
 }
 
@@ -48,27 +49,31 @@ pub trait OpenConversation: Conversation {
 pub struct ConversationCall {
     pub caller: Caller,
     pub message: PostedMessage,
+    thread: Arc<OnceLock<ChannelId>>,
 }
 
-type Found<'a> = (AccessLevel, &'a dyn Conversation);
+impl ConversationCall {
+    /// Moves the answer to a mention in a channel into a thread on that message, with all that is said
+    /// about it from now on, also errors. Returns the caller to go on with. It changes nothing in a DM,
+    /// in a thread, and if there can't be one.
+    ///
+    /// Only for a real question, within its limits: a server has room for 1,000 open threads, and each
+    /// stays for a day.
+    pub async fn start_thread(&self, app: &App) -> Caller {
+        if let Some(thread) = app.thread_for(&self.message).await {
+            self.thread.get_or_init(|| thread);
+        }
+        Caller { thread: self.thread.get().copied(), ..self.caller }
+    }
+}
 
 impl App {
     /// Finds the feature this message is for, checks access and posts its answer.
     pub(crate) async fn converse(&self, message: PostedMessage) {
         let is_addressed = message.guild.is_none() || message.mentions_dobby;
-        let found = self.find(&message, is_addressed).await;
-        if matches!(found, Ok(None)) {
-            return;
-        }
         let channel = message.at.channel;
-        // First of all, so that everything about this request is in one place.
-        let thread = self.thread_for(&message).await;
-        let result = match found {
-            Ok(Some(found)) => self.run(found, message, thread).await,
-            Ok(None) => Ok(None),
-            Err(error) => Err(error),
-        };
-        let answer = match result {
+        let thread = Arc::default();
+        let answer = match self.find_and_run(message, is_addressed, &thread).await {
             Ok(answer) => answer,
             Err(error) => {
                 tracing::warn!(%error, "a conversation failed");
@@ -76,13 +81,11 @@ impl App {
             }
         };
         let Some(answer) = answer else { return };
-        if let Err(error) = self.answer_in(channel, thread, &answer).await {
+        if let Err(error) = self.answer_in(channel, thread.get().copied(), &answer).await {
             tracing::warn!(%error, "an answer could not be sent");
         }
     }
 
-    /// Someone who mentions Dobby in a channel gets a thread on their message. `None` where they are
-    /// answered as they asked: in a DM, in a thread, and if there can't be one.
     async fn thread_for(&self, message: &PostedMessage) -> Option<ChannelId> {
         if message.guild.is_none() || message.parent.is_some() || !message.mentions_dobby {
             return None;
@@ -117,13 +120,19 @@ impl App {
         discord.send(Destination::Channel(channel), message).await
     }
 
-    async fn find(&self, message: &PostedMessage, is_addressed: bool) -> Result<Option<Found<'_>>> {
-        let mut found: Option<Found<'_>> = None;
+    async fn find_and_run(
+        &self,
+        message: PostedMessage,
+        is_addressed: bool,
+        thread: &Arc<OnceLock<ChannelId>>,
+    ) -> Result<Option<Message>> {
+        let mut found: Option<(AccessLevel, &dyn Conversation)> = None;
         for spec in self.registry.conversations() {
             match &spec.handler {
                 ConversationHandler::Open(open) => {
-                    if open.owns(self, message).await? {
-                        return Ok(Some((spec.access, &**open)));
+                    if open.owns(self, &message).await? {
+                        found = Some((spec.access, &**open));
+                        break;
                     }
                 }
                 ConversationHandler::Chat(chat) if is_addressed => {
@@ -132,15 +141,7 @@ impl App {
                 ConversationHandler::Chat(_) => {}
             }
         }
-        Ok(found)
-    }
-
-    async fn run(
-        &self,
-        (access, handler): Found<'_>,
-        message: PostedMessage,
-        thread: Option<ChannelId>,
-    ) -> Result<Option<Message>> {
+        let Some((access, handler)) = found else { return Ok(None) };
         let level = match self.access_level(message.author, message.author_roles.as_ref()).await {
             Ok(level) => level,
             Err(error) => {
@@ -154,8 +155,9 @@ impl App {
             return Err(Error::new(ErrorKind::NotAllowed, "routing a message"));
         }
         let (user, channel) = (message.author, message.at.channel);
-        let caller = Caller { user, level, channel, thread, guild: message.guild };
-        handler.run(self, ConversationCall { caller, message }).await
+        let caller = Caller { user, level, channel, thread: None, guild: message.guild };
+        let call = ConversationCall { caller, message, thread: Arc::clone(thread) };
+        handler.run(self, call).await
     }
 }
 
