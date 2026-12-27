@@ -37,9 +37,11 @@ use twilight_model::application::interaction::application_command::{
 const OFFICER: UserId = TestApp::OFFICER;
 /// The fake gives a DM the person's ID.
 const DM: ChannelId = ChannelId::new(OFFICER.get());
-/// The fake gives what Dobby sends the IDs from a million on. In Discord, too, a later message has a
-/// higher ID.
-const LATER: u64 = 2_000_000;
+/// The ID of the person's message `id`. As in Discord, a later message has a higher ID: the fake gives
+/// what Dobby sends the next one after all it knows, so each message leaves room for Dobby's answers.
+const fn later(id: u64) -> u64 {
+    2_000_000 + id * 1000
+}
 
 fn all_features() -> Vec<Box<dyn Feature>> {
     let lists: [Vec<Box<dyn Feature>>; 6] = [
@@ -95,7 +97,7 @@ impl World {
     /// Message `id` of the person, later than everything Dobby sends.
     fn dm(id: u64, text: &str) -> PostedMessage {
         PostedMessage {
-            at: MessageRef { channel: DM, message: MessageId::new(LATER + id) },
+            at: MessageRef { channel: DM, message: MessageId::new(later(id)) },
             guild: None,
             author_roles: None,
             ..TestApp::posted(id, text)

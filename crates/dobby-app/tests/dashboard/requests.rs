@@ -1,4 +1,4 @@
-use super::{DM, LATER, OFFICER, World, all_features};
+use super::{DM, OFFICER, World, all_features, later};
 use dobby_app::{
     App, Caller, Registry, Services,
     agent::{self, PatternRedactor},
@@ -378,7 +378,7 @@ async fn nobody_can_send_someone_elses_file() {
             "fundId": "id-Operating", "justification": "Dinner", "submit": true
         },
         "receipts": [{
-            "channel": DM.to_string(), "message": (LATER + 30).to_string(),
+            "channel": DM.to_string(), "message": later(30).to_string(),
             "name": "receipt.pdf", "bytes": PDF.len()
         }]
     });
