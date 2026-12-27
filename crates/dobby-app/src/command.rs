@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
     access::AccessLevel,
+    form::{Answers, Form},
     output::{ButtonId, Message, Visibility},
     ports::discord::{Attachment, MessageRef},
 };
@@ -37,6 +38,12 @@ impl CommandSpec {
 
 #[async_trait]
 pub trait CommandHandler: Send + Sync {
+    /// A form to show at once. What comes back goes to [`ButtonHandler::submitted`] of the feature
+    /// in the form's ID, and `run` is not called. Discord waits only three seconds, so be quick.
+    async fn form(&self, _: &App, _: &CommandCall) -> Result<Option<Form>> {
+        Ok(None)
+    }
+
     async fn run(&self, app: &App, call: CommandCall) -> Result<Message>;
 }
 
@@ -86,7 +93,7 @@ pub fn attachment(file: &twilight_model::channel::Attachment) -> Attachment {
     }
 }
 
-/// The feature's buttons. The router refuses people below `access`.
+/// The feature's buttons and forms. The router refuses people below `access`.
 pub struct ButtonSpec {
     pub access: AccessLevel,
     pub handler: Box<dyn ButtonHandler>,
@@ -98,15 +105,29 @@ pub struct ButtonSpec {
 pub trait ButtonHandler: Send + Sync {
     /// An error is told to the person alone, and leaves the message and its buttons as they are.
     async fn run(&self, app: &App, call: ButtonCall) -> Result<Answer>;
+
+    /// A form to show at once; then `run` is not called. Discord waits only three seconds, so be
+    /// quick.
+    async fn form(&self, _: &App, _: &ButtonCall) -> Result<Option<Form>> {
+        Ok(None)
+    }
+
+    /// Someone sent a form whose ID starts with the feature's name. Check everything again: time
+    /// has passed since it was shown.
+    async fn submitted(&self, _: &App, _: FormCall) -> Result<Answer> {
+        Err(Error::new(ErrorKind::NotFound, "handling a form"))
+    }
 }
 
 /// Where an answer goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// For a command, the reply. For a button, in place of the pressed message.
+    /// For a command, the reply. For a button or its form, in place of the pressed message.
     Message(Message),
     /// Only to the person, in a message of its own. The pressed message stays.
     Private(Message),
+    /// Nothing: the handler already changed the pressed message. Not for a command.
+    Handled,
 }
 
 impl From<Message> for Answer {
@@ -120,4 +141,13 @@ pub struct ButtonCall {
     pub caller: Caller,
     pub id: ButtonId,
     pub message: MessageRef,
+}
+
+#[derive(Clone, Debug)]
+pub struct FormCall {
+    pub caller: Caller,
+    pub id: ButtonId,
+    pub answers: Answers,
+    /// The message whose button showed the form. `None` if a command did.
+    pub message: Option<MessageRef>,
 }

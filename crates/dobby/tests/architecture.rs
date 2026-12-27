@@ -126,6 +126,24 @@ fn only_the_models_client_says_what_the_model_wrote() {
     }
 }
 
+#[test]
+fn only_an_approved_action_changes_the_dashboard() {
+    let allowed = ["crates/dobby-app/src/tool.rs", "crates/dobby-core/src/ports/dashboard"];
+    let make = ["Approved", "::new("].concat();
+    let mut makers = 0;
+    for (name, text) in sources() {
+        let is_test = name.contains("/tests/")
+            || name.ends_with("/tests.rs")
+            || name.starts_with("crates/dobby-testkit/");
+        if is_test || !text.contains(&make) {
+            continue;
+        }
+        makers += 1;
+        assert!(allowed.iter().any(|path| name.starts_with(path)), "{name} makes an approval");
+    }
+    assert_eq!(makers, 1, "the approval is made somewhere else now");
+}
+
 /// What the coverage job leaves out; the test below compares it with the workflow.
 const NOT_MEASURED: &str = r"dobby-testkit|/tests/|/tests\.rs$|/testing\.rs$";
 
@@ -240,4 +258,23 @@ fn the_image_builds_with_the_pinned_rust() {
     let version = toolchain["toolchain"]["channel"].as_str().unwrap().to_owned();
     let dockerfile = std::fs::read_to_string(root().join("Dockerfile")).unwrap();
     assert!(dockerfile.contains(&format!("FROM rust:{version}-slim-trixie@sha256:")));
+}
+
+#[test]
+fn what_only_tests_may_turn_on_stays_out_of_the_program() {
+    // The end of `"testing"` and of `"dobby-store/testing"`.
+    let feature = "testing\"";
+    let text = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    assert!(!text(root().join("Cargo.toml")).contains(feature));
+    for (name, _) in LAYERS {
+        let manifest = text(root().join("crates").join(name).join("Cargo.toml"));
+        let is_testkit = name == "dobby-testkit";
+        assert_eq!(manifest.contains(feature), is_testkit, "{name}");
+    }
+    // With `-p`, Cargo leaves out what only the tests of these two need. With `--bin` it doesn't.
+    let dockerfile = text(root().join("Dockerfile"));
+    let builds: Vec<_> = dockerfile.lines().filter(|line| line.contains("cargo build")).collect();
+    assert_eq!(builds.len(), 1);
+    assert!(builds[0].contains("-p dobby -p dobby-transcribe") && !builds[0].contains("--bin"));
+    assert!(!dockerfile.contains("--features") && !dockerfile.contains("--all-features"));
 }

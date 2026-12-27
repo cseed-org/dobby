@@ -7,13 +7,14 @@ use crate::{App, Caller, tool::Effect};
 use dobby_core::{
     Result,
     ports::model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
-    redaction::{Audience, FromModel, RedactedText, RedactionScope},
+    redaction::{Audience, RedactedText, RedactionScope},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// More would make the model choose worse.
 const MAX_TOOLS: usize = 7;
+const MAX_QUESTION_CHARS: usize = 500;
 
 const ROUTER: &str = "Decide what a request to Dobby, a Discord bot of a student club, needs.\n\
     read: a tool under \"read\" looks up the answer.\n\
@@ -26,9 +27,14 @@ const ROUTER: &str = "Decide what a request to Dobby, a Discord bot of a student
     best, at most 3, or none.";
 
 const SELECTOR: &str = "Call the one tool that does what the last request asks, with only what the \
-    person said. Earlier requests explain what it refers to; don't do them again. If something \
-    the tool needs is missing or could mean two things, don't guess: ask one short question \
-    instead. Something like [[email:0:1]] stands for a private value: copy it exactly.";
+    person said. Earlier requests explain what it refers to; don't do them again. Give null for \
+    what they didn't say, if the tool allows it. If something else that the tool needs is missing, or \
+    could mean two things, don't guess: call ask instead. Something like [[email:0:1]] stands for a \
+    private value: copy it exactly.";
+
+/// Offered with every choice of tools. Without it a model asks in plain text, where code can't tell a
+/// question from a claim that something was done.
+const ASK: &str = "ask";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,7 +54,8 @@ struct Routed {
 /// What the selector decided. The model chose it, so the tool checks its arguments again.
 pub enum Selection {
     Tool(&'static str, Value),
-    Question(FromModel),
+    /// What it has to know first.
+    Question(String),
     /// More than one thing at once.
     Several,
 }
@@ -115,24 +122,35 @@ pub async fn route(
     else {
         return Ok((routed.lane, vec![]));
     };
-    // Only this lane's tools: a tool that changes something never comes along with a question.
-    let is_picked = |tool: &ToolDefinition| routed.tools.iter().any(|name| name == tool.name);
-    if offered.iter().any(is_picked) {
-        offered.retain(is_picked);
+    if offered.is_empty() {
+        return Ok((Lane::Chat, vec![]));
     }
+    // Only this lane's tools: a tool that changes something never comes along with a question.
+    offered.retain(|tool| routed.tools.iter().any(|name| name == tool.name));
     offered.truncate(MAX_TOOLS);
-    let lane = if offered.is_empty() { Lane::Chat } else { routed.lane };
+    // Asking is better than offering tools that it didn't name.
+    let lane = if offered.is_empty() { Lane::Clarify } else { routed.lane };
     Ok((lane, offered))
 }
 
 pub async fn select(
     app: &App,
-    offered: Vec<ToolDefinition>,
+    mut offered: Vec<ToolDefinition>,
     now: RedactedText,
     scope: &RedactionScope,
     request: RedactedText,
     audience: Audience,
 ) -> Result<Selection> {
+    offered.push(ToolDefinition {
+        name: ASK,
+        description: "Asks the person for what is missing or unclear",
+        parameters: json!({
+            "type": "object",
+            "properties": {"question": {"type": "string", "description": "One short question"}},
+            "required": ["question"],
+            "additionalProperties": false,
+        }),
+    });
     let names: Vec<_> = offered.iter().map(|tool| tool.name).collect();
     let request = ModelRequest {
         messages: vec![
@@ -144,14 +162,47 @@ pub async fn select(
     };
     let reply = ask(app, &request).await?;
     let call = match &reply.tool_calls[..] {
-        [] if reply.cut_off => return Err(no_answer()),
-        [] => return Ok(Selection::Question(reply.text)),
+        // Plain text can claim anything, such as "Done!", so it is never shown.
+        [] => return Err(no_answer()),
         [call] => call,
         _ => return Ok(Selection::Several),
     };
     let name = names.into_iter().find(|name| *name == call.name).ok_or_else(no_answer)?;
-    let arguments = scope
+    let mut arguments = scope
         .restore_arguments(&call.arguments, audience)
         .map_err(|error| no_answer().caused_by(error))?;
+    if name == ASK {
+        let question = arguments["question"].as_str().map(str::trim).unwrap_or_default();
+        if question.is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
+            return Err(no_answer());
+        }
+        return Ok(Selection::Question(question.to_owned()));
+    }
+    leave_out_nulls(&mut arguments);
     Ok(Selection::Tool(name, arguments))
+}
+
+/// A strict schema makes the model give every field, so it gives `null` for what wasn't said. This is
+/// the one place that turns it into a field that isn't there, which is what tools expect.
+fn leave_out_nulls(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|_, value| !value.is_null());
+            fields.values_mut().for_each(leave_out_nulls);
+        }
+        Value::Array(values) => values.iter_mut().for_each(leave_out_nulls),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_null_field_is_not_given() {
+        let mut value = json!({"a": null, "b": {"c": null, "d": 0}, "e": [{"f": null}, null, ""]});
+        leave_out_nulls(&mut value);
+        assert_eq!(value, json!({"b": {"d": 0}, "e": [{}, null, ""]}));
+    }
 }

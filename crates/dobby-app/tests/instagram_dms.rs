@@ -5,6 +5,7 @@ use dobby_app::{
     actions::Proposed,
     command::Answer,
     connectors::{self, actions::instagram},
+    features::confirmations,
     jobs::{JobRunner, Runner},
     router::{Plan, Request, RequestKind},
 };
@@ -38,7 +39,9 @@ struct World {
 
 /// The relay is on since noon.
 async fn world() -> World {
-    let test = TestApp::new(&connectors::features()).await;
+    let mut features = connectors::features();
+    features.extend(confirmations::features());
+    let test = TestApp::new(&features).await;
     test.connectors.edit(|state| {
         state.statuses.insert(Service::Instagram, ConnectionStatus::Connected);
     });
@@ -82,12 +85,25 @@ impl World {
         self.poll(vec![conversations, account(), list(messages)]).await;
     }
 
-    /// What was posted, by where, as text.
+    /// What was posted in channels, by where, as text.
     fn posts(&self) -> Vec<(ChannelId, String)> {
         self.test.discord.edit(|state| {
-            let text = state.sent.iter().map(|sent| match sent.to {
-                Destination::Channel(channel) => (channel, sent.message.text()),
-                Destination::Person(_) => panic!("a DM"),
+            let text = state.sent.iter().filter_map(|sent| match sent.to {
+                Destination::Channel(channel) => Some((channel, sent.message.text())),
+                Destination::Person(_) => None,
+            });
+            text.collect()
+        })
+    }
+
+    /// What people got by DM, with the number of buttons.
+    fn dms(&self) -> Vec<(UserId, String, usize)> {
+        self.test.discord.edit(|state| {
+            let text = state.sent.iter().filter_map(|sent| match sent.to {
+                Destination::Person(person) => {
+                    Some((person, sent.message.text(), sent.message.buttons().len()))
+                }
+                Destination::Channel(_) => None,
             });
             text.collect()
         })
@@ -157,9 +173,10 @@ impl World {
         match self.test.app.plan(request).await {
             Plan::Reply(_, run) => match run.run(&self.test.app).await {
                 Answer::Message(message) | Answer::Private(message) => message,
+                Answer::Handled => panic!(),
             },
             Plan::Refuse(message) => message,
-            Plan::Update(_) => panic!(),
+            Plan::Update(_) | Plan::Ask(_) => panic!(),
         }
     }
 
@@ -362,8 +379,13 @@ async fn an_answer_that_cannot_work_is_refused() {
 async fn whoever_writes_in_the_thread_learns_whether_it_was_sent() {
     let (world, thread) = World::with_thread().await;
     let shown = world.write(thread, "<@77> Sounds great", |m| m.mentions_dobby = true).await;
-    let shown = shown.unwrap();
-    assert!(shown.contains("Sounds great") && !shown.contains("<@77>"), "{shown}");
+    assert!(shown.unwrap().contains("I sent you a DM to confirm it."));
+    // The card with its buttons is only for the officer who wrote it.
+    let dms = world.dms();
+    assert!(dms.iter().all(|(person, ..)| *person == TestApp::OFFICER));
+    let card: String = dms.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert!(card.contains("Sounds great") && !card.contains("<@77>"), "{dms:?}");
+    assert!(dms.last().unwrap().2 >= 2, "{dms:?}");
     let told = world
         .write(thread, "Hi", |message| {
             message.author = TestApp::STRANGER;
@@ -383,7 +405,7 @@ async fn whoever_writes_in_the_thread_learns_whether_it_was_sent() {
     let told = world.write(thread, "Too late", |_| {}).await;
     assert!(told.unwrap().contains("Nothing was sent. This conversation is closed."));
     assert_eq!(world.write(ChannelId::new(901), "Another thread", |_| {}).await, None);
-    assert_eq!(world.sent_to_instagram().len(), 0);
+    assert_eq!((world.sent_to_instagram().len(), world.dms().len()), (0, dms.len()));
 }
 
 #[tokio::test]

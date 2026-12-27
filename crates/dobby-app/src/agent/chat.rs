@@ -4,8 +4,9 @@
 //! messages, and of a tool's answer only that there was one: finance and contacts stay out.
 
 use super::{
-    ask,
+    ASLEEP, ask, in_voice,
     lanes::{Lane, Selection, route, select},
+    limits::Questions,
     no_answer, redaction_scope,
 };
 use crate::{
@@ -20,7 +21,7 @@ use dobby_core::{
     ids::UserId,
     output::{LinkPolicy, Message, Visibility},
     ports::{
-        discord::{Destination, MessageRange, MessageRef, PostedMessage},
+        discord::{Attachment, Destination, MessageRange, MessageRef, PostedMessage},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
     redaction::{Audience, FromModel, RedactedText, RedactionScope, Restored},
@@ -34,12 +35,16 @@ use std::{
 
 /// Then Dobby says that it is still thinking: the model may be starting.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// For a whole answer, which can take several requests to a model that starts from cold.
+const PATIENCE_IN_ALL: Duration = Duration::from_secs(10 * 60);
 const REMEMBERED: SignedDuration = SignedDuration::from_mins(30);
 /// Earlier exchanges the model sees, and those kept for everyone together.
 const EXCHANGES: usize = 6;
 const EXCHANGES_IN_ALL: usize = 300;
 const MAX_QUESTION_CHARS: usize = 4000;
 const MAX_ANSWER_TOKENS: u32 = 500;
+/// In case the server ignores the limit in tokens.
+const MAX_ANSWER_CHARS: usize = 4000;
 
 const GREETING: &str = "Hello! Dobby is at your service. Ask away, or try /help.";
 const THINKING: &str = "Dobby is waking up his thinking-magic. This can take a few minutes…";
@@ -47,6 +52,11 @@ const STILL_BUSY: &str = "One moment, if you please! Dobby is still working on y
 const SEVERAL: &str = "That is more than one thing at once. Please ask Dobby for them one by one.";
 const SENT_PRIVATELY: &str = "Dobby has sent you the answer in a DM.";
 const CUT_OFF: &str = "… (Dobby ran out of breath there.)";
+/// Stands before every question about a request, because the model may word it as if it had acted.
+const FIRST: &str = "Nothing is done yet. Dobby needs to know first:\n";
+/// Always true, also after an approved card, because chat itself changes nothing.
+const ONLY_TALK: &str =
+    "\n(This answer changed nothing. Whether something was done is on its card.)";
 const TOO_LONG: &str = "That is too long for Dobby. Please ask with fewer words.";
 
 const PERSONA: &str = "You are Dobby, a free house-elf who chose to serve a student club's Discord \
@@ -89,17 +99,33 @@ impl Feature for Chat {
 #[derive(Default)]
 struct Talk {
     exchanges: Mutex<VecDeque<Exchange>>,
+    questions: Questions,
     busy: Mutex<BTreeSet<UserId>>,
 }
 
-/// In memory only. The question stays in Discord and is read there again, so that one that was
-/// deleted or edited since does not live on here.
+/// In memory only. The question stays in Discord and is read there again.
 #[derive(Clone)]
 struct Exchange {
     person: UserId,
-    question: MessageRef,
+    question: Asked,
     at: Timestamp,
     answer: Answered,
+    /// The earlier questions whose words can be in the model's answer. Once one of them was deleted or
+    /// edited, or is too far back to tell, this exchange goes too.
+    from: Vec<Asked>,
+}
+
+/// A message, and its edit that Dobby read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    at: MessageRef,
+    edited_at: Option<Timestamp>,
+}
+
+impl Asked {
+    fn of(message: &PostedMessage) -> Self {
+        Self { at: message.at, edited_at: message.edited_at }
+    }
 }
 
 #[derive(Clone)]
@@ -117,6 +143,8 @@ struct Turn<'a> {
     scope: RedactionScope,
     /// Who sees the question, and where the answer is posted.
     audience: Audience,
+    /// What the person attached. The model doesn't see them.
+    files: Vec<Attachment>,
 }
 
 impl Turn<'_> {
@@ -126,16 +154,20 @@ impl Turn<'_> {
         self.scope.redact(&*self.app.services.redactor, text, &seen_by)
     }
 
-    /// The answer as people see it, and its text for the next question. A link in it is one they
-    /// wrote themselves here; the model can't add another.
-    fn show(&self, answer: &FromModel) -> Result<(Message, Sensitive)> {
+    /// The answer as people see it, after `intro`, and the model's part as text. A link in it is one they
+    /// wrote or pasted here; the model can't add another. Its site stands beside it, because the words
+    /// around it are the model's.
+    fn show(&self, intro: &str, answer: &FromModel) -> Result<(Message, Sensitive)> {
+        if answer.as_str().chars().count() > MAX_ANSWER_CHARS {
+            return Err(no_answer());
+        }
         // Everyone here saw what was asked here, so this only fails for a placeholder that the
         // model made up.
         let pieces = self
             .scope
             .restore_pieces(answer.as_str(), self.audience)
             .map_err(|error| no_answer().caused_by(error))?;
-        let (mut message, mut whole) = (Message::default(), String::new());
+        let (mut message, mut whole) = (Message::new(intro), String::new());
         for piece in pieces {
             message = match piece {
                 Restored::Text(text) => {
@@ -145,8 +177,8 @@ impl Turn<'_> {
                 Restored::Link(url) => {
                     whole.push_str(&url);
                     let host = url.split('/').nth(2).unwrap_or_default().to_owned();
-                    match LinkPolicy::new([host]).link("link", &url) {
-                        Ok(link) => message.cite(link),
+                    match LinkPolicy::new([host.clone()]).link("link", &url) {
+                        Ok(link) => message.then(host).cite(link),
                         Err(_) => message.then(url),
                     }
                 }
@@ -173,7 +205,17 @@ impl Conversation for Talk {
         let Some(_busy) = Busy::start(&self.busy, caller.user) else {
             return Ok(Some(Message::new(STILL_BUSY)));
         };
-        let mut work = Box::pin(self.answer(app, caller, &message, question));
+        // Before counting: nobody pays for a question that is not sent.
+        app.services.model.ready().map_err(in_voice)?;
+        if let Some(refusal) = self.questions.count(caller.user, app.now()) {
+            return Ok(Some(Message::new(refusal)));
+        }
+        let mut work = Box::pin(async {
+            let answer = self.answer(app, caller, &message, question);
+            tokio::time::timeout(PATIENCE_IN_ALL, answer).await.unwrap_or_else(|_| {
+                Err(Error::new(ErrorKind::Timeout, "answering in chat").told(ASLEEP))
+            })
+        });
         let result = match tokio::time::timeout(PATIENCE, &mut work).await {
             Ok(result) => result,
             Err(_) => {
@@ -184,14 +226,9 @@ impl Conversation for Talk {
                 work.await
             }
         };
-        let (reply, answer) = result?;
-        if let Some(answer) = answer {
-            self.remember(Exchange {
-                person: caller.user,
-                question: message.at,
-                at: app.now(),
-                answer,
-            });
+        let (reply, exchange) = result?;
+        if let Some(exchange) = exchange {
+            self.remember(exchange);
         }
         Ok(Some(reply))
     }
@@ -204,47 +241,75 @@ impl Talk {
         caller: Caller,
         message: &PostedMessage,
         question: &str,
-    ) -> Result<(Message, Option<Answered>)> {
+    ) -> Result<(Message, Option<Exchange>)> {
         let audience = match caller.guild {
             Some(_) => Audience::Channel(caller.channel),
             None => Audience::Person(caller.user),
         };
-        let mut turn = Turn { app, caller, scope: redaction_scope()?, audience };
-        let earlier = self.earlier(app, caller, message.at).await;
+        let files = message.attachments.clone();
+        let mut turn = Turn { app, caller, scope: redaction_scope()?, audience, files };
+        let (earlier, from) = self.earlier(app, caller, message.at).await;
         let request = asked(&mut turn, &earlier, question)?;
         let (lane, tools) = route(app, caller, &turn.scope, &request, audience).await?;
-        match lane {
-            Lane::Read | Lane::Change => use_tool(&mut turn, tools, request).await,
-            Lane::Chat | Lane::Clarify => talk(&mut turn, &earlier, question, lane).await,
-        }
+        let (reply, answer) = match lane {
+            Lane::Read | Lane::Change => use_tool(&mut turn, tools, request).await?,
+            Lane::Chat | Lane::Clarify => talk(&mut turn, &earlier, question, lane).await?,
+        };
+        let exchange = |answer| Exchange {
+            person: caller.user,
+            question: Asked::of(message),
+            at: app.now(),
+            // Of a tool only its name is kept, which holds nobody's words.
+            from: if matches!(answer, Answered::Talk(_)) { from } else { vec![] },
+            answer,
+        };
+        Ok((reply, answer.map(exchange)))
     }
 
-    /// This person's last exchanges here, oldest first, each with its question as it is now.
-    async fn earlier(&self, app: &App, caller: Caller, now: MessageRef) -> Vec<(String, Answered)> {
+    /// This person's last exchanges here, oldest first, each with its question, and all questions
+    /// whose words are in them. What was deleted or edited since is forgotten, with every answer that
+    /// was made from it.
+    async fn earlier(
+        &self,
+        app: &App,
+        caller: Caller,
+        now: MessageRef,
+    ) -> (Vec<(String, Answered)>, Vec<Asked>) {
         let exchanges = self.recall(caller, app.now());
         if exchanges.is_empty() {
-            return vec![];
+            return (vec![], vec![]);
         }
         let range = MessageRange::Before(now.message);
         let posted = match app.services.discord.messages(caller.channel, range).await {
             Ok(posted) => posted,
             Err(error) => {
                 tracing::warn!(%error, "answering without the earlier conversation");
-                return vec![];
+                return (vec![], vec![]);
             }
         };
-        let with_question = |exchange: Exchange| {
-            let question = posted.iter().find(|message| message.at == exchange.question)?;
-            Some((without_mention(question.content.expose()).to_owned(), exchange.answer))
-        };
-        exchanges.into_iter().filter_map(with_question).collect()
+        let is_same = |asked: &Asked| posted.iter().any(|message| Asked::of(message) == *asked);
+        let (mut said, mut from) = (vec![], vec![]);
+        for exchange in exchanges {
+            let question = posted.iter().find(|message| Asked::of(message) == exchange.question);
+            let Some(question) = question.filter(|_| exchange.from.iter().all(is_same)) else {
+                lock(&self.exchanges).retain(|kept| kept.question != exchange.question);
+                continue;
+            };
+            for asked in exchange.from.iter().chain([&exchange.question]) {
+                if !from.contains(asked) {
+                    from.push(*asked);
+                }
+            }
+            said.push((without_mention(question.content.expose()).to_owned(), exchange.answer));
+        }
+        (said, from)
     }
 
     fn recall(&self, caller: Caller, now: Timestamp) -> Vec<Exchange> {
         let mut exchanges = lock(&self.exchanges);
         exchanges.retain(|exchange| now.duration_since(exchange.at) <= REMEMBERED);
         let is_here = |exchange: &&Exchange| {
-            exchange.person == caller.user && exchange.question.channel == caller.channel
+            exchange.person == caller.user && exchange.question.at.channel == caller.channel
         };
         let mut last: Vec<_> =
             exchanges.iter().rev().filter(is_here).take(EXCHANGES).cloned().collect();
@@ -298,11 +363,14 @@ async fn use_tool(
     let (name, arguments) = match select(app, offered, now, &turn.scope, request, audience).await? {
         Selection::Tool(name, arguments) => (name, arguments),
         Selection::Question(question) => {
-            let (question, said) = turn.show(&question)?;
-            return Ok((question, Some(Answered::Talk(said))));
+            let message = Message::new(FIRST).then(&question);
+            let said = format!("{FIRST}{question}");
+            return Ok((message, Some(Answered::Talk(said.into()))));
         }
         Selection::Several => return Ok((Message::new(SEVERAL), None)),
     };
+    // The model can take minutes, and they may have lost a role meanwhile.
+    let caller = Caller { level: app.access_level(caller.user, None).await?, ..caller };
     let answered = Some(Answered::Tool(name));
     match app.registry.tool(name).map(|tool| &tool.effect) {
         Some(Effect::Read(tool)) => {
@@ -313,18 +381,24 @@ async fn use_tool(
             }
             let to = Destination::Person(caller.user);
             app.services.discord.send(to, &output.message).await.map_err(|error| {
-                error
-                    .told("Dobby couldn't send you a DM. Allow DMs from this server and ask again.")
+                // After any other failure it may have arrived.
+                let text = if error.kind() == ErrorKind::Unreachable {
+                    "Dobby couldn't send you a DM. Allow DMs from this server and ask again."
+                } else {
+                    "Something went wrong with the DM that Dobby sent you. If it isn't there, please \
+                     ask again."
+                };
+                error.told(text)
             })?;
             Ok((Message::new(SENT_PRIVATELY), answered))
         }
         Some(Effect::Write(..)) => {
-            // Nobody could approve it yet. Lane A's feature brings the buttons.
+            // Without buttons nobody could approve it.
             if app.registry.buttons("confirmations").is_none() {
                 return Err(Error::not_built("proposing a change from chat"));
             }
-            let proposed = app.propose(name, caller, arguments).await?;
-            Ok((proposed.card, answered))
+            let files = std::mem::take(&mut turn.files);
+            Ok((app.ask_approval(name, caller, arguments, files).await?, answered))
         }
         None => Err(Error::new(ErrorKind::NotFound, "running a tool")),
     }
@@ -374,9 +448,77 @@ async fn talk(
         max_tokens: MAX_ANSWER_TOKENS,
     };
     let reply = ask(turn.app, &request).await?;
-    let (message, said) = turn.show(&reply.text)?;
-    let answered = Some(Answered::Talk(said));
-    Ok((if reply.cut_off { message.then(CUT_OFF) } else { message }, answered))
+    let intro = if lane == Lane::Clarify { FIRST } else { "" };
+    let (mut message, said) = turn.show(intro, &reply.text)?;
+    let mut outro = String::new();
+    if reply.cut_off {
+        outro.push_str(CUT_OFF);
+    }
+    if lane == Lane::Chat && claims_a_change(said.expose()) {
+        outro.push_str(ONLY_TALK);
+    }
+    message = message.then(&outro);
+    // Remembered as people saw it. Otherwise the model would take its own claim for a fact.
+    let said = format!("{intro}{}{outro}", said.expose());
+    Ok((message, Some(Answered::Talk(said.into()))))
+}
+
+/// Whether this sounds as if Dobby had done something. Here he only talks, so it isn't true. A wrong
+/// hit does no harm: what is added is always right.
+fn claims_a_change(text: &str) -> bool {
+    const CHANGES: [&str; 31] = [
+        "added",
+        "approved",
+        "booked",
+        "cancelled",
+        "canceled",
+        "changed",
+        "created",
+        "deleted",
+        "done",
+        "gone",
+        "put",
+        "set",
+        "edited",
+        "emailed",
+        "finished",
+        "invited",
+        "made",
+        "moved",
+        "opened",
+        "posted",
+        "published",
+        "removed",
+        "renamed",
+        "reminded",
+        "rescheduled",
+        "saved",
+        "scheduled",
+        "sent",
+        "submitted",
+        "taken",
+        "updated",
+    ];
+    const BY: [&str; 13] = [
+        "dobby", "dobby's", "i", "i've", "he", "been", "is", "are", "now", "has", "have", "was",
+        "were",
+    ];
+    let is_change = |word: &String| CHANGES.contains(&word.as_str());
+    text.replace('’', "'").to_lowercase().split(['.', ',', '!', '?', '\n', ':', ';']).any(
+        |sentence| {
+            let words: Vec<String> = sentence
+                .split(|letter: char| !letter.is_alphanumeric() && letter != '\'')
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned)
+                .collect();
+            // "Done", "All done", "Officer meeting deleted".
+            let is_short = words.len() <= 5 && words.last().is_some_and(is_change);
+            let by = |at: usize| {
+                words[at.saturating_sub(4)..at].iter().any(|it| BY.contains(&it.as_str()))
+            };
+            is_short || words.iter().enumerate().any(|(at, word)| is_change(word) && by(at))
+        },
+    )
 }
 
 /// What they wrote, without a mention at its start, which called Dobby. Other mentions
@@ -412,5 +554,36 @@ impl<'a> Busy<'a> {
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         lock(self.0).remove(&self.1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_claim_that_something_was_done_is_noticed() {
+        for text in [
+            "Done!",
+            "All done, if you please.",
+            "Dobby has deleted the officer meeting.",
+            "Certainly! Dobby’s just scheduled it.",
+            "I've sent it to Maya.",
+            "Your event is now on the calendar. Officer meeting removed",
+            "The page has been created",
+            "Dobby has gone ahead and deleted the officer meeting.",
+            "The officer meeting was deleted from the calendar.",
+            "All set! The room is yours.",
+            "Dobby put it on the calendar for Friday.",
+        ] {
+            assert!(claims_a_change(text), "{text}");
+        }
+        for text in [
+            "Dobby can't delete events here. Ask him to delete one.",
+            "Dobby doesn't know. Try /help.",
+            "What should Dobby call it?",
+        ] {
+            assert!(!claims_a_change(text), "{text}");
+        }
     }
 }

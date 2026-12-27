@@ -14,14 +14,20 @@ pub fn connect(config: &Config) -> Result<Arc<dyn Model>> {
     else {
         return Ok(Arc::new(NotSetUp));
     };
-    Ok(Arc::new(ModelClient::new(url, name, key.clone(), ModelClient::TIME_LIMIT)?))
+    let (thinking, limit) = (config.model.thinking, ModelClient::TIME_LIMIT);
+    Ok(Arc::new(ModelClient::new(url, name, key.clone(), thinking, limit)?))
 }
 
 struct NotSetUp;
 
 #[async_trait]
 impl Model for NotSetUp {
-    async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
+    fn ready(&self) -> Result<()> {
         Err(Error::new(ErrorKind::NotConfigured, "asking the model"))
+    }
+
+    async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
+        self.ready()?;
+        Ok(ModelReply::default())
     }
 }

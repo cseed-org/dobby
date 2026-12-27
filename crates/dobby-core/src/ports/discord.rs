@@ -28,18 +28,24 @@ pub trait Discord: Send + Sync {
         among: &[ChannelPlace],
     ) -> Result<VisibleChannels>;
 
-    /// Which of these everyone who can read `audience` can read too, for a message that is posted
-    /// there. The same rules and caution as [`visible_channels`](Self::visible_channels).
+    /// Which of these everyone who sees `audience` can read, for a message that is posted there.
+    /// Someone sees its new messages even if they may not read its history, so without such a rule
+    /// for everyone not even `audience` itself is certain. The same rules and caution as [`visible_channels`](Self::visible_channels).
     async fn visible_to_all_of(
         &self,
         audience: ChannelId,
         among: &[ChannelPlace],
     ) -> Result<VisibleChannels>;
 
+    /// Whether every person who sees the channel certainly has one of these roles. The owner and
+    /// administrators see every channel, so they count too; bots don't. In doubt the answer is no.
+    async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool>;
+
     /// The message as it is now, or `None` if it is gone.
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>>;
 
-    /// At most 100 messages of a channel or thread, oldest first.
+    /// At most 100 messages of a channel or thread, oldest first, with those that Discord made.
+    /// `NotAllowed` if Dobby may not read them, so an empty list means that there are none.
     async fn messages(&self, channel: ChannelId, range: MessageRange)
     -> Result<Vec<PostedMessage>>;
 
@@ -123,7 +129,7 @@ pub enum DiscordEvent {
         channel: ChannelId,
     },
     /// Events may have been missed: compare what is stored with Discord. Also comes after each
-    /// start, and when a change could not be stored.
+    /// start, when a change could not be stored, and when a feature could not handle a new message.
     Reconnected,
 }
 
@@ -139,6 +145,9 @@ pub struct PostedMessage {
     /// `None` when Discord does not send them: in a DM, and for a message read later.
     pub author_roles: Option<BTreeSet<RoleId>>,
     pub author_is_bot: bool,
+    /// Discord made it, such as "Sam joined the server", though it names a person as the author. Don't
+    /// remember it as something they wrote.
+    pub is_system: bool,
     pub mentions_dobby: bool,
     pub reply_to: Option<MessageId>,
     pub sent_at: Timestamp,

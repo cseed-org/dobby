@@ -5,11 +5,12 @@ use crate::{
     Error, ErrorKind, Result,
     ids::{ChannelId, GuildId, MessageId},
 };
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeSet, fmt, sync::Arc};
 use url::Url;
 
 /// Discord's limit for a message's text.
 pub const MAX_MESSAGE_CHARS: usize = 2000;
+const MAX_FILE_NAME_CHARS: usize = 100;
 const MAX_LABEL_CHARS: usize = 80;
 /// Longer addresses would not fit in a message.
 const MAX_URL_CHARS: usize = 1000;
@@ -30,6 +31,39 @@ pub struct Message {
     body: Vec<Piece>,
     links: Vec<Link>,
     buttons: Vec<Button>,
+    files: Vec<File>,
+}
+
+/// A file that Dobby uploads with a message.
+#[derive(Clone, PartialEq, Eq)]
+pub struct File {
+    name: String,
+    bytes: Arc<[u8]>,
+}
+
+impl File {
+    /// Characters that Discord does not take in a name become `_`.
+    pub fn new(name: &str, bytes: impl Into<Arc<[u8]>>) -> Self {
+        let is_fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        // The end has the kind of file.
+        let start = name.chars().count().saturating_sub(MAX_FILE_NAME_CHARS);
+        let name = name.chars().skip(start).map(|c| if is_fine(c) { c } else { '_' }).collect();
+        Self { name, bytes: bytes.into() }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl fmt::Debug for File {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("File").field("bytes", &self.bytes.len()).finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -39,6 +73,10 @@ enum Piece {
     /// Already made harmless by [`exact_text`].
     Exact(String),
     Cite(usize, Url),
+    /// On a line of its own.
+    Link(Link),
+    /// What follows is in another message.
+    Apart,
 }
 
 impl Message {
@@ -91,6 +129,33 @@ impl Message {
         self
     }
 
+    /// What follows goes in a message of its own. An edit of the last message then leaves the rest
+    /// as it is, with its links.
+    #[must_use]
+    pub fn apart(mut self) -> Self {
+        self.body.extend(self.links.drain(..).map(Piece::Link));
+        self.body.push(Piece::Apart);
+        self
+    }
+
+    /// Everything of the other message, after what is there.
+    #[must_use]
+    pub fn append(mut self, other: Self) -> Self {
+        for piece in other.body {
+            self = match piece {
+                Piece::Text(text) => self.then(text),
+                Piece::Cite(_, url) => self.cite(Link { label: String::new(), url }),
+                piece @ (Piece::Exact(_) | Piece::Link(_) | Piece::Apart) => {
+                    self.body.push(piece);
+                    self
+                }
+            };
+        }
+        self.links.extend(other.links);
+        self.files.extend(other.files);
+        other.buttons.into_iter().fold(self, Self::button)
+    }
+
     /// Links that follow the text, one a line.
     #[must_use]
     pub fn link(mut self, link: Link) -> Self {
@@ -105,6 +170,17 @@ impl Message {
             self.buttons.push(button);
         }
         self
+    }
+
+    /// Goes with the last message, and stays when that one is edited.
+    #[must_use]
+    pub fn file(mut self, file: File) -> Self {
+        self.files.push(file);
+        self
+    }
+
+    pub fn files(&self) -> &[File] {
+        &self.files
     }
 
     pub fn buttons(&self) -> &[Button] {
@@ -128,7 +204,8 @@ impl Message {
         let mut parts = Parts::default();
         for piece in &self.body {
             match piece {
-                Piece::Cite(..) => parts.add(piece.clone()),
+                Piece::Cite(..) | Piece::Link(_) => parts.add(piece.clone()),
+                Piece::Apart => parts.end(),
                 Piece::Text(text) => {
                     for text in cuts(text, MAX_MESSAGE_CHARS) {
                         parts.add(Piece::Text(text.into()));
@@ -154,6 +231,7 @@ impl Message {
         }
         if let Some(last) = done.last_mut() {
             last.buttons.clone_from(&self.buttons);
+            last.files.clone_from(&self.files);
         }
         done
     }
@@ -199,6 +277,8 @@ impl Piece {
             Self::Text(text) => text.clone(),
             Self::Exact(text) => format!("{FENCE}{text}{FENCE}"),
             Self::Cite(number, url) => format!(" [{number}](<{url}>)"),
+            Self::Link(link) => link.line(),
+            Self::Apart => "\n".into(),
         }
     }
 }
@@ -236,6 +316,7 @@ impl fmt::Debug for Message {
         f.debug_struct("Message")
             .field("links", &self.links.len())
             .field("buttons", &self.buttons.len())
+            .field("files", &self.files.len())
             .finish_non_exhaustive()
     }
 }
@@ -447,7 +528,7 @@ fn next_url(text: &str) -> Option<usize> {
     [scheme, bare].into_iter().flatten().min()
 }
 
-fn shorten(text: &str, limit: usize) -> String {
+pub(crate) fn shorten(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
     }
@@ -580,6 +661,26 @@ mod tests {
     }
 
     #[test]
+    fn what_is_apart_is_in_the_last_message_with_the_buttons() {
+        let id = ButtonId::new("actions", "approve", "4").unwrap();
+        let status = Message::new("Approve?").button(Button::new(id, "Yes", ButtonStyle::Success));
+        for card in [Message::new("Move it to May"), Message::new("Post").exact("Text")] {
+            let parts = card.clone().apart().append(status.clone()).split();
+            assert_eq!(parts.last(), Some(&status));
+            assert_eq!(parts[..parts.len() - 1], card.split());
+        }
+    }
+
+    #[test]
+    fn appending_keeps_the_rules_for_links() {
+        let half = Message::new("https:/").append(Message::new("/evil.example"));
+        assert_eq!(half.text(), "(link removed)");
+        let both = Message::new("a").cite(source(1)).append(Message::new("b").cite(source(2)));
+        assert!(both.text().contains("b [2](<https://discord.com/channels/1/2/2>)"));
+        assert!(both.link(source(3)).append(Message::default().link(source(4))).links.len() == 2);
+    }
+
+    #[test]
     fn no_part_is_blank() {
         let texts =
             |message: &Message| message.split().iter().map(Message::text).collect::<Vec<_>>();
@@ -625,6 +726,24 @@ mod tests {
         ] {
             assert_eq!(reveal_invisible(text), shown);
         }
+    }
+
+    #[test]
+    fn a_link_before_a_break_stays_there_and_a_file_goes_last() {
+        let site = LinkPolicy::new(["example.com".to_owned()]);
+        let link = site.link("The page", "https://example.com/a").unwrap();
+        let last = Message::new("Shall I?").file(File::new("mixer poster/é.jpg", *b"bytes"));
+        let message = Message::new("Change this:").exact("page").link(link).apart().append(last);
+        let parts = message.split();
+        assert_eq!(parts.len(), 4);
+        assert!(parts[2].text().contains("[The page](<https://example.com/a>)"));
+        assert_eq!(parts[3].text(), "Shall I?");
+        assert!(parts[..3].iter().all(|part| part.files().is_empty()));
+        assert_eq!(parts[3].files()[0].name(), "mixer_poster__.jpg");
+        assert!(!format!("{message:?} {:?}", parts[3].files()).contains("mixer"));
+        assert_eq!(File::new(&format!("{}.png", "a".repeat(200)), []).name().len(), 100);
+        // A file is enough to say something.
+        assert_eq!(Message::default().file(File::new("a.png", [])).split()[0].files().len(), 1);
     }
 
     #[test]

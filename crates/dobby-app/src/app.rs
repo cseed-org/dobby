@@ -1,15 +1,27 @@
-use crate::{Registry, events::Turn, jobs::Answering};
+use crate::{
+    Registry,
+    events::Turn,
+    jobs::{Answer, Answering},
+};
 use dobby_core::{
-    Error, Result,
+    Error, ErrorKind, Result,
     access::{AccessLevel, AccessPolicy},
     clock::Clock,
     ids::{ChannelId, GuildId, RoleId, UserId},
-    ports::{Connectors, Dashboard, Discord, Model, Transcriber},
+    output::Message,
+    ports::{
+        Connectors, Dashboard, Discord, Model, Transcriber,
+        discord::{Destination, MessageRef},
+    },
     redaction::Redactor,
 };
 use dobby_store::{Setting, Store};
 use jiff::{Timestamp, tz::TimeZone};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, atomic::AtomicUsize},
+};
+use tokio_util::task::TaskTracker;
 
 /// Which Discord roles give which access.
 pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
@@ -32,11 +44,16 @@ pub struct Services {
     pub transcriber: Arc<dyn Transcriber>,
 }
 
-/// What every handler gets. Shared as `Arc<App>`, because work goes on in tasks of its own.
+/// What every handler gets. A clone is the same app, for work that goes on in a task of its own.
+#[derive(Clone)]
 pub struct App {
     pub services: Services,
-    pub registry: Registry,
-    pub(crate) turn: Turn,
+    pub registry: Arc<Registry>,
+    /// Answers and approved actions that are under way. Dobby waits for them a moment when it stops.
+    pub tasks: TaskTracker,
+    pub(crate) turn: Arc<Turn>,
+    /// How many [`Hiding`](crate::events::Hiding) exist.
+    pub(crate) hiding: Arc<AtomicUsize>,
     pub(crate) answering: Arc<Answering>,
 }
 
@@ -52,7 +69,20 @@ pub struct Caller {
 
 impl App {
     pub fn new(services: Services, registry: Registry) -> Self {
-        Self { services, registry, turn: Turn::default(), answering: Arc::default() }
+        Self {
+            services,
+            registry: Arc::new(registry),
+            tasks: TaskTracker::new(),
+            turn: Arc::default(),
+            hiding: Arc::default(),
+            answering: Arc::default(),
+        }
+    }
+
+    /// Counts a command, button or form as unanswered until the result is dropped. The connection calls
+    /// this when one arrives.
+    pub fn begin_answer(&self) -> Answer {
+        self.answering.begin_request()
     }
 
     pub fn now(&self) -> Timestamp {
@@ -63,6 +93,13 @@ impl App {
         let name = self.services.store.settings().get(&TIME_ZONE).await?;
         TimeZone::get(name.as_deref().unwrap_or(DEFAULT_TIME_ZONE))
             .map_err(|error| Error::internal("reading the club's time zone").caused_by(error))
+    }
+
+    /// Whether everyone who sees this channel certainly is at least an officer, for a message that only
+    /// officers may read. In doubt no. Ask right before each message: roles and channels change.
+    pub async fn only_officers_see(&self, channel: ChannelId) -> Result<bool> {
+        let policy = self.services.store.settings().get(&ACCESS_POLICY).await?.unwrap_or_default();
+        self.services.discord.seen_only_by(channel, &policy.officers()).await
     }
 
     /// The person's level now. Pass the roles if Discord just sent them, as it does with a command
@@ -78,5 +115,25 @@ impl App {
         }
         let member = self.services.discord.member(user).await?;
         Ok(member.map_or(AccessLevel::Guest, |member| policy.level(&member.roles)))
+    }
+
+    /// Continues in a DM what someone began in the server and others there should not read. Returns
+    /// what to answer in the place where they asked: a DM itself gets the message.
+    pub async fn answer_in_dm(&self, caller: Caller, message: Message) -> Result<Message> {
+        if caller.guild.is_none() {
+            return Ok(message);
+        }
+        self.send_dm(caller, &message).await?;
+        Ok(Message::new("I sent you a DM."))
+    }
+
+    /// Only to the person who is asking now.
+    pub(crate) async fn send_dm(&self, caller: Caller, message: &Message) -> Result<MessageRef> {
+        let sent = self.services.discord.send(Destination::Person(caller.user), message).await;
+        sent.map_err(|error| match error.kind() {
+            ErrorKind::Unreachable => error
+                .told("Dobby couldn't send you a DM. Allow DMs from this server, then ask again."),
+            _ => error,
+        })
     }
 }

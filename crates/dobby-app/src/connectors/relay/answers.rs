@@ -175,8 +175,8 @@ impl Conversation for InThread {
             return not_sent("Dobby can send only text, so answer with a file on Instagram.");
         }
         let arguments = json!({"text": without_mention(&call.message)});
-        match app.propose(REPLY, call.caller, arguments).await {
-            Ok(proposed) => Ok(Some(proposed.card)),
+        match app.ask_approval(REPLY, call.caller, arguments, vec![]).await {
+            Ok(answer) => Ok(Some(answer)),
             Err(error) => not_sent(error.user_text()),
         }
     }

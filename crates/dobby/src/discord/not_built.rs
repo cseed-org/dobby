@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use dobby_core::{
-    Error, Result,
-    ids::{ChannelId, UserId},
+    Error, ErrorKind, Result,
+    ids::{ChannelId, RoleId, UserId},
     output::Message,
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
@@ -10,11 +10,12 @@ use dobby_core::{
     visibility::VisibleChannels,
 };
 use jiff::Timestamp;
+use std::collections::BTreeSet;
 
-/// Every call says that it is not built.
+/// Every call says that Discord is not set up.
 pub struct NotBuilt;
 
-const DISCORD: Error = Error::not_built("the Discord connection");
+const DISCORD: Error = Error::new(ErrorKind::NotConfigured, "using Discord");
 
 #[async_trait]
 impl Discord for NotBuilt {
@@ -31,6 +32,9 @@ impl Discord for NotBuilt {
         Err(DISCORD)
     }
     async fn visible_to_all_of(&self, _: ChannelId, _: &[ChannelPlace]) -> Result<VisibleChannels> {
+        Err(DISCORD)
+    }
+    async fn seen_only_by(&self, _: ChannelId, _: &BTreeSet<RoleId>) -> Result<bool> {
         Err(DISCORD)
     }
     async fn message(&self, _: MessageRef) -> Result<Option<PostedMessage>> {

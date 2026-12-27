@@ -10,6 +10,9 @@ use dobby_core::{
     ports::discord::{Destination, PostedMessage},
 };
 
+const UNCHECKED: &str = "Dobby couldn't check your access, so it did nothing with your message. \
+                         Send it again in a few minutes.";
+
 pub struct ConversationSpec {
     pub access: AccessLevel,
     pub handler: ConversationHandler,
@@ -83,7 +86,15 @@ impl App {
             }
         }
         let Some((access, handler)) = found else { return Ok(None) };
-        let level = self.access_level(message.author, message.author_roles.as_ref()).await?;
+        let level = match self.access_level(message.author, message.author_roles.as_ref()).await {
+            Ok(level) => level,
+            Err(error) => {
+                // Also when nobody addressed Dobby: in a relay thread, for example, the writer would
+                // believe that their answer went out.
+                tracing::warn!(%error, "a writer's access could not be checked");
+                return Ok(Some(Message::error(&error.told(UNCHECKED))));
+            }
+        };
         if access > level {
             return Err(Error::new(ErrorKind::NotAllowed, "routing a message"));
         }

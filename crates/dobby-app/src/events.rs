@@ -7,7 +7,16 @@ use dobby_core::{
 };
 use dobby_store::{MessageChange, PendingChange};
 use jiff::{SignedDuration, Timestamp};
-use std::{sync::Arc, time::Duration};
+use std::{
+    future::poll_fn,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::Poll,
+    time::Duration,
+};
 use tokio::{sync::Mutex, task::JoinHandle, time::Instant};
 
 /// For one listener and event, and for reading one message again. Later events wait meanwhile.
@@ -25,41 +34,110 @@ const COMPARE_AGAIN: SignedDuration = SignedDuration::from_mins(1);
 /// listed nowhere.
 pub(crate) type Turn = Mutex<Option<Timestamp>>;
 
+/// Changes that are hidden, or about to be, and that the listeners still have to hear about. While
+/// there is one, nothing is tried again: a retry could tell the listeners about a deletion before the
+/// message itself, which may be waiting in front of it.
+pub struct Hiding {
+    listed: JoinHandle<Result<Vec<PendingChange>>>,
+    _count: Count,
+}
+
+struct Count(Arc<AtomicUsize>);
+
+impl Count {
+    fn new(all: &Arc<AtomicUsize>) -> Self {
+        all.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(all))
+    }
+}
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Hiding {
+    async fn listed(&mut self) -> Result<Vec<PendingChange>> {
+        let broke = |_| Err(Error::internal("recording a change in Discord: it broke"));
+        (&mut self.listed).await.unwrap_or_else(broke)
+    }
+}
+
 impl App {
+    /// Starts hiding what an edit or deletion touches. The connection calls this as soon as it hears of
+    /// one, also when earlier events still wait, and passes the result to
+    /// [`receive_hidden`](Self::receive_hidden) in its turn.
+    pub fn hide(self: &Arc<Self>, changes: Vec<MessageChange>) -> Hiding {
+        let app = Arc::clone(self);
+        let listed = self.tasks.spawn(async move { app.list(changes).await });
+        Hiding { listed, _count: Count::new(&self.hiding) }
+    }
+
     /// Handles one event. The connection calls this for each event in the order they came, and waits
     /// for it before the next: a deletion must not overtake its message.
     ///
     /// An edit or deletion first hides what it touches. It stays hidden until every listener handled
     /// it, however often that has to be tried. Answering a message happens in the returned task.
     pub async fn receive(self: &Arc<Self>, event: DiscordEvent) -> Option<JoinHandle<()>> {
+        let hiding = self.hide(changes(&event));
+        self.receive_hidden(event, hiding).await
+    }
+
+    /// [`receive`](Self::receive), for an event whose changes are already being hidden.
+    pub async fn receive_hidden(
+        self: &Arc<Self>,
+        event: DiscordEvent,
+        mut hiding: Hiding,
+    ) -> Option<JoinHandle<()>> {
         // Before waiting for the turn, so that it is hidden at once.
-        let listed = self.list(&event).await;
+        let listed = hiding.listed().await;
         {
             let mut compare_at = self.turn.lock().await;
             let handled = self.hear(&event).await;
             match listed {
                 Ok(changes) if handled => self.finish(&changes).await,
-                Ok(_) if event != DiscordEvent::Reconnected => {}
                 _ if handled => {}
-                _ => *compare_at = Some(self.now() + COMPARE_AGAIN),
+                // The list brings it again.
+                Ok(changes) if !changes.is_empty() => {}
+                // Repeated failures don't put it off.
+                _ => {
+                    compare_at.get_or_insert(self.now() + COMPARE_AGAIN);
+                }
             }
         }
         let DiscordEvent::Posted(message) = event else { return None };
         let answer = self.answering.begin(message.at.message);
-        if message.author_is_bot {
+        if message.author_is_bot || message.is_system {
             return None;
         }
         let app = Arc::clone(self);
-        Some(tokio::spawn(async move {
+        Some(self.tasks.spawn(async move {
             let _answer = answer;
-            app.converse(message).await;
+            // In a task of its own, so that a panic is noticed.
+            let answering = tokio::spawn(async move { app.converse(message).await });
+            if answering.await.is_err() {
+                tracing::error!("answering a message broke");
+            }
         }))
     }
 
-    /// Lists the event's changes, so that what they touch is hidden. The disk may be full for a
+    /// For a hidden edit that the connection can't describe now. It is read again a minute later.
+    pub async fn try_later(&self, mut hiding: Hiding) {
+        if hiding.listed().await.is_err() {
+            self.compare_soon().await;
+        }
+    }
+
+    /// For something the connection missed. However often it is called, the listeners compare with
+    /// Discord once, a minute after the first call.
+    pub async fn compare_soon(&self) {
+        self.turn.lock().await.get_or_insert(self.now() + COMPARE_AGAIN);
+    }
+
+    /// Lists changes, so that what they touch is hidden. The disk may be full for a
     /// moment, so it tries more than once.
-    async fn list(&self, event: &DiscordEvent) -> Result<Vec<PendingChange>> {
-        let changes = changes(event);
+    async fn list(&self, changes: Vec<MessageChange>) -> Result<Vec<PendingChange>> {
         if changes.is_empty() || self.registry.listeners().next().is_none() {
             return Ok(vec![]);
         }
@@ -97,6 +175,10 @@ impl App {
             let handled = self.hear(&DiscordEvent::Reconnected).await;
             *compare_at = (!handled).then(|| self.now() + COMPARE_AGAIN);
             return Ok(Some(handled));
+        }
+        // Newer events wait to be heard first.
+        if self.hiding.load(Ordering::SeqCst) > 0 {
+            return Ok(Some(false));
         }
         let Some(pending) = self.services.store.changes().retry(self.now()).await? else {
             return Ok(None);
@@ -139,7 +221,16 @@ impl App {
     }
 
     async fn tell(&self, listener: &dyn EventListener, event: &DiscordEvent) -> Result<()> {
-        tokio::time::timeout(TIME_LIMIT, listener.hear(self, event))
+        let mut hearing = listener.hear(self, event);
+        // A panic counts as a failure of this listener alone. It must not end the connection or the
+        // job runner, which wait for it.
+        let hearing = poll_fn(|context| {
+            let poll = AssertUnwindSafe(|| hearing.as_mut().poll(context));
+            catch_unwind(poll).unwrap_or_else(|_| {
+                Poll::Ready(Err(Error::internal("handling a Discord event: it broke")))
+            })
+        });
+        tokio::time::timeout(TIME_LIMIT, hearing)
             .await
             .unwrap_or_else(|_| Err(Error::internal("handling a Discord event: too slow")))
     }
@@ -158,7 +249,8 @@ fn deleted(at: MessageRef) -> DiscordEvent {
     DiscordEvent::Deleted { channel: at.channel, messages: vec![at.message] }
 }
 
-fn changes(event: &DiscordEvent) -> Vec<MessageChange> {
+/// What an event changes, for [`App::hide`].
+pub fn changes(event: &DiscordEvent) -> Vec<MessageChange> {
     match event {
         DiscordEvent::Posted(_) | DiscordEvent::Reconnected => vec![],
         DiscordEvent::Edited(message) => vec![MessageChange::Edited(message.at)],
