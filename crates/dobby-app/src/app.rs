@@ -25,12 +25,12 @@ use std::{
 use tokio_util::task::TaskTracker;
 
 /// Which Discord roles give which access.
-pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
+pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy").logged();
 
 /// The club's time zone, for due dates, quiet hours and everything else that is local. Read it with
 /// [`App::time_zone`]. Change it only with `DigestPlan::changes_for_zone`, which moves the digest too.
-pub const TIME_ZONE: Setting<String> = Setting::new("time_zone");
-const DEFAULT_TIME_ZONE: &str = "America/Los_Angeles";
+pub const TIME_ZONE: Setting<String> = Setting::new("time_zone").logged();
+pub const DEFAULT_TIME_ZONE: &str = "America/Los_Angeles";
 
 /// The world outside the features. Tests put fakes and a temporary database here.
 #[derive(Clone)]
