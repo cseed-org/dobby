@@ -11,6 +11,7 @@ mod names;
 mod pages;
 mod settings;
 pub mod sign_in;
+mod welcome;
 
 use crate::config::Config;
 use axum::{

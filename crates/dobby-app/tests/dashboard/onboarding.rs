@@ -1,5 +1,7 @@
 use super::World;
-use dobby_app::features::onboarding::{ONBOARDING_CHECKLIST, ONBOARDING_LINKS, OnboardingLink};
+use dobby_app::features::onboarding::{
+    ONBOARDING_CHECKLIST, ONBOARDING_LINKS, OnboardingLink, Welcome,
+};
 use dobby_core::{
     ErrorKind,
     clock::Clock as _,
@@ -74,6 +76,49 @@ async fn the_checklist_and_links_are_settings() {
     let welcome = welcomes(&world).remove(0);
     assert!(welcome.contains("1. Bring cookies") && !welcome.contains("Fill in"));
     assert!(welcome.contains("https://docs.example/handbook"));
+}
+
+#[tokio::test]
+async fn an_admin_sees_the_same_message_that_a_new_officer_gets() {
+    let world = with_newcomer(Officer { teams: vec![], ..newcomer() }).await;
+    let link = |label: &str, url: &str| OnboardingLink { label: label.into(), url: url.into() };
+    let chosen = Welcome {
+        steps: vec!["Bring **cookies**".into(), "Send me `/help`".into()],
+        links: vec![link("Handbook [new]", "https://docs.example/handbook")],
+    };
+    let store = &world.test.app.services.store;
+    let now = world.test.clock.now();
+    store.settings().apply(chosen.changes().unwrap(), None, now).await.unwrap();
+    assert_eq!(Welcome::read(store).await.unwrap(), chosen);
+    world.changed(ChangeKind::Officer, "u5").await;
+
+    let preview = chosen.preview().text().replace("(their name)", "Ada");
+    let (start, rest) = preview.split_once("\n\n**Your team:**").unwrap();
+    let (_, links) = rest.split_once("next events)").unwrap();
+    assert_eq!(welcomes(&world), [format!("{start}{links}")]);
+}
+
+#[test]
+fn a_welcome_that_would_not_arrive_as_typed_is_refused() {
+    let link = |label: &str, url: &str| OnboardingLink { label: label.into(), url: url.into() };
+    let good = Welcome { steps: vec!["Say hello".into()], links: vec![] };
+    assert!(good.changes().is_ok(), "or this test shows nothing");
+    for (wrong, says) in [
+        (Welcome { steps: vec!["x".into(); 21], ..good.clone() }, "At most"),
+        (Welcome { steps: vec!["x".repeat(301)], ..good.clone() }, "At most"),
+        (Welcome { links: vec![link("a", "https://a.example"); 11], ..good.clone() }, "At most"),
+        (
+            Welcome { steps: vec!["See https://a.example".into()], ..good.clone() },
+            "under the links",
+        ),
+        (Welcome { links: vec![link("", "https://a.example")], ..good.clone() }, "needs a name"),
+        (Welcome { links: vec![link("a", "http://a.example")], ..good.clone() }, "https://"),
+        (Welcome { links: vec![link("a", "https://me:pass@a.example")], ..good }, "https://"),
+    ] {
+        let refused = wrong.changes().err().unwrap();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+        assert!(refused.user_text().contains(says), "{says}: {}", refused.user_text());
+    }
 }
 
 #[tokio::test]

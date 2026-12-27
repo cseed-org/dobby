@@ -1,4 +1,5 @@
 mod saving;
+mod welcome;
 
 use super::{
     sign_in::tests::{Dashboard, ORIGIN},
