@@ -91,7 +91,11 @@ impl Registry {
 
     /// The tools to offer the model for this person. Offer a few at a time.
     pub fn tool_definitions(&self, level: AccessLevel) -> Vec<ToolDefinition> {
-        let allowed = self.tools.values().filter(|tool| tool.access <= level);
+        let is_offered = |tool: &&ToolSpec| match &tool.effect {
+            Effect::Read(_) => true,
+            Effect::Write(_, write) => write.for_model(),
+        };
+        let allowed = self.tools.values().filter(|tool| tool.access <= level).filter(is_offered);
         allowed.map(|tool| tool.definition.clone()).collect()
     }
 

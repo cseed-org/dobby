@@ -3,7 +3,7 @@
 #![allow(clippy::print_stderr)]
 
 use crate::{
-    cli::new_backup,
+    backups,
     config::{Config, DISCORD_TOKEN},
     lock::DataLock,
     run::block_on,
@@ -47,12 +47,16 @@ pub fn run(
     let remembers = returning.is_empty() || choose(config, &returning, channels)?;
 
     if database.exists() && !discard_current {
-        let saved = new_backup(config)?;
+        let saved = backups::new_file(config)?;
         block_on(async { Store::open(&database)?.backup(&saved).await })?.map_err(unusable)?;
         eprintln!("Saved what was there as {}", saved.display());
     }
     let forget = if remembers { BTreeSet::new() } else { returning };
     block_on(restore.finish(forget, now))??;
+    // Not the one just restored: someone may want to do it again with another answer.
+    if let Err(error) = backups::remove_old(config, file.file_name()) {
+        eprintln!("dobby: {error}");
+    }
     eprintln!(
         "Restored. Approval cards from before no longer work. Start Dobby: docker compose up -d"
     );
@@ -75,8 +79,13 @@ fn open(config: &Config, file: &Path) -> Result<Box<dyn Read>> {
     let in_backups = config.data_dir.join("backups").join(file);
     let file = if is_name && in_backups.exists() { &in_backups } else { file };
     let file = std::fs::File::open(file).map_err(|error| {
+        for name in backups::names(config, ".sqlite3") {
+            eprintln!("  {name}");
+        }
         Error::new(ErrorKind::NotFound, "opening the backup")
-            .told("Dobby can't open that file. Backups are in /data/backups.")
+            .told(
+                "Dobby can't open that file. The backups it has are listed above, the newest last.",
+            )
             .caused_by(error)
     })?;
     Ok(Box::new(file))

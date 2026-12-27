@@ -195,7 +195,7 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
             current, "Say here when something for an event is late", current.late_events, "Nowhere",
         )))
         (set("relay", "Instagram messages", channel_choice(
-            current, "Pass Instagram DMs on to", current.relay, "Off",
+            current, "Pass Instagram DMs on to. Everyone who can read the channel sees what people outside the club write", current.relay, "Off",
         )))
         (set("time-zone", "Time zone", html! {
             label {
@@ -244,6 +244,9 @@ fn digest(current: &Current) -> Markup {
     let time = current.digest.map_or_else(|| "09:00".into(), |plan| clock(&plan));
     html! {
         (channel_choice(current, "Post it in", current.digest.map(|plan| plan.channel), "Off"))
+        p class="quiet" {
+            "Upcoming events are in it only if everyone who can read this channel is an officer."
+        }
         label {
             "Day"
             select name="day" {

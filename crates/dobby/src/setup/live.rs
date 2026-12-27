@@ -3,19 +3,21 @@
 
 use crate::{config::Config, web::sign_in::Checker};
 use axum::http::Method;
-use dobby_app::http::Http;
+use dobby_app::{
+    agent::{self, ModelCheck, ModelClient, Thinking},
+    http::Http,
+};
 use dobby_core::{
-    ExposeSecret, Result, SecretString,
+    Error, ErrorKind, ExposeSecret, Result, SecretString,
     ids::{ChannelId, GuildId},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
 use url::Url;
 
 const CHECKING: &str = "checking a connection";
+const MODEL: &str = "The model";
 const TIME_LIMIT: Duration = Duration::from_secs(20);
-/// A model endpoint that sleeps when idle needs minutes to wake.
-const MODEL_TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// What Dobby does in a server, and nothing more.
@@ -115,7 +117,7 @@ impl Live {
         };
         Ok(Self {
             http: Http::new(TIME_LIMIT)?,
-            model: Http::following_results(MODEL_TIME_LIMIT)?,
+            model: Http::following_results(ModelClient::TIME_LIMIT)?,
             discord: or(&config.discord.api_url, "https://discord.com"),
             composio: or(&config.connectors.composio_url, "https://backend.composio.dev"),
             luma: or(&config.connectors.luma_url, "https://public-api.luma.com"),
@@ -184,7 +186,7 @@ impl Live {
     pub async fn models(&self, address: &str, key: &SecretString) -> Checked<Vec<String>> {
         let key = format!("Bearer {}", key.expose_secret());
         let url = format!("{address}/models");
-        let answer = get(&self.model, "The model", &url, &[("Authorization", &key)]).await?;
+        let answer = get(&self.model, MODEL, &url, &[("Authorization", &key)]).await?;
         match answer.status {
             200 => {
                 let models = answer.list("data").ok_or_else(no_model)?;
@@ -195,44 +197,78 @@ impl Live {
                 "Ask whoever runs the endpoint for a key that works, and run setup again.",
             )),
             404 | 405 => Err(no_model()),
-            status => Err(failing("The model", status)),
+            status => Err(failing(MODEL, status)),
         }
     }
 
-    /// Whether the model uses a tool when it is told to, asked as Dobby asks it. A server that can't
-    /// do tools is an error.
-    pub async fn tools(&self, address: &str, key: &SecretString, name: &str) -> Checked<bool> {
-        let key = format!("Bearer {}", key.expose_secret());
-        let body = json!({
-            "model": name,
-            "messages": [{"role": "user", "content": "Use the tool to say that you are ready."}],
-            "max_tokens": 512,
-            "temperature": 0,
-            "tools": [{"type": "function", "function": {
-                "name": "report_ready",
-                "description": "Says that you are ready.",
-                "parameters": {"type": "object", "properties": {}},
-            }}],
-            "tool_choice": "auto",
-        });
-        let url = format!("{address}/chat/completions");
-        let headers = [("Authorization", &*key)];
-        let answer =
-            ask(&self.model, "The model", Method::POST, &url, &headers, Some(&body)).await?;
-        match answer.status {
-            200 => {
-                let choice = answer.list("choices").and_then(|choices| choices.first());
-                let choice = choice.ok_or_else(|| strange("The model"))?;
-                let calls = choice["message"]["tool_calls"].as_array();
-                Ok(calls.is_some_and(|calls| !calls.is_empty()))
+    /// Whether the model does all that Dobby asks of it, tried with Dobby's own client.
+    pub async fn try_model(
+        &self,
+        address: &str,
+        key: &SecretString,
+        name: &str,
+        thinking: Thinking,
+    ) -> Checked<()> {
+        let client =
+            ModelClient::new(address, name, key.clone(), thinking, ModelClient::TIME_LIMIT)
+                .map_err(|_| no_model())?;
+        match agent::try_model(&client).await.map_err(|error| no_answer(&error))? {
+            ModelCheck::Ready => {}
+            ModelCheck::Refused if thinking == Thinking::Off => return Err(refuses_the_switch()),
+            ModelCheck::Refused => {
+                return Err(unsure(
+                    "The model server refuses even a plain question",
+                    "Ask whoever runs it to look at the server's log.",
+                ));
             }
-            400 | 422 => Err(refused(
-                "The model server refuses requests with tools, so Dobby can't look anything up",
-                "On vLLM, start the server with --enable-auto-tool-choice and --tool-call-parser: \
-                 see docs/configuration.md#the-model-server.",
-            )),
-            status => Err(failing("The model", status)),
+            ModelCheck::NoTools => {
+                return Err(unsure(
+                    "The model answers, but can't use tools",
+                    "Ask whoever runs it to turn on automatic tool choice (vLLM: \
+                     --enable-auto-tool-choice and --tool-call-parser): \
+                     docs/configuration.md#the-model",
+                ));
+            }
+            ModelCheck::NoJson => {
+                return Err(unsure(
+                    "The model answers, but not in the form that Dobby asks for",
+                    "Ask whoever runs it for a server that supports response_format with a JSON \
+                     schema.",
+                ));
+            }
+            ModelCheck::CutOff if thinking == Thinking::On => {
+                return Err(unsure(
+                    "The model thinks for so long that its answer is cut off",
+                    "Ask whoever runs it to turn thinking off, or use another model.",
+                ));
+            }
+            ModelCheck::CutOff => return Err(thinks()),
         }
+        match client.thinks_unasked().await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(thinks()),
+            Err(error) => Err(no_answer(&error)),
+        }
+    }
+
+    /// The first way to ask that works with this model.
+    pub async fn fit_model(
+        &self,
+        address: &str,
+        key: &SecretString,
+        name: &str,
+    ) -> Checked<Thinking> {
+        let Err(problem) = self.try_model(address, key, name, Thinking::Off).await else {
+            return Ok(Thinking::Off);
+        };
+        let other = if problem == refuses_the_switch() {
+            Thinking::Never
+        } else if problem == thinks() {
+            Thinking::On
+        } else {
+            return Err(problem);
+        };
+        self.try_model(address, key, name, other).await.map(|()| other)
     }
 
     /// Tries Dobby's token with each of its three permissions. Changes nothing.
@@ -320,7 +356,7 @@ impl Live {
             headers.push(("CF-Access-Client-Id", access.id.expose_secret()));
             headers.push(("CF-Access-Client-Secret", access.secret.expose_secret()));
         }
-        ask(&self.http, "The dashboard", method, &url, &headers, None).await
+        ask(&self.http, "The dashboard", method, &url, &headers).await
     }
 
     pub async fn composio(&self, key: &SecretString) -> Checked<()> {
@@ -356,7 +392,14 @@ impl Live {
         let fix = "Start Dobby, and check that the tunnel or proxy sends this address to its port.";
         let url = format!("{address}/health/live");
         match get(&self.http, "Dobby's page", &url, &[]).await {
-            Ok(answer) if answer.status == 200 => Ok(()),
+            Ok(Answer { status: 200, body: Some(body) }) if body["service"] == "dobby" => Ok(()),
+            Ok(answer) if answer.status == 200 => {
+                Err(refused("Something else than Dobby answers at its address", fix))
+            }
+            Ok(Answer { status: 300..=399 | 401 | 403, .. }) => Err(refused(
+                "Something in front of Dobby's page asks for a sign-in",
+                "Take Cloudflare Access off this address. Officers sign in through the dashboard.",
+            )),
             Ok(answer) => Err(Problem { fix, ..failing("Dobby's page", answer.status) }),
             Err(problem) => Err(Problem { fix, ..problem }),
         }
@@ -391,7 +434,7 @@ fn lacks(permission: &str) -> Problem {
 }
 
 async fn get(http: &Http, service: &str, url: &str, headers: &[(&str, &str)]) -> Checked<Answer> {
-    ask(http, service, Method::GET, url, headers, None).await
+    ask(http, service, Method::GET, url, headers).await
 }
 
 async fn ask(
@@ -400,22 +443,57 @@ async fn ask(
     method: Method,
     url: &str,
     headers: &[(&str, &str)],
-    body: Option<&Value>,
 ) -> Checked<Answer> {
     let mut request = http.request(method, url);
-    if let Some(body) = body {
-        request = request.json(body);
-    }
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    let (status, bytes) = Http::look(CHECKING, request, MAX_BYTES).await.map_err(|_| {
+    let (status, bytes) = Http::look(CHECKING, request, MAX_BYTES).await.map_err(|error| {
+        if service == MODEL && error.kind() == ErrorKind::Timeout {
+            return asleep();
+        }
         unsure(
             format!("{service} doesn't answer"),
             "Check the address and this machine's internet connection, then try again.",
         )
     })?;
     Ok(Answer { status, body: serde_json::from_slice(&bytes).ok() })
+}
+
+fn no_answer(error: &Error) -> Problem {
+    match error.kind() {
+        ErrorKind::Timeout => asleep(),
+        ErrorKind::RateLimited => failing(MODEL, 429),
+        ErrorKind::NotConfigured => unsure(
+            "The model endpoint lists its models, but refuses the chosen one or the key",
+            "Ask whoever runs the endpoint, and run setup model again.",
+        ),
+        _ => unsure(
+            "The model is listed, but gives no answer",
+            "Try again in a few minutes. If it stays, ask whoever runs it.",
+        ),
+    }
+}
+
+fn refuses_the_switch() -> Problem {
+    unsure(
+        "The model server refuses even a plain question. It may not know the switch for thinking",
+        "Run setup model: it sets model.thinking = never in dobby.toml if that cures it.",
+    )
+}
+
+fn thinks() -> Problem {
+    unsure(
+        "The model thinks before it answers, although dobby.toml says that it doesn't",
+        "Run setup model: it sets model.thinking = on in dobby.toml if that cures it.",
+    )
+}
+
+fn asleep() -> Problem {
+    unsure(
+        "The model didn't answer in time. It may still be waking up",
+        "Try again in a few minutes. If it stays, ask whoever runs it.",
+    )
 }
 
 fn failing(service: &str, status: u16) -> Problem {
@@ -436,7 +514,7 @@ fn strange(service: &str) -> Problem {
     )
 }
 
-fn no_model() -> Problem {
+pub fn no_model() -> Problem {
     refused(
         "There is no OpenAI-compatible model at that address",
         "Check the address. It usually ends in /v1.",
@@ -481,7 +559,7 @@ pub fn address(text: &str, keep_path: bool) -> std::result::Result<String, &'sta
     if !url.username().is_empty() || url.password().is_some() {
         return Err("Leave the name and password out of the address.");
     }
-    let is_here = host == "localhost" || host.starts_with("127.");
+    let is_here = is_this_machine(host);
     match url.scheme() {
         "https" => {}
         "http" if is_here => {}
@@ -494,5 +572,16 @@ pub fn address(text: &str, keep_path: bool) -> std::result::Result<String, &'sta
     Ok(if keep_path { format!("{site}{}", url.path().trim_end_matches('/')) } else { site })
 }
 
+/// As the model's client decides it.
+fn is_this_machine(host: &str) -> bool {
+    host == "localhost"
+        || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
+}
+
+/// Inside a container, this address leads to the container itself.
+pub fn is_local(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|url| url.host_str().is_some_and(is_this_machine))
+}
+
 #[cfg(test)]
-mod tests;
+pub mod tests;

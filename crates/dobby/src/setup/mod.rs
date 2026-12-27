@@ -13,13 +13,13 @@ use crate::{
     lock,
 };
 use console::Console;
+use dobby_app::agent::Thinking;
 use dobby_core::{Error, ErrorKind, ExposeSecret, Result, SecretString};
 use files::SettingEdit;
 use live::{Access, Checked, Live, Problem};
 use std::path::{Path, PathBuf};
 
-const NO_TOOL_USED: &str = "The model answered without using the tool it was asked to use. Dobby may \
-     not be able to look things up: try another model or tool parser.";
+const OTHER_TOKEN: (&str, &str) = ("new", "to give another bot token");
 const NO_OFFICER_TO_TRY: &str = "No active officer has their Discord account in the dashboard yet, so \
      Dobby could only try reading. Run doctor once someone has added theirs.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -94,7 +94,7 @@ pub async fn run(file: &Path, only: Option<Step>, console: &mut Console<'_>) -> 
     for (index, step) in Step::ALL.into_iter().enumerate() {
         setup.console.say(&format!("\n{} of {}: {}", index + 1, Step::ALL.len(), step.title()))?;
         if step.is_set(&setup.config) {
-            setup.console.say("Already set.")?;
+            setup.look_again(step).await?;
         } else {
             setup.step(step).await?;
         }
@@ -117,15 +117,14 @@ fn open(file: &Path, console: &mut Console<'_>) -> Result<Config> {
         let failed = |error| Error::internal("moving a broken file").caused_by(error);
         match error {
             ConfigError::Invalid { .. } => {
-                let mut old = file.as_os_str().to_owned();
-                old.push(".broken");
-                if !console
-                    .agree("Start with new settings? The old file is kept as dobby.toml.broken")?
-                {
+                let old = unused_name(file);
+                let name = old.file_name().unwrap_or_default().display();
+                let question = format!("Start with new settings? The old file is kept as {name}");
+                if !console.agree(&question)? {
                     return Err(Error::new(ErrorKind::NotConfigured, "reading the settings")
                         .told("Nothing was changed. Correct that line, and run setup again."));
                 }
-                std::fs::rename(file, PathBuf::from(old)).map_err(failed)?;
+                std::fs::rename(file, old).map_err(failed)?;
                 files::edit_settings(file, &[])?;
             }
             ConfigError::EmptySecret(name) => {
@@ -140,6 +139,26 @@ fn open(file: &Path, console: &mut Console<'_>) -> Result<Config> {
             }
         }
     }
+}
+
+/// Beside the file. An earlier broken one may hold the only copy of a setting.
+fn unused_name(file: &Path) -> PathBuf {
+    let name = |number: u32| {
+        let mut name = file.as_os_str().to_owned();
+        name.push(".broken");
+        if number > 1 {
+            name.push(format!("-{number}"));
+        }
+        PathBuf::from(name)
+    };
+    (1..u32::MAX).map(name).find(|name| !name.exists()).unwrap_or_else(|| name(1))
+}
+
+/// What to do with an optional value that is already there.
+enum Existing {
+    Keep,
+    Change,
+    Remove,
 }
 
 struct Setup<'a, 'b> {
@@ -220,67 +239,151 @@ impl Setup<'_, '_> {
             };
             self.save(&[(DISCORD_TOKEN, &token)], &[])?;
             self.console.say(&format!("Works: this is the bot \"{}\".", bot.name))?;
-            let mut reads_messages = bot.reads_messages;
-            while !reads_messages {
-                self.console.say(
-                    "Message Content Intent is still off, so Dobby couldn't read messages. Turn it on \
-                     under Bot, and save.",
-                )?;
-                self.console.ask("Press Enter when it is on")?;
-                match self.live.bot(&token).await {
-                    Ok(bot) => reads_messages = bot.reads_messages,
-                    Err(problem) => self.tell(&problem)?,
-                }
+            if self.wait_for_intent(&token, bot.reads_messages).await? {
+                return Ok(());
             }
-            return Ok(());
         }
     }
 
-    async fn server(&mut self) -> Result<()> {
-        let Some(token) = self.config.secrets.get(DISCORD_TOKEN).cloned() else {
-            return self.console.say("Set up the Discord bot first.");
+    /// `false` when it takes another token.
+    async fn wait_for_intent(&mut self, token: &SecretString, mut is_on: bool) -> Result<bool> {
+        while !is_on {
+            self.console.say(
+                "Message Content Intent is still off, so Dobby couldn't read messages. Turn it on \
+                 under Bot at https://discord.com/developers/applications, and save.",
+            )?;
+            if self.types("Press Enter when it is on", OTHER_TOKEN)? {
+                return Ok(false);
+            }
+            match self.live.bot(token).await {
+                Ok(bot) => is_on = bot.reads_messages,
+                Err(problem) => {
+                    self.tell(&problem)?;
+                    if problem.refused {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// What was set in an earlier run, which may have stopped before everything was right.
+    async fn look_again(&mut self, step: Step) -> Result<()> {
+        let token = match (step, self.config.secrets.get(DISCORD_TOKEN)) {
+            (Step::Discord | Step::Server, Some(token)) => token.clone(),
+            _ => return self.console.say("Already set."),
         };
+        let (bot, servers) = match self.bot_and_servers(&token).await {
+            Ok(found) => found,
+            Err(problem) => {
+                self.tell(&problem)?;
+                return if problem.refused {
+                    self.discord().await
+                } else {
+                    self.console.say("Already set, but not checked now.")
+                };
+            }
+        };
+        if step == Step::Discord {
+            if !bot.reads_messages && !self.wait_for_intent(&token, false).await? {
+                return self.discord().await;
+            }
+            return self.console.say("Already set.");
+        }
+        let chosen = self.config.discord.guild_id;
+        match servers.into_iter().find(|server| Some(server.id) == chosen) {
+            Some(server) => {
+                self.console.say(&format!("Already set: \"{}\".", server.name))?;
+                self.wait_for_permissions(&token, server, &live::invite(bot.id)).await
+            }
+            None => {
+                self.console.say("The bot is no longer in the server that was chosen.")?;
+                self.server().await
+            }
+        }
+    }
+
+    async fn bot_and_servers(&self, token: &SecretString) -> Checked<(Bot, Vec<Server>)> {
+        let bot = self.live.bot(token).await?;
+        Ok((bot, self.live.servers(token).await?))
+    }
+
+    async fn server(&mut self) -> Result<()> {
         loop {
-            let found = match self.live.bot(&token).await {
-                Ok(bot) => self.live.servers(&token).await.map(|servers| (bot, servers)),
-                Err(problem) => Err(problem),
+            let Some(token) = self.config.secrets.get(DISCORD_TOKEN).cloned() else {
+                return self.console.say("Set up the Discord bot first.");
             };
-            let (bot, mut servers) = match found {
+            let (bot, mut servers) = match self.bot_and_servers(&token).await {
                 Ok(found) => found,
                 Err(problem) => {
                     self.tell(&problem)?;
-                    self.console.ask("Press Enter to try again")?;
+                    if problem.refused || self.types("Press Enter to try again", OTHER_TOKEN)? {
+                        self.discord().await?;
+                    }
                     continue;
                 }
             };
             let invite = live::invite(bot.id);
-            if servers.is_empty() {
+            let Some(index) = self.choose_server(&servers)? else {
                 self.console.say(&format!(
-                    "Now add the bot to your server. Open this link, choose the server and press \
-                     Authorize:\n  {invite}\nYou need the Manage Server permission there."
+                    "Add the bot to Dobby's server: open this link, choose the server and press \
+                     Authorize.\n  {invite}\nYou need the Manage Server permission there."
                 ))?;
-                self.console.ask("Press Enter when the bot is in the server")?;
+                if self.types("Press Enter when the bot is in the server", OTHER_TOKEN)? {
+                    self.discord().await?;
+                }
                 continue;
-            }
-            let names: Vec<_> = servers.iter().map(|server| server.name.clone()).collect();
-            let index = if names.len() == 1 {
-                0
-            } else {
-                self.console.say("The bot is in more than one server. Which one is Dobby's?")?;
-                self.console.choose("Number", &names, false)?.unwrap_or_default()
             };
             let server = servers.swap_remove(index);
             self.save(&[], &[("discord", "guild_id", Some(&server.id.to_string()))])?;
             self.console.say(&format!("Works: Dobby's server is \"{}\".", server.name))?;
-            if !server.missing.is_empty() {
-                self.console.say(&format!(
-                    "Dobby still needs these permissions there: {}.\nOpen this link to add them:\n  \
-                     {invite}",
-                    server.missing.join(", ")
-                ))?;
-            }
-            return Ok(());
+            return self.wait_for_permissions(&token, server, &invite).await;
         }
+    }
+
+    /// `None` when it is in none of these.
+    fn choose_server(&mut self, servers: &[Server]) -> Result<Option<usize>> {
+        match servers {
+            [] => Ok(None),
+            [only] => {
+                let question = format!("Is \"{}\" Dobby's server?", only.name);
+                Ok(self.console.agree(&question)?.then_some(0))
+            }
+            _ => {
+                let names = servers.iter().map(|server| server.name.clone());
+                let names: Vec<_> = names.chain(["Another server".to_owned()]).collect();
+                self.console.say("Which server is Dobby's?")?;
+                let index = self.console.choose("Number", &names, false)?;
+                Ok(index.filter(|index| *index < servers.len()))
+            }
+        }
+    }
+
+    async fn wait_for_permissions(
+        &mut self,
+        token: &SecretString,
+        mut server: Server,
+        invite: &str,
+    ) -> Result<()> {
+        while !server.missing.is_empty() {
+            self.console.say(&format!(
+                "Dobby still needs these permissions there: {}.\nOpen this link to add them:\n  \
+                 {invite}",
+                server.missing.join(", ")
+            ))?;
+            if self.types("Press Enter to check again", ("skip", "to go on without them"))? {
+                return Ok(());
+            }
+            match self.live.servers(token).await {
+                Ok(servers) => match servers.into_iter().find(|now| now.id == server.id) {
+                    Some(now) => server = now,
+                    None => self.console.say("The bot is no longer in that server.")?,
+                },
+                Err(problem) => self.tell(&problem)?,
+            }
+        }
+        Ok(())
     }
 
     async fn model(&mut self) -> Result<()> {
@@ -290,15 +393,18 @@ impl Setup<'_, '_> {
         )?;
         loop {
             let mut address = self.address("Model address", true)?;
-            let key = self.secret("Model key")?;
+            let Some(key) = self.secret_or_back("Model key")? else { continue };
             self.console.say("Asking the model. If it is asleep, this takes a few minutes…")?;
             let mut found = self.live.models(&address, &key).await;
             if found.as_ref().is_err_and(|problem| problem.refused) && !address.ends_with("/v1") {
                 let longer = format!("{address}/v1");
-                if let Ok(models) = self.live.models(&longer, &key).await {
-                    (address, found) = (longer, Ok(models));
+                let second = self.live.models(&longer, &key).await;
+                // Any other answer means that the model is there, for example with a wrong key.
+                if second != Err(live::no_model()) {
+                    (address, found) = (longer, second);
                 }
             }
+            let answers = found.is_ok();
             let name = match found {
                 Ok(models) => match &models[..] {
                     [] => self.required("The model's name")?,
@@ -314,14 +420,26 @@ impl Setup<'_, '_> {
                 }
                 Err(_) => continue,
             };
-            match self.live.tools(&address, &key, &name).await {
-                Ok(true) => {}
-                Ok(false) => self.console.say(NO_TOOL_USED)?,
-                // Nothing that was typed here is wrong, so it is kept.
-                Err(problem) => self.tell(&problem)?,
-            }
-            let settings =
-                [("model", "base_url", Some(&*address)), ("model", "name", Some(&*name))];
+            // The person here can seldom change the endpoint, so what it lacks doesn't stop them.
+            let thinking = if answers {
+                match self.live.fit_model(&address, &key, &name).await {
+                    Ok(thinking) => thinking,
+                    Err(problem) if self.keeps_anyway(&problem)? => Thinking::Off,
+                    Err(_) => continue,
+                }
+            } else {
+                Thinking::Off
+            };
+            let thinking = match thinking {
+                Thinking::Off => None,
+                Thinking::On => Some("on"),
+                Thinking::Never => Some("never"),
+            };
+            let settings = [
+                ("model", "base_url", Some(&*address)),
+                ("model", "name", Some(&*name)),
+                ("model", "thinking", thinking),
+            ];
             self.save(&[(MODEL_API_KEY, &key)], &settings)?;
             return self.console.say(&format!("Saved: Dobby uses \"{name}\"."));
         }
@@ -339,12 +457,13 @@ impl Setup<'_, '_> {
             let access = if self.console.agree(behind)? {
                 self.console
                     .say("Dobby then needs the client ID and secret of a service token.")?;
-                let id = self.secret("Client ID")?;
-                Some(Access { id, secret: self.secret("Client secret")? })
+                let Some(id) = self.secret_or_back("Client ID")? else { continue };
+                let Some(secret) = self.secret_or_back("Client secret")? else { continue };
+                Some(Access { id, secret })
             } else {
                 None
             };
-            let token = self.secret("Dashboard token")?;
+            let Some(token) = self.secret_or_back("Dashboard token")? else { continue };
             let found = self.live.officers(&address, access.as_ref(), &token).await;
             let key = match found {
                 Ok(officers) => {
@@ -388,15 +507,45 @@ impl Setup<'_, '_> {
                 [(DASHBOARD_ACCESS_ID, &access.id), (DASHBOARD_ACCESS_SECRET, &access.secret)];
             return self.save(&secrets, &[]);
         }
-        for name in [DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET] {
-            if let Some(file) = self.config.secret_file(name)
-                && let Err(error) = std::fs::remove_file(file)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(Error::internal("removing a secret's file").caused_by(error));
-            }
+        self.remove(DASHBOARD_ACCESS_ID)?;
+        self.remove(DASHBOARD_ACCESS_SECRET)
+    }
+
+    fn remove(&self, name: &str) -> Result<()> {
+        if let Some(file) = self.config.secret_file(name)
+            && let Err(error) = std::fs::remove_file(file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(Error::internal("removing a secret's file").caused_by(error));
         }
         Ok(())
+    }
+
+    fn existing(&mut self, is_set: bool) -> Result<Existing> {
+        if !is_set {
+            return Ok(Existing::Change);
+        }
+        self.console.say("There already is one.")?;
+        let options = ["Keep it", "Change it", "Remove it"].map(str::to_owned);
+        Ok(match self.console.choose("Number", &options, false)? {
+            Some(1) => Existing::Change,
+            Some(2) => Existing::Remove,
+            _ => Existing::Keep,
+        })
+    }
+
+    /// Whether the key stays or goes as it is, so that there is no new one to ask for.
+    fn is_settled(&mut self, name: &str) -> Result<bool> {
+        match self.existing(self.config.secrets.is_set(name))? {
+            Existing::Change => return Ok(false),
+            Existing::Keep => self.console.say("Nothing was changed.")?,
+            Existing::Remove => {
+                self.remove(name)?;
+                self.save(&[], &[])?;
+                self.console.say("Removed.")?;
+            }
+        }
+        Ok(true)
     }
 
     fn page(&mut self) -> Result<()> {
@@ -405,8 +554,16 @@ impl Setup<'_, '_> {
              best a subdomain next to the dashboard's. docs/install.md shows how to make one.\n\
              Without it, press Enter: Dobby works, but nobody can change its settings yet.",
         )?;
+        match self.existing(self.config.site.url.is_some())? {
+            Existing::Change => {}
+            Existing::Keep => return self.console.say("Nothing was changed."),
+            Existing::Remove => {
+                self.save(&[], &[("site", "url", None)])?;
+                return self.console.say("Removed.");
+            }
+        }
         let Some(address) = self.optional_address("Address of Dobby's page")? else {
-            return self.console.say("Skipped.");
+            return self.console.say("Nothing was changed.");
         };
         self.save(&[], &[("site", "url", Some(&address))])?;
         self.console.say("Saved. doctor checks it once Dobby runs.")
@@ -417,13 +574,16 @@ impl Setup<'_, '_> {
             "Composio connects Notion, Google Drive, Instagram and LinkedIn. Its key is in the project's \
              settings at https://dashboard.composio.dev. Press Enter if you don't use it.",
         )?;
+        if self.is_settled(COMPOSIO_API_KEY)? {
+            return Ok(());
+        }
         while let Some(key) = self.optional_secret("Composio key")? {
             let checked = self.live.composio(&key).await;
             if self.keeps(COMPOSIO_API_KEY, &key, checked)? {
                 return Ok(());
             }
         }
-        self.console.say("Skipped.")
+        self.console.say("Nothing was changed.")
     }
 
     async fn luma(&mut self) -> Result<()> {
@@ -431,13 +591,16 @@ impl Setup<'_, '_> {
             "Luma is for what the dashboard doesn't know about events there. Keys are at \
              https://luma.com/calendar/manage/api-keys. Press Enter if you don't use it.",
         )?;
+        if self.is_settled(LUMA_API_KEY)? {
+            return Ok(());
+        }
         while let Some(key) = self.optional_secret("Luma key")? {
             let checked = self.live.luma(&key).await;
             if self.keeps(LUMA_API_KEY, &key, checked)? {
                 return Ok(());
             }
         }
-        self.console.say("Skipped.")
+        self.console.say("Nothing was changed.")
     }
 
     fn keeps(&mut self, name: &str, key: &SecretString, checked: Checked<()>) -> Result<bool> {
@@ -459,6 +622,17 @@ impl Setup<'_, '_> {
     fn keeps_anyway(&mut self, problem: &Problem) -> Result<bool> {
         self.tell(problem)?;
         Ok(!problem.refused && self.console.agree("Save it anyway, without a check?")?)
+    }
+
+    /// Asks to press Enter, and returns whether they typed the word instead.
+    fn types(&mut self, question: &str, (word, purpose): (&str, &str)) -> Result<bool> {
+        let answer = self.console.ask(&format!("{question}, or type {word} {purpose}"))?;
+        Ok(answer.eq_ignore_ascii_case(word))
+    }
+
+    /// `None` to correct what was typed before it.
+    fn secret_or_back(&mut self, question: &str) -> Result<Option<SecretString>> {
+        self.optional_secret(&format!("{question}, or press Enter to go back to the address"))
     }
 
     fn required(&mut self, question: &str) -> Result<String> {
@@ -499,7 +673,15 @@ impl Setup<'_, '_> {
         loop {
             let answer = self.required(question)?;
             match live::address(&answer, keep_path) {
-                Ok(address) => return Ok(address),
+                Ok(address) => {
+                    if live::is_local(&address) {
+                        self.console.say(
+                            "In Dobby's container, that address leads to the container itself. Give \
+                             the one that other computers use.",
+                        )?;
+                    }
+                    return Ok(address);
+                }
                 Err(why) => self.console.say(why)?,
             }
         }

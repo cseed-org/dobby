@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -14,6 +15,25 @@ async fn server(place: &str, status: u16, body: Value) -> (MockServer, Live) {
     config.connectors.luma_url = Some(server.uri());
     let live = Live::new(&config).unwrap();
     (server, live)
+}
+
+/// A model that does what it is asked, or can't do one of the things.
+pub fn model_answers(request: &wiremock::Request, lacks: &str) -> ResponseTemplate {
+    let body: Value = request.body_json().unwrap();
+    if lacks == "switch" && body.get("chat_template_kwargs").is_some() {
+        return ResponseTemplate::new(400).set_body_json(json!({}));
+    }
+    let asked = ["tools", "response_format"].into_iter().find(|part| body.get(part).is_some());
+    let message = match asked {
+        Some(part) if part == lacks => json!({"content": "Sure!"}),
+        Some("tools") => json!({"tool_calls": [
+            {"id": "1", "function": {"name": "check", "arguments": "{}"}}
+        ]}),
+        Some(_) => json!({"content": "{\"ready\": true}"}),
+        None if lacks == "silence" => json!({"content": "ready", "reasoning": "Hmm."}),
+        None => json!({"content": "ready"}),
+    };
+    ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": message}]}))
 }
 
 fn secret() -> SecretString {
@@ -124,8 +144,13 @@ async fn optional_keys_and_the_page_are_tried_too() {
     assert!(!live.luma(&secret()).await.unwrap_err().refused);
     let (_server, live) = server("/v1/api-keys/get-self", 401, json!({})).await;
     assert!(live.luma(&secret()).await.unwrap_err().refused);
-    let (mock, live) = server("/health/live", 200, json!({})).await;
+    let own = serde_json::from_str(crate::health::ALIVE).unwrap();
+    let (mock, live) = server("/health/live", 200, own).await;
     live.page(&mock.uri()).await.unwrap();
+    for (status, says) in [(200, "Something else"), (302, "asks for a sign-in")] {
+        let (mock, live) = server("/health/live", status, json!({"status": "ok"})).await;
+        assert!(live.page(&mock.uri()).await.unwrap_err().what.contains(says));
+    }
     assert!(live.page("http://127.0.0.1:1").await.unwrap_err().fix.contains("tunnel"));
 }
 
@@ -144,9 +169,14 @@ fn addresses_are_read_as_people_write_them() {
         assert_eq!(address(typed, true).unwrap(), whole);
         assert_eq!(address(typed, false).unwrap(), site);
     }
-    for typed in
-        ["", "not an address", "http://m.example/v1", "ftp://m.example", "https://me:pw@m.example"]
-    {
+    for typed in [
+        "",
+        "not an address",
+        "http://m.example/v1",
+        "ftp://m.example",
+        "https://me:pw@m.example",
+        "http://127.example.org",
+    ] {
         assert!(address(typed, true).is_err(), "{typed}");
     }
 }
@@ -170,37 +200,45 @@ fn a_name_cannot_steer_the_terminal() {
 }
 
 #[tokio::test]
-async fn a_model_server_without_tools_is_told_from_a_model_that_ignores_them() {
-    let called = json!({"choices": [{"message": {"tool_calls": [{"id": "1"}]}}]});
-    let ignored = json!({"choices": [{"message": {"content": "ready", "tool_calls": []}}]});
-    for (status, body, found) in [
-        (200, called, Ok(true)),
-        (200, ignored, Ok(false)),
-        (
-            400,
-            json!({"error": {"message": "synthetic-secret"}}),
-            Err("refuses requests with tools"),
-        ),
-        (200, json!({}), Err("can't read")),
-        (503, json!({}), Err("503")),
+async fn a_model_that_lacks_something_is_told_what() {
+    for (lacks, says) in [
+        ("nothing", None),
+        ("tools", Some("--enable-auto-tool-choice")),
+        ("response_format", Some("response_format")),
+        ("switch", Some("model.thinking = never")),
+        ("silence", Some("model.thinking = on")),
     ] {
         let mock = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
             .and(header("Authorization", "Bearer synthetic-secret"))
-            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .respond_with(move |request: &wiremock::Request| model_answers(request, lacks))
             .mount(&mock)
             .await;
         let live = Live::new(&Config::default()).unwrap();
-        let answer = live.tools(&format!("{}/v1", mock.uri()), &secret(), "small").await;
-        match (answer, found) {
-            (Ok(answer), Ok(found)) => assert_eq!(answer, found),
-            (Err(problem), Err(says)) => {
-                assert!(problem.what.contains(says), "{problem:?}");
-                assert!(!problem.what.contains("synthetic"));
-            }
-            other => panic!("{other:?}"),
+        let found =
+            live.try_model(&format!("{}/v1", mock.uri()), &secret(), "small", Thinking::Off).await;
+        match says {
+            None => found.unwrap(),
+            Some(says) => assert!(found.unwrap_err().fix.contains(says)),
         }
+    }
+    // Without any choice in it, a 200 is no answer either.
+    for (status, says) in [
+        (200, "gives no answer"),
+        (400, "plain question"),
+        (401, "or the key"),
+        (503, "gives no answer"),
+    ] {
+        let mock = MockServer::start().await;
+        let refusal = json!({"choices": [], "error": {"message": "synthetic-secret"}});
+        let answer = ResponseTemplate::new(status).set_body_json(refusal);
+        Mock::given(method("POST")).respond_with(answer).mount(&mock).await;
+        let live = Live::new(&Config::default()).unwrap();
+        let problem = live.try_model(&mock.uri(), &secret(), "small", Thinking::Off).await;
+        let problem = problem.unwrap_err();
+        assert!(problem.what.contains(says) && !problem.refused, "{problem:?}");
+        assert!(!problem.what.contains("synthetic"));
     }
 }
 

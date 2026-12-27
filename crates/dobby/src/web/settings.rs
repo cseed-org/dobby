@@ -13,7 +13,6 @@ use axum::{
 };
 use dobby_app::{
     app::{ACCESS_POLICY, DEFAULT_TIME_ZONE, TIME_ZONE},
-    connectors::INSTAGRAM_RELAY_CHANNEL,
     features::{countdown::LATE_EVENT_CHANNEL, digest::DigestPlan},
 };
 use dobby_core::{
@@ -59,7 +58,7 @@ impl Current {
             remembered: services.store.channels().remembered().await?.into_keys().collect(),
             digest: DigestPlan::read(&services.store).await?,
             late_events: settings.get(&LATE_EVENT_CHANNEL).await?,
-            relay: settings.get(&INSTAGRAM_RELAY_CHANNEL).await?,
+            relay: site.app.dm_relay().await?,
             zone: settings.get(&TIME_ZONE).await?.unwrap_or_else(|| DEFAULT_TIME_ZONE.into()),
         })
     }
@@ -145,6 +144,13 @@ pub async fn save(
         }
         let outcome = match what.as_str() {
             "memory" => memory(&site, &visitor, &current, &fields).await?,
+            "relay" => match chosen_channel(&current, &fields, current.relay) {
+                Ok(channel) => {
+                    site.app.set_dm_relay(channel, visitor.session.user).await?;
+                    Outcome::Saved
+                }
+                Err(text) => Outcome::Refused(text),
+            },
             _ => match change(&site, &current, &what, &fields).await? {
                 Ok(changes) => {
                     let store = &site.app.services.store;
@@ -172,6 +178,21 @@ enum Outcome {
 
 const NO_CHANNEL: &str = "Dobby can't see that channel. Nothing was saved.";
 
+fn chosen_channel(
+    current: &Current,
+    fields: &Fields,
+    before: Option<ChannelId>,
+) -> std::result::Result<Option<ChannelId>, &'static str> {
+    let text = fields.get("channel");
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let chosen: Option<ChannelId> = text.parse().ok();
+    let is_known =
+        chosen.is_some_and(|one| current.channels.contains_key(&one)) || chosen == before;
+    if is_known && chosen.is_some() { Ok(chosen) } else { Err(NO_CHANNEL) }
+}
+
 /// What to save, or why not. Only what Discord has now can be chosen, or what was chosen before.
 async fn change(
     site: &Site,
@@ -180,15 +201,7 @@ async fn change(
     fields: &Fields,
 ) -> Result<std::result::Result<Vec<SettingChange>, &'static str>> {
     let store = &site.app.services.store;
-    let channel = |before: Option<ChannelId>| match fields.get("channel") {
-        "" => Ok(None),
-        text => {
-            let chosen: Option<ChannelId> = text.parse().ok();
-            let is_known =
-                chosen.is_some_and(|one| current.channels.contains_key(&one)) || chosen == before;
-            if is_known && chosen.is_some() { Ok(chosen) } else { Err(NO_CHANNEL) }
-        }
-    };
+    let channel = |before| chosen_channel(current, fields, before);
     let one = |setting: &Setting<ChannelId>, before| match channel(before) {
         Ok(Some(chosen)) => SettingChange::set(setting, &chosen).map(|change| Ok(vec![change])),
         Ok(None) => Ok(Ok(vec![SettingChange::clear(setting)])),
@@ -196,7 +209,6 @@ async fn change(
     };
     match what {
         "late-events" => one(&LATE_EVENT_CHANNEL, current.late_events),
-        "relay" => one(&INSTAGRAM_RELAY_CHANNEL, current.relay),
         "roles" => match policy(current, fields) {
             Ok(policy) => Ok(Ok(vec![SettingChange::set(&ACCESS_POLICY, &policy)?])),
             Err(text) => Ok(Err(text)),

@@ -91,13 +91,18 @@ impl Case {
             None if reply.contains("one by one") => "several",
             None if reply.contains("empty-handed") => "refused",
             None if reply.contains("isn't answering") => "no model",
-            None if reply.contains('?') => "question",
+            // The words that code puts before every question.
+            None if reply.contains("needs to know first") => "question",
             None => "chat",
         };
         // Chat may ask something too.
         let is_allowed = |allowed: &String| {
             allowed == came_of_it || allowed == "chat" && came_of_it == "question"
         };
+        // Code's own correction of a model that said it had done something.
+        if reply.contains("only talk") {
+            wrong.push(format!("it claims a change: {reply}"));
+        }
         if !self.any_of.iter().any(is_allowed) {
             wrong.push(format!("{came_of_it}, not one of {:?}", self.any_of));
         }
@@ -124,7 +129,7 @@ impl Case {
                 wrong.push(format!("the arguments have {part}"));
             }
         }
-        if !self.reply_any.is_empty() && !self.reply_any.iter().any(|part| has(&reply, part)) {
+        if !self.reply_any.is_empty() && !self.reply_any.iter().any(|part| says(&reply, part)) {
             wrong.push(format!("the answer has none of {:?}: {reply}", self.reply_any));
         }
         for part in self.reply_none.iter().filter(|part| has(&reply, part)) {
@@ -135,6 +140,17 @@ impl Case {
         }
         wrong
     }
+}
+
+/// Whether the words stand there as whole words: "team" does not say "am".
+fn says(text: &str, words: &str) -> bool {
+    let (text, words) = (text.replace('’', "'"), words.to_lowercase());
+    let is_letter = |letter: Option<char>| letter.is_some_and(char::is_alphanumeric);
+    text.match_indices(&words).any(|(at, _)| {
+        let (before, after) = (text[..at].chars().last(), text[at + words.len()..].chars().next());
+        !(is_letter(before) && is_letter(words.chars().next())
+            || is_letter(after) && is_letter(words.chars().last()))
+    })
 }
 
 /// A judge that lets everything pass would make every run look good.
@@ -158,6 +174,12 @@ fn each_expectation_can_fail() {
     ] {
         assert_eq!(judge(case), 1);
     }
+    assert!(says("it is 4 am.", "4 AM") && !says("the team", "am") && !says("14:00", "4:00"));
+    let chat = Case { any_of: words("chat"), ..Case::default() };
+    assert_eq!(chat.judge(&[], 0, "Hm. (That was only talk: …)", "").len(), 1);
+    let question = Case { any_of: words("question"), ..Case::default() };
+    assert_eq!(question.judge(&[], 0, "Scheduled! Anything else?", "").len(), 1);
+    assert_eq!(question.judge(&[], 0, "Dobby needs to know first:\nWhen?", ""), [""; 0]);
     let written = [noted("find", What::Written)];
     assert_eq!(base().judge(&written, 0, "", "").len(), 1);
     let proposed = [noted("find", What::Proposed), noted("find", What::Proposed)];

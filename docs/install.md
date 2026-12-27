@@ -12,9 +12,7 @@ Dobby runs as one container. You download a ready-made image, for a Raspberry Pi
 
 | What | Where it comes from |
 | --- | --- |
-| A Raspberry Pi 5, or another 64-bit Linux machine | It must stay on and have internet access |
-| Docker with Compose v2 | [Docker's guide for Debian](https://docs.docker.com/engine/install/debian/), which also fits 64-bit Raspberry Pi OS. `docker compose version` must print 2 or higher |
-| Swap that never reaches the disk | Raspberry Pi OS needs a change for this: see [Swap](#swap) |
+| A Raspberry Pi 5 with 64-bit Raspberry Pi OS, or another 64-bit Linux machine | It must stay on and have internet access |
 | A Discord account that has **Manage Server** in the club's server | `setup` explains how to make the bot's account, and prints the link that adds it to the server |
 | The address and key of a model endpoint | The club's language model runs on [Modal](https://modal.com), a hosting service; ask a maintainer. Any other OpenAI-compatible endpoint works too |
 | The address of the [officer dashboard](https://github.com/cseed-org/officer-dashboard) and a token for Dobby | A dashboard admin creates the token, with all three `dobby` permissions and no end date. If the dashboard is behind Cloudflare Access, also ask for the client ID and secret of its service token |
@@ -24,6 +22,43 @@ Dobby's page, where admins choose its settings and officers record meetings, nee
 Dobby still answers in Discord, but remembers no channel. [Give the page an address](#give-dobbys-page-an-address) has the steps.
 
 **To fill in** (hardening stage): memory and storage needed.
+
+## Prepare the machine
+
+These steps start at a fresh 64-bit Raspberry Pi OS (Bookworm or newer). Open a terminal and copy the blocks in order. On
+another Linux, follow [Docker's guide](https://docs.docker.com/engine/install/) instead of step 2. If `docker compose version`
+already prints 2 or higher, go on with step 3.
+
+1. Install what the next steps need:
+
+   ```sh
+   sudo apt update
+   sudo apt install -y git ca-certificates curl
+   ```
+
+2. Install Docker from Docker's own packages ([its guide for Debian](https://docs.docker.com/engine/install/debian/) explains them):
+
+   ```sh
+   sudo install -m 0755 -d /etc/apt/keyrings
+   sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+   sudo chmod a+r /etc/apt/keyrings/docker.asc
+   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list
+   sudo apt update
+   sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+   ```
+
+3. Allow yourself to use Docker. Whoever is in this group is as powerful as root on this machine.
+
+   ```sh
+   sudo usermod -aG docker $USER
+   ```
+
+4. Keep memory off the disk: do the steps under [Swap](#swap). They end with a restart, which step 3 needs too.
+5. After the restart, this must print 2 or higher:
+
+   ```sh
+   docker compose version
+   ```
 
 ## Install and start
 
@@ -39,14 +74,14 @@ docker compose up -d
 | Part | It asks for |
 | --- | --- |
 | Discord bot | The bot's token. It shows where to click to get one, and waits until **Message Content Intent** is on |
-| Discord server | Nothing, if the bot is in one server. Otherwise it prints the link that adds the bot, or lets you choose |
-| Language model | Its address and key, and which model if there are several. A model that is asleep can take a few minutes to answer |
+| Discord server | Which of the bot's servers is Dobby's. If it isn't in the right one yet, `setup` prints the link that adds it |
+| Language model | Its address and key, and which model if there are several. It tries [what Dobby needs from it](configuration.md#the-model). A model that is asleep can take a few minutes to answer |
 | Officer dashboard | Its address and Dobby's token, and the service token if it is behind Cloudflare Access |
 | Dobby's page | Its HTTPS address. Press Enter to do this later |
-| Composio, Luma | Their keys. Press Enter if you don't use them |
+| Composio, Luma | Their keys. Press Enter if you don't use them. Later, `setup composio` or `setup luma` can change or remove one |
 
 What you paste as a key or token stays hidden. `setup` writes them to files that only Dobby can read; [Configuration](configuration.md)
-lists the files. If you stop halfway, run it again and it continues where you were.
+lists the files. If you stop halfway, run it again: it continues where you were, and names what is still missing in Discord.
 
 To change one value later, name its part (`discord`, `server`, `model`, `dashboard`, `page`, `composio` or `luma`), then restart Dobby:
 
@@ -93,7 +128,7 @@ docker compose run --rm dobby doctor
 ```
 
 `doctor` tries each part and prints one line for it: `ok`, `unused`, `WARNING` (Dobby works, but not all of it) or `BROKEN`,
-with the fix. `doctor --list` lists the checks, and `doctor swap` does only that one. If you are still stuck, see
+with the fix. It also asks the model, which wakes one that is asleep: that can take minutes, and cost a little. `doctor --list` lists the checks, and `doctor swap` does only that one. If you are still stuck, see
 [Support](../SUPPORT.md).
 
 ### Swap
@@ -101,7 +136,7 @@ with the fix. `doctor --list` lists the checks, and `doctor swap` does only that
 When memory runs short, Linux can move parts of it to disk, which is called swap. A recording must never end up there, so
 `doctor` fails if swap is on a disk, even if you don't record. Raspberry Pi OS uses the disk by default.
 
-On Raspberry Pi OS with the `rpi-swap` package, keep swap in compressed memory only, and restart:
+**A new Raspberry Pi OS** has the `rpi-swap` package. Keep swap in compressed memory only, and restart:
 
 ```sh
 sudo mkdir -p /etc/rpi/swap.conf.d
@@ -110,8 +145,19 @@ sudo reboot
 ```
 
 This also removes the old swap file. The setting is from the package's
-[manual](https://github.com/raspberrypi/rpi-swap/blob/HEAD/man/man5/swap.conf.5). On another Linux, turn swap off with
-`sudo swapoff -a` and remove its line from `/etc/fstab`.
+[manual](https://github.com/raspberrypi/rpi-swap/blob/HEAD/man/man5/swap.conf.5).
+
+**An older Raspberry Pi OS** has `dphys-swapfile`, which turns swap on at every start. If
+`systemctl status dphys-swapfile` finds it, turn that off, and restart:
+
+```sh
+sudo systemctl disable --now dphys-swapfile
+sudo reboot
+```
+
+**On another Linux**, turn swap off with `sudo swapoff -a` and remove its line from `/etc/fstab`.
+
+Once Dobby is installed, run `docker compose run --rm dobby doctor swap` after a restart: some systems turn swap on again.
 
 **To fill in** (hardening stage): a test of these commands on a Raspberry Pi 5.
 
@@ -149,7 +195,8 @@ Don't add `-v` to the second command: that would delete the old database. Instal
 Your connections in Composio can stay. Use a key of the same Composio project, then look at `COMPOSIO_ENTITY_ID` in the old
 `.env`:
 
-- If it is `dobby` or missing, your Notion, Instagram and LinkedIn connections keep working.
+- If it is `dobby`, empty or missing, your Notion, Instagram and LinkedIn connections keep working. One that has expired,
+  as Notion's may have, needs a new sign-in.
 - If it is something else, connect them again for the user ID `dobby`.
 
 Connect Google Drive and Google Docs in any case: the Python version had neither.

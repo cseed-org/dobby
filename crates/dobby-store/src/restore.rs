@@ -1,6 +1,6 @@
 //! Looking at a database file without changing it, and putting a backup in the place of the live one.
 
-use crate::{DbContext, Store, backup::RESTORED, connection, migrations};
+use crate::{DbContext, Store, backup::RESTORED, connection, file_error, migrations};
 use dobby_core::{Error, ErrorKind, Result, ids::ChannelId};
 use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags};
@@ -12,6 +12,7 @@ use std::{
 
 const CHECKING: &str = "checking a database";
 const RESTORING: &str = "restoring a backup";
+const UNFINISHED: &str = ".restoring";
 
 /// A file that is whole, and not from a newer Dobby.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,12 +41,26 @@ impl Store {
         Ok(Checked { is_backup })
     }
 
+    /// Whether an older Dobby made this database, so that opening it would change it.
+    pub fn is_older(path: &Path) -> Result<bool> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .context(CHECKING)?;
+        db.busy_timeout(std::time::Duration::from_secs(5)).context(CHECKING)?;
+        let version: i64 =
+            db.pragma_query_value(None, "user_version", |row| row.get(0)).context(CHECKING)?;
+        Ok(version < migrations::newest())
+    }
+
+    /// Removes the copy that a restore leaves when it is stopped with Ctrl+C. Nobody else may be
+    /// working on the data.
+    pub fn remove_unfinished_restore(path: &Path) -> Result<()> {
+        remove_with_logs(&beside(path, UNFINISHED))
+    }
+
     /// Reads a backup that is to take the place of the database at `path`. Changes nothing yet.
     pub fn prepare_restore(backup: &mut dyn Read, path: &Path) -> Result<Restore> {
-        let mut new = path.as_os_str().to_owned();
-        new.push(".restoring");
-        let restore = Restore { new: new.into(), path: path.to_owned() };
-        restore.remove_leftovers()?;
+        let restore = Restore { new: beside(path, UNFINISHED), path: path.to_owned() };
+        remove_with_logs(&restore.new)?;
         connection::create_private(&restore.new)?;
         let mut file = std::fs::File::options().write(true).open(&restore.new).map_err(failed)?;
         std::io::copy(backup, &mut file).and_then(|_| file.sync_all()).map_err(failed)?;
@@ -92,16 +107,11 @@ impl Restore {
         }
         Ok(())
     }
-
-    fn remove_leftovers(&self) -> Result<()> {
-        remove(&self.new)?;
-        LOGS.iter().try_for_each(|end| remove(&beside(&self.new, end)))
-    }
 }
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let _ = self.remove_leftovers();
+        let _ = remove_with_logs(&self.new);
     }
 }
 
@@ -114,6 +124,11 @@ fn beside(path: &Path, end: &str) -> PathBuf {
     name.into()
 }
 
+fn remove_with_logs(database: &Path) -> Result<()> {
+    remove(database)?;
+    LOGS.iter().try_for_each(|end| remove(&beside(database, end)))
+}
+
 fn remove(file: &Path) -> Result<()> {
     match std::fs::remove_file(file) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(error)),
@@ -122,7 +137,7 @@ fn remove(file: &Path) -> Result<()> {
 }
 
 fn failed(error: std::io::Error) -> Error {
-    Error::internal(RESTORING).caused_by(error)
+    file_error(RESTORING, error)
 }
 
 #[cfg(test)]

@@ -1,15 +1,20 @@
 use std::panic::PanicHookInfo;
-use tracing_subscriber::EnvFilter;
+use tracing::Metadata;
+use tracing_subscriber::{
+    EnvFilter, filter::filter_fn, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+};
 
 /// Logs to stderr. `DOBBY_LOG` sets the level, for example `debug` or `info,dobby_app=debug`.
 pub fn start() {
     let filter = EnvFilter::try_from_env("DOBBY_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .init();
+    let output = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_ansi(false);
+    tracing_subscriber::registry().with(filter).with(filter_fn(may_log)).with(output).init();
     std::panic::set_hook(Box::new(log_panic));
+}
+
+/// These libraries log addresses and headers, which hold Discord's tokens, so no setting turns them on.
+fn may_log(what: &Metadata<'_>) -> bool {
+    !["twilight_http", "h2", "hyper"].iter().any(|name| what.target().starts_with(name))
 }
 
 /// Says where, and never the panic's own text: it can quote what the code was working on.
@@ -37,6 +42,24 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn libraries_that_log_tokens_stay_silent() {
+        let log = Log::default();
+        let writer = log.clone();
+        let output = tracing_subscriber::fmt::layer().with_writer(move || writer.clone());
+        let subscriber = tracing_subscriber::registry()
+            .with(EnvFilter::new("trace"))
+            .with(filter_fn(may_log))
+            .with(output);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!(target: "twilight_http::client", "synthetic-token");
+            tracing::warn!(target: "hyper_util::client", "synthetic-token");
+            tracing::trace!("kept");
+        });
+        let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains("kept") && !logged.contains("synthetic-token"), "{logged}");
     }
 
     #[test]

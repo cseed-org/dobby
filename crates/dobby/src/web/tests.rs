@@ -5,7 +5,6 @@ use super::{
 use axum::{body::Body, http::Method};
 use dobby_app::{
     app::{ACCESS_POLICY, TIME_ZONE},
-    connectors::INSTAGRAM_RELAY_CHANNEL,
     features::digest::DigestPlan,
 };
 use dobby_core::{
@@ -235,8 +234,7 @@ async fn officers_see_the_connections_but_no_settings() {
     let fields = [("key", &*key), ("channel", "7"), ("was", "")];
     let refused = browser.post("/settings/relay", &fields).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
-    let settings = browser.test.app.services.store.settings();
-    assert_eq!(settings.get(&INSTAGRAM_RELAY_CHANNEL).await.unwrap(), None);
+    assert_eq!(browser.test.app.dm_relay().await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -282,7 +280,7 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     }
     let store = &browser.test.app.services.store;
     let settings = store.settings();
-    assert_eq!(settings.get(&INSTAGRAM_RELAY_CHANNEL).await.unwrap(), Some(GENERAL));
+    assert_eq!(browser.test.app.dm_relay().await.unwrap(), Some(GENERAL));
     assert_eq!(settings.get(&TIME_ZONE).await.unwrap().unwrap(), "Europe/Vienna");
     let policy = settings.get(&ACCESS_POLICY).await.unwrap().unwrap();
     assert!(policy.officer.is_empty() && policy.leadership.contains(&RoleId::new(50)));
@@ -293,8 +291,7 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     assert!(log.contains("Sam") && log.contains("memory.on channel:7"), "{log}");
     let saved = browser.save("relay", &[("channel", "")]).await;
     assert!(saved.text.contains("Saved."));
-    let settings = browser.test.app.services.store.settings();
-    assert_eq!(settings.get(&INSTAGRAM_RELAY_CHANNEL).await.unwrap(), None);
+    assert_eq!(browser.test.app.dm_relay().await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -347,12 +344,10 @@ async fn an_old_page_does_not_overwrite_what_someone_else_changed() {
     let page = browser.get("/settings").await.text;
     let form = page.split_once("action=\"/settings/relay\"").unwrap().1;
     let (key, was) = (hidden(form, "key"), hidden(form, "was"));
-    let settings = browser.test.app.services.store.settings();
-    let now = browser.test.app.now();
-    settings.set(&INSTAGRAM_RELAY_CHANNEL, &ChannelId::new(8), None, now).await.unwrap();
+    let other = Some(ChannelId::new(8));
+    browser.test.app.set_dm_relay(other, UserId::new(1)).await.unwrap();
     let fields = [("key", &*key), ("was", &*was), ("channel", "7")];
     let refused = browser.post("/settings/relay", &fields).await;
     assert_eq!(refused.status, StatusCode::CONFLICT);
-    let settings = browser.test.app.services.store.settings();
-    assert_eq!(settings.get(&INSTAGRAM_RELAY_CHANNEL).await.unwrap(), Some(ChannelId::new(8)));
+    assert_eq!(browser.test.app.dm_relay().await.unwrap(), Some(ChannelId::new(8)));
 }

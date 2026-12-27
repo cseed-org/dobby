@@ -71,7 +71,7 @@ impl App {
         claimed: ClaimedAction,
     ) -> (ActionState, Result<ToolOutput>) {
         let app = Arc::clone(self);
-        let work = tokio::spawn(async move { app.execute_and_record(claimed).await });
+        let work = self.tasks.spawn(async move { app.execute_and_record(claimed).await });
         work.await.unwrap_or_else(|error| unsure(Error::internal(EXECUTING).caused_by(error)))
     }
 

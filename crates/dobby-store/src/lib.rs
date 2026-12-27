@@ -11,6 +11,7 @@ mod channels;
 mod connection;
 mod connector_health;
 pub mod decisions;
+mod dms;
 mod jobs;
 pub mod meetings;
 pub mod messages;
@@ -25,9 +26,11 @@ pub mod topics;
 
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
 pub use audit::{Audit, AuditEntry};
+pub use backup::RESTORED_AT;
 pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
 pub use connector_health::{ConnectorHealth, HealthHour};
+pub use dms::{DmConversation, DmThread, Dms, SeenDm};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use restore::{Checked, Restore};
 pub use settings::{Setting, SettingChange, Settings};
@@ -115,12 +118,24 @@ impl Store {
         Changes(self)
     }
 
+    pub fn tasks(&self) -> tasks::Tasks<'_> {
+        tasks::Tasks(self)
+    }
+
+    pub fn meetings(&self) -> meetings::Meetings<'_> {
+        meetings::Meetings(self)
+    }
+
     pub fn audit(&self) -> Audit<'_> {
         Audit(self)
     }
 
     pub fn connector_health(&self) -> ConnectorHealth<'_> {
         ConnectorHealth(self)
+    }
+
+    pub fn dms(&self) -> Dms<'_> {
+        Dms(self)
     }
 
     /// Fails when the database no longer answers. For the readiness check.
@@ -285,6 +300,19 @@ impl Store {
 }
 
 /// Turns a database error into Dobby's own.
+const DISK_FULL: &str = "The disk is full. Free some space, then try again.";
+
+pub(crate) fn is_full(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+}
+
+/// What a file's failure means. A full disk is something a person can fix, so it is named.
+pub fn file_error(context: &'static str, error: std::io::Error) -> Error {
+    let known = Error::internal(context);
+    let is_full = error.kind() == std::io::ErrorKind::StorageFull;
+    (if is_full { known.told(DISK_FULL) } else { known }).caused_by(error)
+}
+
 pub(crate) trait DbContext<T> {
     fn context(self, context: &'static str) -> Result<T>;
 }
@@ -294,7 +322,11 @@ impl<T> DbContext<T> for rusqlite::Result<T> {
     fn context(self, context: &'static str) -> Result<T> {
         self.map_err(|error| {
             let code = error.sqlite_error().map(|error| i64::from(error.extended_code));
-            let known = Error::internal(context).caused_by(error);
+            let mut known = Error::internal(context);
+            if is_full(&error) {
+                known = known.told(DISK_FULL);
+            }
+            let known = known.caused_by(error);
             match code {
                 Some(code) => known.code(code),
                 None => known,

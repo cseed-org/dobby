@@ -23,23 +23,14 @@ In the container, everything is in the `data` volume, at `/data`:
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |
 
-## The model server
-
-Dobby needs an OpenAI-compatible server that can call tools. vLLM does that only if it is started with both of these options:
-
-- `--enable-auto-tool-choice`
-- `--tool-call-parser <parser>`, with the parser for its model, such as `hermes` for Qwen2.5.
-  [vLLM's list](https://docs.vllm.ai/en/latest/features/tool_calling/) has the others.
-
-`setup` and `doctor` send one small request with a tool and say so if the server can't do it.
-
 ## Backups
 
-`docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. To put the copy
-on the machine itself, or on another one, write it to a file there:
+`docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the
+last five there and deletes older ones when it makes a new one, because an old backup still holds what was forgotten since. To put
+the copy on the machine itself, or on another one, write it to a file there that only you can read:
 
 ```sh
-docker compose run --rm -T dobby backup - > dobby-backup.sqlite3
+(umask 077; docker compose run --rm -T dobby backup - > dobby-backup.sqlite3)
 ```
 
 A backup leaves out
@@ -47,7 +38,15 @@ messages and their search index: after a restore, Dobby reads recent messages fr
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
 actions that wait or were done, such as posts.
 
-To restore one, stop Dobby first. Give the name of a file in `/data/backups`, or `-` to read a file of the machine:
+To restore one, stop Dobby first. Give the name that `backup` printed. With a wrong name, `restore` lists the ones there are:
+
+```sh
+docker compose stop
+docker compose run --rm dobby restore dobby-20270115-180000.sqlite3
+docker compose up -d
+```
+
+Or read a file of the machine with `-`:
 
 ```sh
 docker compose stop
@@ -72,9 +71,34 @@ was off run, except those that must not happen twice, such as sending a reminder
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
 | Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see |
 | Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
+| Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
 | Where Dobby says that something for an event is late | Nowhere |
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
+
+## The model
+
+`dobby.toml` has its address and name under `[model]`, and `thinking` for models that think before they answer:
+
+| `thinking` | For |
+| --- | --- |
+| `"off"`, the default | Tells the server to switch thinking off, in the way that vLLM takes (`enable_thinking`). Models that never think ignore it |
+| `"on"` | A model whose thinking can't be switched off. Dobby leaves room for it, and answers take longer |
+| `"never"` | A server that refuses the switch as an unknown setting, with a model that doesn't think |
+
+The server must be able to call tools and to answer in a given JSON form (`response_format` with a JSON schema). vLLM calls tools
+only if it is started with both of these options:
+
+- `--enable-auto-tool-choice`
+- `--tool-call-parser <parser>`, with the parser for its model, such as `hermes` for Qwen2.5.
+  [vLLM's list](https://docs.vllm.ai/en/latest/features/tool_calling/) has the others.
+
+`setup` tries all this with a few small questions and sets `thinking` itself. `doctor` tries it again, and says what the server
+can't do.
+
+In chat, Dobby answers 20 questions an hour for each person and 300 a day for the whole club, because every question costs
+time on the endpoint. A restart starts the count again. Commands still work after that. An answer that isn't there within ten
+minutes is given up.
 
 ## What each officer may do
 
@@ -91,7 +115,7 @@ doesn't see anyone's personal calendar.
 | Officer dashboard | Dobby's token | A token that an admin creates and can revoke |
 | Notion | [Composio](https://composio.dev) | Share each page Dobby may use with the integration, inside Notion |
 | Google Drive and Google Docs | Composio, as two connections | Sign in to both with the club's Google account. Dobby can open only what that account can |
-| Instagram | Composio | A Business or Creator account, linked to a Facebook Page, and your own Meta app with `instagram_basic` and `instagram_content_publish` |
+| Instagram | Composio | A Business or Creator account, linked to a Facebook Page, and your own Meta app with `instagram_basic` and `instagram_content_publish`; for the DM relay also `instagram_manage_messages` |
 | LinkedIn | Composio | Your own LinkedIn app with **Share on LinkedIn** (`w_member_social`) and **Sign In with LinkedIn using OpenID Connect** (`openid`, `profile`), which tells Dobby whom it posts as |
 | Luma | Directly | A key of the club's Luma calendar, which needs a **Luma Plus** subscription. Used only for what the dashboard doesn't cover |
 
