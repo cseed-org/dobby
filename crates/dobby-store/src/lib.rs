@@ -50,6 +50,8 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let mut writer = connection::open_writer(path)?;
         migrations::apply(&mut writer)?;
+        // A crash in the middle of `purge` can leave removed words in the log.
+        empty_log(&writer, "opening the database")?;
         let readers = [connection::open_reader(path)?, connection::open_reader(path)?];
         let [first, second] = readers;
         Ok(Self(Arc::new(Threads {
@@ -147,15 +149,7 @@ impl Store {
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
         let value = self.write(context, work).await?;
-        self.0
-            .writer
-            .run(context, move |db| {
-                let busy: i64 = db
-                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
-                    .context(context)?;
-                if busy == 0 { Ok(()) } else { Err(Error::internal(context)) }
-            })
-            .await?;
+        self.0.writer.run(context, move |db| empty_log(db, context)).await?;
         Ok(value)
     }
 
@@ -169,6 +163,13 @@ impl Store {
             .run(context, move |db| work(db).context(context))
             .await
     }
+}
+
+/// Moves the write-ahead log into the database and empties it.
+fn empty_log(db: &Connection, context: &'static str) -> Result<()> {
+    let busy: i64 =
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).context(context)?;
+    if busy == 0 { Ok(()) } else { Err(Error::internal(context)) }
 }
 
 /// Turns a database error into Dobby's own.
@@ -237,6 +238,31 @@ mod tests {
         };
         assert!(found());
         store.purge("purging", |db| db.execute("DELETE FROM messages", [])).await.unwrap();
+        assert!(!found());
+    }
+
+    #[tokio::test]
+    async fn words_a_crash_left_in_the_log_are_gone_after_the_next_start() {
+        let (store, folder) = store();
+        let add = "INSERT INTO messages (id, channel_id, author_id, author_name, content,
+                 content_hash, sent_at, expires_at)
+             VALUES (1, 2, 3, 'Sam', 'zanzibar', x'00', 0, 1)";
+        store.write("filling the test database", |db| db.execute(add, [])).await.unwrap();
+        // The deletion is stored, and the log is not emptied.
+        store.write("deleting", |db| db.execute("DELETE FROM messages", [])).await.unwrap();
+        // As a crash leaves the files.
+        let crashed = tempfile::tempdir().unwrap();
+        for name in ["dobby.sqlite3", "dobby.sqlite3-wal"] {
+            std::fs::copy(folder.path().join(name), crashed.path().join(name)).unwrap();
+        }
+        let found = || {
+            std::fs::read_dir(crashed.path()).unwrap().any(|entry| {
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+                bytes.windows(8).any(|part| part == b"zanzibar")
+            })
+        };
+        assert!(found());
+        let _open = crate::Store::open(&crashed.path().join("dobby.sqlite3")).unwrap();
         assert!(!found());
     }
 

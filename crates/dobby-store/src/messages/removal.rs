@@ -105,8 +105,16 @@ pub(super) fn forget_channel(
     db: &Connection,
     channel: ChannelId,
     with_meetings: bool,
+    now: Timestamp,
 ) -> rusqlite::Result<bool> {
     let id = to_db(channel.get());
+    // While the messages are still here to find them by. The tasks stay: they are their owners'.
+    db.execute(
+        "DELETE FROM task_sources
+         WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = ?1)
+             OR message_id IN (SELECT id FROM messages WHERE channel_id = ?1 OR parent_id = ?1)",
+        [id],
+    )?;
     db.execute(
         "DELETE FROM unchecked_messages WHERE channel_id = ?1
              OR channel_id IN (SELECT channel_id FROM topics WHERE parent_id = ?1)
@@ -114,11 +122,19 @@ pub(super) fn forget_channel(
         [id],
     )?;
     db.execute("DELETE FROM messages WHERE channel_id = ?1 OR parent_id = ?1", [id])?;
-    db.execute("DELETE FROM topics WHERE channel_id = ?1 OR parent_id = ?1", [id])?;
+    // What a decision here replaced elsewhere is out of date, and must not look current again.
+    db.execute(
+        "UPDATE decisions SET hidden_at = ?3 WHERE hidden_at IS NULL AND superseded_by IN (
+             SELECT id FROM decisions WHERE (channel_id = ?1 OR parent_id = ?1)
+                 AND (?2 OR meeting_id IS NULL)
+         )",
+        params![id, with_meetings, to_ms(now)],
+    )?;
     db.execute(
         "DELETE FROM decisions WHERE (channel_id = ?1 OR parent_id = ?1)
              AND (?2 OR meeting_id IS NULL)",
         params![id, with_meetings],
     )?;
+    db.execute("DELETE FROM topics WHERE channel_id = ?1 OR parent_id = ?1", [id])?;
     Ok(db.execute("DELETE FROM memory_channels WHERE channel_id = ?1", [id])? == 1)
 }
