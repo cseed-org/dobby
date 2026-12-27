@@ -4,7 +4,6 @@ use dobby_core::{
     access::AccessLevel,
     ports::dashboard::{Meeting, MeetingKind, Moment, Officer, Ref, Revision},
 };
-use dobby_testkit::fakes::FakeDashboard;
 use serde_json::{Value, json};
 
 fn caller() -> Caller {

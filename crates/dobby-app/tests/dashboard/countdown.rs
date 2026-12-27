@@ -2,6 +2,7 @@ use super::{OFFICER, World};
 use dobby_app::features::countdown::LATE_EVENT_CHANNEL;
 use dobby_core::{
     ErrorKind,
+    clock::Clock as _,
     ids::ChannelId,
     ports::{
         dashboard::{DesignState, Event, EventStatus, Ref},

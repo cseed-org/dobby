@@ -2,6 +2,7 @@ use super::World;
 use dobby_app::features::onboarding::{ONBOARDING_CHECKLIST, ONBOARDING_LINKS, OnboardingLink};
 use dobby_core::{
     ErrorKind,
+    clock::Clock as _,
     ids::UserId,
     ports::{
         dashboard::{ChangeKind, Officer, Ref},
