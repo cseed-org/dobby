@@ -1,4 +1,5 @@
 use super::*;
+use crate::setup::live::tests::model_answers;
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -28,8 +29,11 @@ impl Club {
         let servers = json!([{"id": "9", "name": "Club", "permissions": ALL_PERMISSIONS}]);
         club.answer("/api/v10/users/@me/guilds", 200, servers).await;
         club.answer("/v1/models", 200, json!({"data": [{"id": "only-model"}]})).await;
-        let called = json!({"choices": [{"message": {"tool_calls": [{"id": "1"}]}}]});
-        club.answer("/v1/chat/completions", 200, called).await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(|request: &wiremock::Request| model_answers(request, "nothing"))
+            .with_priority(5)
+            .mount(&club.services)
+            .await;
         let officers = json!({"officers": [{"active": true}]});
         club.answer("/api/agent/dobby/officers", 200, officers).await;
         club.answer("/api/agent/dobby/sign-in-key", 200, json!({"publicKey": key()})).await;
@@ -85,9 +89,9 @@ fn key() -> String {
 async fn a_first_run_asks_for_everything_and_never_repeats_a_secret() {
     let club = Club::new().await;
     let uri = club.services.uri();
-    // The server is found without a question.
     let lines = [
         "synthetic-discord",
+        "y",
         &uri,
         "synthetic-model",
         &uri,
@@ -132,7 +136,7 @@ async fn a_first_run_asks_for_everything_and_never_repeats_a_secret() {
 #[tokio::test]
 async fn it_goes_on_where_it_stopped() {
     let club = Club::new().await;
-    let (ended, _) = club.setup(None, &["synthetic-discord"]).await;
+    let (ended, _) = club.setup(None, &["synthetic-discord", "y"]).await;
     let error = ended.unwrap_err();
     assert!(error.user_text().contains("docker compose run --rm dobby setup"));
     assert!(club.config().discord.guild_id.is_some(), "what worked is saved");
@@ -141,7 +145,7 @@ async fn it_goes_on_where_it_stopped() {
     let lines = [&*uri, "synthetic-model", &uri, "n", "synthetic-dashboard", "", "", "", ""];
     let (ended, said) = club.setup(None, &lines).await;
     ended.unwrap();
-    assert_eq!(said.matches("Already set.").count(), 2, "{said}");
+    assert_eq!(said.matches("Already set").count(), 2, "{said}");
     assert_eq!(club.secret(DISCORD_TOKEN).as_deref(), Some("synthetic-discord"));
     assert_eq!(club.config().site.url, None);
 }
@@ -151,12 +155,12 @@ async fn one_value_changes_and_a_refused_one_never_replaces_it() {
     let club = Club::new().await;
     club.setup(Some(Step::Luma), &["synthetic-old"]).await.0.unwrap();
     club.first("/v1/api-keys/get-self", 401, json!({})).await;
-    let (ended, said) = club.setup(Some(Step::Luma), &["synthetic-wrong", ""]).await;
+    let (ended, said) = club.setup(Some(Step::Luma), &["2", "synthetic-wrong", ""]).await;
     ended.unwrap();
     assert!(said.contains("doesn't accept the key"), "{said}");
     assert_eq!(club.secret(LUMA_API_KEY).as_deref(), Some("synthetic-old"));
 
-    club.setup(Some(Step::Luma), &["two words", "synthetic-new"]).await.0.unwrap();
+    club.setup(Some(Step::Luma), &["2", "two words", "synthetic-new"]).await.0.unwrap();
     assert_eq!(club.secret(LUMA_API_KEY).as_deref(), Some("synthetic-new"));
 }
 
@@ -179,7 +183,7 @@ async fn it_waits_until_the_bot_reads_messages_and_is_in_a_server() {
     assert!(said.contains("Message Content Intent is still off"), "{said}");
 
     club.first("/api/v10/users/@me/guilds", 200, json!([])).await;
-    let (ended, said) = club.setup(Some(Step::Server), &[""]).await;
+    let (ended, said) = club.setup(Some(Step::Server), &["", "y"]).await;
     ended.unwrap();
     assert!(said.contains(&live::invite(42)), "{said}");
     assert!(said.contains("\"Club\""));
@@ -189,7 +193,7 @@ async fn it_waits_until_the_bot_reads_messages_and_is_in_a_server() {
         {"id": "10", "name": "Test", "permissions": "1024"},
     ]);
     club.first("/api/v10/users/@me/guilds", 200, two).await;
-    let (ended, said) = club.setup(Some(Step::Server), &["3", "x", "2"]).await;
+    let (ended, said) = club.setup(Some(Step::Server), &["4", "x", "2", "skip"]).await;
     ended.unwrap();
     assert_eq!(club.config().discord.guild_id.unwrap().get(), 10);
     assert!(said.contains("Send Messages") && !said.contains("View Channels,"), "{said}");
@@ -235,12 +239,134 @@ async fn broken_files_are_moved_only_when_the_person_agrees() {
 }
 
 #[tokio::test]
-async fn a_model_server_without_tools_is_named_and_the_key_is_kept() {
+async fn an_earlier_broken_file_is_kept_too() {
     let club = Club::new().await;
-    club.first("/v1/chat/completions", 400, json!({})).await;
+    for text in ["[first", "[second"] {
+        std::fs::write(club.file(), text).unwrap();
+        club.setup(Some(Step::Page), &["y", ""]).await.0.unwrap();
+    }
+    for (name, text) in [("dobby.toml.broken", "[first"), ("dobby.toml.broken-2", "[second")] {
+        assert_eq!(std::fs::read_to_string(club.folder.path().join(name)).unwrap(), text);
+    }
+}
+
+#[tokio::test]
+async fn a_bot_token_that_stopped_working_is_asked_for_again() {
+    let club = Club::new().await;
+    club.setup(Some(Step::Discord), &["synthetic-old"]).await.0.unwrap();
+    club.first("/api/v10/applications/@me", 401, json!({})).await;
+    let (ended, said) = club.setup(Some(Step::Server), &["synthetic-new", "y"]).await;
+    ended.unwrap();
+    assert!(said.contains("doesn't accept the bot token"), "{said}");
+    assert_eq!(club.secret(DISCORD_TOKEN).as_deref(), Some("synthetic-new"));
+    assert!(club.config().discord.guild_id.is_some());
+
+    // The same when all is set and setup runs from the start.
+    club.first("/api/v10/applications/@me", 401, json!({})).await;
+    let (_, said) = club.setup(None, &["synthetic-newest"]).await;
+    assert_eq!(club.secret(DISCORD_TOKEN).as_deref(), Some("synthetic-newest"), "{said}");
+}
+
+#[tokio::test]
+async fn while_discord_is_down_another_token_can_be_given() {
+    let club = Club::new().await;
+    club.setup(Some(Step::Discord), &["synthetic-old"]).await.0.unwrap();
+    club.first("/api/v10/applications/@me", 503, json!({})).await;
+    club.first("/api/v10/applications/@me", 503, json!({})).await;
+    let (ended, _) = club.setup(Some(Step::Server), &["", "new", "synthetic-new", "y"]).await;
+    ended.unwrap();
+    assert_eq!(club.secret(DISCORD_TOKEN).as_deref(), Some("synthetic-new"));
+}
+
+#[tokio::test]
+async fn a_bot_in_the_wrong_server_can_be_moved() {
+    let club = Club::new().await;
+    club.setup(Some(Step::Discord), &["synthetic-discord"]).await.0.unwrap();
+    let wrong = json!([{"id": "10", "name": "Trial", "permissions": ALL_PERMISSIONS}]);
+    club.first("/api/v10/users/@me/guilds", 200, wrong).await;
+    let (ended, said) = club.setup(Some(Step::Server), &["n", "", "y"]).await;
+    ended.unwrap();
+    assert!(said.contains("\"Trial\"") && said.contains(&live::invite(42)), "{said}");
+    assert_eq!(club.config().discord.guild_id.unwrap().get(), 9);
+
+    let two = json!([
+        {"id": "10", "name": "Trial", "permissions": ALL_PERMISSIONS},
+        {"id": "11", "name": "Other", "permissions": ALL_PERMISSIONS},
+    ]);
+    club.first("/api/v10/users/@me/guilds", 200, two).await;
+    let (ended, said) = club.setup(Some(Step::Server), &["3", "", "y"]).await;
+    ended.unwrap();
+    assert!(said.contains("3. Another server"), "{said}");
+}
+
+#[tokio::test]
+async fn what_was_left_undone_is_named_in_the_next_run() {
+    let club = Club::new().await;
+    club.first("/api/v10/applications/@me", 200, bot(false)).await;
+    assert!(club.setup(Some(Step::Discord), &["synthetic-discord"]).await.0.is_err());
+    club.first("/api/v10/applications/@me", 200, bot(false)).await;
+    let (_, said) = club.setup(None, &["", "y"]).await;
+    assert!(said.contains("Message Content Intent is still off"), "{said}");
+    assert!(club.config().discord.guild_id.is_some());
+
+    // The first two parts each ask Discord for the servers.
+    let lacking = json!([{"id": "9", "name": "Club", "permissions": "1024"}]);
+    club.first("/api/v10/users/@me/guilds", 200, lacking.clone()).await;
+    club.first("/api/v10/users/@me/guilds", 200, lacking).await;
+    let (_, said) = club.setup(None, &[""]).await;
+    assert_eq!(said.matches("Dobby still needs these permissions").count(), 1, "{said}");
+    assert!(said.contains("3 of 7"), "it goes on: {said}");
+
+    let elsewhere = json!([{"id": "10", "name": "Other", "permissions": ALL_PERMISSIONS}]);
+    club.first("/api/v10/users/@me/guilds", 200, elsewhere.clone()).await;
+    club.first("/api/v10/users/@me/guilds", 200, elsewhere).await;
+    let (_, said) = club.setup(None, &["y"]).await;
+    assert!(said.contains("no longer in the server"), "{said}");
+    assert_eq!(club.config().discord.guild_id.unwrap().get(), 9);
+}
+
+#[tokio::test]
+async fn a_wrong_model_key_is_not_called_a_wrong_address() {
+    let club = Club::new().await;
+    club.first("/v1/models", 401, json!({})).await;
     let uri = club.services.uri();
-    let (ended, said) = club.setup(Some(Step::Model), &[&uri, "synthetic-model"]).await;
+    // An address can be corrected before its key is given.
+    let lines = ["https://typo.example.org", "", &*uri, "synthetic-wrong", &uri, "synthetic-model"];
+    let (ended, said) = club.setup(Some(Step::Model), &lines).await;
+    ended.unwrap();
+    assert!(said.contains("doesn't accept the key"), "{said}");
+    assert!(!said.contains("no OpenAI-compatible model"), "{said}");
+    assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("synthetic-model"));
+}
+
+#[tokio::test]
+async fn a_model_without_tools_is_named_and_can_be_kept() {
+    let club = Club::new().await;
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(|request: &wiremock::Request| model_answers(request, "tools"))
+        .with_priority(1)
+        .mount(&club.services)
+        .await;
+    let uri = club.services.uri();
+    let lines = [&*uri, "synthetic-first", "n", &uri, "synthetic-model", "y"];
+    let (ended, said) = club.setup(Some(Step::Model), &lines).await;
     ended.unwrap();
     assert!(said.contains("--enable-auto-tool-choice"), "{said}");
     assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("synthetic-model"));
+}
+
+#[tokio::test]
+async fn an_optional_value_can_be_kept_or_removed() {
+    let club = Club::new().await;
+    club.setup(Some(Step::Luma), &["synthetic-luma"]).await.0.unwrap();
+    club.setup(Some(Step::Luma), &["1"]).await.0.unwrap();
+    assert!(club.secret(LUMA_API_KEY).is_some());
+    club.setup(Some(Step::Luma), &["3"]).await.0.unwrap();
+    assert_eq!(club.secret(LUMA_API_KEY), None);
+
+    club.setup(Some(Step::Page), &["dobby.example.org"]).await.0.unwrap();
+    club.setup(Some(Step::Page), &["1"]).await.0.unwrap();
+    assert!(club.config().site.url.is_some());
+    club.setup(Some(Step::Page), &["3"]).await.0.unwrap();
+    assert_eq!(club.config().site.url, None);
 }

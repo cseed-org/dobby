@@ -68,9 +68,9 @@ fn doctor_works_when_the_settings_are_broken_and_does_one_check_alone() {
     assert_eq!(said(&one).lines().count(), 1);
     let all = dobby.command(&["doctor"]);
     assert!(!all.status.success(), "nothing is set up yet");
-    assert_eq!(said(&all).lines().count(), 10);
+    assert_eq!(said(&all).lines().count(), 11);
     let list = dobby.command(&["doctor", "--list"]);
-    assert_eq!(said(&list).lines().count(), 10);
+    assert_eq!(said(&list).lines().count(), 11);
 }
 
 #[test]
@@ -208,4 +208,69 @@ fn a_running_dobby_removes_deleted_words_from_its_files() {
         assert!(started.elapsed().as_secs() < 20, "{}", dobby.log());
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+#[test]
+fn the_last_five_backups_are_kept_and_named_when_one_is_not_found() {
+    let dobby = dobby("");
+    set_zone(&dobby, "Europe/Vienna");
+    let folder = dobby.folder().join("backups");
+    let backup = |hour: u32| {
+        dobby.set_time(&format!("2026-12-26T{hour}:00:00Z"));
+        assert!(dobby.command(&["backup"]).status.success());
+    };
+    backup(10);
+    std::fs::write(folder.join("mine.sqlite3"), "named by a person").unwrap();
+    let half = folder.join("dobby-20261226-103000.sqlite3.part");
+    std::fs::write(&half, "stopped halfway").unwrap();
+    (11..=15).for_each(backup);
+    let missing = dobby.command(&["restore", "dobby-20261226-100000.sqlite3"]);
+    assert!(!missing.status.success());
+    let said = said(&missing);
+    for name in ["mine", "dobby-20261226-110000", "dobby-20261226-150000"] {
+        assert!(said.contains(name), "{said}");
+    }
+    assert!(folder.join("mine.sqlite3").exists() && !half.exists());
+    assert!(!folder.join("dobby-20261226-100000.sqlite3").exists());
+
+    // The one that is restored stays, so that it can be done again.
+    dobby.set_time("2026-12-26T16:00:00Z");
+    let oldest = "dobby-20261226-110000.sqlite3";
+    assert!(dobby.command(&["restore", oldest]).status.success());
+    assert!(folder.join(oldest).exists());
+    assert!(folder.join("dobby-20261226-160000.sqlite3").exists());
+}
+
+#[test]
+fn a_new_program_does_not_change_the_database_of_a_running_old_one() {
+    let dobby = dobby("");
+    set_zone(&dobby, "Europe/Vienna");
+    // Where SQLite keeps the number of the schema.
+    let set_version = |version: [u8; 4]| {
+        let mut bytes = std::fs::read(dobby.database()).unwrap();
+        let old = [bytes[60], bytes[61], bytes[62], bytes[63]];
+        bytes[60..64].copy_from_slice(&version);
+        std::fs::write(dobby.database(), bytes).unwrap();
+        old
+    };
+    let newest = set_version([0, 0, 0, 1]);
+    let lock = std::fs::File::create(dobby.folder().join("dobby.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let refused = dobby.command(&["backup"]);
+    assert!(!refused.status.success());
+    assert!(said(&refused).contains("docker compose up -d"), "{}", said(&refused));
+    assert_eq!(set_version(newest), [0, 0, 0, 1], "it was left alone");
+    assert!(dobby.command(&["backup"]).status.success(), "with the same version it works");
+}
+
+#[test]
+fn a_restore_that_was_stopped_leaves_nothing_after_the_next_start() {
+    let mut dobby = dobby("");
+    let left = ["dobby.sqlite3.restoring", "dobby.sqlite3.restoring-wal"];
+    for name in left {
+        std::fs::write(dobby.folder().join(name), "summaries").unwrap();
+    }
+    dobby.start();
+    assert!(left.iter().all(|name| !dobby.folder().join(name).exists()));
+    assert!(dobby.stop().success());
 }

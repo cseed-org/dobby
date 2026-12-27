@@ -2,6 +2,7 @@
 //! conversation claims.
 
 mod chat;
+mod check;
 mod client;
 mod extract;
 mod lanes;
@@ -14,6 +15,7 @@ use dobby_core::{
     redaction::RedactionScope,
 };
 
+pub use check::{ModelCheck, try_model};
 pub use client::ModelClient;
 pub use extract::{Extraction, extract};
 pub use redactor::PatternRedactor;

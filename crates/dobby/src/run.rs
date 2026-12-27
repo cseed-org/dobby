@@ -31,6 +31,9 @@ async fn serve(config: &Config) -> Result<()> {
     // Before anything else, so a signal during startup is not lost.
     let signal = stop_signal()?;
     let _lock = DataLock::take(&config.data_dir)?;
+    if let Err(error) = Store::remove_unfinished_restore(&config.database()) {
+        tracing::error!(%error, "a restore was stopped halfway, and its copy is still there");
+    }
     let store = Store::open(&config.database())?;
     let app = wiring::app(config, store.clone())?;
     for what in config.simulated() {

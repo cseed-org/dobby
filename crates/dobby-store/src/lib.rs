@@ -279,6 +279,19 @@ impl Store {
 }
 
 /// Turns a database error into Dobby's own.
+const DISK_FULL: &str = "The disk is full. Free some space, then try again.";
+
+pub(crate) fn is_full(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+}
+
+/// What a file's failure means. A full disk is something a person can fix, so it is named.
+pub fn file_error(context: &'static str, error: std::io::Error) -> Error {
+    let known = Error::internal(context);
+    let is_full = error.kind() == std::io::ErrorKind::StorageFull;
+    (if is_full { known.told(DISK_FULL) } else { known }).caused_by(error)
+}
+
 pub(crate) trait DbContext<T> {
     fn context(self, context: &'static str) -> Result<T>;
 }
@@ -288,7 +301,11 @@ impl<T> DbContext<T> for rusqlite::Result<T> {
     fn context(self, context: &'static str) -> Result<T> {
         self.map_err(|error| {
             let code = error.sqlite_error().map(|error| i64::from(error.extended_code));
-            let known = Error::internal(context).caused_by(error);
+            let mut known = Error::internal(context);
+            if is_full(&error) {
+                known = known.told(DISK_FULL);
+            }
+            let known = known.caused_by(error);
             match code {
                 Some(code) => known.code(code),
                 None => known,

@@ -135,3 +135,30 @@ async fn a_backup_that_breaks_off_changes_nothing() {
     assert!(!folder.path().join("dobby.sqlite3.restoring").exists());
     assert_eq!(store.settings().get(&NAME).await.unwrap().unwrap(), "kept");
 }
+
+#[tokio::test]
+async fn an_older_database_is_known_without_changing_it() {
+    let (store, folder) = named("kept").await;
+    drop(store);
+    let path = folder.path().join("dobby.sqlite3");
+    assert!(!Store::is_older(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", migrations::newest() - 1).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    assert!(Store::is_older(&path).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(Store::is_older(&folder.path().join("nowhere.sqlite3")).is_err());
+}
+
+#[test]
+fn a_full_disk_is_named() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE a (b BLOB); PRAGMA max_page_count = 5;").unwrap();
+    let full = db.execute("INSERT INTO a VALUES (zeroblob(1000000))", []).context(RESTORING);
+    assert!(full.unwrap_err().user_text().contains("disk is full"));
+    let full = failed(std::io::ErrorKind::StorageFull.into());
+    assert!(full.user_text().contains("disk is full"));
+    let other = failed(std::io::ErrorKind::PermissionDenied.into());
+    assert!(!other.user_text().contains("disk is full"));
+}

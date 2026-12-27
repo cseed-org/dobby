@@ -2,6 +2,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use crate::{
+    backups,
     config::{Config, ConfigError, DEFAULT_FILE},
     doctor::{self, Check, Finding},
     health::{self, Probe},
@@ -11,10 +12,9 @@ use crate::{
     setup::{self, Step, console::Console},
 };
 use clap::{Parser, Subcommand};
-use dobby_core::{Error, Result};
-use dobby_store::Store;
+use dobby_core::Result;
 use std::{
-    io::{IsTerminal, Write},
+    io::IsTerminal,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -52,7 +52,7 @@ enum Command {
     /// Copy the database to a new file. Dobby can keep running.
     Backup {
         /// Where to; `-` writes it to the output. Without it, a file named after the time, in
-        /// `backups` in the data folder.
+        /// `backups` in the data folder, which keeps the last five.
         file: Option<PathBuf>,
     },
     /// Replace the database with a backup, after making a backup of what is there. Stop Dobby first.
@@ -85,7 +85,7 @@ pub fn main() -> ExitCode {
         }
         Command::Setup { step } => setup(cli.config.as_deref(), step),
         Command::Doctor { check, list } => doctor(load(), check, list),
-        Command::Backup { file } => with(load(), |config| report(backup(config, file))),
+        Command::Backup { file } => with(load(), |config| report(backups::run(config, file))),
         Command::Restore { file, discard_current, channels } => {
             with(load(), |config| report(restore::run(config, &file, discard_current, channels)))
         }
@@ -148,40 +148,4 @@ fn doctor(config: Result<Config, ConfigError>, only: Option<Check>, list: bool) 
         Ok(false) => ExitCode::FAILURE,
         Err(error) => report(Err(error)),
     }
-}
-
-/// Where backups go that nobody named, called after the time.
-pub fn new_backup(config: &Config) -> Result<PathBuf> {
-    let folder = config.data_dir.join("backups");
-    std::fs::create_dir_all(&folder)
-        .map_err(|error| Error::internal("creating the backups folder").caused_by(error))?;
-    let time = config.clock()?.now().strftime("%Y%m%d-%H%M%S");
-    Ok(folder.join(format!("dobby-{time}.sqlite3")))
-}
-
-fn backup(config: &Config, file: Option<PathBuf>) -> Result<()> {
-    let to_output = file.as_deref() == Some(Path::new("-"));
-    let file = match file {
-        Some(file) if !to_output => file,
-        _ => new_backup(config)?,
-    };
-    let store = Store::open(&config.database())?;
-    run::block_on(store.backup(&file))??;
-    if to_output {
-        let failed = |error| Error::internal("writing the backup").caused_by(error);
-        let copied = std::fs::File::open(&file).and_then(|mut backup| {
-            let mut output = std::io::stdout().lock();
-            std::io::copy(&mut backup, &mut output)?;
-            output.flush()
-        });
-        std::fs::remove_file(&file).map_err(failed)?;
-        copied.map_err(failed)?;
-    } else {
-        eprintln!("Saved {}", file.display());
-    }
-    eprintln!(
-        "It holds no messages, but summaries, decisions, tasks, the action log, and the exact\n\
-         content of actions that wait or were done, such as posts. Keep it private."
-    );
-    Ok(())
 }

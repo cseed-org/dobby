@@ -1,4 +1,5 @@
 use super::*;
+use crate::setup::live::tests::model_answers;
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -32,14 +33,13 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
             json!([{"id": "9", "name": "Club", "permissions": "326417583104"}]),
         ),
         ("/v1/models", json!({"data": [{"id": "small"}]})),
-        ("/v1/chat/completions", json!({"choices": [{"message": {"tool_calls": [{"id": "1"}]}}]})),
         (
             "/api/agent/dobby/officers",
             json!({"officers": [{"active": false, "discordId": null}, {"active": true, "discordId": "1"}]}),
         ),
         ("/api/agent/dobby/request-options", json!({"funds": []})),
         ("/api/agent/dobby/sign-in-key", json!({"publicKey": "A".repeat(43)})),
-        ("/health/live", json!({})),
+        ("/health/live", serde_json::from_str(crate::health::ALIVE).unwrap()),
         ("/api/v3.1/connected_accounts", json!({})),
         ("/v1/api-keys/get-self", json!({})),
     ] {
@@ -47,6 +47,11 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
         let mock = Mock::given(path(place)).respond_with(answer);
         mock.with_priority(5).mount(&services).await;
     }
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(|request: &wiremock::Request| model_answers(request, "nothing"))
+        .with_priority(5)
+        .mount(&services)
+        .await;
     let refusal =
         ResponseTemplate::new(400).set_body_json(json!({"error": {"code": "bad_request"}}));
     let meetings = Mock::given(path("/api/agent/dobby/meetings")).respond_with(refusal);
@@ -76,6 +81,9 @@ async fn a_healthy_installation_has_nothing_to_fix_and_shows_no_value() {
     let (_folder, services, config) = healthy().await;
     let mut lines = Vec::new();
     assert!(run(&CHECKS, &config, |line| lines.push(line)).await.unwrap(), "{lines:#?}");
+    let asking = lines.iter().position(|line| line.contains("If it is asleep")).unwrap();
+    assert!(lines[asking + 1].contains("model"), "said before the wait: {lines:#?}");
+    lines.remove(asking);
     assert_eq!(lines.len(), CHECKS.len());
     for line in lines {
         assert!(line.starts_with("ok ") && !line.contains('\n'), "{line}");
@@ -109,7 +117,7 @@ async fn each_fault_is_named_with_its_fix() {
         (Check::Discord, "/api/v10/users/@me/guilds", 200, lacking, "Send Messages"),
         (Check::Discord, "/api/v10/users/@me/guilds", 200, elsewhere, "not in its server"),
         (Check::Model, "/v1/models", 200, json!({"data": [{"id": "large"}]}), "chosen model"),
-        (Check::Model, "/v1/chat/completions", 400, json!({}), "--enable-auto-tool-choice"),
+        (Check::Model, "/v1/chat/completions", 400, json!({}), "plain question"),
         (Check::Dashboard, "/api/agent/dobby/officers", 302, json!({}), "Cloudflare Access"),
         (
             Check::Dashboard,
@@ -150,6 +158,17 @@ async fn each_fault_is_named_with_its_fix() {
     mock.with_priority(1).mount(&services).await;
     let line = look(Check::Dashboard, &config).await.line(Check::Dashboard);
     assert!(line.starts_with("WARNING") && line.contains("no active officer"), "{line}");
+}
+
+#[test]
+fn a_disk_that_fills_up_is_named_before_it_is_full() {
+    let megabytes = |count: u64| Some(count * 1024 * 1024);
+    assert!(matches!(space(megabytes(99)), Finding::Broken(_)));
+    assert!(matches!(space(megabytes(100)), Finding::Warning(_)));
+    assert_eq!(space(megabytes(2048)), Finding::Good("2 GB left".into()));
+    assert!(matches!(space(None), Finding::Warning(_)));
+    #[cfg(unix)]
+    assert!(free(Path::new("/")).is_some() && free(Path::new("/no/such/folder")).is_none());
 }
 
 #[test]

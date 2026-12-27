@@ -31,15 +31,17 @@ Dobby needs an OpenAI-compatible server that can call tools. vLLM does that only
 - `--tool-call-parser <parser>`, with the parser for its model, such as `hermes` for Qwen2.5.
   [vLLM's list](https://docs.vllm.ai/en/latest/features/tool_calling/) has the others.
 
-`setup` and `doctor` send one small request with a tool and say so if the server can't do it.
+`setup` and `doctor` try this with three small requests, and say what the server can't do. Dobby also needs answers in a given
+JSON form (`response_format` with a JSON schema).
 
 ## Backups
 
-`docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. To put the copy
-on the machine itself, or on another one, write it to a file there:
+`docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the
+last five there and deletes older ones when it makes a new one, because an old backup still holds what was forgotten since. To put
+the copy on the machine itself, or on another one, write it to a file there that only you can read:
 
 ```sh
-docker compose run --rm -T dobby backup - > dobby-backup.sqlite3
+(umask 077; docker compose run --rm -T dobby backup - > dobby-backup.sqlite3)
 ```
 
 A backup leaves out
@@ -47,7 +49,15 @@ messages and their search index: after a restore, Dobby reads recent messages fr
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
 actions that wait or were done, such as posts.
 
-To restore one, stop Dobby first. Give the name of a file in `/data/backups`, or `-` to read a file of the machine:
+To restore one, stop Dobby first. Give the name that `backup` printed. With a wrong name, `restore` lists the ones there are:
+
+```sh
+docker compose stop
+docker compose run --rm dobby restore dobby-20270115-180000.sqlite3
+docker compose up -d
+```
+
+Or read a file of the machine with `-`:
 
 ```sh
 docker compose stop

@@ -20,6 +20,7 @@ pub enum Check {
     Settings,
     Files,
     Database,
+    Disk,
     Swap,
     Discord,
     Model,
@@ -30,10 +31,11 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Settings,
         Self::Files,
         Self::Database,
+        Self::Disk,
         Self::Swap,
         Self::Discord,
         Self::Model,
@@ -48,9 +50,12 @@ impl Check {
             Self::Settings => "dobby.toml can be read, and nothing in it is for tests only",
             Self::Files => "only Dobby can read its secrets",
             Self::Database => "the database is whole",
+            Self::Disk => "the disk has space left",
             Self::Swap => "memory never goes to a disk, where a recording could stay",
             Self::Discord => "the bot's token, its intents, its server and its permissions",
-            Self::Model => "the language model answers and knows the chosen model",
+            Self::Model => {
+                "the language model can do what Dobby asks of it. This wakes one that is asleep"
+            }
             Self::Dashboard => "the officer dashboard accepts Dobby and can open its page",
             Self::Page => "Dobby's page answers at its public address",
             Self::Composio => "the Composio key, if there is one",
@@ -104,6 +109,7 @@ pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
         Check::Settings => settings(config),
         Check::Files => files(config),
         Check::Database => database(config).await,
+        Check::Disk => space(free(&config.data_dir)),
         Check::Swap => judge(&swap::look(Path::new("/proc"), Path::new("/sys"))),
         Check::Discord => discord(config, live).await,
         Check::Model => model(config, live).await,
@@ -189,6 +195,31 @@ async fn database(config: &Config) -> Finding {
     }
 }
 
+/// In bytes. `None` when the system doesn't tell.
+#[cfg(unix)]
+fn free(folder: &Path) -> Option<u64> {
+    let disk = rustix::fs::statvfs(folder).ok()?;
+    Some(disk.f_bavail.saturating_mul(disk.f_frsize))
+}
+
+#[cfg(not(unix))]
+fn free(_: &Path) -> Option<u64> {
+    None
+}
+
+fn space(free: Option<u64>) -> Finding {
+    const MEGABYTE: u64 = 1024 * 1024;
+    let fix = "delete what you don't need on this machine, for example with docker image prune";
+    match free.map(|bytes| bytes / MEGABYTE) {
+        None => {
+            warning("Dobby can't tell how much space is left", "check that its data folder exists")
+        }
+        Some(left @ ..100) => broken(&format!("only {left} MB left, so Dobby may lose data"), fix),
+        Some(left @ ..1024) => warning(&format!("only {left} MB left"), fix),
+        Some(left) => Finding::Good(format!("{} GB left", left / 1024)),
+    }
+}
+
 fn judge(swap: &Swap) -> Finding {
     let fix = "docs/install.md#swap";
     match swap {
@@ -227,11 +258,11 @@ async fn discord(config: &Config, live: &Live) -> Finding {
     match servers.iter().find(|server| server.id == guild) {
         None => broken(
             "the bot is not in its server",
-            "run setup and choose Discord server, which shows the link to add it",
+            "docker compose run --rm dobby setup server, which shows the link to add it",
         ),
         Some(server) if !server.missing.is_empty() => broken(
             &format!("missing permissions in the server: {}", server.missing.join(", ")),
-            "run setup and choose Discord server, which shows the link to add them",
+            "docker compose run --rm dobby setup server, which shows the link to add them",
         ),
         Some(_) => Finding::Good("signed in, in its server, with every permission".into()),
     }
@@ -249,12 +280,8 @@ async fn model(config: &Config, live: &Live) -> Finding {
         Ok(_) => return broken("it answers, but doesn't have the chosen model", NOT_SET_UP),
         Err(problem) => return from_problem(&problem),
     }
-    match live.tools(address, key, name).await {
-        Ok(true) => Finding::Good("answers and can use tools".into()),
-        Ok(false) => warning(
-            "it answers, but didn't use a tool when asked to, so Dobby may not look things up",
-            "try another model or tool parser: docs/configuration.md#the-model-server",
-        ),
+    match live.try_model(address, key, name).await {
+        Ok(()) => Finding::Good("answers, with tools and in the form Dobby needs".into()),
         Err(problem) => from_problem(&problem),
     }
 }
@@ -318,6 +345,9 @@ pub async fn run(checks: &[Check], config: &Config, mut print: impl FnMut(String
     let live = Live::new(config)?;
     let mut is_healthy = true;
     for check in checks {
+        if *check == Check::Model && config.model.base_url.is_some() {
+            print("Asking the model. If it is asleep, this takes a few minutes…".into());
+        }
         let finding = examine(*check, config, &live).await;
         is_healthy &= !matches!(finding, Finding::Broken(_));
         print(finding.line(*check));

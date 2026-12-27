@@ -1,7 +1,7 @@
 //! The schema's history: numbered files, applied in order, embedded in the binary. There is no way
 //! back; restore a backup instead.
 
-use crate::DbContext;
+use crate::{DISK_FULL, DbContext, is_full};
 use dobby_core::{Error, Result};
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
@@ -39,7 +39,10 @@ fn apply_all(db: &mut Connection, migrations: &Migrations<'_>) -> Result<()> {
             }
             _ => "updating the database",
         };
-        Error::internal(context).caused_by(error)
+        let known = Error::internal(context);
+        let is_full = matches!(&error,
+            rusqlite_migration::Error::RusqliteError { err, .. } if is_full(err));
+        (if is_full { known.told(DISK_FULL) } else { known }).caused_by(error)
     })?;
     foreign_keys(db, true)
 }

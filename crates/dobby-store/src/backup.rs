@@ -1,4 +1,4 @@
-use crate::{DbContext, Store, connection, migrations, to_ms};
+use crate::{DbContext, Store, connection, file_error, migrations, to_ms};
 use dobby_core::{Error, ErrorKind, Result};
 use jiff::Timestamp;
 use rusqlite::Connection;
@@ -81,7 +81,7 @@ impl Store {
 }
 
 fn write(from: &str, unfinished: &Path, to: &Path) -> Result<()> {
-    let io = |error: std::io::Error| Error::internal(BACKING_UP).caused_by(error);
+    let io = |error: std::io::Error| file_error(BACKING_UP, error);
     connection::create_private(unfinished)?;
     let mut target = Connection::open(unfinished).context(BACKING_UP)?;
     migrations::apply(&mut target)?;
