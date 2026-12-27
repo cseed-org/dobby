@@ -3,7 +3,6 @@
 
 use dobby_app::{
     App,
-    connectors::INSTAGRAM_RELAY_CHANNEL,
     jobs::{JobRunner, Runner},
     memory,
 };
@@ -365,8 +364,7 @@ async fn the_channel_of_the_instagram_relay_is_never_remembered() {
     app.receive(DiscordEvent::Posted(posted(&test, HOUR, 1, "a"))).await;
     memory::keep_relay_out(app).await.unwrap();
     assert_eq!(known(app, CHANNEL).await.len(), 1, "there is no relay");
-    let settings = app.services.store.settings();
-    settings.set(&INSTAGRAM_RELAY_CHANNEL, &CHANNEL, None, app.now()).await.unwrap();
+    app.set_dm_relay(Some(CHANNEL), TestApp::OFFICER).await.unwrap();
     // Even if nobody tells memory about the setting.
     app.receive(DiscordEvent::Posted(in_thread(posted(&test, HOUR, 2, "a DM")))).await;
     for place in [CHANNEL, THREAD] {
