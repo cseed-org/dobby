@@ -465,11 +465,94 @@ async fn what_a_run_did_not_reach_is_passed_on_by_the_next_one() {
     answers.extend((1..=10).map(messages));
     world.poll(answers).await;
     let mut answers = vec![list(page(6, 25)), account()];
-    answers.extend((11..=25).map(messages));
+    answers.extend((11..=20).map(messages));
+    world.poll(answers).await;
+    // Twenty have a thread, which is enough for an hour.
+    world.test.clock.advance(SignedDuration::from_hours(1));
+    let mut answers = vec![list(page(6, 25)), account()];
+    answers.extend((21..=25).map(messages));
     world.poll(answers).await;
     for n in 1..=25 {
         assert_eq!(world.shown(&format!("Hello {n}.")), 1, "{n}");
     }
+}
+
+/// Conversation `n`, its time and its only message.
+fn first_dm(n: u32) -> (Value, Value) {
+    let time = format!("12:00:{n:02}");
+    let hello = dm(&format!("m{n}"), &time, &format!("p{n}"), &format!("Hello {n}."));
+    (conversation(&format!("c{n}"), &time), list(vec![hello]))
+}
+
+const WAITS: &str = "More is waiting on Instagram.";
+
+#[tokio::test]
+async fn many_new_people_get_their_threads_later_and_the_others_go_on() {
+    let world = world().await;
+    let inbox = |to: u32| list((1..=to).rev().map(|n| first_dm(n).0).collect());
+    let mut answers = vec![inbox(23), account()];
+    answers.extend((1..=20).map(|n| first_dm(n).1));
+    world.poll(answers).await;
+    assert_eq!((world.threads().len(), world.shown(WAITS)), (20, 1));
+    let line = world.posts().pop().unwrap();
+    assert_eq!(line.0, RELAY, "in the channel itself");
+
+    // Someone with a thread goes on, also when an officer closed it. Someone new waits as well.
+    let first = world.posts().iter().find(|(_, text)| text.contains("Hello 1.")).unwrap().0;
+    world.close(first, TestApp::OFFICER, &[TestApp::OFFICER_ROLE]).await;
+    let news = [conversation("c24", "12:03:30"), conversation("c1", "12:03:20")];
+    let again =
+        vec![dm("m99", "12:03:20", "p1", "Me again"), dm("m1", "12:00:01", "p1", "Hello 1.")];
+    world.poll(vec![list(news.into()), account(), list(again)]).await;
+    assert_eq!((world.shown("Me again"), world.threads().len()), (1, 21));
+    assert_eq!(world.shown(WAITS), 1, "once is enough");
+
+    // Later all that waited have their turn, in order, though Instagram lists them no more.
+    world.test.clock.advance(SignedDuration::from_hours(1));
+    let mut answers = vec![list(vec![]), account()];
+    answers.extend((21..=23).map(|n| first_dm(n).1));
+    answers.push(list(vec![dm("m24", "12:03:30", "p24", "Hello 24.")]));
+    world.poll(answers).await;
+    for n in 1..=24 {
+        assert_eq!(world.shown(&format!("Hello {n}.")), 1, "{n}");
+    }
+    assert_eq!((world.threads().len(), world.shown(WAITS)), (25, 1));
+    // Nothing waits any more, so Instagram is only asked for news.
+    let before = world.test.connectors.edit(|state| state.calls.len());
+    world.poll(vec![list(vec![])]).await;
+    assert_eq!(world.test.connectors.edit(|state| state.calls.len()), before + 1);
+}
+
+#[tokio::test]
+async fn the_channel_is_told_that_more_waits_even_if_discord_failed_first() {
+    let world = world().await;
+    let mut answers = vec![list((1..=20).rev().map(|n| first_dm(n).0).collect()), account()];
+    answers.extend((1..=20).map(|n| first_dm(n).1));
+    world.poll(answers).await;
+    assert_eq!((world.threads().len(), world.shown(WAITS)), (20, 0), "nothing waits");
+    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::Unavailable));
+    world.poll(vec![list(vec![first_dm(21).0])]).await;
+    assert_eq!(world.shown(WAITS), 0);
+    world.poll(vec![list(vec![])]).await;
+    assert_eq!(world.shown(WAITS), 1);
+}
+
+#[tokio::test]
+async fn more_than_dobby_can_list_is_not_dropped_in_silence() {
+    let world = world().await;
+    let page = |page: u32| {
+        let mut list =
+            list((0..20).map(|n| conversation(&format!("p{page}-{n}"), "12:01:00")).collect());
+        list["paging"] = json!({"next": "more", "cursors": {"after": "next"}});
+        list
+    };
+    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::Unavailable));
+    world.poll((1..=5).map(page).collect()).await;
+    assert_eq!(world.shown(WAITS), 0);
+    // Nothing was noted, so the next run comes to the same end.
+    world.poll((1..=5).map(page).collect()).await;
+    assert_eq!(world.shown(WAITS), 1);
+    assert_eq!(world.shown("more than 100 conversations"), 1);
 }
 
 #[tokio::test]

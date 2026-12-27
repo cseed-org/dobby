@@ -1,8 +1,11 @@
 //! From Instagram to Discord. The place in each conversation is saved after every message, so a
-//! failure or a restart repeats at most the message it was at and loses nothing, with some rare
-//! exceptions: more than 100 conversations with news at once, and a conversation that keeps failing
-//! while more than 20 newer ones succeed. Of more than 20 messages in one conversation between two
-//! runs, the oldest are left out, and the thread says that some may be missing.
+//! failure or a restart repeats at most the message it was at and loses nothing, with two rare
+//! exceptions: more than 100 conversations with news at once, which the channel is told, and one with
+//! a thread that keeps failing while more than 20 newer ones succeed. Of more than 20 messages in one
+//! conversation between two runs, the oldest are left out, and the thread says that some may be missing.
+//!
+//! Who writes for the first time waits for a thread: anyone can write to the club, and may not fill the
+//! channel. Only the conversation's ID waits here. Its messages are read when it is its turn.
 
 use super::RelayTo;
 use crate::{
@@ -15,7 +18,7 @@ use dobby_core::{
     output::Message,
     ports::{connectors::Service, discord::Destination},
 };
-use dobby_store::SeenDm;
+use dobby_store::{SeenDm, WaitingDm};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -23,6 +26,8 @@ use std::time::Duration;
 const CONVERSATIONS: usize = 20;
 const MAX_PAGES: usize = 5;
 const MESSAGES: usize = 20;
+/// For conversations that had no thread before. The others go on in any case.
+const NEW_THREADS_AN_HOUR: u32 = 20;
 /// Instagram's times are in whole seconds: something new can have the time of what was read already.
 const RECENT: SignedDuration = SignedDuration::from_mins(3);
 /// One that hangs may not use up the whole run, or nobody who wrote later is passed on.
@@ -32,6 +37,7 @@ const CONTEXT: &str = "reading Instagram DMs";
 struct Conversation {
     id: String,
     changed_at: Timestamp,
+    had_thread: bool,
 }
 
 struct Dm {
@@ -55,10 +61,54 @@ fn id(value: &Value) -> Result<String> {
 }
 
 pub(super) async fn pass_on(app: &App, relay: RelayTo) -> Result<()> {
-    let conversations = changed(app, relay.since).await?;
-    if conversations.is_empty() {
-        return Ok(());
+    let (dms, now) = (app.services.store.dms(), app.now());
+    let (changed, is_complete) = changed(app, relay.since).await?;
+    // Before anything is noted: if it can't be said now, the next run finds the same again.
+    let is_told = !is_complete && !dms.backlog(now).await?.was_told;
+    if is_told {
+        tell(app, relay.channel).await?;
     }
+    // The oldest first: what a failure leaves for next time is then in front of all that is known,
+    // where `changed` looks.
+    let mut next = Vec::new();
+    for conversation in changed.into_iter().rev() {
+        if conversation.had_thread {
+            next.push(conversation);
+        } else {
+            dms.wait(&conversation.id, conversation.changed_at, now).await?;
+        }
+    }
+    if is_told {
+        dms.told(now).await?;
+    }
+    let has_room = dms.backlog(now).await?.opened < NEW_THREADS_AN_HOUR;
+    for WaitingDm { conversation: id, changed_at, had_thread } in dms.waiting().await? {
+        if (had_thread || has_room) && next.iter().all(|known| known.id != id) {
+            next.push(Conversation { id, changed_at, had_thread });
+        }
+    }
+    let result = if next.is_empty() { Ok(()) } else { pass_on_all(app, relay, next).await };
+    let backlog = dms.backlog(now).await?;
+    if backlog.opened >= NEW_THREADS_AN_HOUR && backlog.is_untold && !backlog.was_told {
+        tell(app, relay.channel).await?;
+        dms.told(now).await?;
+    }
+    result
+}
+
+/// At most once an hour, so it says everything that can happen until then.
+async fn tell(app: &App, channel: ChannelId) -> Result<()> {
+    let message = Message::new(format!(
+        "More is waiting on Instagram. Dobby opens at most {NEW_THREADS_AN_HOUR} new threads an hour \
+         here, and the others get theirs later. If more than {} conversations have news at once, some \
+         may get none: open Instagram to see them all.",
+        CONVERSATIONS * MAX_PAGES,
+    ));
+    app.services.discord.send(Destination::Channel(channel), &message).await.map(|_| ())
+}
+
+async fn pass_on_all(app: &App, relay: RelayTo, conversations: Vec<Conversation>) -> Result<()> {
+    let (dms, now) = (app.services.store.dms(), app.now());
     let arguments = json!({"ig_user_id": "me", "fields": "id,user_id,username"});
     let account = app.call_service(Service::Instagram, instagram::ACCOUNT, arguments).await?;
     let ours: Vec<String> =
@@ -68,22 +118,27 @@ pub(super) async fn pass_on(app: &App, relay: RelayTo) -> Result<()> {
         return Err(unreadable());
     }
     let mut result = Ok(());
-    // The oldest first: what a time limit leaves for next time is then in front of all that is known,
-    // where `changed` looks.
-    for conversation in conversations.into_iter().rev() {
+    for conversation in conversations {
+        let is_new = !conversation.had_thread;
+        if is_new && dms.backlog(now).await?.opened >= NEW_THREADS_AN_HOUR {
+            continue;
+        }
         // One that fails is tried again next time and does not stop the others.
         let work = pass_on_one(app, relay, &conversation, &ours);
         let work = tokio::time::timeout(TIME_LIMIT, work).await;
         if let Err(error) = work.unwrap_or(Err(Error::new(ErrorKind::Timeout, CONTEXT))) {
             tracing::warn!(%error, "an Instagram conversation was not passed on");
+            if is_new {
+                dms.wait_again(&conversation.id, now).await?;
+            }
             result = Err(error);
         }
     }
     result
 }
 
-/// Conversations that may have something new.
-async fn changed(app: &App, since: Timestamp) -> Result<Vec<Conversation>> {
+/// Conversations that may have something new, the newest first, and whether that is all of them.
+async fn changed(app: &App, since: Timestamp) -> Result<(Vec<Conversation>, bool)> {
     let dms = app.services.store.dms();
     let floor = since.max(dms.oldest_known(app.now()));
     let mut changed = Vec::new();
@@ -98,13 +153,15 @@ async fn changed(app: &App, since: Timestamp) -> Result<Vec<Conversation>> {
         let mut all_new = !page.is_empty();
         for item in page {
             let (id, changed_at) = (id(&item["id"])?, time(&item["updated_time"])?);
+            let known = dms.conversation(&id).await?;
+            let had_thread = known.as_ref().is_some_and(|known| known.had_thread);
             let is_new = changed_at >= floor
-                && match dms.conversation(&id).await? {
+                && match known {
                     Some(known) => changed_at > known.changed_at || changed_at > app.now() - RECENT,
                     None => true,
                 };
             if is_new {
-                changed.push(Conversation { id, changed_at });
+                changed.push(Conversation { id, changed_at, had_thread });
             } else {
                 all_new = false;
             }
@@ -112,10 +169,10 @@ async fn changed(app: &App, since: Timestamp) -> Result<Vec<Conversation>> {
         // The newest come first, so after one that is known the rest is known too.
         match answer::after(&answer) {
             Some(after) if all_new => arguments["after"] = json!(after),
-            _ => break,
+            _ => return Ok((changed, true)),
         }
     }
-    Ok(changed)
+    Ok((changed, false))
 }
 
 async fn pass_on_one(

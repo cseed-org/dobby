@@ -36,7 +36,7 @@ pub use connector_health::{ConnectorHealth, HealthHour};
 pub use dashboard::{Notice, Notices, OpenRequest, OpenRequests};
 pub use decisions::{Decision, DecisionStatus, Decisions};
 pub use digests::{DigestEnd, Digests, LastDigest};
-pub use dms::{DmConversation, DmThread, Dms, SeenDm};
+pub use dms::{DmBacklog, DmConversation, DmThread, Dms, SeenDm, WaitingDm};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use messages::{
     Fingerprint, KnownMessage, MESSAGES_KEPT, Messages, Quiet, StoredMessage, Unsummarized,

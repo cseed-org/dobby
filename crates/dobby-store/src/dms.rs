@@ -9,6 +9,10 @@ use rusqlite::{OptionalExtension, Row, params};
 const KEEP: SignedDuration = SignedDuration::from_hours(24 * 90);
 /// Longer than an approved action may take. Then whoever was sending has stopped.
 const ANSWERING: SignedDuration = SignedDuration::from_mins(3);
+/// What [`DmBacklog`] looks back on.
+const LATELY: SignedDuration = SignedDuration::from_hours(1);
+/// How many that wait are read at once.
+const WAITING: u32 = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DmConversation {
@@ -16,6 +20,27 @@ pub struct DmConversation {
     pub last_message_at: Timestamp,
     pub changed_at: Timestamp,
     pub open_thread: Option<ChannelId>,
+    /// Also one that is closed by now.
+    pub had_thread: bool,
+}
+
+/// A conversation that was not passed on yet, or not completely.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingDm {
+    pub conversation: String,
+    pub changed_at: Timestamp,
+    pub had_thread: bool,
+}
+
+/// The last hour of the relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmBacklog {
+    /// New threads for conversations that had none before.
+    pub opened: u32,
+    /// Something waits for its first thread, and the channel was not told since it does.
+    pub is_untold: bool,
+    /// The channel was told that something waits.
+    pub was_told: bool,
 }
 
 /// A message that was handled.
@@ -49,7 +74,9 @@ impl Dms<'_> {
                 db.query_row(
                     "SELECT last_message, last_message_at, changed_at,
                             (SELECT thread FROM dm_threads
-                             WHERE conversation = dm_conversations.id AND closed_at IS NULL)
+                             WHERE conversation = dm_conversations.id AND closed_at IS NULL),
+                            EXISTS (SELECT 1 FROM dm_threads
+                                    WHERE conversation = dm_conversations.id)
                      FROM dm_conversations WHERE id = ?1",
                     [id],
                     |row| {
@@ -60,6 +87,7 @@ impl Dms<'_> {
                             open_thread: row
                                 .get::<_, Option<i64>>(3)?
                                 .map(|id| ChannelId::new(from_db(id))),
+                            had_thread: row.get(4)?,
                         })
                     },
                 )
@@ -89,7 +117,107 @@ impl Dms<'_> {
             .await
     }
 
-    /// Remembers that the conversation was read as it was at `changed_at`.
+    /// Lets a conversation wait for its thread. One that waits already keeps its turn.
+    pub async fn wait(
+        self,
+        conversation: &str,
+        changed_at: Timestamp,
+        now: Timestamp,
+    ) -> Result<()> {
+        let conversation = conversation.to_owned();
+        self.0
+            .write("letting an Instagram conversation wait", move |db| {
+                db.execute(
+                    "INSERT INTO dm_conversations (id, last_message_at, changed_at, waiting_since)
+                     VALUES (?1, 0, ?2, ?3)
+                     ON CONFLICT (id) DO UPDATE SET changed_at = excluded.changed_at,
+                         waiting_since = coalesce(waiting_since, excluded.waiting_since)",
+                    params![conversation, to_ms(changed_at), to_ms(now)],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Lets the others that wait go first.
+    pub async fn wait_again(self, conversation: &str, now: Timestamp) -> Result<()> {
+        let conversation = conversation.to_owned();
+        self.0
+            .write("letting an Instagram conversation wait again", move |db| {
+                db.execute(
+                    "UPDATE dm_conversations SET waiting_since = ?2
+                     WHERE id = ?1 AND waiting_since IS NOT NULL",
+                    params![conversation, to_ms(now)],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// What waits: first what has a thread already, then what has waited longest.
+    pub async fn waiting(self) -> Result<Vec<WaitingDm>> {
+        self.0
+            .read("reading the Instagram conversations that wait", move |db| {
+                db.prepare_cached(
+                    "SELECT id, changed_at,
+                            EXISTS (SELECT 1 FROM dm_threads WHERE conversation = c.id) AS had_thread
+                     FROM dm_conversations c WHERE waiting_since IS NOT NULL
+                     ORDER BY had_thread DESC, waiting_since, changed_at, id LIMIT ?1",
+                )?
+                .query_map([WAITING], |row| {
+                    Ok(WaitingDm {
+                        conversation: row.get(0)?,
+                        changed_at: from_ms(row.get(1)?)?,
+                        had_thread: row.get(2)?,
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    pub async fn backlog(self, now: Timestamp) -> Result<DmBacklog> {
+        self.0
+            .read("counting new Instagram threads", move |db| {
+                // Up to now, so that a clock that was set back does not stop the relay.
+                db.prepare_cached(
+                    "SELECT (SELECT count(*) FROM dm_threads t
+                             WHERE opened_at > ?1 AND opened_at <= ?2 AND NOT EXISTS
+                                 (SELECT 1 FROM dm_threads earlier
+                                  WHERE earlier.conversation = t.conversation
+                                      AND (earlier.opened_at, earlier.thread)
+                                          < (t.opened_at, t.thread))),
+                            EXISTS (SELECT 1 FROM dm_conversations c
+                                    WHERE waiting_since > coalesce(told_at, -1) AND NOT EXISTS
+                                        (SELECT 1 FROM dm_threads WHERE conversation = c.id)),
+                            EXISTS (SELECT 1 FROM dm_conversations
+                                    WHERE told_at > ?1 AND told_at <= ?2)",
+                )?
+                .query_row([to_ms(now - LATELY), to_ms(now)], |row| {
+                    Ok(DmBacklog {
+                        opened: row.get(0)?,
+                        is_untold: row.get(1)?,
+                        was_told: row.get(2)?,
+                    })
+                })
+            })
+            .await
+    }
+
+    /// Notes that the channel knows of everything that waits now.
+    pub async fn told(self, now: Timestamp) -> Result<()> {
+        self.0
+            .write("noting what was said about Instagram", move |db| {
+                db.execute(
+                    "UPDATE dm_conversations SET told_at = ?1 WHERE waiting_since IS NOT NULL",
+                    [to_ms(now)],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Remembers that the conversation was read as it was at `changed_at`, so it waits no longer.
     pub async fn read_up_to(self, conversation: &str, changed_at: Timestamp) -> Result<()> {
         let conversation = conversation.to_owned();
         self.0
@@ -97,7 +225,8 @@ impl Dms<'_> {
                 db.execute(
                     "INSERT INTO dm_conversations (id, last_message_at, changed_at)
                      VALUES (?1, 0, ?2)
-                     ON CONFLICT (id) DO UPDATE SET changed_at = excluded.changed_at",
+                     ON CONFLICT (id) DO UPDATE SET changed_at = excluded.changed_at,
+                         waiting_since = NULL",
                     params![conversation, to_ms(changed_at)],
                 )?;
                 Ok(())
@@ -126,8 +255,8 @@ impl Dms<'_> {
                     params![conversation, to_ms(now)],
                 )?;
                 db.execute(
-                    "INSERT INTO dm_threads (thread, conversation) VALUES (?1, ?2)",
-                    params![to_db(thread.get()), conversation],
+                    "INSERT INTO dm_threads (thread, conversation, opened_at) VALUES (?1, ?2, ?3)",
+                    params![to_db(thread.get()), conversation, to_ms(now)],
                 )?;
                 Ok(())
             })
@@ -288,6 +417,51 @@ mod tests {
         assert!(!dms.begin_answer(THREAD, at(500)).await.unwrap());
         assert!(!dms.thread(THREAD).await.unwrap().unwrap().is_open);
         assert_eq!(dms.conversation("c1").await.unwrap().unwrap().open_thread, None);
+    }
+
+    #[tokio::test]
+    async fn what_waits_keeps_its_turn_until_it_was_read() {
+        let (store, _folder) = store();
+        let dms = store.dms();
+        let ids = async || -> Vec<String> {
+            dms.waiting().await.unwrap().into_iter().map(|dm| dm.conversation).collect()
+        };
+        dms.wait("c1", at(1), at(10)).await.unwrap();
+        dms.wait("c2", at(2), at(11)).await.unwrap();
+        dms.wait("c1", at(20), at(20)).await.unwrap();
+        assert_eq!(ids().await, ["c1", "c2"], "writing again costs nobody their turn");
+        dms.wait_again("c1", at(21)).await.unwrap();
+        assert_eq!(ids().await, ["c2", "c1"]);
+        // It got its thread, but not all of its messages yet.
+        dms.open_thread("c1", THREAD, at(22)).await.unwrap();
+        assert_eq!(ids().await, ["c1", "c2"]);
+        dms.read_up_to("c1", at(20)).await.unwrap();
+        dms.wait_again("c1", at(23)).await.unwrap();
+        assert_eq!(ids().await, ["c2"]);
+        let known = dms.conversation("c1").await.unwrap().unwrap();
+        assert_eq!((known.had_thread, known.changed_at), (true, at(20)));
+    }
+
+    #[tokio::test]
+    async fn the_backlog_counts_first_threads_and_knows_what_was_told() {
+        const HOUR: i64 = 60 * 60;
+        let (store, _folder) = store();
+        let dms = store.dms();
+        let backlog = async |seconds| {
+            let DmBacklog { opened, is_untold, was_told } = dms.backlog(at(seconds)).await.unwrap();
+            (opened, is_untold, was_told)
+        };
+        assert_eq!(backlog(0).await, (0, false, false));
+        dms.open_thread("c1", THREAD, at(1)).await.unwrap();
+        dms.open_thread("c1", ChannelId::new(71), at(2)).await.unwrap();
+        dms.wait("c2", at(3), at(3)).await.unwrap();
+        assert_eq!(backlog(3).await, (1, true, false), "a second thread does not count");
+        dms.told(at(4)).await.unwrap();
+        assert_eq!(backlog(5).await, (1, false, true));
+        dms.wait("c3", at(6), at(6)).await.unwrap();
+        assert_eq!(backlog(6).await, (1, true, true));
+        assert_eq!(backlog(4 + HOUR).await, (0, true, false));
+        assert_eq!(backlog(0).await, (0, true, false), "the clock was set back");
     }
 
     #[tokio::test]
