@@ -40,7 +40,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the statuses Dobby told you about, and for requests your Discord ID. No text. Until removed |
 | The email your calendar invitations go to | In the officer dashboard only. Dobby can't read or change it yet |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
-| For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits for one, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
+| For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits to be passed on, how often that failed, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
 | Meeting audio | In memory only, until the notes are made |
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |

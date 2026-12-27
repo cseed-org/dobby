@@ -1,11 +1,11 @@
 //! From Instagram to Discord. The place in each conversation is saved after every message, so a
-//! failure or a restart repeats at most the message it was at and loses nothing, with two rare
-//! exceptions: more than 100 conversations with news at once, which the channel is told, and one with
-//! a thread that keeps failing while more than 20 newer ones succeed. Of more than 20 messages in one
-//! conversation between two runs, the oldest are left out, and the thread says that some may be missing.
+//! failure or a restart repeats at most the message it was at and loses nothing, with one rare
+//! exception: more than 100 conversations with news at once, which the channel is told. Of more than 20
+//! messages in one conversation between two runs, the oldest are left out, and the thread says that some
+//! may be missing.
 //!
-//! Who writes for the first time waits for a thread: anyone can write to the club, and may not fill the
-//! channel. Only the conversation's ID waits here. Its messages are read when it is its turn.
+//! Every conversation with news waits until it was read. Who has no open thread also waits for room:
+//! anyone can write to the club, and may not fill the channel. Only the conversation's ID waits here.
 
 use super::RelayTo;
 use crate::{
@@ -26,7 +26,7 @@ use std::time::Duration;
 const CONVERSATIONS: usize = 20;
 const MAX_PAGES: usize = 5;
 const MESSAGES: usize = 20;
-/// For conversations that had no thread before. The others go on in any case.
+/// For conversations without an open thread. The others go on in any case.
 const NEW_THREADS_AN_HOUR: u32 = 20;
 /// Instagram's times are in whole seconds: something new can have the time of what was read already.
 const RECENT: SignedDuration = SignedDuration::from_mins(3);
@@ -37,7 +37,6 @@ const CONTEXT: &str = "reading Instagram DMs";
 struct Conversation {
     id: String,
     changed_at: Timestamp,
-    had_thread: bool,
 }
 
 struct Dm {
@@ -61,54 +60,56 @@ fn id(value: &Value) -> Result<String> {
 }
 
 pub(super) async fn pass_on(app: &App, relay: RelayTo) -> Result<()> {
-    let (dms, now) = (app.services.store.dms(), app.now());
+    let dms = app.services.store.dms();
     let (changed, is_complete) = changed(app, relay.since).await?;
     // Before anything is noted: if it can't be said now, the next run finds the same again.
-    let is_told = !is_complete && !dms.backlog(now).await?.was_told;
+    let is_told = !is_complete && !dms.backlog(app.now()).await?.was_told;
     if is_told {
-        tell(app, relay.channel).await?;
+        tell(app, relay.channel, None).await?;
     }
-    // The oldest first: what a failure leaves for next time is then in front of all that is known,
-    // where `changed` looks.
-    let mut next = Vec::new();
+    // All of them, before any work: `changed` looks no further than what is known, so whatever the run
+    // doesn't get to has to wait here. The oldest first, for when it stops in between.
+    let noted_at = app.now();
     for conversation in changed.into_iter().rev() {
-        if conversation.had_thread {
-            next.push(conversation);
-        } else {
-            dms.wait(&conversation.id, conversation.changed_at, now).await?;
-        }
+        dms.wait(&conversation.id, conversation.changed_at, noted_at).await?;
     }
     if is_told {
-        dms.told(now).await?;
+        dms.told(app.now()).await?;
     }
-    let has_room = dms.backlog(now).await?.opened < NEW_THREADS_AN_HOUR;
-    for WaitingDm { conversation: id, changed_at, had_thread } in dms.waiting().await? {
-        if (had_thread || has_room) && next.iter().all(|known| known.id != id) {
-            next.push(Conversation { id, changed_at, had_thread });
-        }
-    }
+    let next = dms.waiting(has_room(app).await?).await?;
     let result = if next.is_empty() { Ok(()) } else { pass_on_all(app, relay, next).await };
-    let backlog = dms.backlog(now).await?;
+    let backlog = dms.backlog(app.now()).await?;
     if backlog.opened >= NEW_THREADS_AN_HOUR && backlog.is_untold && !backlog.was_told {
-        tell(app, relay.channel).await?;
-        dms.told(now).await?;
+        tell(app, relay.channel, Some(backlog.waiting)).await?;
+        dms.told(app.now()).await?;
     }
     result
 }
 
-/// At most once an hour, so it says everything that can happen until then.
-async fn tell(app: &App, channel: ChannelId) -> Result<()> {
+/// Says how many wait for a thread, or with `None` that there is more news than Dobby can list. At most
+/// once an hour, so it says everything that can happen until then.
+async fn tell(app: &App, channel: ChannelId, waiting: Option<u32>) -> Result<()> {
+    let most = CONVERSATIONS * MAX_PAGES;
+    let start = match waiting {
+        Some(1) => "One conversation on Instagram waits for a thread here.".to_owned(),
+        Some(count) => format!("{count} conversations on Instagram wait for a thread here."),
+        None => format!("More than {most} conversations on Instagram have news at once."),
+    };
     let message = Message::new(format!(
-        "More is waiting on Instagram. Dobby opens at most {NEW_THREADS_AN_HOUR} new threads an hour \
-         here, and the others get theirs later. If more than {} conversations have news at once, some \
-         may get none: open Instagram to see them all.",
-        CONVERSATIONS * MAX_PAGES,
+        "{start} Dobby opens at most {NEW_THREADS_AN_HOUR} new threads an hour, and the others get \
+         theirs later. If more than {most} have news at once, some messages may never arrive here, also \
+         in threads that exist: open Instagram to see them all.",
     ));
     app.services.discord.send(Destination::Channel(channel), &message).await.map(|_| ())
 }
 
-async fn pass_on_all(app: &App, relay: RelayTo, conversations: Vec<Conversation>) -> Result<()> {
-    let (dms, now) = (app.services.store.dms(), app.now());
+async fn has_room(app: &App) -> Result<bool> {
+    // The time now, not when the run began: the threads of this run count too.
+    let backlog = app.services.store.dms().backlog(app.now()).await?;
+    Ok(backlog.opened < NEW_THREADS_AN_HOUR)
+}
+
+async fn pass_on_all(app: &App, relay: RelayTo, conversations: Vec<WaitingDm>) -> Result<()> {
     let arguments = json!({"ig_user_id": "me", "fields": "id,user_id,username"});
     let account = app.call_service(Service::Instagram, instagram::ACCOUNT, arguments).await?;
     let ours: Vec<String> =
@@ -119,8 +120,7 @@ async fn pass_on_all(app: &App, relay: RelayTo, conversations: Vec<Conversation>
     }
     let mut result = Ok(());
     for conversation in conversations {
-        let is_new = !conversation.had_thread;
-        if is_new && dms.backlog(now).await?.opened >= NEW_THREADS_AN_HOUR {
+        if !conversation.has_thread && !has_room(app).await? {
             continue;
         }
         // One that fails is tried again next time and does not stop the others.
@@ -128,9 +128,7 @@ async fn pass_on_all(app: &App, relay: RelayTo, conversations: Vec<Conversation>
         let work = tokio::time::timeout(TIME_LIMIT, work).await;
         if let Err(error) = work.unwrap_or(Err(Error::new(ErrorKind::Timeout, CONTEXT))) {
             tracing::warn!(%error, "an Instagram conversation was not passed on");
-            if is_new {
-                dms.wait_again(&conversation.id, now).await?;
-            }
+            app.services.store.dms().wait_again(&conversation.conversation, app.now()).await?;
             result = Err(error);
         }
     }
@@ -154,14 +152,13 @@ async fn changed(app: &App, since: Timestamp) -> Result<(Vec<Conversation>, bool
         for item in page {
             let (id, changed_at) = (id(&item["id"])?, time(&item["updated_time"])?);
             let known = dms.conversation(&id).await?;
-            let had_thread = known.as_ref().is_some_and(|known| known.had_thread);
             let is_new = changed_at >= floor
                 && match known {
                     Some(known) => changed_at > known.changed_at || changed_at > app.now() - RECENT,
                     None => true,
                 };
             if is_new {
-                changed.push(Conversation { id, changed_at, had_thread });
+                changed.push(Conversation { id, changed_at });
             } else {
                 all_new = false;
             }
@@ -178,31 +175,35 @@ async fn changed(app: &App, since: Timestamp) -> Result<(Vec<Conversation>, bool
 async fn pass_on_one(
     app: &App,
     relay: RelayTo,
-    conversation: &Conversation,
+    waiting: &WaitingDm,
     ours: &[String],
 ) -> Result<()> {
     let dms = app.services.store.dms();
-    let known = dms.conversation(&conversation.id).await?;
+    let conversation = &waiting.conversation;
+    let known = dms.conversation(conversation).await?;
     let last_message = known.as_ref().and_then(|known| known.last_message.clone());
     let mut floor = relay.since.max(dms.oldest_known(app.now()));
     if let Some(known) = &known {
         floor = floor.max(known.last_message_at);
     }
-    let (fresh, is_complete) = fresh(app, &conversation.id, last_message.as_deref(), floor).await?;
+    let (fresh, is_complete) = fresh(app, conversation, last_message.as_deref(), floor).await?;
     let mut thread = known.and_then(|known| known.open_thread);
     let mut gap = !is_complete;
     for dm in fresh {
         let is_ours = ours.iter().any(|our| *our == dm.from || our.eq_ignore_ascii_case(&dm.name));
         if !is_ours {
-            let at = post(app, relay.channel, &conversation.id, thread, &dm, gap).await?;
-            thread = Some(at);
+            thread = post(app, relay.channel, conversation, thread, &dm, gap).await?;
+            if thread.is_none() {
+                // Its turn comes later, from this message on.
+                return Ok(());
+            }
             gap = false;
         }
         let from = (!is_ours).then_some(dm.from);
-        let conversation = conversation.id.clone();
+        let conversation = conversation.clone();
         dms.seen(SeenDm { conversation, message: dm.id, at: dm.at, from }).await?;
     }
-    dms.read_up_to(&conversation.id, conversation.changed_at).await
+    dms.read_up_to(conversation, waiting.changed_at).await
 }
 
 /// The messages after the last one handled, oldest first, and whether that is all of them.
@@ -240,7 +241,8 @@ async fn fresh(
     Ok((fresh, items.len() < MESSAGES))
 }
 
-/// Posts it in the conversation's open thread, or in a new one. Returns the thread.
+/// Posts it in the conversation's open thread, or in a new one. Returns the thread, or `None` if that
+/// one is gone and there is no room for a new one.
 async fn post(
     app: &App,
     channel: ChannelId,
@@ -248,7 +250,7 @@ async fn post(
     thread: Option<ChannelId>,
     dm: &Dm,
     gap: bool,
-) -> Result<ChannelId> {
+) -> Result<Option<ChannelId>> {
     let is_name = !dm.name.is_empty()
         && dm.name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_'));
     let who = if is_name { format!("@{}", dm.name) } else { "someone".to_owned() };
@@ -270,9 +272,14 @@ async fn post(
     if let Some(thread) = thread {
         let message = after(Message::default());
         match app.services.discord.send(Destination::Channel(thread), &message).await {
-            Ok(_) => return Ok(thread),
+            Ok(_) => return Ok(Some(thread)),
             // Someone deleted the thread.
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                app.services.store.dms().close_thread(thread, None, app.now()).await?;
+                if !has_room(app).await? {
+                    return Ok(None);
+                }
+            }
             Err(error) => return Err(error),
         }
     }
@@ -283,5 +290,5 @@ async fn post(
                 it to you first and sends it only when you confirm. `/dm close` ends this without an answer.\n\n";
     let message = after(Message::new(hint));
     app.services.discord.send(Destination::Channel(thread), &message).await?;
-    Ok(thread)
+    Ok(Some(thread))
 }
