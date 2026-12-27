@@ -1,5 +1,6 @@
 //! One check for the fake, the cache, and the real client in front of the simulated dashboard.
 
+mod answers;
 mod client;
 
 use dobby_app::dashboard::Shared;
