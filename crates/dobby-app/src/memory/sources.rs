@@ -75,15 +75,24 @@ impl<'a> Sources<'a> {
         task: &Extraction,
         work: Work,
     ) -> Result<T> {
-        let text = self.text(None)?;
-        let once = async || {
-            budget::count(app, work).await?;
-            agent::extract_once(app, task, &self.scope, text.clone(), self.audience).await
-        };
-        match once().await {
-            Err(error) if agent::is_unusable(&error) => once().await,
+        budget::count(app, work).await?;
+        match self.ask_once(app, task).await {
+            Err(error) if agent::is_unusable(&error) => {
+                budget::count(app, work).await?;
+                self.ask_once(app, task).await
+            }
             answered => answered,
         }
+    }
+
+    /// Asks the model with a single request, for work that counts its requests.
+    pub async fn ask_once<T: DeserializeOwned>(
+        &mut self,
+        app: &App,
+        task: &Extraction,
+    ) -> Result<T> {
+        let text = self.text(None)?;
+        agent::extract_once(app, task, &self.scope, text, self.audience).await
     }
 
     fn text(&mut self, question: Option<&str>) -> Result<RedactedText> {

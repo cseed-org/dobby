@@ -76,6 +76,11 @@ chmod +x /tmp/32bit/dpkg
 refused "PATH=/tmp/32bit:\$PATH $INSTALL --yes"
 says "64-bit"
 
+# The power went while something was installed, and apt refuses everything until that is finished.
+touch /var/lib/dpkg/updates/0001
+if apt-get install -y -q git >/tmp/said 2>&1; then fail "apt doesn't mind"; fi
+says "dpkg --configure -a"
+
 say "broken off while it gets Docker"
 mkdir /tmp/broken
 # Everything but Docker's key arrives.
@@ -188,7 +193,9 @@ say "swap on a Raspberry Pi goes to compressed memory once, and nothing restarts
 mkdir /tmp/pi
 printf '#!/bin/sh\ncase "$*" in *rpi-swap*) echo install ok installed ;; *) exec /usr/bin/dpkg-query "$@" ;; esac\n' >/tmp/pi/dpkg-query
 chmod +x /tmp/pi/dpkg-query
-if [ "$(wc -l </proc/swaps)" -gt 1 ]; then
+# The installer's own question: some of GitHub's computers have only compressed memory as swap.
+eval "$(sed -n '/^swap_is_on_a_disk() {$/,/^}$/p' /work/install.sh)"
+if swap_is_on_a_disk; then
   for _ in 1 2; do
     robin "PATH=/tmp/pi:\$PATH $INSTALL --yes"
     says "restart this machine"
@@ -197,7 +204,10 @@ if [ "$(wc -l </proc/swaps)" -gt 1 ]; then
     : >/etc/rpi/swap.conf.d/80-dobby.conf
   done
 else
-  echo "NOT TESTED: this computer has no swap"
+  robin "PATH=/tmp/pi:\$PATH $INSTALL --yes"
+  says "never on a disk"
+  [ ! -e /etc/rpi ] || fail "it changed the swap settings"
+  echo "NOT TESTED: this computer has no swap on a disk"
 fi
 
 say "the short commands"
@@ -233,6 +243,40 @@ for _ in $(seq 60); do [ -z "$(docker ps --quiet --filter name=dobby-dobby-1)" ]
 [ -n "$(docker ps --quiet --filter name=dobby-dobby-1)" ] || fail "Dobby stays stopped"
 [ -z "$(restoring)" ] || fail "the restore still waits"
 
+say "a tunnel starts beside it when it has a token, and goes with it"
+token=$(docker volume inspect --format '{{.Mountpoint}}' dobby_tunnel)/token
+echo synthetic >"$token"
+chown 10001:10001 "$token"
+chmod 600 "$token"
+printf 'OTHER=kept' >>/home/robin/dobby/.env
+# Nobody is there to answer, but it still looks for a token afterwards.
+refused 'dobby/dobby setup page'
+grep -qx COMPOSE_PROFILES=tunnel /home/robin/dobby/.env || fail "the tunnel is off"
+grep -qx OTHER=kept /home/robin/dobby/.env || fail "another setting is gone"
+# As after a setup whose terminal went away: the token is there, and the line isn't.
+sed -i '/COMPOSE_PROFILES/d' /home/robin/dobby/.env
+robin 'dobby/dobby start'
+grep -qx COMPOSE_PROFILES=tunnel /home/robin/dobby/.env || fail "start leaves the tunnel off"
+[ -n "$(docker ps --all --quiet --filter name=dobby-tunnel-1)" ] || fail "start leaves the tunnel out"
+robin 'dobby/dobby restart'
+# The real one reads the token as Dobby's user, and says that this isn't one.
+for _ in $(seq 30); do
+  docker logs dobby-tunnel-1 >/tmp/said 2>&1
+  if grep -q "token is not valid" /tmp/said; then break; fi
+  sleep 1
+done
+says "token is not valid"
+[ -z "$(docker port dobby-tunnel-1)" ] || fail "the tunnel opens a port"
+refused 'dobby/dobby doctor tunnel'
+says "The tunnel isn't running"
+rm "$token"
+refused 'dobby/dobby setup page'
+if grep -q COMPOSE_PROFILES /home/robin/dobby/.env; then fail "the tunnel is still on"; fi
+grep -qx OTHER=kept /home/robin/dobby/.env || fail "another setting is gone"
+[ -z "$(docker ps --all --quiet --filter name=dobby-tunnel-1)" ] || fail "the tunnel is still there"
+robin 'dobby/dobby status'
+says "Up "
+
 say "an update that can't be downloaded changes nothing"
 sed -i '/DOBBY_IMAGE/d' /home/robin/.profile
 unset DOBBY_IMAGE
@@ -261,7 +305,7 @@ say "an image from other files is not started, and the right one is"
 # In place of the registry: what it would send is here already. With /tmp/cut, the power goes instead.
 mkdir /tmp/registry
 # shellcheck disable=SC2016 # for the script that this writes
-printf '#!/bin/sh\n[ "$1" != pull ] || { [ ! -e /tmp/cut ] || kill -9 "$PPID"; exit 0; }\nexec /usr/bin/docker "$@"\n' >/tmp/registry/docker
+printf '#!/bin/sh\n[ "$1" != pull ] || { [ ! -e /tmp/cut ] || kill -9 "$PPID"; case "$2" in cloudflare/*) exit 1 ;; esac; exit 0; }\nexec /usr/bin/docker "$@"\n' >/tmp/registry/docker
 chmod +x /tmp/registry/docker
 # shellcheck disable=SC2016
 echo 'export PATH=/tmp/registry:$PATH' >>/home/robin/.profile
@@ -278,6 +322,13 @@ for command in start doctor 'update 99.0.0'; do
 done
 git -C /home/robin/dobby checkout --quiet "v$VERSION"
 published 99.0.0 "$(git -C /srv/dobby.git rev-parse 'v99.0.0^{commit}')"
+# Its tunnel can't be downloaded, so nothing of it starts.
+echo COMPOSE_PROFILES=tunnel >>/home/robin/dobby/.env
+refused 'dobby/dobby update 99.0.0'
+says "The tunnel's image can't be downloaded"
+says "Dobby is still $VERSION"
+[ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "the files changed without the tunnel"
+sed -i '/COMPOSE_PROFILES/d' /home/robin/dobby/.env
 types 'dobby/dobby update' <<<n
 [ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "it updated without a yes"
 touch /tmp/cut
@@ -293,6 +344,8 @@ says "#go-back-a-version"
 runs 99.0.0
 refused 'dobby/dobby update'
 says "99.0.0 already"
+if /home/robin/dobby/dobby start >/tmp/said 2>&1; then fail "root may use Robin's files"; fi
+says "Use the login that installed Dobby"
 # Broken off after the files changed: the old one still runs.
 git -C /home/robin/dobby checkout --quiet "v$VERSION"
 robin 'dobby/dobby start'
@@ -300,16 +353,22 @@ runs "$VERSION"
 git -C /home/robin/dobby checkout --quiet v99.0.0
 refused 'dobby/dobby update'
 runs 99.0.0
+says "it was $VERSION."
+says "#go-back-a-version"
 
 say "uninstall asks, and leaves nothing of Dobby and all of the rest"
-docker run --detach --name neighbour --volume neighbour:/data "$IMAGE" >/dev/null
+# A tunnel of someone's own, on Dobby's network.
+docker run --detach --name neighbour --volume neighbour:/data --network dobby_default "$IMAGE" >/dev/null
 types 'dobby/dobby uninstall' <<<n
 says "Nothing was deleted"
 says "umask 077"
 docker volume inspect dobby_data >/dev/null
 types 'dobby/dobby uninstall' <<<y
 if docker volume inspect dobby_data >/dev/null 2>&1; then fail "the data is still there"; fi
+if docker volume inspect dobby_tunnel >/dev/null 2>&1; then fail "the tunnel's token is still there"; fi
 [ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=dobby)" ] || fail "a container is left"
+says "docker network rm dobby_default"
+says "Deleted."
 [ "$(docker inspect --format '{{.State.Running}}' neighbour)" = true ] || fail "the neighbour was stopped"
 
 say "all of it works"

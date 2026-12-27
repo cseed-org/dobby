@@ -52,6 +52,13 @@ docker_() {
 
 is_installed() { dpkg-query -W -f '${Status}' "$1" 2>/dev/null | grep -q '^install ok installed$'; }
 
+# A power cut in the middle of an installation stops every later one, until dpkg has finished it.
+install_packages() {
+  root dpkg --configure -a || true
+  root apt-get update -q
+  root apt-get install -y -q "$@"
+}
+
 # How many of Docker's packages are here, also half, and how many are whole.
 count_dockers_packages() {
   here=0 whole=0 all=0
@@ -103,9 +110,8 @@ install_tools() {
   fi
   step "Tools" "needs$missing"
   agree "Install them?" || stop "Nothing was changed."
-  root apt-get update -q
   # shellcheck disable=SC2086 # one word for each package
-  root apt-get install -y -q $missing
+  install_packages $missing
 }
 
 install_docker() {
@@ -114,8 +120,6 @@ install_docker() {
   if [ "$here" -gt 0 ] && [ "$whole" -lt "$all" ] && grep -qsxF "$MARK" "$DOCKER_LIST"; then
     step "Docker" "its installation was broken off"
     agree "Finish it?" || stop "Dobby needs it. Nothing was changed."
-    # Says what is missing, and the next line brings that.
-    root dpkg --configure -a || true
     get_docker
     return
   fi
@@ -150,9 +154,8 @@ get_docker() {
   root chmod a+r /etc/apt/keyrings/docker.asc
   printf '%s\n' "$MARK" "deb [arch=$ARCHITECTURE signed-by=/etc/apt/keyrings/docker.asc] $source $CODENAME stable" |
     root tee "$DOCKER_LIST" >/dev/null
-  root apt-get update -q
   # shellcheck disable=SC2086 # one word for each package
-  root apt-get install -y -q $DOCKER_PACKAGES
+  install_packages $DOCKER_PACKAGES
 }
 
 allow_docker() {
@@ -217,9 +220,9 @@ choose_a_folder() {
   # may come from this same folder.
   other=$(docker_ ps -a --filter label=com.docker.compose.project=dobby \
     --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.service"}}' |
-    grep -vxF "$FOLDER|dobby" | sed 's/|[^|]*$//' | sort -u)
+    grep -vxF -e "$FOLDER|dobby" -e "$FOLDER|tunnel" | sed 's/|[^|]*$//' | sort -u)
   if [ -n "$other" ]; then
-    stop "There already is a Dobby on this machine, in $other. It is left alone. If it is the Python version, stop it first: $GUIDE#move-from-the-python-version"
+    stop "There already is a Dobby on this machine, in $other. It is left alone. If it is the Python version, remove its containers first, also when it is stopped: $GUIDE#move-from-the-python-version"
   fi
   if command -v systemctl >/dev/null &&
     { systemctl is-enabled --quiet dobby-update.timer || systemctl is-active --quiet dobby-update.timer; } 2>/dev/null; then

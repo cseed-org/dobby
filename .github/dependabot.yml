@@ -29,6 +29,15 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+  # The tunnel in compose.yaml.
+  - package-ecosystem: docker-compose
+    directory: /
+    commit-message:
+      prefix: deps
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: github-actions
     directory: /
     commit-message:

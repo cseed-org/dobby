@@ -19,6 +19,7 @@ In the container, everything is in the `data` volume, at `/data`:
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
 | `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access. Dobby doesn't start with only one of the two |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
+| `/tunnel/token` | Optional: the token of the Cloudflare Tunnel that runs beside Dobby. It has a volume of its own, because the tunnel must not see the rest |
 | `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page, and the public key that checks the dashboard's sign-in codes |
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |
@@ -26,8 +27,16 @@ In the container, everything is in the `data` volume, at `/data`:
 ## Backups
 
 `./dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the
-last five there and deletes older ones when it makes a new one, because an old backup still holds what was forgotten since. To put
-the copy on the machine itself, or on another one, write it to a file there that only you can read:
+last five there and deletes older ones when it makes a new one, because an old backup still holds what was forgotten since. It
+makes one by itself only before an update or a restore.
+
+**These backups are on the same disk as Dobby, and there is no copy anywhere else.** If the disk breaks, all of them are gone
+with it: summaries, decisions, tasks and reminders, the meetings that Dobby knows, the log of actions, and the settings of
+Dobby's page, such as which channels it remembers. The keys are gone too, so you run `setup` again. What is in Discord, on the
+dashboard and in connected services such as Notion stays there.
+
+So make a copy from time to time and keep it on another machine. This writes it to a file that only you can read, which you
+then move there:
 
 ```sh
 (umask 077; ./dobby backup - > dobby-backup.sqlite3)
@@ -50,9 +59,6 @@ Or read a file of the machine with `-`:
 ```sh
 ./dobby restore - < dobby-backup.sqlite3
 ```
-
-If the connection breaks while `restore` asks something, it can go on waiting, and Dobby doesn't start meanwhile. Find its
-container with `docker ps` and end it with `docker stop` and its name.
 
 Dobby backs up what is there now before it replaces it. On a new machine, run `setup` first, then restore.
 
@@ -132,6 +138,12 @@ After messages of a conversation were edited or deleted, it is summarized again 
 
 `/catchup` says when summaries are behind, and so does the weekly digest if it has something else to say. The log says, once a
 day, when a limit was reached, and also how many messages reached 90 days before a summary had read them.
+
+For meeting notes, Dobby asks the model at most 100 times a day, apart from the summaries. A short meeting takes two
+requests, and one of three hours up to about 20. If the limit is reached or the model is away, Dobby tries again for 24 hours.
+
+A meeting that is held in writing ends by itself after three hours. Dobby reads its first 1,500 messages, up to about 150,000
+characters, and the notes say from when on something is missing.
 
 ## What each officer may do
 

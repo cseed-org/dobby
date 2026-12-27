@@ -1,5 +1,5 @@
 use super::*;
-use crate::setup::live::tests::model_answers;
+use crate::{config::TUNNEL_TOKEN, setup::live::tests::model_answers};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -449,4 +449,47 @@ async fn a_dashboard_that_is_away_for_a_moment_does_not_close_dobbys_page() {
     let elsewhere = uri.replace("127.0.0.1", "localhost");
     club.first("/api/agent/dobby/officers", 500, json!({})).await;
     assert_eq!(known(&elsewhere, &["y"]).await, None, "another dashboard has another key");
+}
+
+#[tokio::test]
+async fn a_tunnel_beside_dobby_is_set_up_and_taken_away_with_its_address() {
+    let club = Club::new().await;
+    let uri = club.services.uri();
+    let token = page::synthetic_token();
+    let command = format!("sudo cloudflared service install {token}");
+    let (ended, said) =
+        club.setup(Some(Step::Page), &["Tunnel", "synthetic", &command, &uri]).await;
+    ended.unwrap();
+    assert!(said.contains("Never use the command of the dashboard's tunnel"), "{said}");
+    assert!(said.contains("There is no token in that") && !said.contains("synthetic"), "{said}");
+    assert!(!said.contains(&token), "{said}");
+    assert!(
+        said.contains("http://dobby:8080") && said.contains("before the tunnel runs"),
+        "{said}"
+    );
+    assert_eq!(club.secret(TUNNEL_TOKEN), Some(token.clone()));
+    assert_eq!(club.config().site.url, Some(uri.clone()));
+
+    // Again, with the token it has.
+    let alive = serde_json::from_str(crate::health::ALIVE).unwrap();
+    club.answer("/health/live", 200, alive).await;
+    let (ended, said) = club.setup(Some(Step::Page), &["2", "tunnel", "", &uri]).await;
+    ended.unwrap();
+    assert!(said.contains("Works: Dobby's page answers there."), "{said}");
+    assert_eq!(club.secret(TUNNEL_TOKEN), Some(token.clone()));
+
+    // An address of their own ends the tunnel, and so does removing the page.
+    club.setup(Some(Step::Page), &["2", "dobby.example.org"]).await.0.unwrap();
+    assert_eq!(club.secret(TUNNEL_TOKEN), None);
+    club.setup(Some(Step::Page), &["2", "tunnel", &token, &uri]).await.0.unwrap();
+    assert!(club.secret(TUNNEL_TOKEN).is_some());
+    club.setup(Some(Step::Page), &["3"]).await.0.unwrap();
+    assert_eq!((club.secret(TUNNEL_TOKEN), club.config().site.url), (None, None));
+}
+
+#[tokio::test]
+async fn no_token_changes_nothing() {
+    let club = Club::new().await;
+    club.setup(Some(Step::Page), &["tunnel", ""]).await.0.unwrap();
+    assert_eq!((club.secret(TUNNEL_TOKEN), club.config().site.url), (None, None));
 }
