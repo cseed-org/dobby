@@ -126,9 +126,12 @@ This describes how Dobby works. It is not legal advice.
 - **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
   that backup brings them back and turns the channel on again, so turn it off again right after the restore.
 
+**A private thread that Dobby was removed from:** no answer uses it any more, but its messages can stay in the database for
+up to 90 days, and its summaries and decisions until an admin turns the channel off.
+
 **While Dobby is offline** it hears nothing. When it is back, it compares the last 90 days of every remembered channel with
-Discord and handles what changed as above. Until that is done, which can take a few minutes, an answer can still use a
-message you deleted meanwhile. If Discord is away for longer, or Dobby can't see a channel for a while, it follows within a
+Discord and handles what changed as above. Until that is done, which takes minutes, or about an hour on a busy
+server, an answer can still use a message you deleted meanwhile. If Discord is away for longer, or Dobby can't see a channel for a while, it follows within a
 day after that has passed. Older messages, which only a summary points to, are compared once a week. After a restore,
 summaries and decisions stay hidden until their messages were compared.
 

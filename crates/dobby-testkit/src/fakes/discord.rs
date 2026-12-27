@@ -42,6 +42,10 @@ pub struct DiscordState {
     pub no_history: BTreeSet<ChannelId>,
     /// Pages come empty, though each message is still there when asked for alone.
     pub empty_pages: bool,
+    /// Pages have only their last message, though the others are still there too.
+    pub pages_with_gaps: bool,
+    /// Discord doesn't find these when their messages are asked for, whatever it lists.
+    pub not_found: BTreeSet<ChannelId>,
     /// Dobby lacks the permission to read what people write: every text comes empty.
     pub no_texts: bool,
     /// Makes the next send fail, however many other calls come first.
@@ -216,6 +220,9 @@ impl Discord for FakeDiscord {
         range: MessageRange,
     ) -> Result<Vec<PostedMessage>> {
         self.0.call(|state| {
+            if state.not_found.contains(&channel) {
+                return Err(Error::new(ErrorKind::NotFound, "reading messages"));
+            }
             let mut found = state.history(channel);
             if state.empty_pages || state.no_history.contains(&channel) {
                 found.clear();
@@ -228,7 +235,8 @@ impl Discord for FakeDiscord {
                     found.truncate(100);
                 }
             }
-            Ok(found.split_off(found.len().saturating_sub(100)))
+            let most = if state.pages_with_gaps { 1 } else { 100 };
+            Ok(found.split_off(found.len().saturating_sub(most)))
         })
     }
 

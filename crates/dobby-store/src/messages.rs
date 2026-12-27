@@ -156,14 +156,11 @@ impl Messages<'_> {
             .await
     }
 
-    /// The same for a channel with its threads, or for one thread.
+    /// The same for a channel with its threads, or for one thread. Whether it can come back was
+    /// decided when the change [began](crate::Changes::begin).
     pub async fn delete_channel(self, channel: ChannelId, now: Timestamp) -> Result<()> {
         self.0
             .purge("forgetting a deleted channel", Reindex::Now, move |db| {
-                db.execute(
-                    "INSERT OR IGNORE INTO deleted_channels VALUES (?1, ?2)",
-                    params![to_db(channel.get()), to_ms(now)],
-                )?;
                 channels::remove(db, channel, true, now).map(drop)
             })
             .await

@@ -116,13 +116,11 @@ impl JobHandler for Compare {
                 Ok(Some(after)) => step.after = after,
                 Ok(None) => return Ok(()),
                 Err(error) if error.kind() == ErrorKind::NotFound => {
-                    let channels = app.services.discord.channels().await?;
-                    if channels.iter().any(|channel| channel.id == step.channel) {
+                    if is_listed(app, &step).await? {
                         return Err(error);
                     }
                     // The channel or thread is gone, and so must be what came from it.
-                    let gone = vec![MessageChange::ChannelDeleted(step.channel)];
-                    app.services.store.changes().begin(gone, app.now()).await?;
+                    app.services.store.changes().not_found(step.channel, app.now()).await?;
                     return Ok(());
                 }
                 Err(error) => return Err(error),
@@ -130,6 +128,21 @@ impl JobHandler for Compare {
         }
         add(app, vec![(format!("{JOB}:from:{}:{}", step.channel, step.after), step)]).await
     }
+}
+
+/// Whether Discord still lists the channel or thread. One "not found" alone can be a mistake.
+async fn is_listed(app: &App, step: &Step) -> Result<bool> {
+    let discord = &app.services.discord;
+    let channels = discord.channels().await?;
+    let has = |id| channels.iter().any(|channel| channel.id == id);
+    Ok(match step.parent {
+        // The list of channels never has threads.
+        Some(parent) if has(parent) => {
+            let threads = discord.threads(parent, Timestamp::UNIX_EPOCH).await?;
+            threads.iter().any(|thread| thread.id == step.channel)
+        }
+        _ => has(step.channel),
+    })
 }
 
 /// Reads the threads that began, or went on after more than 90 days, while Dobby did not hear it. The
@@ -153,14 +166,17 @@ async fn check_that_it_can_be_read(
     step: &Step,
     known: &[KnownMessage],
     page: &[PostedMessage],
+    until: MessageId,
 ) -> Result<()> {
-    let Some(first) = known.first() else { return Ok(()) };
-    if page.is_empty() {
-        // Without the permission to read the history, Discord sends an empty page and no error.
-        // Asking for one message does give an error then.
-        let at = MessageRef { channel: step.channel, message: first.id };
+    // Without the permission to read the history, Discord sends an empty page and no error. Asking for
+    // one message does give an error then. It also shows a page that has gaps.
+    let on_page: HashSet<MessageId> = page.iter().map(|message| message.at.message).collect();
+    if let Some(missing) =
+        known.iter().find(|known| known.id <= until && !on_page.contains(&known.id))
+    {
+        let at = MessageRef { channel: step.channel, message: missing.id };
         if app.services.discord.message(at).await?.is_some() {
-            return Err(Error::new(ErrorKind::Unavailable, "comparing: the history came empty"));
+            return Err(Error::new(ErrorKind::Unavailable, "comparing: the history has gaps"));
         }
     }
     // Without the permission to read what people write, all texts come empty.
@@ -187,8 +203,6 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     let after = step.after.max(MessageId::new(first.min(first_kept(now).get())));
     let page = discord.messages(step.channel, MessageRange::After(after)).await?;
 
-    check_that_it_can_be_read(app, step, &known, &page).await?;
-
     let mut until =
         page.last().map_or(MessageId::new(i64::MAX.unsigned_abs()), |last| last.at.message);
     if known.len() >= KNOWN as usize
@@ -197,6 +211,8 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
         // The limit can cut between two rows of the last message, so that one is left for the next step.
         until = until.min(MessageId::new(last.id.get().saturating_sub(1)));
     }
+    check_that_it_can_be_read(app, step, &known, &page, until).await?;
+
     let found: HashMap<MessageId, Fingerprint> =
         page.iter().map(|message| (message.at.message, Fingerprint::of(message))).collect();
     let mut changes = Vec::new();

@@ -78,7 +78,10 @@ impl Store {
         let mut writer = connection::open_writer(path)?;
         migrations::apply(&mut writer)?;
         // A crash in the middle of `purge` can leave removed words in the log.
-        empty_log(&writer, "opening the database")?;
+        if !empty_log(&writer).context("opening the database")? {
+            // Something still reads the file, such as `dobby backup`. The first sweep tries again.
+            tracing::warn!("deleted words may stay in the database's log for some minutes");
+        }
         let readers = [connection::open_reader(path)?, connection::open_reader(path)?];
         let [first, second] = readers;
         Ok(Self(Arc::new(Threads {
@@ -152,6 +155,29 @@ impl Store {
     #[cfg(feature = "testing")]
     pub fn fail_writes(&self, times: u32) {
         self.0.failures.store(times, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A summary that rests on these messages of a channel.
+    #[cfg(feature = "testing")]
+    pub async fn add_summary_from(
+        &self,
+        channel: dobby_core::ids::ChannelId,
+        messages: Vec<(dobby_core::ids::MessageId, Fingerprint)>,
+    ) -> Result<()> {
+        self.write("adding a test's summary", move |db| {
+            db.execute(
+                "INSERT INTO topics (channel_id, title, summary, first_message_at, last_message_at,
+                     created_at) VALUES (?1, 'chairs', 'chairs', 0, 0, 0)",
+                [to_db(channel.get())],
+            )?;
+            let topic = db.last_insert_rowid();
+            let mut add = db.prepare("INSERT INTO topic_messages VALUES (?1, ?2, ?3)")?;
+            messages.into_iter().try_for_each(|(id, version)| {
+                add.execute(rusqlite::params![topic, to_db(id.get()), version.into_bytes()])
+                    .map(drop)
+            })
+        })
+        .await
     }
 
     #[cfg(feature = "testing")]
@@ -248,7 +274,8 @@ impl Store {
 
     /// Fails when someone reads for so long that the write-ahead log can't be emptied.
     async fn empty_log(&self, context: &'static str) -> Result<()> {
-        self.0.writer.run(context, move |db| empty_log(db, context)).await
+        let is_empty = self.0.writer.run(context, move |db| empty_log(db).context(context)).await?;
+        if is_empty { Ok(()) } else { Err(Error::internal(context)) }
     }
 
     pub(crate) async fn read<T: Send + 'static>(
@@ -263,11 +290,10 @@ impl Store {
     }
 }
 
-/// Moves the write-ahead log into the database and empties it.
-fn empty_log(db: &Connection, context: &'static str) -> Result<()> {
-    let busy: i64 =
-        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).context(context)?;
-    if busy == 0 { Ok(()) } else { Err(Error::internal(context)) }
+/// Moves the write-ahead log into the database and empties it. Returns whether nobody was reading.
+fn empty_log(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0))
+        .map(|busy| busy == 0)
 }
 
 /// Turns a database error into Dobby's own.
@@ -426,6 +452,22 @@ mod tests {
         assert!(found());
         let _open = crate::Store::open(&crashed.path().join("dobby.sqlite3")).unwrap();
         assert!(!found());
+    }
+
+    #[tokio::test]
+    async fn it_opens_while_a_backup_reads() {
+        let (store, folder) = store();
+        let path = folder.path().join("dobby.sqlite3");
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        reader.execute_batch("BEGIN; SELECT count(*) FROM messages;").unwrap();
+        let add = "INSERT INTO deleted_channels VALUES (1, 0)";
+        store.write("filling the log", |db| db.execute(add, [])).await.unwrap();
+        drop(store);
+        let store = crate::Store::open(&path).unwrap();
+        assert!(store.sweep().await.is_err(), "it still reads");
+        drop(reader);
+        store.sweep().await.unwrap();
+        assert_eq!(std::fs::metadata(folder.path().join("dobby.sqlite3-wal")).unwrap().len(), 0);
     }
 
     #[tokio::test]
