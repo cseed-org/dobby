@@ -149,7 +149,8 @@ async fn the_digest_tells_only_decisions_that_all_its_readers_can_see() {
                 sources,
             }],
         };
-        let quiet = store.messages().to_summarize(app.now(), app.now()).await.unwrap()[0];
+        let now = app.now();
+        let quiet = store.messages().to_summarize(now, now, now).await.unwrap()[0];
         assert_eq!(quiet.channel, channel);
         store.topics().add(quiet, read, vec![topic], app.now()).await.unwrap().unwrap();
     }
