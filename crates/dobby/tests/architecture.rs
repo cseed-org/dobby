@@ -318,8 +318,18 @@ fn an_installation_gets_one_version_and_leaves_no_core_dump() {
     assert!(marked.iter().any(|part| part.contains(&format!("git clone --branch v{version} "))));
     assert_eq!(guide.matches("git clone").count(), 1);
     assert!(!guide.contains("git pull"));
+    // The script comes from a release too, and gets that release.
+    assert!(
+        text("install.sh").contains(&format!("\nVERSION={version} # x-release-please-version\n"))
+    );
+    for (path, pages) in [("docs/install.md", &guide), ("README.md", &text("README.md"))] {
+        let script =
+            format!("https://raw.githubusercontent.com/cseed-org/dobby/v{version}/install.sh");
+        assert!(pages.contains(&script), "{path}");
+        assert_eq!(pages.matches("/install.sh").count(), pages.matches(&script).count(), "{path}");
+    }
     let updated = text("release-please-config.json");
-    for path in ["compose.yaml", "docs/install.md"] {
+    for path in ["compose.yaml", "docs/install.md", "install.sh", "README.md"] {
         assert!(updated.contains(&format!("{{ \"type\": \"generic\", \"path\": \"{path}\" }}")));
     }
 }

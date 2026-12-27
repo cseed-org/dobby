@@ -35,6 +35,7 @@ jobs:
       # Installs what rust-toolchain.toml names.
       - run: rustup toolchain install
       - run: cargo fmt --all --check
+      - run: shellcheck dobby install.sh tests/install/*.sh
 
   clippy:
     runs-on: ubuntu-latest
@@ -237,20 +238,23 @@ jobs:
       # What docs/install.md and docs/configuration.md tell an admin to type.
       - name: Setup, doctor, backup and restore work as written
         run: |
-          echo dobby.example.org | docker compose run --rm -T dobby setup page
-          docker compose restart
+          echo dobby.example.org | ./dobby setup page
+          ./dobby restart
           # Nothing is connected here, so it has to find faults, and not crash.
-          if docker compose run --rm -T dobby doctor > doctor.txt; then echo "::error::doctor found nothing"; exit 1; fi
+          if ./dobby doctor > doctor.txt; then echo "::error::doctor found nothing"; exit 1; fi
           cat doctor.txt
-          grep -q '^BROKEN  *discord .*Fix: docker compose run --rm dobby setup' doctor.txt
+          grep -q '^BROKEN  *discord .*Fix: ./dobby setup' doctor.txt
           grep -q '^ok  *database' doctor.txt
           grep -q '^ok  *files' doctor.txt
-          docker compose run --rm -T dobby backup - > dobby-backup.sqlite3
+          ./dobby backup - > dobby-backup.sqlite3
+          # Only ./dobby stops it first.
           if docker compose run --rm -T dobby restore - < dobby-backup.sqlite3; then echo "::error::restored under a running Dobby"; exit 1; fi
-          docker compose stop
-          docker compose run --rm -T dobby restore - < dobby-backup.sqlite3
+          ./dobby restore - < dobby-backup.sqlite3
           docker compose up -d --wait --wait-timeout 60
       - if: failure()
         run: docker compose logs --tail 100
       - if: always()
         run: docker compose down --volumes
+      # Last, when nothing else is on port 8080 or in the way.
+      - name: Install it with install.sh on a clean Debian
+        run: tests/install/run.sh "$DOBBY_IMAGE"

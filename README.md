@@ -48,15 +48,21 @@ Dobby asks before it posts in public or changes a date, venue, owner or money. N
 
 ## Install
 
-On a Raspberry Pi 5 or another 64-bit Linux machine with Docker, from a clone of this repository:
+On a Raspberry Pi 5, or another 64-bit machine with Debian or Ubuntu:
+
+<!-- x-release-please-start-version -->
 
 ```sh
-docker compose run --rm dobby setup   # asks for the Discord token, server, model endpoint and dashboard token
-docker compose up -d
+curl -fsSLO https://raw.githubusercontent.com/cseed-org/dobby/v0.1.0/install.sh
+sh install.sh
 ```
 
-`setup` checks each value as you enter it and prints the link that invites Dobby to your server. It also takes the
-optional keys for other services, now or later. Everything else is set on Dobby's page in the officer dashboard, which
+<!-- x-release-please-end -->
+
+The script asks before it changes the machine. It installs Docker if needed, gets Dobby, runs `setup` and starts it. `setup` asks
+for the Discord token, the server, the model endpoint and the dashboard token, checks each
+value as you enter it and prints the link that invites Dobby to your server. It also takes the optional keys for other
+services, now or later. Everything else is set on Dobby's page in the officer dashboard, which
 Dobby needs. **[Install](docs/install.md)** lists what to have ready.
 
 ## Develop

@@ -112,6 +112,7 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
 | `e2e` | `tests/e2e/` | The real program against simulated services |
 | `unit` | `tests/evals/` | How Dobby behaves in chat, with a scripted model |
 | `privacy` | `tests/privacy/` | Promises to people: a failure blocks every merge |
+| `image` | `tests/install/` | `install.sh` and `./dobby` on a clean Debian, with real Docker packages |
 | `coverage` | `tests/coverage.json` | The least coverage, overall and for sensitive files. Raise a number, never lower it. Add new files that decide about access, approvals or private text, with their tests in a sibling `tests.rs`, which does not count |
 
 - Time is simulated: move `FakeClock`, or `DobbyProcess::set_time` for the real program, which returns when everything due

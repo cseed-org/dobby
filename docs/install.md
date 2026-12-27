@@ -23,7 +23,35 @@ Dobby still answers in Discord, but remembers no channel. [Give the page an addr
 
 **To fill in** (hardening stage): memory and storage needed.
 
-## Prepare the machine
+## The short way
+
+For Raspberry Pi OS, Debian and Ubuntu, 64-bit. Open a terminal and paste this. If it says that `curl` isn't found, run
+`sudo apt install -y curl` first:
+
+<!-- x-release-please-start-version -->
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/cseed-org/dobby/v0.1.0/install.sh
+sh install.sh
+```
+
+<!-- x-release-please-end -->
+
+Run `less install.sh` between the two lines to read it first. The script installs Docker if it isn't there, keeps memory off
+the disk, gets this version of Dobby into the folder `dobby` in your home folder, runs [`setup`](#what-setup-asks), starts Dobby and checks it. It
+asks before each change to the machine, and leaves a Docker or a Dobby that is there already alone. If it stops, run
+`sh install.sh` again: it goes on where it was.
+
+The files come from the release's tag, which never moves. The script starts the image only if it says that it was built from the
+same commit. To check the image's signature too, see [Releases](development.md#releases).
+
+Then go on with [what `setup` asks](#what-setup-asks), and [check it](#check-it).
+
+## By hand
+
+The same steps, one by one. Skip this part if you used the script.
+
+### Prepare the machine
 
 These steps start at a fresh 64-bit Raspberry Pi OS (Bookworm or newer). Open a terminal and copy the blocks in order. On
 another Linux, follow [Docker's guide](https://docs.docker.com/engine/install/) instead of step 2. If `docker compose version`
@@ -68,23 +96,26 @@ already prints 2 or higher, go on with step 3.
    docker compose version
    ```
 
-## Install and start
+### Install and start
 
 <!-- x-release-please-start-version -->
 
 ```sh
 git clone --branch v0.1.0 https://github.com/cseed-org/dobby.git
 cd dobby
-docker compose run --rm dobby setup
-docker compose up -d
+./dobby pull
+./dobby setup
+./dobby start
 ```
 
 <!-- x-release-please-end -->
 
-This installs exactly that version, and it stays until you [update](#update). Git's note about a "detached HEAD" is
+This installs exactly that version, and it stays until you [update](#update). `./dobby pull` downloads its image. Git's note about a "detached HEAD" is
 expected.
 
-If Dobby was already running before `setup`, the last command changes nothing: run `docker compose restart` instead.
+If Dobby was already running before `setup`, the last command changes nothing: run `./dobby restart` instead.
+
+## What setup asks
 
 `setup` goes through seven parts, tries each value for real and saves it as soon as it works:
 
@@ -103,8 +134,8 @@ lists the files. If you stop halfway, run it again: it continues where you were,
 To change one value later, name its part (`discord`, `server`, `model`, `dashboard`, `page`, `composio` or `luma`), then restart Dobby:
 
 ```sh
-docker compose run --rm dobby setup model
-docker compose restart
+./dobby setup model
+./dobby restart
 ```
 
 Never enter a key on Dobby's page: it never asks for one.
@@ -150,16 +181,17 @@ then treat the two as one site, and the sign-in works inside the dashboard.
 4. Tell Dobby, and restart it:
 
    ```sh
-   docker compose run --rm dobby setup page
-   docker compose restart
+   ./dobby setup page
+   ./dobby restart
    ```
 
 ## Check it
 
-Run this in the `dobby` folder, like every `docker compose` command here:
+Run this in the `dobby` folder, like every command that starts with `./dobby`. `./dobby help` lists them all; each only starts
+Docker Compose.
 
 ```sh
-docker compose run --rm dobby doctor
+./dobby doctor
 ```
 
 `doctor` tries each part and prints one line for it: `ok`, `unused`, `WARNING` (Dobby works, but not all of it) or `BROKEN`,
@@ -170,21 +202,32 @@ with the fix. It also asks the model, which wakes one that is asleep: that can t
 
 | To | Run |
 | --- | --- |
-| See whether Dobby runs | `docker compose ps` |
-| See what it did last | `docker compose logs --tail 50 dobby` |
-| Stop it, and start it again | `docker compose stop`, then `docker compose up -d` |
+| See whether Dobby runs | `./dobby status` |
+| See what it did last | `./dobby logs` |
+| Stop it, and start it again | `./dobby stop`, then `./dobby start` |
 
 Dobby starts again by itself after the machine restarts or loses power, unless you stopped it. Without the internet it keeps running, and
-connects by itself when the internet is back. `docker compose ps` calls it healthy meanwhile, but `doctor` names what it can't
+connects by itself when the internet is back. `./dobby status` calls it healthy meanwhile, but `doctor` names what it can't
 reach.
 
-Dobby goes by the machine's clock. If reminders come at the wrong time or its page doesn't let anyone in, look at `timedatectl`: it
-should say `System clock synchronized: yes`. If it doesn't, run `sudo timedatectl set-ntp true`.
+### The clock
+
+Dobby goes by the machine's clock. When that is wrong, reminders come at the wrong time and its page lets nobody in. `doctor`
+compares it with Discord's, and so does Dobby at every start, in its log. To set it right, let the machine ask the internet for the
+time:
+
+```sh
+sudo timedatectl set-ntp true
+timedatectl
+```
+
+After a minute, the second command should say `System clock synchronized: yes`. A Raspberry Pi has no
+battery for its clock, so after a start without the internet it is wrong until the internet is back.
 
 ### Disk space
 
 While Dobby runs, it also looks at the disk every hour. With less than 1 GB left it writes a warning to the log
-(`docker compose logs dobby`), and with less than 100 MB an error, because it may then lose data. `doctor disk` has the same
+(`./dobby logs`), and with less than 100 MB an error, because it may then lose data. `doctor disk` has the same
 limits, and dashboard admins see it on the status page of Dobby's page. Free some space, for example with `docker image prune`.
 
 ### Swap
@@ -206,7 +249,7 @@ sudo reboot
 
 **On another Linux**, turn swap off with `sudo swapoff -a` and remove its line from `/etc/fstab`.
 
-Once Dobby is installed, run `docker compose run --rm dobby doctor swap` after a restart: some systems turn swap on again.
+Once Dobby is installed, run `./dobby doctor swap` after a restart: some systems turn swap on again.
 
 **To fill in** (hardening stage): a test of these commands on a Raspberry Pi 5.
 
@@ -216,17 +259,15 @@ Dobby never updates itself. To hear about new versions, open the [repository](ht
 **Watch**, then **Custom**, then **Releases**. Update soon when a release fixes a security problem: only the newest version
 gets fixes.
 
-Read the [release notes](https://github.com/cseed-org/dobby/releases), make a backup, and put the new version in place of
-`X.Y.Z`:
+Read the [release notes](https://github.com/cseed-org/dobby/releases), then:
 
 ```sh
-docker compose run --rm dobby backup
-git fetch --tags
-git checkout vX.Y.Z
-docker compose pull
-docker compose up -d
-docker compose run --rm dobby doctor
+./dobby update
 ```
+
+It names the newest version and asks. Then it downloads that version, makes a backup, starts the new version and runs `doctor`.
+If the download fails, Dobby stays as it was. If the update is broken off, run it again. `./dobby update X.Y.Z` goes to that
+version without asking.
 
 `compose.yaml` names the image of its own version. If you set `DOBBY_IMAGE`, that decides instead.
 
@@ -237,20 +278,21 @@ docker compose run --rm dobby doctor
 Put the version you had in place of `X.Y.Z`:
 
 ```sh
-docker compose stop
+./dobby stop
+git fetch --depth 1 origin tag vX.Y.Z
 git checkout vX.Y.Z
-docker compose pull
-docker compose up -d
-docker compose ps
+./dobby pull
+./dobby start
+./dobby status
 ```
 
-If `docker compose ps` says `Restarting`, the newer version has changed the database, and the old one can't read it. Then restore
+If `./dobby status` says `Restarting`, the newer version has changed the database, and the old one can't read it. Then restore
 the backup you made before the update. **What came after that backup is lost.**
 
 ```sh
-docker compose stop
-docker compose run --rm dobby restore --discard-current dobby-20270115-180000.sqlite3
-docker compose up -d
+./dobby stop
+./dobby restore --discard-current dobby-20270115-180000.sqlite3
+./dobby start
 ```
 
 With a wrong name, `restore` lists the backups there are.
@@ -261,7 +303,7 @@ This deletes everything Dobby knows, with its keys and backups. To keep a backup
 [copy one to the machine itself](configuration.md#backups), outside this folder.
 
 ```sh
-docker compose down --volumes --rmi all
+./dobby uninstall
 cd ..
 rm -rf dobby
 ```

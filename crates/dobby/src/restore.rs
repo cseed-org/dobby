@@ -62,9 +62,7 @@ pub fn run(
     if let Err(error) = backups::remove_old(config, &keep) {
         eprintln!("dobby: {error}");
     }
-    eprintln!(
-        "Restored. Approval cards from before no longer work. Start Dobby: docker compose up -d"
-    );
+    eprintln!("Restored. Approval cards from before no longer work.");
     Ok(())
 }
 

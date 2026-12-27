@@ -5,12 +5,15 @@ use crate::{config::Config, web::sign_in::Checker};
 use axum::http::Method;
 use dobby_app::{
     agent::{self, ModelCheck, ModelClient, Thinking},
+    clock::SystemClock,
     http::{Http, is_this_machine, private_address},
 };
 use dobby_core::{
     Error, ErrorKind, ExposeSecret, Result, SecretString,
+    clock::Clock,
     ids::{ChannelId, GuildId, RoleId},
 };
+use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -118,6 +121,7 @@ pub struct Live {
 
 struct Answer {
     status: u16,
+    date: Option<Timestamp>,
     /// `None` when it isn't JSON.
     body: Option<Value>,
 }
@@ -157,6 +161,14 @@ impl Live {
             name: readable(&body["name"]),
             reads_messages: flags & MESSAGE_CONTENT != 0,
         })
+    }
+
+    /// How far this machine's clock is ahead of Discord's, or behind it when negative. A second or two
+    /// mean nothing. It is about the real clock, also in tests.
+    pub async fn clock_ahead(&self, token: &SecretString) -> Checked<SignedDuration> {
+        let answer = self.discord(token, "gateway").await?;
+        let date = answer.date.ok_or_else(|| strange("Discord"))?;
+        Ok(SystemClock.now().duration_since(date))
     }
 
     /// The servers the bot is in.
@@ -437,7 +449,9 @@ impl Live {
         let fix = "Start Dobby, and check that the tunnel or proxy sends this address to its port.";
         let url = format!("{address}/health/live");
         match get(&self.http, "Dobby's page", &url, &[]).await {
-            Ok(Answer { status: 200, body: Some(body) }) if body["service"] == "dobby" => Ok(()),
+            Ok(Answer { status: 200, body: Some(body), .. }) if body["service"] == "dobby" => {
+                Ok(())
+            }
             Ok(answer) if answer.status == 200 => {
                 Err(refused("Something else than Dobby answers at its address", fix))
             }
@@ -514,7 +528,11 @@ async fn ask(
             "Check the address and this machine's internet connection, then try again.",
         )
     })?;
-    Ok(Answer { status: answer.status.as_u16(), body: serde_json::from_slice(&answer.body).ok() })
+    Ok(Answer {
+        status: answer.status.as_u16(),
+        date: answer.date,
+        body: serde_json::from_slice(&answer.body).ok(),
+    })
 }
 
 fn no_answer(error: &Error) -> Problem {
