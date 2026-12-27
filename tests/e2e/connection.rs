@@ -42,11 +42,11 @@ fn after_an_outage_dobby_connects_again_and_leaves_old_questions_alone() {
 fn an_answer_that_may_have_arrived_is_not_sent_again() {
     let mut club = simulation();
     let sam = club.officer("Sam");
-    let channel = club.discord.channel("general");
+    let dm = club.discord.dm(sam);
     club.start();
     club.will_say("Half of the members.");
     club.discord.fail_next("POST", "/messages", Failure::LoseAnswer);
-    club.ask(sam, channel, "what is a quorum?");
+    club.say(sam, dm, "what is a quorum?");
     assert_eq!(club.discord.written_by_dobby().len(), 1);
     club.end();
 }
