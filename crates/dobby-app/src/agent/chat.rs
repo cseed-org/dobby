@@ -374,12 +374,13 @@ async fn use_tool(
             let to = Destination::Person(caller.user);
             app.services.discord.send(to, &output.message).await.map_err(|error| {
                 // After any other failure it may have arrived.
-                error.told(if error.kind() == ErrorKind::Unreachable {
+                let text = if error.kind() == ErrorKind::Unreachable {
                     "Dobby couldn't send you a DM. Allow DMs from this server and ask again."
                 } else {
                     "Something went wrong with the DM that Dobby sent you. If it isn't there, please \
                      ask again."
-                })
+                };
+                error.told(text)
             })?;
             Ok((Message::new(SENT_PRIVATELY), answered))
         }
