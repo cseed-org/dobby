@@ -18,7 +18,7 @@ use url::Url;
 const CHECKING: &str = "checking a connection";
 const MODEL: &str = "The model";
 const TIME_LIMIT: Duration = Duration::from_secs(20);
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What Dobby does in a server, and nothing more.
 const PERMISSIONS: [(u64, &str); 6] = [
@@ -452,16 +452,20 @@ async fn ask(
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    let (status, bytes) = Http::look(CHECKING, request, MAX_BYTES).await.map_err(|error| {
+    let answer = Http::reply(CHECKING, request, MAX_BYTES).await.map_err(|error| {
         if service == MODEL && error.kind() == ErrorKind::Timeout {
             return asleep();
+        }
+        // Too long for anything that Dobby asks for.
+        if error.kind() == ErrorKind::Internal {
+            return strange(service);
         }
         unsure(
             format!("{service} doesn't answer"),
             "Check the address and this machine's internet connection, then try again.",
         )
     })?;
-    Ok(Answer { status, body: serde_json::from_slice(&bytes).ok() })
+    Ok(Answer { status: answer.status.as_u16(), body: serde_json::from_slice(&answer.body).ok() })
 }
 
 fn no_answer(error: &Error) -> Problem {

@@ -266,7 +266,7 @@ async fn a_task_is_not_made_from_a_channel_that_was_turned_off_meanwhile() {
         store.tasks().add(task, day(TODAY), at(3))
     };
     assert!(propose("In time", Some(at(1))).await.unwrap().is_some());
-    channels.forget(channel(), SAM, at(2)).await.unwrap();
+    channels.forget(channel(), Some(SAM), at(2)).await.unwrap();
     let refused = propose("Too late", Some(at(1))).await.unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Conflict);
     channels.remember(channel(), SAM, at(3)).await.unwrap();

@@ -2,9 +2,11 @@
 //! means: above all, whether a write certainly did nothing.
 
 use dobby_core::{Error, ErrorKind, Result};
-use reqwest::{Method, Request, RequestBuilder, Response, StatusCode, redirect::Policy};
+use reqwest::{
+    Method, Request, RequestBuilder, Response, StatusCode, header::RETRY_AFTER, redirect::Policy,
+};
 use serde::de::DeserializeOwned;
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, fmt, time::Duration};
 
 const CONNECT: Duration = Duration::from_secs(10);
 /// The model's endpoint sends the client on every few minutes until the answer is ready.
@@ -87,25 +89,23 @@ impl Http {
         Self::send(context, request, limit, Ok).await
     }
 
-    /// For when a refusal is worth a closer look, as in `setup` and `doctor`: returns the status,
-    /// whatever it is, and the first `limit` bytes of the answer. Not for a request that changes
-    /// something.
-    pub async fn look(
+    /// Sends it and reads at most `limit` bytes of any answer, whatever its status, for a client
+    /// that has to look at the service's own error. Turn a refusal into an error with
+    /// [`Reply::kind`].
+    pub async fn reply(
         context: &'static str,
         request: RequestBuilder,
-        limit: usize,
-    ) -> Result<(u16, Vec<u8>)> {
+        limit: u64,
+    ) -> Result<Reply> {
+        let (client, request) = request.build_split();
+        let request = request.map_err(|error| failed(context, error))?;
         let work = async {
-            let failed = |error| failed(context, error);
-            let mut response = request.send().await.map_err(failed)?;
-            let mut bytes = Vec::new();
-            while bytes.len() < limit
-                && let Some(chunk) = response.chunk().await.map_err(failed)?
-            {
-                bytes.extend_from_slice(&chunk);
-            }
-            bytes.truncate(limit);
-            Ok((response.status().as_u16(), bytes))
+            let response = client.execute(request).await.map_err(|error| failed(context, error))?;
+            let status = response.status();
+            let wait = response.headers().get(RETRY_AFTER).and_then(|wait| wait.to_str().ok());
+            let retry_after = wait.and_then(|wait| wait.parse().ok()).map(Duration::from_secs);
+            let body = body(context, response, limit).await?;
+            Ok(Reply { status, retry_after, body })
         };
         ACCEPTED.scope(Cell::new(false), work).await
     }
@@ -133,6 +133,27 @@ impl Http {
     }
 }
 
+/// `Debug` hides the body.
+pub struct Reply {
+    pub status: StatusCode,
+    /// How long the service asks to wait, if it says so in seconds.
+    pub retry_after: Option<Duration>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    /// What went wrong, as for the other methods. `None` for a success.
+    pub fn kind(&self) -> Option<ErrorKind> {
+        kind(self.status)
+    }
+}
+
+impl fmt::Debug for Reply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reply").field("status", &self.status).finish_non_exhaustive()
+    }
+}
+
 fn note_accepted(status: StatusCode) {
     if status == StatusCode::SEE_OTHER {
         // Outside `Http::send` there is nobody to tell: a request sent some other way must not panic.
@@ -151,9 +172,13 @@ async fn fetch(
     request: Request,
     limit: u64,
 ) -> Result<Vec<u8>> {
-    let failed = |error| failed(context, error);
-    let mut response = client.execute(request).await.map_err(failed)?;
+    let response = client.execute(request).await.map_err(|error| failed(context, error))?;
     check(context, &response)?;
+    body(context, response, limit).await
+}
+
+async fn body(context: &'static str, mut response: Response, limit: u64) -> Result<Vec<u8>> {
+    let failed = |error| failed(context, error);
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(failed)? {
         bytes.extend_from_slice(&chunk);
@@ -164,13 +189,18 @@ async fn fetch(
     Ok(bytes)
 }
 
-/// A 4xx answer means that the service refused and did nothing. After any other failure a write may
-/// have happened.
 fn check(context: &'static str, response: &Response) -> Result<()> {
     let status = response.status();
     note_accepted(status);
-    let kind = match status.as_u16() {
-        200..=299 => return Ok(()),
+    let error = |kind| Err(Error::new(kind, context).code(status.as_u16().into()));
+    kind(status).map_or(Ok(()), error)
+}
+
+/// A 4xx answer means that the service refused and did nothing. After any other failure a write may
+/// have happened.
+fn kind(status: StatusCode) -> Option<ErrorKind> {
+    Some(match status.as_u16() {
+        200..=299 => return None,
         // Dobby's own key or token was refused.
         401 => ErrorKind::NotConfigured,
         403 => ErrorKind::NotAllowed,
@@ -180,6 +210,5 @@ fn check(context: &'static str, response: &Response) -> Result<()> {
         429 => ErrorKind::RateLimited,
         400..=499 => ErrorKind::InvalidInput,
         _ => ErrorKind::Unavailable,
-    };
-    Err(Error::new(kind, context).code(status.as_u16().into()))
+    })
 }
