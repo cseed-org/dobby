@@ -266,15 +266,18 @@ async fn every_action_goes_to_its_service_by_name_and_version() {
     let server = MockServer::start().await;
     let expected = [
         (Service::Notion, "notion", "20261211_00", "NOTION_SEARCH_NOTION_PAGE"),
+        (Service::Notion, "notion", "20261211_00", "NOTION_FETCH_ROW"),
         (Service::Notion, "notion", "20261211_00", "NOTION_GET_PAGE_MARKDOWN"),
         (Service::Notion, "notion", "20261211_00", "NOTION_CREATE_NOTION_PAGE"),
         (Service::Notion, "notion", "20261211_00", "NOTION_APPEND_TEXT_BLOCKS"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_FIND_FILE"),
+        (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_GET_FILE_METADATA"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_TRASH_FILE"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_CREATE_PERMISSION"),
         (Service::GoogleDocs, "googledocs", "20261214_00", "GOOGLEDOCS_GET_DOCUMENT_PLAINTEXT"),
         (Service::GoogleDocs, "googledocs", "20261214_00", "GOOGLEDOCS_CREATE_DOCUMENT"),
         (Service::GoogleDocs, "googledocs", "20261214_00", "GOOGLEDOCS_INSERT_TEXT_ACTION"),
+        (Service::GoogleDocs, "googledocs", "20261214_00", "GOOGLEDOCS_REPLACE_ALL_TEXT"),
         (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_GET_USER_INFO"),
         (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_GET_IG_USER_MEDIA"),
         (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_POST_IG_USER_MEDIA"),

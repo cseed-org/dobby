@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// The answer without Composio's wrappers. A `data` that is a list is the service's own.
-fn inner(answer: &Value) -> &Value {
+pub fn inner(answer: &Value) -> &Value {
     let mut inner = answer;
     for _ in 0..2 {
         let wrapped = ["response_data", "data"].iter().filter_map(|name| inner.get(name));
