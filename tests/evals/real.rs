@@ -4,7 +4,7 @@
 
 use crate::{
     Talk,
-    case::{self, Case, Said, What},
+    case::{self, Case, Gap, Said, What},
     extraction, run,
 };
 use async_trait::async_trait;
@@ -285,7 +285,7 @@ async fn the_table_says_how_often_each_case_passed_and_why_not() {
         |lane: &str, tools: &[&str]| text(&json!({"lane": lane, "tools": tools}).to_string());
     let invite = json!({
         "title": "Design review", "start": "2026-12-31T14:00", "end": null, "location": null,
-        "description": null, "guests": ["maya"], "email_guests": null, "calendar": null,
+        "description": null, "guests": ["maya nobody"], "email_guests": null, "calendar": null,
     });
     let notes = json!({
         "summary": "The picnic is on the lawn.", "decisions": ["Hold it on the lawn"],
@@ -314,7 +314,11 @@ async fn the_table_says_how_often_each_case_passed_and_why_not() {
     }
     let client = connect(&folder.path().join("dobby.toml"), None).unwrap();
     let mut table = String::new();
-    let cases = cases(&["greeting-capabilities", "invite-known-person"]);
+    let mut cases = cases(&["greeting-capabilities", "invite-known-person"]);
+    // Made up here, because the real ones get closed.
+    let shows = "create_meeting refused it".to_owned();
+    let invites = cases.iter_mut().find(|case| case.id == "invite-known-person").unwrap();
+    invites.gap = Some(Gap { name: "made_up".into(), shows });
     let ended = report(Arc::new(client), &cases, 3, |line| table += &format!("{line}\n")).await;
     assert!(ended, "{table}");
     assert_eq!(model.unexpected(), [""; 0]);
