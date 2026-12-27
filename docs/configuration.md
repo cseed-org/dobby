@@ -69,6 +69,9 @@ dashboard, Dobby can do only what both you and Dobby's token may do.
 
 ## Connections
 
+**Give the club's Notion and Google accounts only pages and folders that every officer may see.** Any officer can find, and
+ask Dobby about, everything these accounts can open, also what wasn't shared with that officer.
+
 The officer dashboard is the main one: it covers people, events, purchases, design requests and the club calendar. Dobby
 doesn't see anyone's personal calendar.
 

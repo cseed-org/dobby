@@ -96,6 +96,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   channel is left out, unless the digest is posted in that channel.
   It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
   with `/task`, or at a meeting recorded in person is not in it.
+- **Documents:** any officer can find, and ask about, every document that the club's Notion and Google accounts can open,
+  also one that wasn't shared with that officer. Notion and Google tell Dobby only what the club's accounts may see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings
