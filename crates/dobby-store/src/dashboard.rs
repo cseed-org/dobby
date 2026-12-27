@@ -1,7 +1,7 @@
 //! What Dobby remembers for the dashboard's features: what it already told people, and the requests
 //! that people are filling in.
 
-use crate::{Store, from_db, from_ms, to_db, to_ms};
+use crate::{Reindex, Store, from_db, from_ms, to_db, to_ms};
 use dobby_core::{
     Result, Sensitive,
     ids::{ChannelId, MessageId, UserId},
@@ -231,7 +231,7 @@ impl OpenRequests<'_> {
     /// Removes those that nobody touched since then, and every copy of closed ones.
     pub async fn forget(self, before: Timestamp) -> Result<usize> {
         self.0
-            .purge("forgetting old requests", move |db| {
+            .purge("forgetting old requests", Reindex::Soon, move |db| {
                 db.execute("DELETE FROM open_requests WHERE updated_at < ?1", [to_ms(before)])
             })
             .await
