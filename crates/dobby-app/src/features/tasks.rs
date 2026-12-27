@@ -206,11 +206,11 @@ async fn remove(app: &App, caller: &Caller, id: TaskId) -> Result<Sensitive> {
     }
 }
 
-/// The channel it is made in, by which the digest judges who may read of it. Without one, as in a DM,
-/// it is in no digest. That goes for a thread too: Discord's command doesn't get its parent this far.
+/// The channel or thread it is made in, by which the digest judges who may read of it. Without one, as
+/// in a DM or in a thread whose channel Discord didn't say, it is in no digest.
 async fn place(app: &App, caller: &Caller) -> Option<ChannelPlace> {
     caller.guild?;
-    let place = ChannelPlace { id: caller.channel, parent: None };
+    let place = ChannelPlace { id: caller.channel, parent: caller.parent };
     match propose::is_whole(app, place).await {
         Ok(is_whole) => is_whole.then_some(place),
         Err(error) => {

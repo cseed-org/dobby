@@ -285,8 +285,14 @@ mod tests {
             (press(), TestApp::OFFICER, Type::DeferredUpdateMessage, false),
             (press(), TestApp::STRANGER, Type::ChannelMessageWithSource, true),
         ] {
-            let request =
-                Request { user, roles: None, channel: TestApp::CHANNEL, guild: None, kind };
+            let request = Request {
+                user,
+                roles: None,
+                channel: TestApp::CHANNEL,
+                parent: None,
+                guild: None,
+                kind,
+            };
             let response = first_response(&test.app.plan(request).await);
             let flags = response.data.and_then(|data| data.flags).unwrap_or(MessageFlags::empty());
             assert_eq!(response.kind, expected);

@@ -11,11 +11,12 @@ use dobby_app::{
 };
 use dobby_core::{
     clock::Clock,
-    ids::{ChannelId, UserId},
-    ports::discord::{ChannelInfo, ChannelPlace, Destination, Member},
+    ids::{ChannelId, MessageId, UserId},
+    ports::discord::{ChannelInfo, ChannelPlace, Destination, Member, MessageRef, PostedMessage},
     schedule::Weekday,
     visibility::{ChannelAccess, Place},
 };
+use dobby_store::{DecisionStatus, Fingerprint, NewClaim, NewDecision, NewTopic};
 use dobby_testkit::TestApp;
 use jiff::{ToSpan, civil::time};
 use std::time::Duration;
@@ -92,5 +93,56 @@ async fn a_task_reaches_its_owner_and_no_one_else() {
             assert_eq!(sent.to, Destination::Person(organizer));
             assert!(!sent.message.text().contains("quokka"));
         }
+    });
+}
+
+#[tokio::test]
+async fn the_digest_tells_only_decisions_that_all_its_readers_can_see() {
+    let test = TestApp::new(&features::digest::features()).await;
+    let (app, store) = (&test.app, &test.app.services.store);
+    let access =
+        ChannelAccess { view_channel: true, read_message_history: true, place: Place::Channel };
+    test.discord.edit(|state| {
+        for (person, channel) in [
+            (TestApp::OFFICER, TestApp::CHANNEL),
+            (READER, TestApp::CHANNEL),
+            (TestApp::OFFICER, SECRET),
+        ] {
+            state.access.insert((person, channel), access);
+        }
+    });
+    let plan =
+        DigestPlan { channel: TestApp::CHANNEL, day: Weekday::Monday, time: time(9, 0, 0, 0) };
+    let changes = DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap();
+    store.settings().apply(changes, None, app.now()).await.unwrap();
+    work(&test).await;
+
+    for (id, channel, subject) in [(11, TestApp::CHANNEL, "mixer"), (12, SECRET, "zanzibar")] {
+        store.channels().remember([channel].into(), TestApp::OFFICER, app.now()).await.unwrap();
+        let at = MessageRef { channel, message: MessageId::new(id) };
+        let message = PostedMessage { at, ..TestApp::posted(id, subject) };
+        let read = vec![(at.message, Fingerprint::of(&message))];
+        store.messages().save(vec![message], app.now()).await.unwrap();
+        let sources = vec![at.message];
+        let topic = NewTopic {
+            title: subject.into(),
+            claims: vec![NewClaim { text: subject.into(), sources: sources.clone() }],
+            decisions: vec![NewDecision {
+                subject: subject.into(),
+                value: "May 9".into(),
+                status: DecisionStatus::Decided,
+                sources,
+            }],
+        };
+        let quiet = store.messages().to_summarize(app.now(), app.now()).await.unwrap()[0];
+        assert_eq!(quiet.channel, channel);
+        store.topics().add(quiet, read, vec![topic], app.now()).await.unwrap().unwrap();
+    }
+    test.clock.set("2026-12-28T17:00:00Z".parse().unwrap());
+    work(&test).await;
+    test.discord.edit(|state| {
+        let [post] = &state.sent[..] else { panic!("{} posts", state.sent.len()) };
+        assert_eq!(post.to, Destination::Channel(TestApp::CHANNEL));
+        assert_eq!(post.message.text(), "**Weekly digest**\n\n**Decided**\n- mixer: May 9");
     });
 }

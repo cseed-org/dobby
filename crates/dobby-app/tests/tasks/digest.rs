@@ -12,7 +12,7 @@ use dobby_core::{
     ids::{ChannelId, UserId},
     ports::{
         dashboard::{Event, EventStatus, Reader},
-        discord::{ChannelPlace, Destination},
+        discord::{ChannelInfo, ChannelPlace, Destination},
     },
     schedule::{Schedule, Weekday},
     visibility::{ChannelAccess, Place, VisibleChannels},
@@ -31,7 +31,8 @@ const SECRET: ChannelId = ChannelId::new(31);
 /// Stands in for the memory lane. Keeps the time it was asked about.
 #[derive(Default)]
 struct Fixture {
-    decisions: Vec<(ChannelId, &'static str)>,
+    /// With the note behind it.
+    decisions: Vec<(ChannelId, &'static str, &'static str)>,
     /// On the dashboard, the latest first as it gives them.
     events: Vec<Event>,
     /// Someone who is no officer reads the digest's channel and the test channel.
@@ -48,7 +49,7 @@ impl DigestSources for Fixture {
         if let Some(happens) = self.meanwhile.lock().unwrap().take() {
             happens();
         }
-        Ok(self.decisions.iter().map(|(id, _)| ChannelPlace { id: *id, parent: None }).collect())
+        Ok(self.decisions.iter().map(|(id, ..)| ChannelPlace { id: *id, parent: None }).collect())
     }
 
     async fn decisions(
@@ -56,9 +57,9 @@ impl DigestSources for Fixture {
         _: &App,
         _: Range<Timestamp>,
         channels: &VisibleChannels,
-    ) -> Result<Vec<Sensitive>> {
-        let visible = self.decisions.iter().filter(|(channel, _)| channels.contains(*channel));
-        Ok(visible.map(|(_, text)| (*text).into()).collect())
+    ) -> Result<Vec<(Sensitive, &'static str)>> {
+        let visible = self.decisions.iter().filter(|(channel, ..)| channels.contains(*channel));
+        Ok(visible.map(|(_, text, note)| ((*text).into(), *note)).collect())
     }
 }
 
@@ -123,7 +124,7 @@ fn ended(due: &str, end: DigestEnd) -> Option<LastDigest> {
 #[tokio::test]
 async fn it_is_short_and_uses_only_what_all_its_readers_can_see() {
     let fixture = Fixture {
-        decisions: vec![(TestApp::CHANNEL, "Mixer: May 9"), (SECRET, "Budget: secret")],
+        decisions: vec![(TestApp::CHANNEL, "Mixer: May 9", ""), (SECRET, "Budget: secret", "")],
         events: vec![
             event("After a week", "2027-01-06T02:00:00Z"),
             event("Workshop", "2027-01-03T02:00:00Z"),
@@ -176,6 +177,42 @@ async fn a_task_from_a_channel_that_one_reader_cannot_see_is_left_out() {
     world.set("2026-12-28T17:00:00Z");
     world.work().await;
     assert!(posts(&world).is_empty(), "and nothing else means no post at all");
+}
+
+#[tokio::test]
+async fn a_task_from_a_thread_is_in_it_only_if_all_its_readers_can_read_the_thread() {
+    let (world, _) = world(Fixture::default()).await;
+    let [public, hidden, private, unknown] = [32, 33, 34, 35].map(ChannelId::new);
+    world.test.discord.edit(|state| {
+        state.channels.push(ChannelInfo { id: SECRET, name: "board".into(), category: None });
+        for (thread, channel) in [
+            (public, TestApp::CHANNEL),
+            (hidden, SECRET),
+            (private, TestApp::CHANNEL),
+            (unknown, TestApp::CHANNEL),
+        ] {
+            state.threads.insert(thread, (channel, None));
+        }
+        for (person, is_member) in [(SAM, true), (ROBIN, false)] {
+            let place = Place::PrivateThread { is_member, manage_threads: false };
+            let access = ChannelAccess { place, ..state.access[&(SAM, DIGEST)] };
+            state.access.insert((person, private), access);
+        }
+    });
+    for (title, thread, parent) in [
+        ("Book the room", public, Some(TestApp::CHANNEL)),
+        ("Hidden channel", hidden, Some(SECRET)),
+        ("Private thread", private, Some(TestApp::CHANNEL)),
+        ("Channel not said", unknown, None),
+    ] {
+        world.own_in(ChannelPlace { id: thread, parent }, SAM, title, "Dec 30").await;
+    }
+    world.set(TRIES[0]);
+    world.work().await;
+    assert_eq!(
+        posts(&world),
+        ["**Weekly digest**\n\n**Due this week**\n- **Book the room**, due Wed, Dec 30 (Sam)"]
+    );
 }
 
 #[tokio::test]
@@ -304,7 +341,10 @@ async fn four_days_are_enough_also_when_the_clocks_go_forward_in_between() {
 async fn long_texts_and_line_breaks_stay_one_short_line() {
     let long: &str = "Marigold ".repeat(100).leak();
     let fixture = Fixture {
-        decisions: vec![(TestApp::CHANNEL, "Mixer\n\n# Late\r\n- May 9"), (TestApp::CHANNEL, long)],
+        decisions: vec![
+            (TestApp::CHANNEL, "Mixer\n\n# Late\r\n- May 9", ""),
+            (TestApp::CHANNEL, long, " (proposed)"),
+        ],
         events: vec![event("Demo\n**day**", "2027-01-02T02:00:00Z")],
         ..Fixture::default()
     };
@@ -315,6 +355,9 @@ async fn long_texts_and_line_breaks_stay_one_short_line() {
     assert!(post.contains("\n- Mixer # Late - May 9\n- Marigold"), "{post}");
     assert!(post.contains(r"- **Demo \*\*day\*\***, Fri, Jan 1"), "{post}");
     assert!(post.lines().all(|line| line.chars().count() <= 2 + 150), "{post}");
+    // Cut off, it would look decided.
+    let is_marked = |line: &str| line.starts_with("- Marigold") && line.ends_with(" (proposed)");
+    assert!(post.lines().any(is_marked), "{post}");
 }
 
 #[tokio::test]

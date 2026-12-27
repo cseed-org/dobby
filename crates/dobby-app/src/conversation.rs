@@ -155,7 +155,8 @@ impl App {
             return Err(Error::new(ErrorKind::NotAllowed, "routing a message"));
         }
         let (user, channel) = (message.author, message.at.channel);
-        let caller = Caller { user, level, channel, thread: None, guild: message.guild };
+        let (parent, guild) = (message.parent, message.guild);
+        let caller = Caller { user, level, channel, thread: None, parent, guild };
         let call = ConversationCall { caller, message, thread: Arc::clone(thread) };
         handler.run(self, call).await
     }

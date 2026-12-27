@@ -76,7 +76,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs` |
 | Finance and member contact records never reach the model | Waits for the dashboard |
 | DMs are only about the person's own reminders, requests and onboarding | Waits for reminders |
-| The digest uses only channels that all its readers can see | Waits for the digest |
+| The digest uses only channels that all its readers can see | `tasks.rs` |
 | No audio or transcript is left after success, failure or a crash | Waits for meetings |
 
 ## Before a release
