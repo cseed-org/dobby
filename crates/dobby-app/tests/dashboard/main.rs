@@ -1,6 +1,7 @@
 //! What Dobby does with the officer dashboard, on the fakes and a real database.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod agenda;
 mod calendar;
 mod countdown;
 mod onboarding;

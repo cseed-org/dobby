@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     App, Caller, Feature, HelpEntry,
+    app::SENT_A_DM,
     conversation::{Conversation, ConversationCall, ConversationHandler, ConversationSpec},
     tool::Effect,
 };
@@ -134,6 +135,8 @@ enum Answered {
     Talk(Sensitive),
     /// Code answered. The model may know which tool did, not what it said.
     Tool(&'static str),
+    /// Code asked for something that the tool needs. The answer to it comes next.
+    Asked(&'static str),
 }
 
 /// One request on its way through the lanes.
@@ -145,6 +148,8 @@ struct Turn<'a> {
     audience: Audience,
     /// What the person attached. The model doesn't see them.
     files: Vec<Attachment>,
+    /// Where it can go on as well as where they asked: in their DMs.
+    goes_on_in: Option<ChannelId>,
 }
 
 impl Turn<'_> {
@@ -229,8 +234,8 @@ impl Conversation for Talk {
                 work.await
             }
         };
-        let (reply, exchange) = result?;
-        if let Some(exchange) = exchange {
+        let (reply, exchanges) = result?;
+        for exchange in exchanges {
             self.remember(exchange);
         }
         Ok(Some(reply))
@@ -244,13 +249,14 @@ impl Talk {
         caller: Caller,
         message: &PostedMessage,
         question: &str,
-    ) -> Result<(Message, Option<Exchange>)> {
+    ) -> Result<(Message, Vec<Exchange>)> {
         let audience = match caller.guild {
             Some(_) => Audience::Channel(caller.channel),
             None => Audience::Person(caller.user),
         };
         let files = message.attachments.clone();
-        let mut turn = Turn { app, caller, scope: redaction_scope()?, audience, files };
+        let mut turn =
+            Turn { app, caller, scope: redaction_scope()?, audience, files, goes_on_in: None };
         let (earlier, from) = self.earlier(app, caller, message.at).await;
         let request = asked(&mut turn, &earlier, question)?;
         let (lane, tools) = route(app, caller, &turn.scope, &request, audience).await?;
@@ -267,7 +273,11 @@ impl Talk {
             from: if matches!(answer, Answered::Talk(_)) { from } else { vec![] },
             answer,
         };
-        Ok((reply, answer.map(exchange)))
+        let mut exchanges: Vec<_> = answer.map(exchange).into_iter().collect();
+        if let (Some(place), Some(asked)) = (turn.goes_on_in, exchanges.first()) {
+            exchanges.push(Exchange { place, ..asked.clone() });
+        }
+        Ok((reply, exchanges))
     }
 
     /// This person's last exchanges here, oldest first, each with its question, and all questions
@@ -352,8 +362,10 @@ fn asked(turn: &mut Turn<'_>, earlier: &[(String, Answered)], last: &str) -> Res
         parts.push(RedactedText::fixed("Earlier requests:"));
         for (question, answer) in earlier {
             parts.push(turn.redact(question)?);
-            if let Answered::Tool(name) = answer {
-                parts.push(used(name));
+            match answer {
+                Answered::Tool(name) => parts.push(used(name)),
+                Answered::Asked(name) => parts.push(asked_back(name)),
+                Answered::Talk(_) => {}
             }
         }
     }
@@ -365,6 +377,12 @@ fn asked(turn: &mut Turn<'_>, earlier: &[(String, Answered)], last: &str) -> Res
 fn used(tool: &'static str) -> RedactedText {
     let parts = ["(Dobby answered with the tool ", tool, ")"].map(RedactedText::fixed);
     RedactedText::join(&parts, "")
+}
+
+fn asked_back(tool: &'static str) -> RedactedText {
+    let parts =
+        ["(Nothing is done yet. For the tool ", tool, ", Dobby asked who or what is meant)"];
+    RedactedText::join(&parts.map(RedactedText::fixed), "")
 }
 
 async fn now(turn: &mut Turn<'_>) -> Result<RedactedText> {
@@ -434,7 +452,16 @@ async fn use_tool(
             match app.ask_approval(name, caller, arguments, files).await {
                 Ok(answer) => Ok((answer, answered)),
                 Err(error) if *rule == ApprovalRule::Requester => {
-                    Ok((failed_for_them(app, caller, error).await?, None))
+                    if error.question().is_none() {
+                        return Ok((failed_for_them(app, caller, error).await?, None));
+                    }
+                    // Their answer can come where the question is, too.
+                    let mut reply = Message::error(&error);
+                    if caller.guild.is_some() {
+                        turn.goes_on_in = Some(app.send_dm(caller, &reply).await?.channel);
+                        reply = Message::new(SENT_A_DM);
+                    }
+                    Ok((reply, Some(Answered::Asked(name))))
                 }
                 Err(error) => Err(error),
             }
@@ -483,6 +510,7 @@ async fn talk(
                     RedactedText::join(&[RedactedText::fixed("Dobby:"), answer], " ")
                 }
                 Answered::Tool(name) => used(name),
+                Answered::Asked(name) => asked_back(name),
             });
         }
         said.push(RedactedText::fixed("Now they say:"));
@@ -508,7 +536,7 @@ async fn talk(
             let tool = turn.app.registry.tool(name);
             tool.is_some_and(|tool| matches!(tool.effect, Effect::Write(..)))
         }
-        Answered::Talk(_) => false,
+        Answered::Talk(_) | Answered::Asked(_) => false,
     });
     if lane == Lane::Chat && claims_a_change(said.expose(), had_card) {
         outro.push_str(ONLY_TALK);

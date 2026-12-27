@@ -14,7 +14,7 @@ mod settings;
 pub mod sign_in;
 mod welcome;
 
-use crate::config::Config;
+use crate::{config::Config, disk::Space};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -63,6 +63,8 @@ pub struct Site {
     checker: Checker,
     /// The club's server.
     guild: Option<GuildId>,
+    /// How much space is left for Dobby's data.
+    space: Box<dyn Fn() -> Space + Send + Sync>,
     requests: Semaphore,
     /// How long a browser may take to send a form.
     wait_for_form: Duration,
@@ -108,6 +110,10 @@ impl Site {
                 key: Checker::parse_key(key).ok_or(wrong("reading dashboard.sign_in_key"))?,
             },
             guild: config.discord.guild_id,
+            space: {
+                let folder = config.data_dir.clone();
+                Box::new(move || Space::in_folder(&folder))
+            },
             requests: Semaphore::new(REQUESTS_AT_ONCE),
             wait_for_form: Duration::from_secs(10),
             wait_for_names: Duration::from_secs(5),
@@ -365,7 +371,11 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         let (discord, health) =
             tokio::join!(site.app.services.discord.roles(), site.app.connector_health());
         let zone = site.app.time_zone().await?;
-        Ok(page(StatusCode::OK, pages::home(&visitor, discord.is_ok(), &health?, &zone)))
+        // Only admins can do something about it.
+        let is_admin = visitor.session.admin_until.is_some();
+        let shortage = if is_admin { (site.space)().shortage() } else { None };
+        let shown = pages::home(&visitor, shortage.as_deref(), discord.is_ok(), &health?, &zone);
+        Ok(page(StatusCode::OK, shown))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
 }

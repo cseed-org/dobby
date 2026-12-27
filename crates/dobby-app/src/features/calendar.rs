@@ -1,4 +1,7 @@
-//! Changes to the club's calendar on the dashboard, each on a card first, and `/email`.
+//! The club's calendar on the dashboard: `/events`, changes, each on a card first, and `/email`.
+
+mod agenda;
+mod guests;
 
 use crate::{
     App, Feature, HelpEntry,
@@ -13,9 +16,7 @@ use dobby_core::{
     ids::UserId,
     output::{Message, Visibility},
     ports::{
-        dashboard::{
-            Field, Invitee, Meeting, MeetingChange, Moment, NewMeeting, Officer, Reader, Revision,
-        },
+        dashboard::{Field, Meeting, MeetingChange, Moment, NewMeeting, Reader, Revision},
         model::ToolDefinition,
     },
 };
@@ -37,7 +38,6 @@ const DAYS_AHEAD: i32 = 180;
 const MAX_TITLE: usize = 200;
 const MAX_PLACE: usize = 500;
 const MAX_TEXT: usize = 10_000;
-const MAX_GUESTS: usize = 200;
 
 pub fn features() -> Vec<Box<dyn Feature>> {
     vec![Box::new(Calendar)]
@@ -55,15 +55,23 @@ impl Feature for Calendar {
     }
 
     fn help(&self) -> Vec<HelpEntry> {
-        vec![HelpEntry {
-            usage: "/email",
-            description: "Where your meeting invitations go",
-            access: AccessLevel::Officer,
-        }]
+        let entry =
+            |usage, description| HelpEntry { usage, description, access: AccessLevel::Officer };
+        vec![
+            entry(
+                "/events [when] [until] [except]",
+                "What is on the club calendar: meetings, events and programs",
+            ),
+            entry("/email", "Where your meeting invitations go"),
+        ]
     }
 
     fn commands(&self) -> Vec<CommandSpec> {
-        vec![CommandSpec::new::<EmailCommand>(AccessLevel::Officer, Visibility::Private, Calendar)]
+        let (access, reply) = (AccessLevel::Officer, Visibility::Private);
+        vec![
+            CommandSpec::new::<agenda::EventsCommand>(access, reply, agenda::Agenda),
+            CommandSpec::new::<EmailCommand>(access, reply, Calendar),
+        ]
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -76,6 +84,7 @@ impl Feature for Calendar {
             tool(create_definition(), Box::new(Create)),
             tool(change_definition(), Box::new(Change)),
             tool(delete_definition(), Box::new(Delete)),
+            agenda::tool(),
         ]
     }
 }
@@ -113,7 +122,8 @@ fn create_definition() -> ToolDefinition {
                 "guests": {
                     "type": ["array", "null"],
                     "items": {"type": "string"},
-                    "description": "Officers by full name or @mention, and teams by name. Never emails."
+                    "description": "Whom to invite, exactly as the person said it: a first or full name, an \
+                                    @mention, or a team. Never add anyone, and never emails."
                 },
                 "email_guests": {
                     "type": ["boolean", "null"],
@@ -280,45 +290,6 @@ enum CalendarName {
     External,
 }
 
-/// Guests, and their names for the card. Each has to be clear: nobody is invited by a guess.
-fn guests(wanted: &[String], officers: &[Officer]) -> Result<(Vec<Invitee>, Vec<String>)> {
-    let (mut invitees, mut names) = (vec![], vec![]);
-    for guest in wanted {
-        let guest = guest.trim();
-        let mention = guest.trim_start_matches(['<', '@', '!']).trim_end_matches('>');
-        let person: Option<UserId> = mention.parse().ok();
-        let same = |name: &str| name.to_lowercase() == guest.to_lowercase();
-        let mut found: Vec<(Invitee, &str)> = vec![];
-        for officer in officers.iter().filter(|officer| officer.active) {
-            let name = officer.name.expose();
-            if same(name) || (person.is_some() && officer.discord_id == person) {
-                found.push((Invitee::User(officer.id.clone()), name));
-            }
-            for team in officer.teams.iter().filter(|team| same(team.name.expose())) {
-                let team = (Invitee::Subteam(team.id.clone()), team.name.expose());
-                if !found.contains(&team) {
-                    found.push(team);
-                }
-            }
-        }
-        let mut found = found.into_iter();
-        let (Some((invitee, name)), None) = (found.next(), found.next()) else {
-            return Err(refuse(
-                "Dobby isn't sure who one of the guests is. Use the full name on the dashboard, or \
-                 @mention them.",
-            ));
-        };
-        if !invitees.contains(&invitee) {
-            invitees.push(invitee);
-            names.push(name.to_owned());
-        }
-    }
-    if invitees.len() > MAX_GUESTS {
-        return Err(refuse("That is too many guests. Invite a team instead."));
-    }
-    Ok((invitees, names))
-}
-
 #[async_trait]
 impl WriteTool for Create {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
@@ -334,7 +305,7 @@ impl WriteTool for Create {
         let (invitees, names) = if wanted_guests.is_empty() {
             (vec![], vec![])
         } else {
-            guests(&wanted_guests, &app.services.dashboard.officers().await?)?
+            guests::find(&wanted_guests, &app.services.dashboard.officers().await?)?
         };
         let send_invites = !invitees.is_empty() && wanted.email_guests.unwrap_or(true);
         let calendar = wanted.calendar.unwrap_or(CalendarName::Internal);
