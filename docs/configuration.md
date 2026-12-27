@@ -27,7 +27,7 @@ In the container, everything is in the `data` volume, at `/data`:
 `docker compose run --rm dobby backup` copies the database while Dobby runs, and never replaces a file. A backup leaves out
 messages and their search index: after a restore, Dobby reads recent messages from Discord again. It doesn't hold the
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
-actions that wait or were done, such as posts.
+actions that wait or ended in the last 30 days, such as posts.
 
 After a restore, no approval card from before works, so ask again for what was still waiting. Jobs that were due while Dobby
 was off run, except those that must not happen twice, such as sending a reminder: they are skipped.
@@ -40,6 +40,7 @@ was off run, except those that must not happen twice, such as sending a reminder
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
 | Weekly digest: channel and time | **To fill in**. It uses only channels that everyone who can see the digest's channel can also see |
 | Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
+| Channel for what a second officer has to approve, such as public posts | The channel where someone asked |
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 

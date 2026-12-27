@@ -3,4 +3,5 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
+mod discord;
 mod lifecycle;
