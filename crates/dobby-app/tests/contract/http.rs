@@ -135,3 +135,14 @@ async fn a_lost_or_broken_answer_may_have_had_an_effect() {
     let nobody: Error = send(&http(), Method::POST, "http://127.0.0.1:1".into()).await.unwrap_err();
     assert_eq!(nobody.kind(), ErrorKind::Unavailable);
 }
+
+#[tokio::test]
+async fn a_request_sent_without_the_helpers_does_not_panic() {
+    let server = MockServer::start().await;
+    let moved = ResponseTemplate::new(303).insert_header("location", "/result");
+    Mock::given(path("/start")).respond_with(moved).mount(&server).await;
+    Mock::given(path("/result")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+    let http = Http::following_results(LIMIT).unwrap();
+    let response = http.request(Method::POST, &(server.uri() + "/start")).send().await;
+    assert_eq!(response.unwrap().status(), 200);
+}

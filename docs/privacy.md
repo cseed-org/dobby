@@ -31,6 +31,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Meeting audio | In memory only, until the notes are made |
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Meeting notes | In the officer dashboard |
+| What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
 | Log of actions | Who did what and when, never the content |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. No messages and no search index of them. They stay until an admin deletes them |
 
@@ -41,6 +42,8 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
 
 - your question or request, and the messages or summaries needed to answer it;
+- when you mention Dobby or write it a DM: that message, and your own last exchanges with it there, at most six from the
+  last 30 minutes. Nobody else's messages go along. What a tool answered is left out: the model only learns which tool it was;
 - messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
 - DMs from people outside the club, if the Instagram relay is on;
 - text from Notion or Drive, when your request needs it;
