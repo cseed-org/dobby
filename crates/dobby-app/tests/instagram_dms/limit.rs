@@ -122,6 +122,27 @@ async fn more_than_dobby_can_list_is_not_dropped_in_silence() {
 }
 
 #[tokio::test]
+async fn missing_messages_are_told_also_right_after_the_other_line() {
+    let world = world().await;
+    let mut answers = vec![list((1..=23).rev().map(|n| first_dm(n).0).collect()), account()];
+    answers.extend((1..=20).map(|n| first_dm(n).1));
+    world.poll(answers).await;
+    let more = "More than 100 conversations on Instagram have news at once";
+    assert_eq!((world.shown(WAITS), world.shown(more)), (1, 0));
+    // Two floods of new people within the same hour.
+    for flood in 1..=2 {
+        let page = |page: u32| {
+            let id = |n: u32| format!("f{flood}-{page}-{n}");
+            let mut list = list((0..20).map(|n| conversation(&id(n), "12:03:00")).collect());
+            list["paging"] = json!({"next": "more", "cursors": {"after": "next"}});
+            list
+        };
+        world.poll((1..=5).map(page).collect()).await;
+        assert_eq!((world.shown(WAITS), world.shown(more)), (1, 1), "flood {flood}");
+    }
+}
+
+#[tokio::test]
 async fn the_threads_of_a_run_count_in_that_run() {
     let world = world().await;
     // A real clock moves on while Dobby works.

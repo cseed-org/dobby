@@ -45,6 +45,8 @@ pub struct DmBacklog {
     pub is_untold: bool,
     /// The channel was told that something waits.
     pub was_told: bool,
+    /// The channel was told that there was more news than Dobby can list.
+    pub was_told_of_missing: bool,
 }
 
 /// A message that was handled.
@@ -190,7 +192,9 @@ impl Dms<'_> {
                     "SELECT (SELECT count(*) FROM dm_threads WHERE opened_at > ?1 AND opened_at <= ?2),
                             count(*), coalesce(max(waiting_since > coalesce(told_at, -1)), 0),
                             EXISTS (SELECT 1 FROM dm_conversations
-                                    WHERE told_at > ?1 AND told_at <= ?2)
+                                    WHERE told_at > ?1 AND told_at <= ?2),
+                            EXISTS (SELECT 1 FROM dm_conversations
+                                    WHERE told_of_missing_at > ?1 AND told_of_missing_at <= ?2)
                      FROM dm_conversations c
                      WHERE waiting_since IS NOT NULL AND NOT EXISTS
                          (SELECT 1 FROM dm_threads WHERE conversation = c.id AND closed_at IS NULL)",
@@ -201,6 +205,7 @@ impl Dms<'_> {
                         waiting: row.get(1)?,
                         is_untold: row.get(2)?,
                         was_told: row.get(3)?,
+                        was_told_of_missing: row.get(4)?,
                     })
                 })
             })
@@ -213,6 +218,20 @@ impl Dms<'_> {
             .write("noting what was said about Instagram", move |db| {
                 db.execute(
                     "UPDATE dm_conversations SET told_at = ?1 WHERE waiting_since IS NOT NULL",
+                    [to_ms(now)],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Notes that the channel knows that there was more news than Dobby can list.
+    pub async fn told_of_missing(self, now: Timestamp) -> Result<()> {
+        self.0
+            .write("noting what was said about missing Instagram messages", move |db| {
+                db.execute(
+                    "UPDATE dm_conversations SET told_of_missing_at = ?1
+                     WHERE waiting_since IS NOT NULL",
                     [to_ms(now)],
                 )?;
                 Ok(())
@@ -463,7 +482,7 @@ mod tests {
         let (store, _folder) = store();
         let dms = store.dms();
         let backlog = async |seconds| {
-            let DmBacklog { opened, waiting, is_untold, was_told } =
+            let DmBacklog { opened, waiting, is_untold, was_told, .. } =
                 dms.backlog(at(seconds)).await.unwrap();
             (opened, waiting, is_untold, was_told)
         };
@@ -480,6 +499,13 @@ mod tests {
         assert_eq!(backlog(6).await, (2, 2, true, true));
         assert_eq!(backlog(4 + HOUR).await, (0, 2, true, false));
         assert_eq!(backlog(0).await, (0, 2, true, false), "the clock was set back");
+
+        let of_missing =
+            async |seconds| dms.backlog(at(seconds)).await.unwrap().was_told_of_missing;
+        assert!(!of_missing(6).await, "the two have an hour each");
+        dms.told_of_missing(at(7)).await.unwrap();
+        assert!(of_missing(8).await && !of_missing(7 + HOUR).await);
+        assert_eq!(backlog(8).await, (2, 2, true, true));
     }
 
     #[tokio::test]

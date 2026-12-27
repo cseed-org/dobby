@@ -63,7 +63,7 @@ pub(super) async fn pass_on(app: &App, relay: RelayTo) -> Result<()> {
     let dms = app.services.store.dms();
     let (changed, is_complete) = changed(app, relay.since).await?;
     // Before anything is noted: if it can't be said now, the next run finds the same again.
-    let is_told = !is_complete && !dms.backlog(app.now()).await?.was_told;
+    let is_told = !is_complete && !dms.backlog(app.now()).await?.was_told_of_missing;
     if is_told {
         tell(app, relay.channel, None).await?;
     }
@@ -74,7 +74,7 @@ pub(super) async fn pass_on(app: &App, relay: RelayTo) -> Result<()> {
         dms.wait(&conversation.id, conversation.changed_at, noted_at).await?;
     }
     if is_told {
-        dms.told(app.now()).await?;
+        dms.told_of_missing(app.now()).await?;
     }
     let next = dms.waiting(has_room(app).await?).await?;
     let result = if next.is_empty() { Ok(()) } else { pass_on_all(app, relay, next).await };
@@ -86,8 +86,8 @@ pub(super) async fn pass_on(app: &App, relay: RelayTo) -> Result<()> {
     result
 }
 
-/// Says how many wait for a thread, or with `None` that there is more news than Dobby can list. At most
-/// once an hour, so it says everything that can happen until then.
+/// Says how many wait for a thread, or with `None` that there is more news than Dobby can list. Each at
+/// most once an hour, so it says everything that can happen until then.
 async fn tell(app: &App, channel: ChannelId, waiting: Option<u32>) -> Result<()> {
     let most = CONVERSATIONS * MAX_PAGES;
     let start = match waiting {
