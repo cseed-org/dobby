@@ -3,7 +3,12 @@
 
 use super::{Task, Tasks, first_reminder, reachable, select};
 use crate::{from_db, to_db};
-use dobby_core::{Result, ids::{ChannelId, UserId}, ports::discord::ChannelPlace, visibility::VisibleChannels};
+use dobby_core::{
+    Result,
+    ids::{ChannelId, UserId},
+    ports::discord::ChannelPlace,
+    visibility::VisibleChannels,
+};
 use jiff::civil::Date;
 use rusqlite::{Connection, params};
 use serde_json::Value;

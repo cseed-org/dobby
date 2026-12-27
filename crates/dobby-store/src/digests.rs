@@ -26,7 +26,8 @@ impl Digests<'_> {
     pub async fn release(self, occurrence: Timestamp) -> Result<()> {
         self.0
             .write("releasing a digest", move |db| {
-                db.execute("DELETE FROM digests WHERE occurrence = ?1", [to_ms(occurrence)]).map(drop)
+                db.execute("DELETE FROM digests WHERE occurrence = ?1", [to_ms(occurrence)])
+                    .map(drop)
             })
             .await
     }

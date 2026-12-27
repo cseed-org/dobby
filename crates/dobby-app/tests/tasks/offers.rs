@@ -1,10 +1,7 @@
 //! `/task`, offering a task and answering, and what the meetings lane uses.
 
 use crate::world::{ADA, GUEST, ROBIN, SAM, World, message, person, refusal, text};
-use dobby_app::{
-    App, Registry, Services, features,
-    features::tasks::{MeetingTasks, NotedTask, Outcome, propose_from_notes},
-};
+use dobby_app::features::tasks::{MeetingTasks, NotedTask, Outcome, propose_from_notes};
 use dobby_core::{
     ErrorKind,
     access::AccessLevel,
@@ -16,7 +13,6 @@ use dobby_core::{
 };
 use dobby_store::Store;
 use dobby_testkit::TestApp;
-use std::sync::Arc;
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
 #[tokio::test]
@@ -201,9 +197,7 @@ async fn an_offer_from_before_a_restore_is_not_sent_again() {
     world.set("2026-12-26T18:30:00Z");
     let store = Store::open(&copy).unwrap();
     store.finish_restore(world.app.now()).await.unwrap();
-    let registry = Registry::new(&features::tasks::features()).unwrap();
-    let services = Services { store, ..world.app.services.clone() };
-    let world = World { app: Arc::new(App::new(services, registry)), ..world };
+    let world = world.restart(store);
     world.work().await;
     assert_eq!(world.dms(ROBIN).len(), 1, "it was sent before the restore");
     world.set("2026-12-26T18:31:00Z");

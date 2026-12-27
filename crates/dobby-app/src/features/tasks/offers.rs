@@ -39,20 +39,20 @@ impl JobHandler for SendOffers {
             if offered.is_empty() {
                 return Ok(());
             }
-            let sent = match text::offers(app, &offered, today).await {
-                Ok(message) => {
-                    app.services.discord.send(Destination::Person(person), &message).await
+            let message = match text::offers(app, &offered, today).await {
+                Ok(message) => message,
+                Err(error) => {
+                    tasks.release_offers(offered).await?;
+                    return Err(error);
                 }
-                // Nothing was sent yet, whatever went wrong.
-                Err(error) => Err(error.with_kind(ErrorKind::RateLimited)),
             };
-            match sent {
+            match app.services.discord.send(Destination::Person(person), &message).await {
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::Unreachable => {
                     return tasks.dms_closed(person, now).await;
                 }
                 Err(error) => {
-                    if error.kind().had_no_effect() {
+                    if reminders::surely_not_sent(&error, &message) {
                         tasks.release_offers(offered).await?;
                     }
                     return Err(error);

@@ -117,7 +117,8 @@ pub(super) fn surely_not_sent(error: &Error, message: &Message) -> bool {
 }
 
 fn reminder(tasks: &[Task], today: Date) -> Result<Message> {
-    let lines: String = tasks.iter().map(|task| format!("\n- {}", text::line(task, today))).collect();
+    let lines: String =
+        tasks.iter().map(|task| format!("\n- {}", text::line(task, today))).collect();
     let message = Message::new(format!("Your tasks:{lines}"));
     let with_buttons = tasks.iter().take(TASKS_WITH_BUTTONS);
     let message = with_buttons.into_iter().try_fold(message, text::owner_buttons)?;
