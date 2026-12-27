@@ -417,6 +417,7 @@ const EVENTS: [(&str, &str); 3] =
 
 async fn notes(said: &[(&str, &str)], model: Arc<dyn Model>) -> Option<MeetingResult> {
     let test = TestApp::new(&[]).await;
+    test.close_channel();
     test.discord.edit(|state| {
         let name = "general".into();
         state.channels = vec![ChannelInfo { id: TestApp::CHANNEL, name, category: None }];

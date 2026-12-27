@@ -1,6 +1,6 @@
 //! The notes: what is read for them, what they may say, and what happens when something goes wrong.
 
-use super::{HERE, THREAD, meeting, start, stop, world};
+use super::{HERE, THREAD, meeting, start, stop};
 use dobby_app::{
     app::ACCESS_POLICY,
     jobs::{JobRunner, Runner},
@@ -22,6 +22,13 @@ use dobby_testkit::{
 use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::time::Duration;
+
+/// Whoever starts a meeting can read the channel.
+pub async fn world() -> TestApp {
+    let test = super::world().await;
+    test.close_channel();
+    test
+}
 
 pub fn say(test: &TestApp, id: u64, name: &str, text: &str) {
     // After Dobby's announcement, whose IDs begin at a million.
@@ -263,8 +270,6 @@ async fn only_a_channel_that_every_officer_can_read_is_not_restricted() {
         write(&test).await;
         draft(&test).note.draft.unwrap().restricted
     };
-    assert!(restricted(HERE).await, "nobody is known to read it");
-    test.close_channel();
     assert!(!restricted(HERE).await);
     test.discord.edit(|state| state.threads.insert(THREAD.id, (HERE.id, None)));
     assert!(!restricted(THREAD).await, "a public thread is like its channel");
@@ -330,8 +335,6 @@ async fn an_answer_that_got_lost_makes_no_second_draft() {
     let request = asked.request.expect("it is noted before it is sent");
     assert_eq!((asked.id, asked.draft), (id, None));
     test.dashboard.edit(|state| state.meeting_notes_fail = None);
-    // Whoever can read the channel now makes no difference.
-    test.close_channel();
     later(&test, 5).await;
     assert_eq!(draft(&test).note.draft.unwrap().restricted, request.restricted);
     assert_eq!(test.dashboard.edit(|state| state.meeting_notes.len()), 2);
@@ -407,12 +410,13 @@ async fn someone_without_dms_still_gets_the_draft() {
 
 #[tokio::test]
 async fn the_name_of_a_draft_event_is_only_on_the_dashboard() {
-    let test = world().await;
+    let test = super::world().await;
     test.dashboard.edit(|state| {
         state.events[0].status = dobby_core::ports::dashboard::EventStatus::Draft;
     });
     held(&test, Some("Spring mixer"), &[("Sam", ROOM)]).await;
     end(&test).await;
+    test.close_channel();
     found(&test, &[item("task", "decided", "Book the room", None, 1, ROOM)]);
     written(&test, "", &[(1, "Book the room")]);
     write(&test).await;
@@ -455,7 +459,7 @@ async fn what_is_not_proven_is_left_out() {
         filed(&test),
         [
             "The room gets booked.",
-            "[mixer] task: Spring mixer: Book the room",
+            "[mixer] task: Spring mixer: Book the room (owner and date not certain)",
             "3 more could not be proven with what was said.",
         ]
     );

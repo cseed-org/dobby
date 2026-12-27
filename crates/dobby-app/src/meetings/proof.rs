@@ -3,8 +3,9 @@
 use super::about::normal;
 use dobby_core::{Sensitive, ids::UserId};
 
-/// No names, but often at the start of one.
-const NO_NAMES: [&str; 8] = ["the", "a", "an", "our", "my", "dr", "mr", "ms"];
+/// No names, but often in one.
+const NO_NAMES: [&str; 14] =
+    ["the", "a", "an", "our", "my", "dr", "mr", "ms", "of", "and", "for", "in", "at", "to"];
 /// What people do in the club. Many have it in front of their name, and every meeting has these words.
 const TITLES: [&str; 34] = [
     "event",
@@ -45,6 +46,29 @@ const TITLES: [&str; 34] = [
 /// First names that are words too: they count only with a capital letter.
 const WORDS_TOO: [&str; 10] =
     ["will", "may", "can", "mark", "art", "hope", "bill", "grant", "chase", "drew"];
+/// The weekdays and months, each with its short forms.
+const DAYS: [&[&str]; 19] = [
+    &["monday", "mon"],
+    &["tuesday", "tue", "tues"],
+    &["wednesday", "wed"],
+    &["thursday", "thu", "thur", "thurs"],
+    &["friday", "fri"],
+    &["saturday", "sat"],
+    &["sunday", "sun"],
+    &["january", "jan"],
+    &["february", "feb"],
+    &["march", "mar"],
+    &["april", "apr"],
+    &["may"],
+    &["june", "jun"],
+    &["july", "jul"],
+    &["august", "aug"],
+    &["september", "sep", "sept"],
+    &["october", "oct"],
+    &["november", "nov"],
+    &["december", "dec"],
+];
+const WORDS_LIKE_DAYS: [&str; 7] = ["may", "march", "mar", "sat", "sun", "mon", "wed"];
 /// Beside all words that end in "n't".
 const NEGATIONS: [&str; 23] = [
     "no", "not", "never", "none", "nobody", "nothing", "without", "cannot", "dont", "cant", "wont",
@@ -146,6 +170,29 @@ pub fn has_numbers_of(text: &str, proof: &str) -> bool {
                     && has_all(&written, known)
         }) || number.is_list() && has_all(&said, number)
     })
+}
+
+/// Whether each weekday and month in the text also stands in its proof, as the numbers do.
+pub fn has_days_of(text: &str, proof: &str) -> bool {
+    let said = days(proof, false);
+    days(text, true).iter().all(|day| said.contains(day))
+}
+
+/// The number of each of them in [`DAYS`]. `is_strict` takes a word like "may" for a month only with a capital
+/// letter.
+fn days(text: &str, is_strict: bool) -> Vec<usize> {
+    let words = text.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty());
+    let day = |word: &str| {
+        let lower = word.to_lowercase();
+        let is_word = is_strict && !word.starts_with(char::is_uppercase);
+        if is_word && WORDS_LIKE_DAYS.contains(&&*lower) {
+            return None;
+        }
+        // On Fridays too.
+        let one = lower.strip_suffix('s').unwrap_or(&lower);
+        DAYS.iter().position(|forms| forms.contains(&&*lower) || forms.contains(&one))
+    };
+    words.filter_map(day).collect()
 }
 
 /// A number whole, or what is written like one: 6:30, 4/11 or 1,2,3.

@@ -41,7 +41,9 @@ impl Source for Transcript {
 /// A meeting that is a draft on the dashboard already.
 #[derive(Clone, Debug)]
 pub struct Draft {
-    /// Whose meeting it is.
+    /// Whose meeting it is. Keep it with the ID: for anyone else the dashboard has no such draft, and then the
+    /// finished notes are deleted for good. Check before each call that they may still have the notes:
+    /// [`deliver()`] can't.
     pub officer: UserId,
     /// The dashboard's ID of the meeting.
     pub id: String,
@@ -50,7 +52,8 @@ pub struct Draft {
     /// If the dashboard doesn't know them yet.
     pub starts_at: Option<Timestamp>,
     pub ends_at: Option<Timestamp>,
-    /// Finished notes that the dashboard doesn't have by then are deleted: 24 hours after the end.
+    /// Finished notes that the dashboard doesn't have by then are deleted: 24 hours after the end. [`deliver()`]
+    /// doesn't look at it: called later, it still asks the model and files. Stop calling it then.
     pub give_up_at: Timestamp,
 }
 
@@ -217,7 +220,8 @@ async fn write(
     if Instant::now() >= until {
         return Ok(None);
     }
-    let notes = notes::write(app, draft.officer, sections).await?;
+    let people: Vec<_> = progress.transcript.speakers().into_iter().map(|(name, _)| name).collect();
+    let notes = notes::write(app, draft.officer, sections, &people).await?;
     let mut gaps = progress.transcript.gaps.clone();
     gaps.extend(progress.read.iter().filter_map(|part| part.gap));
     gaps.sort_by_key(|gap| gap.from);
@@ -341,11 +345,17 @@ fn note_item(item: &Item) -> Option<NoteItem> {
         NoteTarget::Project(id) => Some(id.clone()),
         NoteTarget::Event(_) => None,
     });
-    let text = cut(&bare(&item.text), NoteItem::MAX_TEXT);
+    // Without this, a task would look as if nobody had it.
+    let unsure = match &item.unsure[..] {
+        [] => String::new(),
+        unsure => format!(" ({} not certain)", unsure.join(" and ")),
+    };
+    let text = bare(&item.text);
+    let most = NoteItem::MAX_TEXT - unsure.chars().count();
     (!text.is_empty()).then(|| NoteItem {
         kind,
         certainty,
-        text,
+        text: cut(&text, most) + &unsure,
         owner: detail(&item.owner),
         due: detail(&item.due),
         event_ids: events.take(NoteItem::MAX_LINKS).collect(),

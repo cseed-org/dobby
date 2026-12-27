@@ -152,7 +152,7 @@ nobody stopped, and a restart changes nothing.
 1. The text becomes a transcript: numbered pieces with a time and a speaker or "unknown", and the gaps between them. The steps
    after this don't know where it came from.
 2. The extractor lane lists decisions, changes and tasks, each with quotes and with "decided", "proposed" or "unclear". Code
-   drops what has no exact quote, or a number, name, owner or date that isn't in it, and the notes say how many that were. If
+   drops what has no exact quote, or a number, name, weekday, month, owner or date that isn't in it, and the notes say so. If
    an item is negated and the whole sentence around its quote isn't, or the other way round, that sentence takes its place.
 3. Each can belong to several events or projects, or to none. Code finds them from the words people used. If more than one
    fits a name, none is chosen.

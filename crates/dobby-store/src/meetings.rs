@@ -300,6 +300,42 @@ impl Meetings<'_> {
             .await
     }
 
+    /// Notes that the organizer hears that the dashboard is in the way. False if they did before.
+    pub async fn hears_of_wait(self, id: MeetingId) -> Result<bool> {
+        self.0
+            .write("noting that a meeting's notes wait", move |db| {
+                let noted = db.execute(
+                    "UPDATE meetings SET heard_of_wait = 1 WHERE id = ?1 AND heard_of_wait = 0",
+                    [id.get()],
+                )?;
+                Ok(noted > 0)
+            })
+            .await
+    }
+
+    /// Whose meetings lost their channel before they had a draft, until that was [`heard`](Self::heard).
+    pub async fn must_hear(self) -> Result<Vec<(MeetingId, UserId)>> {
+        self.0
+            .read("looking for who has to hear of a deleted channel", |db| {
+                db.prepare_cached(
+                    "SELECT id, organizer_id FROM meetings WHERE must_hear ORDER BY id",
+                )?
+                .query_map([], |row| {
+                    Ok((MeetingId::new(row.get(0)?), UserId::new(from_db(row.get(1)?))))
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    pub async fn heard(self, id: MeetingId) -> Result<()> {
+        self.0
+            .write("noting who heard of a deleted channel", move |db| {
+                db.execute("UPDATE meetings SET must_hear = 0 WHERE id = ?1", [id.get()]).map(drop)
+            })
+            .await
+    }
+
     /// Keeps finished notes until they are sent, at most until `expires_at`. They replace earlier ones.
     pub async fn keep_notes(
         self,
@@ -393,7 +429,8 @@ impl Meetings<'_> {
     }
 
     /// Cancels what can't be read any more, also in the channel's threads, and deletes its finished notes.
-    /// Their drafts are [`abandoned`](Self::abandoned) then.
+    /// Their drafts are [`abandoned`](Self::abandoned) then, and without one the organizer has to
+    /// [hear](Self::must_hear) of it.
     pub async fn channel_deleted(self, channel: ChannelId, now: Timestamp) -> Result<()> {
         self.0
             .purge("cancelling a deleted channel's meetings", Reindex::Soon, move |db| {
@@ -405,7 +442,8 @@ impl Meetings<'_> {
                 )?;
                 db.execute(
                     "UPDATE meetings SET state = 'cancelled', ended_at = coalesce(ended_at, ?2),
-                         draft_key = NULL, draft_restricted = NULL
+                         draft_key = NULL, draft_restricted = NULL,
+                         must_hear = (state = 'writing' AND draft_id IS NULL)
                      WHERE ?1 IN (channel_id, parent_id) AND state IN ('open', 'writing')",
                     params![to_db(channel.get()), to_ms(now)],
                 )

@@ -7,6 +7,7 @@ fn item(text: &str) -> Item {
         status: Status::Unclear,
         text: text.into(),
         is_quoted: false,
+        unsure: vec![],
         about: vec![],
         owner: None,
         due: None,
@@ -49,6 +50,12 @@ fn an_item_fits_the_contract() {
         (made.event_ids.len(), &*made.project_ids),
         (NoteItem::MAX_LINKS, &["p".into()][..])
     );
+
+    let unsure = |unsure| note_item(&Item { unsure, ..item(&long) }).unwrap().text;
+    let text = unsure(vec!["owner", "date"]);
+    assert!(text.ends_with("… (owner and date not certain)"), "{text}");
+    assert_eq!(text.chars().count(), NoteItem::MAX_TEXT);
+    assert!(unsure(vec!["owner"]).ends_with(" (owner not certain)"));
 
     assert_eq!(note_item(&item("**")), None);
     assert_eq!(note_item(&Item { kind: Kind::Point, ..item("Nice weather") }), None);

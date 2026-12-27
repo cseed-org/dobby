@@ -49,3 +49,25 @@ fn three_hours_of_speech_fit() {
     assert_eq!(chars, 150_000);
     assert_eq!(speech.clone().shorten(), speech);
 }
+
+#[test]
+fn another_recording_has_another_version() {
+    let of = |pieces: Vec<Piece>, gaps: Vec<Gap>| Transcript { pieces, gaps }.version();
+    let named = |name: &str, text: &str| Piece {
+        speaker: Some(name.into()),
+        text: text.into(),
+        ..said(100)
+    };
+    let one = of(vec![said(100)], vec![]);
+    assert_eq!((one.len(), &one), (32, &of(vec![said(100)], vec![])));
+    let gap = Gap { from: Timestamp::UNIX_EPOCH, until: None };
+    let others = [
+        of(vec![], vec![]),
+        of(vec![said(101)], vec![]),
+        of(vec![said(100); 2], vec![]),
+        of(vec![said(100)], vec![gap]),
+        of(vec![Piece { at: Timestamp::MAX, ..said(100) }], vec![]),
+    ];
+    assert!(others.iter().all(|other| *other != one));
+    assert_ne!(of(vec![named("Sam", "x")], vec![]), of(vec![named("Sa", "mx")], vec![]));
+}

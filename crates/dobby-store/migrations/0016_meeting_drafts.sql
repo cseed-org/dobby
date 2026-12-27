@@ -4,6 +4,10 @@
 ALTER TABLE meetings ADD COLUMN draft_key TEXT;
 ALTER TABLE meetings ADD COLUMN draft_restricted INTEGER CHECK (draft_restricted IN (0, 1));
 ALTER TABLE meetings ADD COLUMN draft_id TEXT;
+-- Whoever started it knows that the dashboard is in the way.
+ALTER TABLE meetings ADD COLUMN heard_of_wait INTEGER NOT NULL DEFAULT 0 CHECK (heard_of_wait IN (0, 1));
+-- They still have to hear that the channel was deleted. With a draft, the dashboard says so.
+ALTER TABLE meetings ADD COLUMN must_hear INTEGER NOT NULL DEFAULT 0 CHECK (must_hear IN (0, 1));
 
 -- Finished notes that the dashboard doesn't have yet. Never in a backup, and gone when it has them or when
 -- they expire.

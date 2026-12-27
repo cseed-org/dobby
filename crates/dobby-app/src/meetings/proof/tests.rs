@@ -150,3 +150,36 @@ fn what_is_too_long_is_cut_between_words() {
     assert_eq!(cut("one two three", 10), ("one ...".into(), true));
     assert_eq!(cut(&"\u{e4}".repeat(20), 10), ("\u{e4}".repeat(6) + " ...", true));
 }
+
+#[test]
+fn a_title_of_several_words_is_no_name() {
+    let names = ["VP of Design", "Head of Marketing - Maya", "Co-President and Founder Sam"];
+    assert_eq!(names.map(|name| first_name(&normal(name)).to_owned()), ["", "maya", "sam"]);
+    let names = names.map(Sensitive::from);
+    let everyone: Vec<&Sensitive> = names.iter().collect();
+    let (text, proof) = ("The date of the fair moves to Friday", "the fair moves to friday");
+    assert!(!names_another(text, proof, &[], &everyone));
+    assert!(!names_another("Sam and Maya order for all", "sam, maya: order", &[], &everyone));
+}
+
+#[test]
+fn weekdays_and_months_are_compared_like_numbers() {
+    for (text, proof) in [
+        ("It moves to Thursday", "it moves to thursday"),
+        ("It moves to Thursday", "THURS works"),
+        ("Every Friday", "on fridays"),
+        ("On Sept 4", "september 4"),
+        ("People may march, and they sat in the sun", "they can walk"),
+        ("The second one is monthly", "it is"),
+        ("They sat there", "on Sun"),
+    ] {
+        assert!(has_days_of(text, proof), "{text} | {proof}");
+    }
+    for (text, proof) in [
+        ("It moves to Friday", "it moves to thursday"),
+        ("On May 4", "on june 4"),
+        ("In december", "later"),
+    ] {
+        assert!(!has_days_of(text, proof), "{text} | {proof}");
+    }
+}

@@ -1,9 +1,6 @@
 //! What the notes say of what was said: names, the opposite, and what could not be proven.
 
-use super::{
-    notes::{LAWN, dms, end, filed, found, held, item, write, written},
-    world,
-};
+use super::notes::{LAWN, dms, end, filed, found, held, item, world, write, written};
 
 #[tokio::test]
 async fn what_could_not_be_proven_is_counted_and_never_called_nothing() {
@@ -88,4 +85,28 @@ async fn a_not_outside_of_the_quote_counts_too() {
         "{filed:?}"
     );
     assert!(filed[3].ends_with(" ...") && filed.len() == 4, "{filed:?}");
+}
+
+#[tokio::test]
+async fn another_day_is_no_proof_and_an_uncertain_owner_is_said() {
+    let test = world().await;
+    held(&test, None, &[("Sam", "the fair moves to thursday"), ("Raj", "someone orders pizza")])
+        .await;
+    end(&test).await;
+    let mut task = item("task", "decided", "Order pizza", None, 2, "someone orders pizza");
+    task["owner"] = "Taylor".into();
+    let moved = |day: &str| {
+        let text = format!("The fair moves to {day}");
+        item("change", "decided", &text, None, 1, "the fair moves to thursday")
+    };
+    found(&test, &[moved("Friday"), moved("Thursday"), task]);
+    written(&test, "", &[(1, "The fair moves to Friday"), (2, "Order pizza")]);
+    write(&test).await;
+    let all = [
+        "",
+        "[] update: The fair moves to Thursday",
+        "[] task: Order pizza (owner not certain)",
+        "1 more could not be proven with what was said.",
+    ];
+    assert_eq!(filed(&test), all);
 }

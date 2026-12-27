@@ -5,8 +5,8 @@ use super::{
     about::{Topic, choose, normal, says_nothing},
     budget,
     proof::{
-        cut_words, first_name, has_numbers_of, has_words, is_negated, mentioned, names_another,
-        sentences, with_names,
+        cut_words, first_name, has_days_of, has_numbers_of, has_words, is_negated, mentioned,
+        names_another, sentences, with_names,
     },
     transcript::{CHUNK_CHARS, Piece, Transcript},
 };
@@ -162,6 +162,8 @@ pub struct Item {
     /// As said, for a task.
     pub owner: Option<String>,
     pub due: Option<String>,
+    /// Whether the owner or the date of a task was named without proof, and is left out.
+    pub unsure: Vec<&'static str>,
     /// Which pieces of the transcript prove it.
     pub pieces: Vec<usize>,
 }
@@ -298,7 +300,11 @@ fn check(
     let (text, is_cut) = if is_quoted {
         // It may say the opposite. Their own words can't.
         in_their_words(&said, speakers)
-    } else if has_numbers_of(&text, &proof) && !names_another(&text, &proof, &writers, &everyone) {
+    } else if has_numbers_of(&text, &proof)
+        // Somebody can be called April.
+        && has_days_of(&text, &writers.iter().fold(proof.clone(), |all, it| all + " " + it.expose()))
+        && !names_another(&text, &proof, &writers, &everyone)
+    {
         (text, false)
     } else {
         return None;
@@ -310,6 +316,9 @@ fn check(
         let text = one_line(&text?);
         (!text.is_empty() && text.chars().count() <= MAX_NAME_CHARS).then_some(text)
     };
+    let is_named =
+        |text: &Option<String>| text.as_deref().is_some_and(|it| !one_line(it).is_empty());
+    let (has_owner, has_due) = (is_named(&item.owner), is_named(&item.due));
     let owner = short(item.owner).filter(|owner| {
         let owner = normal(owner);
         let is_writer = |name: &&Sensitive| {
@@ -319,6 +328,9 @@ fn check(
         is_task && (has_words(&proof, &owner) || writers.iter().any(is_writer))
     });
     let due = short(item.due).filter(|due| is_task && has_words(&proof, &normal(due)));
+    let mut unsure = Vec::new();
+    unsure.extend((is_task && has_owner && owner.is_none()).then_some("owner"));
+    unsure.extend((is_task && has_due && due.is_none()).then_some("date"));
     // It can have been named much earlier than what is said about it.
     let named = |about: &String| {
         pieces.iter().any(|piece| has_words(&normal(piece.text.expose()), &normal(about)))
@@ -326,7 +338,7 @@ fn check(
     let about = item.about.into_iter().filter_map(|name| short(Some(name)).filter(named));
     let about = about.map(|name| About { called: Some(name), topic: None }).collect();
     let pieces = cited.into_iter().map(|index| start + index).collect();
-    Some(Item { kind: item.kind, status, text, is_quoted, about, owner, due, pieces })
+    Some(Item { kind: item.kind, status, text, is_quoted, about, owner, due, unsure, pieces })
 }
 
 /// The whole sentence that a quote stands in, and who said it.
@@ -443,7 +455,13 @@ pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<S
 }
 
 /// Writes the notes on what was found, always within [`MAX_WORDS`].
-pub async fn write(app: &App, officer: UserId, sections: Vec<Section>) -> Result<Notes> {
+/// `people` are those who said something.
+pub async fn write(
+    app: &App,
+    officer: UserId,
+    sections: Vec<Section>,
+    people: &[&Sensitive],
+) -> Result<Notes> {
     let found = Notes { summary: None, sections };
     if found.sections.is_empty() {
         return Ok(found);
@@ -482,7 +500,7 @@ pub async fn write(app: &App, officer: UserId, sections: Vec<Section>) -> Result
             Err(error) if agent::is_unusable(&error) => break,
             Err(error) => return Err(error),
         };
-        let notes = apply(&found, written);
+        let notes = apply(&found, written, people);
         if notes.longest().is_none() {
             return Ok(notes);
         }
@@ -493,7 +511,13 @@ pub async fn write(app: &App, officer: UserId, sections: Vec<Section>) -> Result
 
 /// Takes only the wording from the model. Whose, when, how certain and about what it is stays as it was
 /// found, and what it has no line for is counted. Without any line, what was found stands for itself.
-fn apply(found: &Notes, written: Written) -> Notes {
+fn apply(found: &Notes, written: Written, people: &[&Sensitive]) -> Notes {
+    // Nothing that wasn't found, above all nobody who has to do it.
+    let says_no_more = |text: &str, proof: &str| {
+        has_numbers_of(text, proof)
+            && has_days_of(text, proof)
+            && !names_another(text, &normal(proof), &[], people)
+    };
     let all = || found.sections.iter().flat_map(|section| &section.items);
     let find = |number: usize| number.checked_sub(1).and_then(|index| all().nth(index));
     let mut sections: Vec<Section> =
@@ -521,7 +545,7 @@ fn apply(found: &Notes, written: Written) -> Notes {
             && names.all(|name| has(&text, name) || !has(&item.text, name))
             && (names_one_of(&text, &item.about) || !is_vague(&text) || is_vague(&item.text))
             && text.chars().count() <= item.text.chars().count().max(MAX_NAME_CHARS)
-            && has_numbers_of(&text, &item.text)
+            && says_no_more(&text, &item.all())
             && is_negated(&text) == is_negated(&item.text);
         let text = if is_good { text } else { item.text.clone() };
         section.items.push(Item { text, ..item.clone() });
@@ -536,14 +560,14 @@ fn apply(found: &Notes, written: Written) -> Notes {
     }
     let sources: Option<Vec<&Item>> = written.summary.sources.into_iter().map(find).collect();
     let sources = sources.unwrap_or_default();
-    let proof = sources.iter().map(|item| &*item.text).collect::<Vec<_>>().join("\n");
+    let proof = sources.iter().map(|item| item.all()).collect::<Vec<_>>().join("\n");
     let summary = Some(one_line(&written.summary.text)).filter(|text| {
         !text.is_empty()
             && !sources.is_empty()
             // It stands on top without a mark, so nothing in it may be open.
             && sources.iter().all(|item| item.status == Status::Decided && !item.is_quoted)
             && count(text) <= MAX_SUMMARY_WORDS
-            && has_numbers_of(text, &proof)
+            && says_no_more(text, &proof)
             && is_negated(text) == is_negated(&proof)
     });
     Notes { summary, sections }.without_points()
@@ -635,7 +659,14 @@ impl Item {
     /// With what the dashboard shows beside the text: how certain it is, whose, and by when.
     fn words(&self) -> usize {
         let more = [&self.owner, &self.due].into_iter().flatten();
-        1 + count(&self.text) + more.map(|text| count(text)).sum::<usize>()
+        let unsure = if self.unsure.is_empty() { 0 } else { 3 };
+        1 + count(&self.text) + more.map(|text| count(text)).sum::<usize>() + unsure
+    }
+
+    /// The text, whose, and by when.
+    fn all(&self) -> String {
+        let more = [&self.owner, &self.due].into_iter().flatten().map(String::as_str);
+        std::iter::once(&*self.text).chain(more).collect::<Vec<_>>().join("\n")
     }
 }
 

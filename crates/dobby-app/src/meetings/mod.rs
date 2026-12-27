@@ -110,8 +110,10 @@ impl EventListener for Meetings {
         match event {
             DiscordEvent::ChannelDeleted { channel } => {
                 app.services.store.meetings().channel_deleted(*channel, app.now()).await?;
-                // The dashboard has to hear of a draft that gets no notes.
-                if app.services.store.meetings().abandoned().await?.is_empty() {
+                // The dashboard has to hear of a draft that gets no notes, or else whoever started it.
+                let meetings = app.services.store.meetings();
+                if meetings.abandoned().await?.is_empty() && meetings.must_hear().await?.is_empty()
+                {
                     return Ok(());
                 }
                 work::plan(app, app.now()).await

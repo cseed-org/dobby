@@ -1,6 +1,7 @@
 //! `/meeting` in a channel: who is told, when it ends, and what is refused.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod access;
 mod limits;
 mod notes;
 mod proof;

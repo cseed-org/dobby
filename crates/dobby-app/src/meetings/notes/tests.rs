@@ -11,6 +11,7 @@ fn item(kind: Kind, status: Status, text: &str) -> Item {
         about: vec![],
         owner,
         due,
+        unsure: vec![],
         pieces: vec![0],
     }
 }
@@ -25,6 +26,10 @@ fn section(items: Vec<Item>) -> Section {
 
 fn notes(items: Vec<Item>) -> Notes {
     Notes { summary: None, sections: vec![section(items)] }
+}
+
+fn apply(found: &Notes, written: Written) -> Notes {
+    super::apply(found, written, &[])
 }
 
 fn shown(notes: &Notes) -> String {
@@ -317,4 +322,26 @@ fn a_request_that_would_be_too_long_loses_points_and_then_the_least_certain() {
     assert_eq!(left(200), (vec![task, task], 2));
     all.sections[0].left_out = 1;
     assert_eq!(all.within(0).sections[0].left_out, 5);
+}
+
+#[test]
+fn a_wording_brings_in_nobody_and_no_other_day() {
+    let raj = Sensitive::from("Raj");
+    let mut own = item(Kind::Task, Status::Decided, "Order the cake");
+    own.owner = Some("Raj".into());
+    let found = notes(vec![
+        item(Kind::Task, Status::Decided, "Raj orders pizza"),
+        item(Kind::Task, Status::Decided, "The room must be booked by Thursday"),
+        own,
+    ]);
+    let lines = [(1, "Raj: pizza"), (2, "Raj books the room"), (3, "Raj orders the cake")];
+    let made = super::apply(&found, written("Raj books the room.", vec![2], &lines), &[&raj]);
+    let texts: Vec<_> = made.sections[0].items.iter().map(|item| &*item.text).collect();
+    let right = ["Raj: pizza", "The room must be booked by Thursday", "Raj orders the cake"];
+    assert_eq!((texts, made.summary), (right.to_vec(), None));
+    let made = apply(
+        &found,
+        written("The room is booked by Friday.", vec![2], &[(2, "Book the room by Friday")]),
+    );
+    assert_eq!((&*made.sections[0].items[0].text, made.summary), (right[1], None));
 }

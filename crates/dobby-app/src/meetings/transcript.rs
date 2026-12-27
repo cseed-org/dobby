@@ -1,9 +1,13 @@
 //! What was said in a meeting, wherever it comes from: numbered pieces with their time and speaker, and the
 //! gaps between them. Only ever in memory.
 
-use super::deliver::Source;
-use crate::{App, features::tasks::may_be_told};
+use super::{
+    deliver::Source,
+    work::{May, may_have_notes},
+};
+use crate::App;
 use async_trait::async_trait;
+use aws_lc_rs::digest::{Context, SHA256};
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     ids::{MessageId, UserId},
@@ -66,13 +70,34 @@ impl Transcript {
         chunks
     }
 
-    /// Which messages it is made of, as they were. Empty for a recording, which never changes.
+    /// Tells whether it is still the same: which messages it is made of, as they were. For a recording, a hash.
     pub(super) fn version(&self) -> Vec<u8> {
+        if self.pieces.iter().all(|piece| piece.source.is_none()) {
+            return self.hash();
+        }
         let sources = self.pieces.iter().filter_map(|piece| piece.source.as_ref());
         let version = sources.flat_map(|(id, version)| {
             id.get().to_be_bytes().into_iter().chain(version.clone().into_bytes())
         });
         version.collect()
+    }
+
+    fn hash(&self) -> Vec<u8> {
+        let mut hash = Context::new(&SHA256);
+        let mut add = |bytes: &[u8]| {
+            // With its length, so that nothing moves from one to the next.
+            hash.update(&bytes.len().to_be_bytes());
+            hash.update(bytes);
+        };
+        for piece in &self.pieces {
+            add(&piece.at.as_nanosecond().to_be_bytes());
+            add(piece.speaker.as_ref().map_or("", |name| name.expose()).as_bytes());
+            add(piece.text.expose().as_bytes());
+        }
+        for gap in &self.gaps {
+            add(format!("{} {:?}", gap.from, gap.until).as_bytes());
+        }
+        hash.finish().as_ref().to_vec()
     }
 
     /// Two parts of about the same size, if there is more than one piece.
@@ -130,11 +155,9 @@ fn size(piece: &Piece) -> usize {
 #[async_trait]
 impl Source for Meeting {
     async fn read(&self, app: &App) -> Result<Transcript> {
-        // It may have become the channel for Instagram messages since the meeting began.
+        let refused = Error::new(ErrorKind::NotAllowed, "reading a meeting that gets no notes");
         match self.place {
-            Some(place) if !may_be_told(app, place).await? => {
-                Err(Error::new(ErrorKind::NotAllowed, "reading a meeting where no notes are taken"))
-            }
+            Some(place) if may_have_notes(app, self, place).await? != May::Yes => Err(refused),
             _ => read(app, self).await,
         }
     }

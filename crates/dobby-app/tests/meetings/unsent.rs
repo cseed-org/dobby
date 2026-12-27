@@ -4,9 +4,8 @@ use super::{
     HERE,
     notes::{
         LAWN, change, dms, draft, end, filed, found, held, is_waiting, item, later, requests,
-        result, write, written,
+        result, world, write, written,
     },
-    world,
 };
 use dobby_app::{
     App, Registry,
@@ -25,12 +24,12 @@ use jiff::SignedDuration;
 use std::{sync::Arc, time::Duration};
 
 /// The same database and services in a program that has just started.
-fn restarted(test: &TestApp) -> Arc<App> {
+pub fn restarted(test: &TestApp) -> Arc<App> {
     let features = Registry::new(&meetings::features()).unwrap();
     Arc::new(App::new(test.app.services.clone(), features))
 }
 
-async fn later_in(app: &Arc<App>, test: &TestApp, minutes: i64) {
+pub async fn later_in(app: &Arc<App>, test: &TestApp, minutes: i64) {
     test.clock.advance(SignedDuration::from_mins(minutes));
     for runner in [Runner::Everyday, Runner::Model] {
         let runner = JobRunner::new(runner, Duration::ZERO).unwrap();
@@ -39,7 +38,7 @@ async fn later_in(app: &Arc<App>, test: &TestApp, minutes: i64) {
 }
 
 /// The notes of a meeting are finished, but this keeps the dashboard from taking them.
-async fn finished(test: &TestApp, fail: Option<ErrorKind>) {
+pub async fn finished(test: &TestApp, fail: Option<ErrorKind>) {
     held(test, None, &[("Sam", "we agreed: the zanzibar plan is on")]).await;
     end(test).await;
     let quote = "the zanzibar plan is on";
@@ -52,7 +51,7 @@ async fn finished(test: &TestApp, fail: Option<ErrorKind>) {
     later(test, 5).await;
 }
 
-async fn unsent(test: &TestApp) -> Option<UnsentNotes> {
+pub async fn unsent(test: &TestApp) -> Option<UnsentNotes> {
     let meetings = test.app.services.store.meetings();
     let id = test.dashboard.edit(|state| state.meeting_notes.last().map(|it| it.note.id.clone()));
     meetings.unsent_notes(&id?, test.clock.now()).await.unwrap()

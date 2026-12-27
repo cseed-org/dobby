@@ -1,14 +1,14 @@
 //! The same notes for a meeting that is on the dashboard already, from any transcript: what a recording uses.
 
-use super::{
-    notes::{draft, filed, found, item, requests, result, written},
-    world,
-};
+use super::notes::{draft, filed, found, item, requests, result, world, written};
 use dobby_app::meetings::{
     Delivery, Draft, Gap, Piece, Progress, Topic, Transcript, deliver, deliver_unsent,
 };
-use dobby_core::ports::dashboard::{
-    Dashboard, Filing, NewMeetingNote, NoteAnswer, NoteEnd, NoteTarget, Recording,
+use dobby_core::{
+    ErrorKind,
+    ports::dashboard::{
+        Dashboard, Filing, NewMeetingNote, NoteAnswer, NoteEnd, NoteTarget, Recording,
+    },
 };
 use dobby_testkit::TestApp;
 use jiff::SignedDuration;
@@ -154,4 +154,22 @@ async fn what_a_recording_does_not_prove_is_counted_too() {
     let url = draft(&test).note.url;
     assert_eq!(done, Delivery::Filed { url, has_notes: true });
     assert_eq!(filed(&test), ["", "2 could not be proven with what was said."]);
+}
+
+#[tokio::test]
+async fn a_second_recording_is_not_taken_for_the_first() {
+    let test = world().await;
+    let there = on_the_dashboard(&test).await;
+    let file = async |text: &str, quote: &str| {
+        let transcript = Transcript { gaps: vec![], ..spoken(&test, &[quote]) };
+        found(&test, &[item("decision", "decided", text, None, 1, quote)]);
+        written(&test, "", &[(1, text)]);
+        deliver(&test.app, &there, &transcript, &mut Progress::default(), soon()).await
+    };
+    test.dashboard.edit(|state| state.meeting_notes_fail = Some(ErrorKind::Unavailable));
+    file("The mixer is on the lawn", "the mixer is on the lawn").await.unwrap_err();
+    test.dashboard.edit(|state| state.meeting_notes_fail = None);
+    file("The mixer is in the gym", "the mixer is in the gym").await.unwrap();
+    let filed = filed(&test);
+    assert!(filed.len() == 2 && filed[1].ends_with("The mixer is in the gym"), "{filed:?}");
 }

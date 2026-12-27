@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+aws-lc-rs.workspace = true
 dobby-core.workspace = true
 dobby-store.workspace = true
 getrandom.workspace = true

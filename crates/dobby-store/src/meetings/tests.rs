@@ -261,3 +261,24 @@ async fn a_deleted_channel_takes_its_meetings_and_those_of_its_threads() {
     assert_eq!(state(&store, thread).await, ("cancelled".into(), Some(160_000), None));
     assert_eq!(state(&store, other).await.0, "open");
 }
+
+#[tokio::test]
+async fn who_started_it_hears_once_that_it_waits_or_lost_its_channel() {
+    let (store, _folder) = store();
+    let meetings = store.meetings();
+    let open = meetings.open(here()).await.unwrap().unwrap();
+    assert!(meetings.hears_of_wait(open).await.unwrap());
+    assert!(!meetings.hears_of_wait(open).await.unwrap());
+    // Nobody was promised anything yet.
+    meetings.channel_deleted(HERE, at(110)).await.unwrap();
+    assert_eq!(meetings.must_hear().await.unwrap(), []);
+
+    with_draft(&store, "draft-1").await;
+    let ended = meetings.open(new(THREAD)).await.unwrap().unwrap();
+    meetings.announced(ended, MessageId::new(7)).await.unwrap();
+    meetings.end(ended, at(150)).await.unwrap();
+    meetings.channel_deleted(HERE, at(160)).await.unwrap();
+    assert_eq!(meetings.must_hear().await.unwrap(), [(ended, SAM)]);
+    meetings.heard(ended).await.unwrap();
+    assert_eq!(meetings.must_hear().await.unwrap(), []);
+}
