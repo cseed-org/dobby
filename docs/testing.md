@@ -136,6 +136,12 @@ cargo test -p dobby --test evals -- --ignored --nocapture real::chat
 its conversations took, and what was wrong. `EVAL_TIMES=1` asks once. `EVAL_CASES=invite` takes only the cases with that in
 their name.
 
+The made-up meetings are cases too. For the notes of these alone, with about 40 requests to the model:
+
+```sh
+EVAL_CASES=notes cargo test -p dobby --test evals -- --ignored --nocapture real::every_case
+```
+
 - **No answer** means that the endpoint failed, not that the model answered badly. After three conversations in a row without an
   answer it stops.
 - What Dobby can't do yet stands in a table of its own and isn't counted.

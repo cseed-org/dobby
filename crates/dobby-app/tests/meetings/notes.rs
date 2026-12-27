@@ -165,7 +165,10 @@ async fn what_holds_for_two_events_is_said_once_with_both() {
     write(&test).await;
     let text = last(&test);
     assert!(
-        text.ends_with("\n\n__the mixer, career fair__\n**Decisions**\n- One banner for both"),
+        text.ends_with(
+            "\n\n__the mixer, career fair__\n**Decisions**\n- the mixer and career fair: \
+             One banner is enough for both"
+        ),
         "{text}"
     );
 }
@@ -181,7 +184,7 @@ async fn only_officers_read_a_full_name_that_nobody_said() {
     written(&test, "", &[(1, "On the lawn")]);
     write(&test).await;
     assert!(
-        last(&test).contains("__Spring mixer__\n**Decisions**\n- On the lawn"),
+        last(&test).contains("__Spring mixer__\n**Decisions**\n- the mixer: It is on the lawn"),
         "{}",
         last(&test)
     );
@@ -454,6 +457,25 @@ async fn a_day_has_a_limit_and_a_restart_does_not_lift_it() {
     }
     assert_eq!(requests(&test).len(), 1);
     assert!(!is_waiting(&test).await);
+}
+
+#[tokio::test]
+async fn as_much_as_three_hours_of_speech_is_read_whole_and_each_request_counts() {
+    let test = world().await;
+    let text = "word ".repeat(300);
+    held(&test, None, &vec![("Sam", &*text); 100]).await;
+    end(&test).await;
+    // Ten messages fit in one request.
+    for _ in 0..10 {
+        found(&test, &[]);
+    }
+    write(&test).await;
+    assert_eq!(requests(&test).len(), 10);
+    assert!(!is_waiting(&test).await && !last(&test).contains("too long for Dobby"));
+    let meetings = test.app.services.store.meetings();
+    let day = "2026-12-26".parse().unwrap();
+    assert!(meetings.count_request(day, 11).await.unwrap(), "ten were counted");
+    assert!(!meetings.count_request(day, 11).await.unwrap());
 }
 
 #[tokio::test]
