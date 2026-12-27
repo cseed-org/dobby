@@ -1,6 +1,8 @@
 //! Summaries, `/catchup` and answers, on the fakes and a real database.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod limits;
+
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature, Registry, Services, agent,
@@ -473,111 +475,6 @@ async fn a_model_that_is_away_costs_nothing_but_time() {
     test.model.will_say(summary("Mixer", "The mixer is on Friday.", &proof, None));
     summarize(&test).await;
     assert!(command(&test, "catchup", vec![]).await.contains("The mixer is on Friday."));
-}
-
-#[tokio::test]
-async fn a_message_that_is_edited_all_day_gets_one_more_summary_a_day() {
-    let test = world().await;
-    let text = "The plan is ready to go";
-    post(&test, GENERAL, 1, text).await;
-    for _ in 0..3 {
-        test.model.will_say(summary("Plan", "It is ready.", &[quote(1, text)], None));
-    }
-    summarize(&test).await;
-    let sent_at = test.clock.now() - HOUR;
-    let mut asked = vec![];
-    for _ in 0..30 {
-        let edited_at = Some(test.clock.now());
-        let message = PostedMessage { sent_at, edited_at, ..TestApp::posted(1, text) };
-        test.app.receive(DiscordEvent::Edited(message)).await;
-        summarize(&test).await;
-        asked.push(requests(&test));
-    }
-    assert_eq!(asked[..24], [2; 24], "the first edit counts soon, the others together");
-    assert_eq!(asked[25..], [3; 5]);
-}
-
-#[tokio::test]
-async fn a_conversation_that_changed_again_is_hidden_until_the_next_day() {
-    let test = world().await;
-    let text = "The plan is ready to go";
-    let texts = [text, "I will print the posters", "And I will hang them up"];
-    for (id, text) in (1..).zip(texts) {
-        post(&test, GENERAL, id, text).await;
-    }
-    for _ in 0..3 {
-        test.model.will_say(summary("Plan", "It is ready.", &[quote(1, text)], None));
-    }
-    summarize(&test).await;
-    let delete = async |id| {
-        let at = MessageRef { channel: GENERAL, message: MessageId::new(id) };
-        test.app
-            .receive(DiscordEvent::Deleted { channel: GENERAL, messages: vec![at.message] })
-            .await;
-    };
-    let shown = async || command(&test, "catchup", vec![]).await;
-    delete(3).await;
-    summarize(&test).await;
-    assert_eq!(requests(&test), 2);
-    assert!(shown().await.contains("It is ready."), "the first time soon");
-    delete(2).await;
-    for _ in 0..12 {
-        summarize(&test).await;
-    }
-    assert_eq!(requests(&test), 2);
-    let behind = shown().await;
-    assert!(
-        !behind.contains("It is ready.") && behind.contains("Summaries are behind"),
-        "{behind}"
-    );
-    test.clock.advance(HOUR * 12);
-    summarize(&test).await;
-    assert_eq!(requests(&test), 3);
-}
-
-#[tokio::test]
-async fn a_day_has_room_for_so_many_summaries_and_no_channel_takes_them_all() {
-    let test = world().await;
-    let others = ChannelId::new(12);
-    test.discord.edit(|state| {
-        state.channels.push(ChannelInfo { id: others, name: "channel".into(), category: None });
-    });
-    memory::turn_on(&test.app, GUILD, others, TestApp::OFFICER).await.unwrap();
-    see(&test, TestApp::OFFICER, others, true);
-    // Two channels with more than a day's work, and later one with little.
-    let each = 160;
-    for id in 0..each {
-        post(&test, GENERAL, 2 * id + 1, BUDGET).await;
-        post(&test, BOARD, 2 * id + 2, BUDGET).await;
-        test.clock.advance(HOUR);
-    }
-    post(&test, others, 1000, BUDGET).await;
-    for _ in 0..=2 * each {
-        test.model.will_say(budget());
-    }
-    test.clock.set("2027-01-02T20:00:00Z".parse().unwrap());
-    let store = &test.app.services.store;
-    let zone = test.app.time_zone().await.unwrap();
-    let used = async || {
-        let today = zone.to_datetime(test.clock.now()).date();
-        let used = store.summary_requests().on(today).await.unwrap();
-        [GENERAL, BOARD, others].map(|channel| used.get(&channel).copied().unwrap_or(0))
-    };
-    summarize(&test).await;
-    assert_eq!(used().await, [20, 20, 0], "the longest waiting first");
-    for _ in 0..10 {
-        a_minute_later(&test).await;
-    }
-    assert_eq!(used().await, [147, 147, 1]);
-    assert_eq!(requests(&test), 295);
-    summarize(&test).await;
-    assert_eq!(requests(&test), 295, "also not an hour later");
-    let behind = command(&test, "catchup", vec![]).await;
-    assert!(behind.contains("Summaries are behind"), "{behind}");
-
-    test.clock.advance(HOUR * 24);
-    summarize(&test).await;
-    assert_eq!(requests(&test), 321, "the rest the next day");
 }
 
 #[tokio::test]

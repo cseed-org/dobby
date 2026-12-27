@@ -1,13 +1,12 @@
 //! Numbered sources for one request to the model, and checking what it claims to have from them.
 
-use super::budget;
+use super::budget::{self, Work};
 use crate::{
     App,
     agent::{self, Extraction},
 };
 use dobby_core::{
     Result,
-    ids::ChannelId,
     redaction::{Audience, RedactedText, RedactionScope, Redactor},
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -69,16 +68,16 @@ impl<'a> Sources<'a> {
         agent::extract(app, task, &self.scope, text, self.audience).await
     }
 
-    /// Asks the model for a summary's part, and counts each request for this channel.
+    /// Asks the model for a summary's part, and counts each request.
     pub async fn ask_counted<T: DeserializeOwned>(
         &mut self,
         app: &App,
         task: &Extraction,
-        channel: ChannelId,
+        work: Work,
     ) -> Result<T> {
         let text = self.text(None)?;
         let once = async || {
-            budget::count(app, channel).await?;
+            budget::count(app, work).await?;
             agent::extract_once(app, task, &self.scope, text.clone(), self.audience).await
         };
         match once().await {

@@ -4,6 +4,8 @@ CREATE TABLE summary_requests (
     day TEXT NOT NULL,
     channel_id INTEGER NOT NULL,
     requests INTEGER NOT NULL,
+    -- Of these, for conversations that had a summary before.
+    rebuilds INTEGER NOT NULL,
     PRIMARY KEY (day, channel_id)
 ) STRICT, WITHOUT ROWID;
 

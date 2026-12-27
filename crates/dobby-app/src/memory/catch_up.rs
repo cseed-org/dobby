@@ -1,6 +1,10 @@
 //! `/catchup`: what happened lately, put together from the stored summaries when someone asks.
 
-use super::{budget::Budget, links::Links, sources_for};
+use super::{
+    budget::{Budget, Work},
+    links::Links,
+    sources_for,
+};
 use crate::{
     App,
     command::{CommandCall, CommandHandler},
@@ -83,8 +87,9 @@ impl CommandHandler for CatchUpCommand {
             // Whatever the reason: the day's limit, a conversation that changed again, or the model.
             let budget = Budget::today(app).await?;
             let is_late = waiting.iter().any(|waiting| {
+                let channel = waiting.place.parent.unwrap_or(waiting.place.id);
                 app.now().duration_since(waiting.first_sent_at) >= LATE
-                    || !budget.allows(waiting.place.parent.unwrap_or(waiting.place.id))
+                    || !budget.allows(Work { channel, is_rebuild: false })
             });
             if is_late {
                 message =

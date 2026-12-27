@@ -86,6 +86,8 @@ async fn a_channel_is_summarized_when_quiet_or_after_the_longest_wait() {
     assert_eq!(since[0].place.id, ChannelId::new(2));
     assert_eq!(
         ids(&store.messages().unsummarized(ChannelId::new(2), at(60), 1).await.unwrap()),
-        [10]
+        [10, 50]
     );
+    let places = store.messages().places_unsummarized(at(20)..at(50)).await.unwrap();
+    assert_eq!(places.iter().map(|place| place.id.get()).collect::<Vec<_>>(), [3]);
 }

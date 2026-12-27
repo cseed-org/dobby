@@ -38,7 +38,7 @@ const MAX_LINES: usize = 5;
 /// same things again. A little less than 4 days, because one of them can be an hour shorter.
 const AT_LEAST_BETWEEN: SignedDuration = SignedDuration::from_hours(90);
 /// Dobby finds a decision only once its channel is quiet. So each digest covers the time up to a day
-/// before it, and the next one goes on from there.
+/// before it, and the next one goes on from there. When summaries take longer than that, it says so.
 const UNTIL_FOUND: SignedDuration = SignedDuration::from_hours(24);
 /// More than any digest counts.
 const MAX_DECISIONS: u32 = 200;
@@ -64,6 +64,9 @@ pub trait DigestSources: Send + Sync {
         made: Range<Timestamp>,
         channels: &VisibleChannels,
     ) -> Result<Vec<(Sensitive, &'static str)>>;
+
+    /// The channels where something from this time was not searched for decisions yet.
+    async fn behind(&self, app: &App, made: Range<Timestamp>) -> Result<Vec<ChannelPlace>>;
 }
 
 /// What Dobby found in the messages it remembers.
@@ -87,6 +90,10 @@ impl DigestSources for Remembered {
             (Sensitive::from(format!("{subject}: {value}")), decision.status.note())
         };
         Ok(found.into_iter().map(describe).collect())
+    }
+
+    async fn behind(&self, app: &App, made: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
+        app.services.store.messages().places_unsummarized(made).await
     }
 }
 
@@ -187,6 +194,7 @@ impl Post {
 
         let mut places = store.tasks().places(until).await?;
         places.extend(self.sources.places(app, made.clone()).await?);
+        places.extend(self.sources.behind(app, made.clone()).await?);
         let mut known = HashSet::new();
         places.retain(|place| known.insert(*place));
         let visible = if places.is_empty() {
@@ -200,6 +208,8 @@ impl Post {
             events = Some(vec![]);
         }
 
+        let behind = self.sources.behind(app, made.clone()).await?;
+        let is_behind = behind.iter().any(|place| visible.contains(place.id));
         let decisions = self.sources.decisions(app, made, &visible).await?;
         let decisions = decisions
             .iter()
@@ -229,6 +239,9 @@ impl Post {
             [("Decided", decisions), ("Due this week", due), ("Late", late), ("Coming up", events)];
         let mut text: String =
             sections.iter().map(|(title, lines)| section(title, lines)).collect();
+        if is_behind {
+            text.push_str("\n\nSummaries are behind, so decisions can be missing.");
+        }
         if !could_read {
             text.push_str("\n\nDobby couldn't read the events from the dashboard.");
         }

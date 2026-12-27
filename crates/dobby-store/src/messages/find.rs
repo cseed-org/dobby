@@ -10,6 +10,7 @@ use dobby_core::{
 };
 use jiff::Timestamp;
 use rusqlite::{Row, params};
+use std::ops::Range;
 
 /// Messages this close belong together when there is no reply to go by.
 const NEAR_MS: i64 = 30 * 60 * 1000;
@@ -23,6 +24,8 @@ pub struct StoredMessage {
     pub sent_at: Timestamp,
     pub content: Sensitive,
     pub fingerprint: Fingerprint,
+    /// A summary of it was taken apart before.
+    pub is_rebuild: bool,
 }
 
 /// A place to summarize. Give it back when storing the summary, which is refused if the channel was
@@ -45,7 +48,7 @@ pub struct Unsummarized {
 }
 
 const COLUMNS: &str = "m.id, m.channel_id, m.author_id, m.author_name, m.reply_to, m.sent_at,
-    m.content, m.content_hash";
+    m.content, m.content_hash, m.rebuilt_at IS NOT NULL";
 
 fn message(row: &Row<'_>) -> rusqlite::Result<StoredMessage> {
     Ok(StoredMessage {
@@ -59,6 +62,7 @@ fn message(row: &Row<'_>) -> rusqlite::Result<StoredMessage> {
         sent_at: from_ms(row.get(5)?)?,
         content: row.get::<_, String>(6)?.into(),
         fingerprint: Fingerprint(row.get(7)?),
+        is_rebuild: row.get(8)?,
     })
 }
 
@@ -176,6 +180,22 @@ impl Messages<'_> {
             .await
     }
 
+    /// Places with messages from this time that no summary covers yet.
+    pub async fn places_unsummarized(self, sent: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
+        self.0
+            .read("listing places without summaries", move |db| {
+                db.prepare_cached(
+                    "SELECT channel_id, max(parent_id) FROM readable_messages
+                     WHERE sent_at >= ?1 AND sent_at < ?2
+                         AND id NOT IN (SELECT message_id FROM topic_messages)
+                     GROUP BY channel_id ORDER BY channel_id",
+                )?
+                .query_map([to_ms(sent.start), to_ms(sent.end)], |row| place(row, 0))?
+                .collect()
+            })
+            .await
+    }
+
     /// Places with messages to summarize: quiet since `quiet_since`, or with one from before
     /// `waiting_since`. The longest waiting first. Without messages that were summarized again after
     /// `rebuilt_before`.
@@ -207,22 +227,28 @@ impl Messages<'_> {
             .await
     }
 
-    /// Oldest first, without messages that were summarized again after `rebuilt_before`.
+    /// The oldest and the newest ones, up to `each` of both, in order. Without messages that were
+    /// summarized again after `rebuilt_before`.
     pub async fn unsummarized(
         self,
         channel: ChannelId,
         rebuilt_before: Timestamp,
-        limit: u32,
+        each: u32,
     ) -> Result<Vec<StoredMessage>> {
         self.0
             .read("reading messages to summarize", move |db| {
                 db.prepare_cached(&format!(
-                    "SELECT {COLUMNS} FROM readable_messages AS m WHERE m.channel_id = ?1
-                         AND m.id NOT IN (SELECT message_id FROM topic_messages)
-                         AND (m.rebuilt_at IS NULL OR m.rebuilt_at <= ?3)
-                     ORDER BY m.id LIMIT ?2"
+                    "WITH waiting AS MATERIALIZED (
+                         SELECT id FROM readable_messages WHERE channel_id = ?1
+                             AND id NOT IN (SELECT message_id FROM topic_messages)
+                             AND (rebuilt_at IS NULL OR rebuilt_at <= ?3)
+                     )
+                     SELECT {COLUMNS} FROM messages AS m WHERE m.id IN (
+                         SELECT * FROM (SELECT id FROM waiting ORDER BY id LIMIT ?2)
+                         UNION SELECT * FROM (SELECT id FROM waiting ORDER BY id DESC LIMIT ?2)
+                     ) ORDER BY m.id"
                 ))?
-                .query_map(params![to_db(channel.get()), limit, to_ms(rebuilt_before)], message)?
+                .query_map(params![to_db(channel.get()), each, to_ms(rebuilt_before)], message)?
                 .collect()
             })
             .await
