@@ -388,6 +388,30 @@ async fn no_card_goes_to_an_approvals_channel_that_others_can_read_by_now() {
 }
 
 #[tokio::test]
+async fn an_edited_card_goes_to_the_approvals_channel_of_now() {
+    let test = Test::new().await;
+    let app = &test.test.app;
+    let another = ChannelId::new(71);
+    for channel in [APPROVALS, another] {
+        let place = Place::Channel;
+        let access = ChannelAccess { view_channel: true, read_message_history: true, place };
+        test.test.discord.edit(|state| state.access.insert((ASKER, channel), access));
+    }
+    test.ask("post", "helo").await;
+    for (channel, text) in [(APPROVALS, "hello"), (another, "hello all")] {
+        app.set_approvals_channel(Some(channel), ASKER).await.unwrap();
+        let old = test.card();
+        let told = test.edit(&old, text).await.card();
+        assert!(told.contains(&format!("in <#{channel}>")), "{told}");
+        assert_eq!(test.card().to, Destination::Channel(channel));
+    }
+    // Without a chosen channel, it stays where the old one is.
+    app.set_approvals_channel(None, ASKER).await.unwrap();
+    assert!(test.edit(&test.card(), "bye").await.card().contains("below"));
+    assert_eq!(test.card().to, Destination::Channel(another));
+}
+
+#[tokio::test]
 async fn an_expired_card_in_their_dms_is_enough() {
     let test = Test::new().await;
     test.ask("note", "hello").await;

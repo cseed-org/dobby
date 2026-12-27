@@ -332,16 +332,8 @@ impl ButtonHandler for Card {
         let old = editable(app, &call.id, call.caller).await?;
         let spec = app.registry.tool(&old.tool).ok_or_else(unknown_card)?;
         let Effect::Write(_, tool) = &spec.effect else { return Err(unknown_card()) };
-        let to = match old.approval {
-            ApprovalRule::Requester => Destination::Person(old.requester),
-            ApprovalRule::RequesterAndSecond(_) => {
-                let channel = call.caller.channel;
-                if approvals_channel(app).await? == Some(channel) {
-                    check_readers(app, channel).await?;
-                }
-                Destination::Channel(channel)
-            }
-        };
+        // Where such cards go now: an admin may have chosen another channel since the old one.
+        let to = card_place(app, &old.tool, call.caller).await?;
         let arguments = tool.edited(old.parameters.value()?, &call.answers)?;
         // Refuses a bad change while the old card still works.
         let files = app.files_on_card(&old).await?;
@@ -353,7 +345,14 @@ impl ButtonHandler for Card {
             return Err(error);
         }
         match send_card(app, &new.action, new.card, to, call.caller).await {
-            Ok(_) => Ok(about(old.id, Message::new("Edited. The new card is below.")).into()),
+            Ok(sent) => {
+                let place = if sent.channel == call.caller.channel {
+                    "below".to_owned()
+                } else {
+                    format!("in <#{}>", sent.channel)
+                };
+                Ok(about(old.id, Message::new(format!("Edited. The new card is {place}."))).into())
+            }
             // Its buttons don't work any more, so it must not keep them.
             Err(error) => {
                 let closed = Message::error(&error).then("\nThis card is closed: ask again.");
