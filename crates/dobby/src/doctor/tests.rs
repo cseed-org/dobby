@@ -281,10 +281,13 @@ async fn the_tunnel_and_the_page_are_told_apart() {
 
 #[tokio::test]
 async fn a_wrong_clock_is_named_with_how_wrong_it_is() {
+    let exact = crate::clock::wrong(jiff::SignedDuration::from_secs(45)).unwrap();
+    assert!(exact.contains("45 seconds fast"), "{exact}");
     for (seconds, says) in [
         (0, None),
         (-25, None),
-        (45, Some("45 seconds fast")),
+        // Discord's answer has whole seconds only, so it can also be 46.
+        (45, Some(" seconds fast")),
         (-630, Some("10 minutes slow")),
         (7500, Some("2 hours fast")),
         (3 * 86_400 + 60, Some("3 days fast")),
