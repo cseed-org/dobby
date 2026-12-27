@@ -26,6 +26,7 @@ use dobby_testkit::{
     fakes::{DiscordState, SentMessage},
 };
 use serde_json::{Value, json};
+use std::time::Duration;
 use twilight_model::{
     application::interaction::application_command::{CommandDataOption, CommandOptionValue},
     id::Id,
@@ -130,16 +131,26 @@ async fn a_story_of_our_post_is_published_as_shown_after_a_second_officer_agreed
     }
 }
 
-/// A JPEG's header and nothing else.
+/// The smallest JPEG there is, 1024 high. Its few pixels are made up.
 fn jpeg(width: u8) -> Vec<u8> {
-    vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 4, 0, width, 0, 1, 1, 0x11, 0]
+    let header = [0xFF, 0xC0, 0, 11, 8, 4, 0, width, 0, 1, 1, 0x11, 0];
+    let pixels = [0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 7, 7, 0xFF, 0xD9];
+    [&[0xFF, 0xD8][..], &header, &pixels].concat()
+}
+
+/// The same with a comment, as phones and programs add them.
+fn photo(width: u8) -> Vec<u8> {
+    let mut photo = jpeg(width);
+    photo.splice(2..2, *b"\xFF\xFE\0\x10Taken at 47.6N");
+    photo
 }
 
 /// A file that someone attached.
 fn attached(test: &TestApp, bytes: Vec<u8>) -> Attachment {
     let url = "https://cdn.discordapp.com/synthetic.jpg";
     let file = Attachment {
-        name: "synthetic.jpg".into(),
+        // It would cover the picture, and hide that it is one.
+        name: "SPOILER_a.txt".into(),
         url: url.into(),
         content_type: Some("image/jpeg".into()),
         bytes: bytes.len() as u64,
@@ -182,14 +193,15 @@ async fn the_picture_that_is_posted_is_the_one_on_the_card() {
     ] {
         let answers = [instagram_account(), json!({"id": "55"}), json!({"id": "77"}), posts()];
         let test = world(answers).await;
-        let file = attached(&test, jpeg(4));
+        let file = attached(&test, photo(4));
         ask(&test, tool, arguments, vec![file.clone()]).await.unwrap();
         let shown = test
             .discord
             .edit(|state| state.sent.iter().map(|sent| sent.message.text()).collect::<String>());
         assert!(shown.contains("@example_club") && !shown.contains("refuse its shape"), "{shown}");
         let (card, claimed) = approve_card(&test).await;
-        assert_eq!(card.message.files()[0].bytes(), jpeg(4));
+        let picture = &card.message.files()[0];
+        assert_eq!((picture.name(), picture.bytes()), ("picture.jpg", &jpeg(4)[..]));
         assert_eq!(changes(&test), 0, "nothing happens before both agreed");
         let (state, output) = test.app.execute(claimed).await;
         assert_eq!(state, ActionState::Done);
@@ -205,6 +217,29 @@ async fn the_picture_that_is_posted_is_the_one_on_the_card() {
         expected["image_url"] = Value::Null;
         assert_eq!(draft, expected);
     }
+}
+
+#[tokio::test]
+async fn a_post_that_is_there_is_done_also_if_its_link_is_not_found() {
+    let test = world([instagram_account(), json!({"id": "55"}), json!({"id": "77"})]).await;
+    let file = attached(&test, jpeg(4));
+    ask(&test, "post_to_instagram", json!({"caption": "Hi"}), vec![file]).await.unwrap();
+    let (_, claimed) = approve_card(&test).await;
+    test.connectors.edit(|state| state.hangs_on = Some("permalink".into()));
+    let hangs = || calls(&test).iter().any(|call| call.0 == actions::instagram::POSTS);
+    let pass_time = async {
+        while !hangs() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+    };
+    let ((state, output), ()) = tokio::join!(test.app.execute(claimed), pass_time);
+    assert_eq!(state, ActionState::Done);
+    let output = output.unwrap();
+    assert_eq!(output.external_id.as_deref(), Some("77"));
+    assert!(output.message.text().contains("Posted on Instagram"));
 }
 
 #[tokio::test]
@@ -346,6 +381,11 @@ async fn what_cannot_be_posted_is_refused_before_anyone_is_asked() {
         assert_eq!(changes(&test), 0);
     }
     let test = world([]).await;
+    // The officers would believe that it is part of the post.
+    let file = attached(&test, jpeg(4));
+    let refused = ask(&test, "post_to_linkedin", json!({"text": "Hi"}), vec![file]).await;
+    assert!(refused.unwrap_err().user_text().contains("only text on LinkedIn"));
+    assert_eq!((calls(&test).len(), test.discord.edit(|state| state.sent.len())), (0, 0));
     let member = TestApp::caller(AccessLevel::Member);
     let refused = test.app.propose("post_to_linkedin", member, json!({"text": "Hi"})).await;
     assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotAllowed);

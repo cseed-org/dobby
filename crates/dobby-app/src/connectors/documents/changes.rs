@@ -53,11 +53,20 @@ fn done(text: &str, place: Place, id: Option<String>) -> Result<ToolOutput> {
     Ok(ToolOutput { message, for_model: None, external_id: id })
 }
 
+/// Otherwise the person could believe that their file is part of it.
+fn only_text(call: &ToolCall) -> Result<()> {
+    if call.files.is_empty() {
+        return Ok(());
+    }
+    Err(invalid("Dobby can put only text into a document. Ask again without the file."))
+}
+
 pub struct Create;
 
 #[async_trait]
 impl WriteTool for Create {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
+        only_text(&call)?;
         let arguments = &call.arguments.0;
         let (title, text) = (title(arguments)?, text(arguments)?);
         let mut parameters = json!({"place": arguments["place"], "title": title, "text": text});
@@ -137,6 +146,7 @@ pub struct Add;
 #[async_trait]
 impl WriteTool for Add {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
+        only_text(&call)?;
         let arguments = &call.arguments.0;
         let text = text(arguments)?;
         let place = place(arguments)?;

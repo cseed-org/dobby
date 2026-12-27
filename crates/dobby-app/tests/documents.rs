@@ -19,6 +19,7 @@ use dobby_core::{
     ids::{GuildId, RoleId},
     ports::{
         connectors::{ConnectionStatus, Service},
+        discord::Attachment,
         model::{ModelMessage, ModelReply, OutputFormat},
     },
     redaction::FromModel,
@@ -369,6 +370,24 @@ async fn only_the_beginning_of_a_long_document_goes_to_the_model() {
     let Some(ModelMessage::User(sent)) = requests[0].messages.last() else { panic!() };
     let sent = sent.as_str().len();
     assert!((39_000..41_000).contains(&sent), "{sent}");
+}
+
+#[tokio::test]
+async fn a_file_is_not_left_out_of_a_document_without_a_word() {
+    let test = world(GOOGLE, []).await;
+    let file = Attachment {
+        name: "synthetic.pdf".into(),
+        url: "https://cdn.discordapp.com/synthetic.pdf".into(),
+        content_type: None,
+        bytes: 9,
+    };
+    for tool in ["create_document", "add_to_document"] {
+        let arguments = json!({"place": "google", "title": "Picnic", "text": "See the file"});
+        let caller = TestApp::caller(AccessLevel::Officer);
+        let refused = test.app.ask_approval(tool, caller, arguments, vec![file.clone()]).await;
+        assert!(refused.unwrap_err().user_text().contains("only text into a document"), "{tool}");
+    }
+    assert_eq!(test.connectors.edit(|state| state.calls.len()), 0);
 }
 
 /// Uses `/notion` in a channel. Returns the reply.

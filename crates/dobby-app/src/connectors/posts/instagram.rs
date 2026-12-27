@@ -17,7 +17,7 @@ use dobby_core::{
 };
 use reqwest::Url;
 use serde_json::{Value, json};
-use std::net::IpAddr;
+use std::{net::IpAddr, time::Duration};
 
 /// Instagram's limit.
 const MAX_CAPTION_CHARS: usize = 2200;
@@ -25,6 +25,8 @@ const MAX_URL_CHARS: usize = 2000;
 const RECENT: usize = 10;
 /// For Instagram to fetch the image or video; the whole action has two minutes.
 const WAIT_SECONDS: u32 = 60;
+/// For finding the link of a new post.
+const LINK_TIME: Duration = Duration::from_secs(10);
 
 struct Account {
     id: String,
@@ -189,8 +191,9 @@ impl WriteTool for Post {
         });
         let id = publish(app, &call, media).await?;
         let mut message = Message::new("Posted on Instagram.");
-        // Only for the link: the post is there, whatever happens now.
-        if let Ok(posts) = recent(app).await
+        // Only for the link: the post is there. Waiting longer could use up the action's time, and
+        // then Dobby would say that it can't tell.
+        if let Ok(Ok(posts)) = tokio::time::timeout(LINK_TIME, recent(app)).await
             && let Some(link) = posts.into_iter().find(|post| post.id == id).and_then(|p| p.link)
         {
             message = message.link(link);

@@ -3,6 +3,7 @@
 
 mod commands;
 mod instagram;
+mod jpeg;
 mod linkedin;
 mod picture;
 

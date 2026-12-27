@@ -79,9 +79,11 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   seconds at most.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
-  wait for approval. For a picture, Composio and Instagram get the address of the file on the approved card, which works
-  for about a day. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
-  go to the model.
+  wait for approval. For a picture, Composio and Instagram get the address of the file on the approved card. Whoever has that
+  address can open the picture for about a day. Dobby first removes what a photo says about itself, such as the place, the
+  device, the time, small previews and comments. How it is turned and its colour profile stay. The file you attached stays in
+  Discord as you sent it. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They
+  never go to the model.
 
 ## Who can see what
 
