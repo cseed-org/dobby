@@ -1,5 +1,5 @@
-/* Colors, sizes and corners follow the officer dashboard's, which shows this page in a frame. There, the browser takes light
-   or dark from the dashboard. */
+/* Colors, sizes and corners follow the officer dashboard's, which shows this page in a frame. There, Chrome and
+   Firefox take light or dark from the dashboard, and Safari from the computer. */
 :root {
   color-scheme: light dark;
   --bg: #fff; --sunken: #f7f7f5; --hover: #eeefec; --text: #202320; --muted: #646963; --line: #e3e5e1; --control: #858b82;

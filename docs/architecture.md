@@ -128,8 +128,9 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
   redirect, so the sign-in route must always answer with one, also for its errors. Any other answer needs an exception from both.
 - Dobby's page has no scripts, so it can't tell the dashboard how high it is. Give the frame the height that is left in the
   window; Dobby's page scrolls inside it.
-- Dobby's page has the dashboard's colors, light and dark. The browser takes light or dark from the CSS `color-scheme` that the
-  dashboard sets, so the frame changes together with the dashboard's own theme.
+- Dobby's page has the dashboard's colors, light and dark. Chrome and Firefox take light or dark from the CSS `color-scheme`
+  that the dashboard sets, so the frame changes together with the dashboard's own theme. Safari takes it from the computer or
+  phone: someone who chose the other theme in the dashboard sees Dobby's page in the computer's colors there.
 - If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-scripts`, `allow-popups` and
   `allow-popups-to-escape-sandbox`. Without the first two, nobody can sign in or save, and without the last two, the
   recorder doesn't open. The tests in browsers use a frame with exactly these.

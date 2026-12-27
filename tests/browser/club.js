@@ -171,7 +171,7 @@ class Club {
 const html = (title, content) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>
 :root { color-scheme: light dark; }
-body { margin: 0; } h1 { font: 1rem sans-serif; margin: 0; padding: 1rem; }
+body { background: Canvas; color: CanvasText; margin: 0; } h1 { font: 1rem sans-serif; margin: 0; padding: 1rem; }
 iframe { border: 0; display: block; height: calc(100vh - 4rem); width: 100%; }
 </style></head><body><main><h1>${title}</h1>${content}</main></body></html>`;
 

@@ -29,7 +29,8 @@ test.describe("with the computer's own colors", () => {
   // Otherwise Playwright decides for each frame.
   test.use({ colorScheme: null });
 
-  test("the frame follows the dashboard's", async ({ page }) => {
+  test("the frame follows the dashboard's", async ({ page, browserName }) => {
+    test.fail(browserName === "webkit", "In Safari, a frame has the computer's colors, whatever the page around it says");
     const where = await open(page, "/", { framed: true });
     for (const [scheme, color] of [["dark", "rgb(24, 26, 24)"], ["light", "rgb(255, 255, 255)"]]) {
       await page.evaluate((scheme) => document.documentElement.style.setProperty("color-scheme", scheme), scheme);
