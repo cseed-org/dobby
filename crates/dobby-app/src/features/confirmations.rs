@@ -25,7 +25,7 @@ use jiff::SignedDuration;
 use serde_json::Value;
 
 /// Where cards go that a second person has to approve. While it is unset, they stay in the channel
-/// where someone asked. Change it with [`App::set_approvals_channel`].
+/// where someone asked, if only officers read it. Change it with [`App::set_approvals_channel`].
 pub const APPROVALS_CHANNEL: Setting<Option<ChannelId>> =
     Setting::new("approvals_channel").logged();
 
@@ -106,8 +106,8 @@ impl App {
     }
 
     /// Chooses where cards go that a second person has to approve, or with `None` the channel where
-    /// someone asked. Refuses a channel that others than officers can read, because cards show drafts,
-    /// and one that Dobby can't write in.
+    /// someone asked, if only officers read it. Refuses a channel that others than officers can read,
+    /// because cards show drafts, and one that Dobby can't write in.
     /// The caller checks that `by` is an admin.
     pub async fn set_approvals_channel(
         &self,
@@ -142,15 +142,21 @@ async fn card_place(app: &App, tool: &str, caller: Caller) -> Result<Destination
     let Effect::Write(ApprovalRule::RequesterAndSecond(_), _) = &spec.effect else {
         return Ok(Destination::Person(caller.user));
     };
-    let chosen = approvals_channel(app).await?;
-    let channel = match chosen {
+    let channel = match approvals_channel(app).await? {
         Some(channel) => channel,
+        // A thread on their message has the same readers. If it takes no messages, the card goes here.
         None if caller.guild.is_some() => {
-            return Ok(Destination::Channel(caller.answered_in()));
+            if app.only_officers_see(caller.channel).await? {
+                return Ok(Destination::Channel(caller.answered_in()));
+            }
+            return Err(Error::new(ErrorKind::NotAllowed, context).told(
+                "People who aren't officers can read this. Ask in a channel for officers only, or \
+                 have an admin choose one on Dobby's page.",
+            ));
         }
         None => {
             return Err(Error::new(ErrorKind::NotConfigured, context).told(
-                "Someone else has to approve this too. Ask me in a channel that other officers see.",
+                "Someone else has to approve this too. Ask me in a channel for officers only.",
             ));
         }
     };
@@ -162,9 +168,7 @@ async fn card_place(app: &App, tool: &str, caller: Caller) -> Result<Destination
                 .told("This needs approval in a channel that you can't see. Ask an admin."));
         }
     }
-    if chosen.is_some() {
-        check_readers(app, channel).await?;
-    }
+    check_readers(app, channel).await?;
     Ok(Destination::Channel(channel))
 }
 

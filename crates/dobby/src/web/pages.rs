@@ -235,10 +235,11 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
         (set("approvals", "Approvals", html! {
             (channel_choice(
                 current, "Ask here when a second officer has to approve something", current.approvals,
-                "Where it was asked for",
+                "Where it was asked for, if only officers read it",
             ))
             p class="quiet" {
-                "Best choose one: a second officer easily misses a request inside someone's thread. \
+                "Best choose one: a second officer easily misses a request inside someone's thread, and \
+                 elsewhere Dobby refuses to ask for approval. \
                  Drafts are shown there, so only a channel that just officers can read works."
             }
         }))

@@ -10,6 +10,7 @@ use crate::{
     },
     setup::live::{Access, Live, Problem},
 };
+use dobby_app::features::confirmations::APPROVALS_CHANNEL;
 use dobby_core::{Result, SecretString};
 use dobby_store::Store;
 use std::path::Path;
@@ -26,12 +27,13 @@ pub enum Check {
     Model,
     Dashboard,
     Page,
+    Approvals,
     Composio,
     Luma,
 }
 
 impl Check {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Settings,
         Self::Files,
         Self::Database,
@@ -41,6 +43,7 @@ impl Check {
         Self::Model,
         Self::Dashboard,
         Self::Page,
+        Self::Approvals,
         Self::Composio,
         Self::Luma,
     ];
@@ -58,6 +61,7 @@ impl Check {
             }
             Self::Dashboard => "the officer dashboard accepts Dobby and can open its page",
             Self::Page => "Dobby's page answers at its public address",
+            Self::Approvals => "a channel is chosen where a second officer approves posts",
             Self::Composio => "the Composio key, if there is one",
             Self::Luma => "the Luma key, if there is one",
         }
@@ -115,6 +119,7 @@ pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
         Check::Model => model(config, live).await,
         Check::Dashboard => dashboard(config, live).await,
         Check::Page => page(config, live).await,
+        Check::Approvals => approvals(config),
         Check::Composio => {
             let Some(key) = config.secrets.get(COMPOSIO_API_KEY) else {
                 return Finding::Unused("no key, so no Notion, Drive, Instagram or LinkedIn");
@@ -191,6 +196,23 @@ async fn database(config: &Config) -> Finding {
         _ => broken(
             "the database is damaged, or from a newer Dobby",
             "update Dobby, or restore a backup: docs/configuration.md#backups",
+        ),
+    }
+}
+
+fn approvals(config: &Config) -> Finding {
+    let file = config.database();
+    let chosen =
+        if file.exists() { Store::setting_in(&file, &APPROVALS_CHANNEL) } else { Ok(None) };
+    match chosen {
+        Ok(Some(Some(_))) => Finding::Good("a channel is chosen".into()),
+        Ok(_) => warning(
+            "no channel is chosen, so posts can be asked for only where nobody but officers reads",
+            "an admin chooses one under Approvals on Dobby's page",
+        ),
+        Err(_) => warning(
+            "Dobby can't tell whether a channel is chosen",
+            "docker compose run --rm dobby doctor database",
         ),
     }
 }

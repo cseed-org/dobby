@@ -271,17 +271,21 @@ impl Discord for FakeDiscord {
 
     async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
         self.0.call(|state| {
-            let channel = state.rules_of(channel);
-            let sees = |((_, id), access): &(&(UserId, ChannelId), &ChannelAccess)| {
-                *id == channel && access.view_channel
+            let only = |channel: ChannelId| {
+                let sees = |((_, id), access): &(&(UserId, ChannelId), &ChannelAccess)| {
+                    *id == channel && access.view_channel
+                };
+                let mut viewers = state.access.iter().filter(sees).peekable();
+                // Of a channel that nobody is known to see, nothing is certain.
+                viewers.peek().is_some()
+                    && viewers.all(|((person, _), _)| {
+                        let member = state.members.get(person);
+                        member.is_some_and(|member| !member.roles.is_disjoint(roles))
+                    })
             };
-            let mut viewers = state.access.iter().filter(sees).peekable();
-            // Of a channel that nobody is known to see, nothing is certain.
-            Ok(viewers.peek().is_some()
-                && viewers.all(|((person, _), _)| {
-                    let member = state.members.get(person);
-                    member.is_some_and(|member| !member.roles.is_disjoint(roles))
-                }))
+            // A private thread has rules of its own: its members.
+            let parent = state.threads.get(&channel).map(|(parent, _)| *parent);
+            Ok(only(state.rules_of(channel)) && parent.is_none_or(only))
         })
     }
 
