@@ -39,9 +39,10 @@ fn filled(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `typed` is what was refused, so that nobody has to type it again.
-pub fn form(saved: &Welcome, typed: Option<&Typed>) -> Markup {
+pub fn form(saved: &Welcome, typed: Option<&Fields>) -> Markup {
     let from_saved = Typed::saved(saved);
-    let shown = typed.unwrap_or(&from_saved);
+    let typed = typed.map(Typed::of);
+    let shown = typed.as_ref().unwrap_or(&from_saved);
     html! {
         p class="quiet" {
             "Dobby sends it once, by DM, to each officer who is new on the dashboard."

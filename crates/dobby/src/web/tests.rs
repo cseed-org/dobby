@@ -118,6 +118,10 @@ impl Browser {
         }
         let (parts, body) = response.into_parts();
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        // As a browser does after something was saved.
+        if parts.headers.get(header::LOCATION).is_some_and(|to| to == "/settings?saved=1") {
+            return Box::pin(self.get("/settings?saved=1")).await;
+        }
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         Shown { status: parts.status, headers: parts.headers, text }
     }

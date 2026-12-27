@@ -222,6 +222,7 @@ fn channel_choice(current: &Current, label: &str, chosen: Option<ChannelId>, non
 pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> Markup {
     let set =
         |to, title, content: Markup| setting(visitor, to, title, &current.version(to), &content);
+    let typed_zone = current.typed("time-zone").map_or(&*current.zone, |fields| fields.get("zone"));
     let content = html! {
         @if let Some(notice) = notice { p class="notice" role="status" { (notice) } }
         @if !current.discord_answers {
@@ -250,12 +251,12 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
         (set("relay", "Instagram messages", channel_choice(
             current, "Pass Instagram DMs on to. Everyone who can read the channel sees what people outside the club write", current.relay, "Off",
         )))
-        (set("welcome", "Welcome for new officers", welcome::form(&current.welcome, current.typed.as_ref())))
+        (set("welcome", "Welcome for new officers", welcome::form(&current.welcome, current.typed("welcome"))))
         (set("notion", "Notes in Notion", notion(current)))
         (set("time-zone", "Time zone", html! {
             label {
                 "The club's time zone, such as America/Los_Angeles"
-                input name="zone" value=(current.zone) required autocomplete="off";
+                input name="zone" value=(typed_zone) required autocomplete="off";
             }
             p class="quiet" {
                 "It has to be the same as the club's time zone in the officer dashboard. Otherwise \
@@ -268,10 +269,11 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
 
 fn notion(current: &Current) -> Markup {
     let address = current.notion_page.as_deref().map(notion_address);
+    let typed = current.typed("notion").map(|fields| fields.get("page"));
     html! {
         label {
             "Link to the page that new notes go under"
-            input name="page" value=[&address] autocomplete="off";
+            input name="page" value=[typed.or(address.as_deref())] autocomplete="off";
         }
         @if let Some(address) = &address {
             p { a href=(address) target="_blank" rel="noopener" { "Open it in Notion" } }
@@ -314,7 +316,10 @@ fn memory(current: &Current) -> Markup {
             "Dobby keeps messages from the ticked channels and their threads for up to 90 days. Summaries and \
              decisions made from them stay until the channel is turned off."
         }
-        fieldset {
+        @if current.discord_answers && current.channels.ids().next().is_none() {
+            p { "Dobby sees no channels on the server. Give it access to some in Discord." }
+        }
+        fieldset aria-labelledby="memory" {
             @for channel in current.channels.ids().chain(unknown) {
                 label class="tick" {
                     input type="checkbox" name="channel" value=(channel)

@@ -3,6 +3,7 @@
 use dobby_core::ids::{ChannelId, RoleId};
 use std::collections::BTreeSet;
 
+#[derive(Clone)]
 pub struct Fields(Vec<(String, String)>);
 
 impl Fields {
