@@ -30,9 +30,10 @@ when a simulated setting is on.
 - Store tests use a real SQLite database.
 - Discord, the model, the dashboard, the connections and the transcriber have in-memory fakes, so tests need no accounts
   and no network.
-- The Python version's behavior cases are carried over as evals: requests, with the tools that must and must not be used.
-  Until then, [read them here](https://github.com/cseed-org/dobby/blob/cfb123fe7808bc71cc5411240d3e486dafb353e9/scripts/eval_cases.py).
-- Evals run against a real model, so their results vary. Run a failed case again before you call it a regression.
+- `tests/evals/cases.json` has the behavior cases, the Python version's among them: what people write, which tools may and
+  may not be used, and what the answer needs. In CI a script plays the model, which checks the cases and what must hold
+  whatever a model says.
+- Against the real model the results vary. Run a failed case again before you call it a regression.
 
 To try Dobby in Discord, use your own test server and a separate bot token, never the club's.
 
