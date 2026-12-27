@@ -32,8 +32,10 @@ fn no_command_prints_a_secret_even_at_the_most_detailed_log_level() {
     let doctor = dobby.command(&["doctor"]);
     assert_hidden(&doctor);
     let report = String::from_utf8_lossy(&doctor.stdout).into_owned();
-    let count = format!("{} secrets", names.len());
-    assert!(report.contains(&count), "it saw all of them: {report}");
+    // It names them, because other users could read these files.
+    for secret in ["bot token", "model key", "dashboard token", "client secret", "Luma key"] {
+        assert!(report.contains(secret), "it saw all of them: {report}");
+    }
     for command in [&["backup"][..], &["setup"], &["health", "ready"]] {
         assert_hidden(&dobby.command(command));
     }

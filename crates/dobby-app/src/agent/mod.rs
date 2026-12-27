@@ -1,8 +1,51 @@
 //! The model's client, the redactor, the tool loop and chat, which answers what no other feature's
 //! conversation claims.
 
-use crate::Feature;
+mod chat;
+mod client;
+mod extract;
+mod lanes;
+mod redactor;
+
+use crate::{App, Feature};
+use dobby_core::{
+    Error, ErrorKind, Result,
+    ports::model::{ModelReply, ModelRequest},
+    redaction::RedactionScope,
+};
+
+pub use client::ModelClient;
+pub use extract::{Extraction, extract};
+pub use redactor::PatternRedactor;
+
+const ASLEEP: &str = "Dobby's thinking-magic isn't answering just now. Please ask again in a few minutes. \
+     Commands still work: try /help.";
+const NO_ANSWER: &str =
+    "Dobby's magic came back empty-handed. Please ask again, perhaps more simply?";
+
+/// The placeholders for one model request. Make a new one for each request and drop it with the
+/// answer.
+pub fn redaction_scope() -> Result<RedactionScope> {
+    let tag = getrandom::u32()
+        .map_err(|error| Error::internal("asking the system for randomness").caused_by(error))?;
+    Ok(RedactionScope::new(tag))
+}
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    vec![]
+    vec![Box::new(chat::Chat)]
+}
+
+/// Asks the model for a person who is waiting for the answer.
+async fn ask(app: &App, request: &ModelRequest) -> Result<ModelReply> {
+    app.services.model.complete(request).await.map_err(in_voice)
+}
+
+fn in_voice(error: Error) -> Error {
+    // Something an admin has to fix keeps its own text.
+    if error.kind().may_pass() { error.told(ASLEEP) } else { error }
+}
+
+/// The model answered with something Dobby can't use.
+fn no_answer() -> Error {
+    Error::new(ErrorKind::Unavailable, "using the model's answer").told(NO_ANSWER)
 }

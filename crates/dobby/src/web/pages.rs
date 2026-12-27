@@ -1,13 +1,15 @@
 //! The HTML. maud escapes everything that is put in.
 
 use super::{Visitor, settings::Current};
-use dobby_app::features::digest::DigestPlan;
+use dobby_app::{connectors::health::ServiceHealth, features::digest::DigestPlan};
 use dobby_core::{
     access::AccessLevel,
-    ids::{ChannelId, RoleId},
+    ids::{ChannelId, RoleId, UserId},
+    ports::connectors::ConnectionStatus,
     schedule::Weekday,
 };
 use dobby_store::AuditEntry;
+use jiff::{Timestamp, tz::TimeZone};
 use maud::{DOCTYPE, Markup, html};
 use std::collections::BTreeMap;
 
@@ -91,12 +93,26 @@ pub fn not_set_up() -> axum::response::Html<String> {
     axum::response::Html(frame("Not set up yet", None, &text).into_string())
 }
 
-pub fn home(visitor: &Visitor, discord_answers: bool) -> Markup {
+pub fn home(
+    visitor: &Visitor,
+    discord_answers: bool,
+    services: &[ServiceHealth],
+    zone: &TimeZone,
+) -> Markup {
     let content = html! {
         section {
             h2 { "Discord" }
             @if discord_answers { p { "Connected." } }
             @else { p class="bad" { "Discord doesn't answer Dobby." } }
+        }
+        section {
+            h2 { "Connected services" }
+            div class="wide" tabindex="0" role="region" aria-label="Connected services" {
+                table {
+                    thead { tr { th { "Service" } th { "Now" } th { "Last 24 hours" } } }
+                    tbody { @for service in services { (service_row(service, zone)) } }
+                }
+            }
         }
         p class="quiet" {
             "The model isn't checked here, because waking it up costs money. "
@@ -104,6 +120,27 @@ pub fn home(visitor: &Visitor, discord_answers: bool) -> Markup {
         }
     };
     frame("Status", Some((visitor, "/")), &content)
+}
+
+fn service_row(health: &ServiceHealth, zone: &TimeZone) -> Markup {
+    let (status, is_bad) = match health.status {
+        Some(ConnectionStatus::Connected) => ("Connected", false),
+        Some(ConnectionStatus::Expired) => ("Sign-in expired", true),
+        Some(ConnectionStatus::NotConnected) => ("Not connected", false),
+        None => ("No answer", true),
+    };
+    let at = |time: Timestamp| time.to_zoned(zone.clone()).strftime("%H:%M").to_string();
+    html! {
+        tr {
+            th scope="row" { (health.service.name()) }
+            td class=[is_bad.then_some("bad")] { (status) }
+            td {
+                @if health.worked + health.failed == 0 { "No calls" }
+                @else { (health.worked) " worked, " (health.failed) " failed" }
+                @if let Some(failed) = health.last_failed { br; "Last failure at " (at(failed)) }
+            }
+        }
+    }
 }
 
 /// One setting with its own button. `was` is what it was when the page was made.
@@ -144,9 +181,8 @@ fn channel_choice(current: &Current, label: &str, chosen: Option<ChannelId>, non
 }
 
 pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> Markup {
-    let set = |to, title, content: Markup| {
-        setting(visitor, to, title, &current.version(to), &content)
-    };
+    let set =
+        |to, title, content: Markup| setting(visitor, to, title, &current.version(to), &content);
     let content = html! {
         @if let Some(notice) = notice { p class="notice" role="status" { (notice) } }
         @if !current.discord_answers {
@@ -251,8 +287,8 @@ pub fn confirm_forget(
 pub fn audit(
     visitor: &Visitor,
     entries: &[AuditEntry],
-    who: &BTreeMap<dobby_core::ids::UserId, String>,
-    zone: &jiff::tz::TimeZone,
+    who: &BTreeMap<UserId, String>,
+    zone: &TimeZone,
 ) -> Markup {
     let content = html! {
         p { "The latest " (entries.len()) " changes, newest first. Times are the club's." }

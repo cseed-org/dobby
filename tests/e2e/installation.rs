@@ -190,3 +190,22 @@ fn a_second_dobby_on_the_same_data_does_not_start() {
     dobby.kill();
     dobby.start();
 }
+
+#[test]
+fn a_running_dobby_removes_deleted_words_from_its_files() {
+    let mut dobby = dobby("");
+    with_store(&dobby, async |store| store.leave_deleted_words().await.unwrap());
+    let is_left = |dobby: &DobbyProcess| {
+        ["dobby.sqlite3", "dobby.sqlite3-wal"].iter().any(|file| {
+            let bytes = std::fs::read(dobby.folder().join(file)).unwrap_or_default();
+            bytes.windows(6).any(|part| part == b"quokka")
+        })
+    };
+    assert!(is_left(&dobby), "or this test shows nothing");
+    dobby.start();
+    let started = std::time::Instant::now();
+    while is_left(&dobby) {
+        assert!(started.elapsed().as_secs() < 20, "{}", dobby.log());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

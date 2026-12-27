@@ -106,7 +106,7 @@ fn choose(
              --channels forget.",
         ));
     }
-    let (mut input, mut output) = (input.lock(), std::io::stderr());
+    let (mut input, mut output) = (std::io::BufReader::new(input), std::io::stderr());
     let mut console = Console::new(&mut input, &mut output, true);
     console.say("If you say no, what the backup has from them is removed.")?;
     console.agree("Should Dobby read and remember them again?")

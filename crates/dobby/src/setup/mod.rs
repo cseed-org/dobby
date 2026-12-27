@@ -18,6 +18,8 @@ use files::SettingEdit;
 use live::{Access, Checked, Live, Problem};
 use std::path::{Path, PathBuf};
 
+const NO_OFFICER_TO_TRY: &str = "No active officer has their Discord account in the dashboard yet, so \
+     Dobby could only try reading. Run doctor once someone has added theirs.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Step {
     /// The bot's token.
@@ -338,7 +340,11 @@ impl Setup<'_, '_> {
             let found = self.live.officers(&address, access.as_ref(), &token).await;
             let key = match found {
                 Ok(officers) => {
-                    self.console.say(&format!("Works: it lists {officers} active officers."))?;
+                    let active = officers.active;
+                    self.console.say(&format!("Works: it lists {active} active officers."))?;
+                    if !officers.tried_all {
+                        self.console.say(NO_OFFICER_TO_TRY)?;
+                    }
                     self.live.sign_in_key(&address, access.as_ref(), &token).await
                 }
                 Err(problem) if self.keeps_anyway(&problem)? => Ok(None),

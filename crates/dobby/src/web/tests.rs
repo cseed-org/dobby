@@ -1,0 +1,358 @@
+use super::{
+    sign_in::tests::{Dashboard, ORIGIN},
+    *,
+};
+use axum::{body::Body, http::Method};
+use dobby_app::{
+    app::{ACCESS_POLICY, TIME_ZONE},
+    connectors::INSTAGRAM_RELAY_CHANNEL,
+    features::digest::DigestPlan,
+};
+use dobby_core::{
+    ids::{ChannelId, RoleId, UserId},
+    ports::discord::{ChannelInfo, RoleInfo},
+};
+use dobby_testkit::TestApp;
+use tower::ServiceExt;
+
+const DASHBOARD: &str = "https://dashboard.example.org";
+const GENERAL: ChannelId = ChannelId::new(7);
+
+/// Dobby's page, and one browser that keeps its cookies.
+struct Browser {
+    test: TestApp,
+    dashboard: Dashboard,
+    router: Router,
+    cookies: Vec<(String, String)>,
+}
+
+struct Shown {
+    status: StatusCode,
+    headers: HeaderMap,
+    text: String,
+}
+
+impl Browser {
+    async fn new() -> Self {
+        let test = TestApp::new(&[]).await;
+        test.discord.edit(|state| {
+            state.channels = [(7, "general"), (8, "<b>board</b>")]
+                .map(|(id, name)| ChannelInfo {
+                    id: ChannelId::new(id),
+                    name: name.into(),
+                    category: None,
+                })
+                .into();
+            state.roles = [(9, "@everyone"), (50, "Officers"), (51, "Members")]
+                .map(|(id, name)| RoleInfo { id: RoleId::new(id), name: name.into() })
+                .into();
+        });
+        let dashboard = Dashboard::new();
+        let mut config = Config::default();
+        config.site.url = Some(format!("{ORIGIN}/"));
+        config.dashboard.url = Some(DASHBOARD.into());
+        config.dashboard.sign_in_key = Some(dashboard.public_key());
+        let router = routes(&config, Arc::clone(&test.app)).unwrap();
+        Self { test, dashboard, router, cookies: Vec::new() }
+    }
+
+    async fn send(&mut self, method: Method, to: &str, origin: &str, body: String) -> Shown {
+        let cookies = self.cookies.iter().map(|(name, value)| format!("{name}={value}"));
+        let request = Request::builder()
+            .method(method)
+            .uri(to)
+            .header(header::COOKIE, cookies.collect::<Vec<_>>().join("; "))
+            .header(header::ORIGIN, origin)
+            .body(Body::from(body))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        for cookie in response.headers().get_all(header::SET_COOKIE) {
+            let cookie = cookie.to_str().unwrap();
+            assert!(cookie.contains("Secure; HttpOnly; SameSite=None; Partitioned"), "{cookie}");
+            let (name, rest) = cookie.split_once('=').unwrap();
+            self.cookies.retain(|(known, _)| known != name);
+            if !cookie.ends_with("Max-Age=0") {
+                self.cookies.push((name.into(), rest.split(';').next().unwrap().into()));
+            }
+        }
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        Shown { status: parts.status, headers: parts.headers, text }
+    }
+
+    async fn get(&mut self, to: &str) -> Shown {
+        self.send(Method::GET, to, "null", String::new()).await
+    }
+
+    async fn post(&mut self, to: &str, fields: &[(&str, &str)]) -> Shown {
+        let body =
+            url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+        self.send(Method::POST, to, ORIGIN, body).await
+    }
+
+    /// Asks for a page and returns the state that goes to the dashboard.
+    async fn state(&mut self, page: &str) -> String {
+        let away = self.get(page).await;
+        assert_eq!(away.status, StatusCode::SEE_OTHER);
+        let to = away.headers[header::LOCATION].to_str().unwrap();
+        let start = format!("{DASHBOARD}/api/dobby/sign-in?state=");
+        to.strip_prefix(&start).unwrap().to_owned()
+    }
+
+    async fn sign_in(&mut self, admin: bool) {
+        let state = self.state("/settings").await;
+        let code = self.dashboard.code(&state, &state, admin, self.test.app.now());
+        let back = self.get(&format!("/sign-in?state={state}&code={code}")).await;
+        assert_eq!(back.status, StatusCode::SEE_OTHER, "{}", back.text);
+        assert_eq!(back.headers[header::LOCATION], "/settings");
+    }
+
+    /// Fills in one form of the settings page as it is now, and sends it.
+    async fn save(&mut self, what: &str, fields: &[(&str, &str)]) -> Shown {
+        let page = self.get("/settings").await.text;
+        let form = page.split_once(&format!("action=\"/settings/{what}\"")).unwrap().1;
+        let (key, was) = (hidden(form, "key"), hidden(form, "was"));
+        let mut all = vec![("key", &*key), ("was", &*was)];
+        all.extend_from_slice(fields);
+        self.post(&format!("/settings/{what}"), &all).await
+    }
+}
+
+fn hidden(form: &str, name: &str) -> String {
+    let start = format!("name=\"{name}\" value=\"");
+    form.split_once(&start).unwrap().1.split('"').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn without_an_address_the_page_says_what_to_run() {
+    let test = TestApp::new(&[]).await;
+    let router = routes(&Config::default(), Arc::clone(&test.app)).unwrap();
+    let request = Request::builder().uri("/").body(Body::empty()).unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    let text = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&text).contains("dobby setup"));
+}
+
+#[tokio::test]
+async fn nobody_sees_anything_without_signing_in() {
+    let mut browser = Browser::new().await;
+    for place in ["/", "/settings", "/audit", "/recorder"] {
+        browser.state(place).await;
+    }
+    let key = ("key", "guess");
+    let refused = browser.post("/settings/relay", &[key]).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_code_signs_in_once_and_only_the_browser_that_asked() {
+    let mut browser = Browser::new().await;
+    let state = browser.state("/").await;
+    let code = browser.dashboard.code("a", &state, true, browser.test.app.now());
+    let link = format!("/sign-in?state={state}&code={code}");
+
+    // Someone else is made to open the link: it must not sign them in to this account.
+    let own = std::mem::take(&mut browser.cookies);
+    assert_eq!(browser.get(&link).await.status, StatusCode::FORBIDDEN, "no cookie");
+    browser.state("/").await;
+    assert_eq!(browser.get(&link).await.status, StatusCode::FORBIDDEN, "another cookie");
+
+    browser.cookies.clone_from(&own);
+    assert_eq!(browser.get(&link).await.status, StatusCode::SEE_OTHER);
+    assert_eq!(browser.get("/").await.status, StatusCode::OK);
+    browser.cookies = own;
+    assert_eq!(browser.get(&link).await.status, StatusCode::FORBIDDEN, "used");
+}
+
+#[tokio::test]
+async fn the_dashboards_refusals_are_explained_without_going_around_in_circles() {
+    let mut browser = Browser::new().await;
+    for (error, says) in [
+        ("signed_out", "Sign in to the officer dashboard"),
+        ("no_discord", "Discord account"),
+        ("not_officer", "for officers"),
+        ("%3Cscript%3E", "didn&#39;t sign you in"),
+    ] {
+        let state = browser.state("/").await;
+        let shown = browser.get(&format!("/sign-in?state={state}&error={error}")).await;
+        assert_eq!(shown.status, StatusCode::FORBIDDEN);
+        assert!(shown.text.contains(says) || shown.text.contains("sign you in"), "{}", shown.text);
+        assert!(!shown.text.contains("<script"));
+    }
+}
+
+#[tokio::test]
+async fn a_session_ends_after_an_hour_or_when_signing_out() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    let page = browser.get("/").await.text;
+    let key = hidden(&page, "key");
+    let cookies = browser.cookies.clone();
+    assert_eq!(browser.post("/sign-out", &[("key", &key)]).await.status, StatusCode::OK);
+    browser.cookies = cookies;
+    browser.state("/").await;
+
+    browser.cookies.clear();
+    browser.sign_in(true).await;
+    browser.test.clock.advance(SESSION_LIFE);
+    browser.state("/").await;
+}
+
+#[tokio::test]
+async fn only_the_dashboard_may_frame_the_page_and_nobody_the_recorder() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(false).await;
+    for (place, frame, microphone) in [
+        ("/", DASHBOARD, "microphone=()"),
+        ("/style.css", DASHBOARD, "microphone=()"),
+        ("/recorder", "'none'", "microphone=(self)"),
+    ] {
+        let shown = browser.get(place).await;
+        let policy = shown.headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(policy.starts_with("default-src 'none'"), "{policy}");
+        assert!(policy.ends_with(&format!("frame-ancestors {frame}")), "{policy}");
+        let permissions = shown.headers["permissions-policy"].to_str().unwrap();
+        assert!(permissions.contains(microphone), "{permissions}");
+        assert_eq!(shown.headers[header::CACHE_CONTROL], "no-store");
+        assert!(!shown.text.contains("<script"));
+    }
+}
+
+#[tokio::test]
+async fn officers_see_the_connections_but_no_settings() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(false).await;
+    let home = browser.get("/").await.text;
+    assert!(home.contains("Google Drive") && home.contains("No calls"), "{home}");
+    assert!(!home.contains("/settings"));
+    for place in ["/settings", "/audit"] {
+        let refused = browser.get(place).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(!refused.text.contains("general"));
+    }
+    let key = hidden(&home, "key");
+    let fields = [("key", &*key), ("channel", "7"), ("was", "")];
+    let refused = browser.post("/settings/relay", &fields).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let settings = browser.test.app.services.store.settings();
+    assert_eq!(settings.get(&INSTAGRAM_RELAY_CHANNEL).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_form_from_another_site_or_without_the_key_changes_nothing() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    let page = browser.get("/settings").await.text;
+    let form = page.split_once("action=\"/settings/relay\"").unwrap().1;
+    let (key, was) = (hidden(form, "key"), hidden(form, "was"));
+    let body = |key: &str| format!("key={key}&was={was}&channel=7");
+    for (origin, body) in [
+        ("https://evil.example.org", body(&key)),
+        (DASHBOARD, body(&key)),
+        ("null", body(&key)),
+        (ORIGIN, body("guess")),
+        (ORIGIN, body("")),
+    ] {
+        let refused = browser.send(Method::POST, "/settings/relay", origin, body).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{origin}");
+    }
+    let saved = browser.send(Method::POST, "/settings/relay", ORIGIN, body(&key)).await;
+    assert_eq!(saved.status, StatusCode::OK, "or this test shows nothing");
+}
+
+#[tokio::test]
+async fn an_admin_changes_every_setting_and_the_log_has_it() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    let page = browser.get("/settings").await.text;
+    assert!(page.contains("#&lt;b&gt;board&lt;/b&gt;"), "names are escaped");
+    assert!(!page.contains("@everyone"));
+
+    for (what, fields) in [
+        ("relay", vec![("channel", "7")]),
+        ("late-events", vec![("channel", "8")]),
+        ("roles", vec![("role-50", "Leadership"), ("role-51", "Member")]),
+        ("digest", vec![("channel", "8"), ("day", "Friday"), ("time", "16:30")]),
+        ("time-zone", vec![("zone", "Europe/Vienna")]),
+        ("memory", vec![("channel", "7")]),
+    ] {
+        let saved = browser.save(what, &fields).await;
+        assert!(saved.text.contains("Saved."), "{what}: {}", saved.text);
+    }
+    let store = &browser.test.app.services.store;
+    let settings = store.settings();
+    assert_eq!(settings.get(&INSTAGRAM_RELAY_CHANNEL).await.unwrap(), Some(GENERAL));
+    assert_eq!(settings.get(&TIME_ZONE).await.unwrap().unwrap(), "Europe/Vienna");
+    let policy = settings.get(&ACCESS_POLICY).await.unwrap().unwrap();
+    assert!(policy.officer.is_empty() && policy.leadership.contains(&RoleId::new(50)));
+    assert_eq!(DigestPlan::read(store).await.unwrap().unwrap().channel, ChannelId::new(8));
+    assert!(store.channels().remembered().await.unwrap().contains_key(&GENERAL));
+
+    let log = browser.get("/audit").await.text;
+    assert!(log.contains("Sam") && log.contains("memory.on channel:7"), "{log}");
+    let saved = browser.save("relay", &[("channel", "")]).await;
+    assert!(saved.text.contains("Saved."));
+    let settings = browser.test.app.services.store.settings();
+    assert_eq!(settings.get(&INSTAGRAM_RELAY_CHANNEL).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn what_the_server_does_not_have_is_refused() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    for (what, field) in [
+        ("relay", ("channel", "99")),
+        ("relay", ("channel", "x")),
+        ("memory", ("channel", "99")),
+        ("memory", ("channel", "x")),
+        ("roles", ("role-9", "Leadership")),
+        ("roles", ("role-50", "King")),
+        ("time-zone", ("zone", "Mars/Base")),
+        ("digest", ("time", "25:00")),
+    ] {
+        let refused = browser.save(what, &[field]).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{what} {field:?}");
+    }
+    assert!(browser.test.app.services.store.channels().remembered().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn turning_a_channel_off_asks_first() {
+    let mut browser = Browser::new().await;
+    let store = browser.test.app.services.store.clone();
+    let now = browser.test.app.now();
+    store.channels().remember([GENERAL].into(), UserId::new(1), now).await.unwrap();
+    browser.sign_in(true).await;
+    let asked = browser.save("memory", &[]).await;
+    assert!(
+        asked.text.contains("#general") && asked.text.contains("can&#39;t be undone")
+            || asked.text.contains("can't be undone"),
+        "{}",
+        asked.text
+    );
+    assert_eq!(store.channels().remembered().await.unwrap().len(), 1);
+
+    let (key, was) = (hidden(&asked.text, "key"), hidden(&asked.text, "was"));
+    let fields = [("key", &*key), ("was", &*was), ("sure", "yes")];
+    let done = browser.post("/settings/memory", &fields).await;
+    assert!(done.text.contains("Saved."), "{}", done.text);
+    assert!(store.channels().remembered().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_page_does_not_overwrite_what_someone_else_changed() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    let page = browser.get("/settings").await.text;
+    let form = page.split_once("action=\"/settings/relay\"").unwrap().1;
+    let (key, was) = (hidden(form, "key"), hidden(form, "was"));
+    let settings = browser.test.app.services.store.settings();
+    let now = browser.test.app.now();
+    settings.set(&INSTAGRAM_RELAY_CHANNEL, &ChannelId::new(8), None, now).await.unwrap();
+    let fields = [("key", &*key), ("was", &*was), ("channel", "7")];
+    let refused = browser.post("/settings/relay", &fields).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    let settings = browser.test.app.services.store.settings();
+    assert_eq!(settings.get(&INSTAGRAM_RELAY_CHANNEL).await.unwrap(), Some(ChannelId::new(8)));
+}

@@ -10,6 +10,8 @@ const LAST_WORK: Duration = Duration::from_secs(20);
 
 /// `docs/privacy.md` says how soon deleted words are gone from the search index.
 const SWEEP_EVERY: Duration = Duration::from_mins(10);
+/// After one that failed, for example because a backup was reading.
+const SWEEP_AGAIN: Duration = Duration::from_mins(1);
 
 /// Runs one future to its end, for commands that are not async.
 pub fn block_on<T>(future: impl Future<Output = T>) -> Result<T> {
@@ -35,7 +37,7 @@ async fn serve(config: &Config) -> Result<()> {
         tracing::warn!("{what}: for tests only");
     }
     if let Some(text) = config.simulation.panic.clone() {
-        let _ = tokio::spawn(async move { std::panic::panic_any(text) }).await;
+        let _ = tokio::spawn(async move { simulate_a_bug(text) }).await;
     }
     let interrupted = store.actions().recover(app.now()).await?;
     if !interrupted.is_empty() {
@@ -54,10 +56,9 @@ async fn serve(config: &Config) -> Result<()> {
     let mut stopped = stopping.clone();
     let routes = health::routes(store.clone(), stopping.clone())
         .merge(web::routes(config, Arc::clone(&app))?);
-    let server = axum::serve(listener, routes)
-        .with_graceful_shutdown(async move {
-            let _ = stopped.wait_for(|stop| *stop).await;
-        });
+    let server = axum::serve(listener, routes).with_graceful_shutdown(async move {
+        let _ = stopped.wait_for(|stop| *stop).await;
+    });
     // Simulated time can jump, so look again soon.
     let pause = match config.simulation.clock_file {
         Some(_) => Duration::from_millis(20),
@@ -72,10 +73,14 @@ async fn serve(config: &Config) -> Result<()> {
     let sweeping = async {
         let mut stopping = stopping.clone();
         while !*stopping.borrow() {
-            if let Err(error) = store.sweep().await {
-                tracing::error!(%error, "deleted words may still be in the search index");
-            }
-            if let Ok(Err(_)) = tokio::time::timeout(SWEEP_EVERY, stopping.changed()).await {
+            let pause = match store.sweep().await {
+                Ok(()) => SWEEP_EVERY,
+                Err(error) => {
+                    tracing::error!(%error, "deleted words may still be in the search index");
+                    SWEEP_AGAIN
+                }
+            };
+            if let Ok(Err(_)) = tokio::time::timeout(pause, stopping.changed()).await {
                 return;
             }
         }
@@ -103,6 +108,12 @@ async fn serve(config: &Config) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Only with `simulation.panic`: a test checks that the panic hook hides the text.
+#[expect(clippy::panic, reason = "it is there to panic")]
+fn simulate_a_bug(text: String) {
+    std::panic::panic_any(text)
 }
 
 #[cfg(unix)]

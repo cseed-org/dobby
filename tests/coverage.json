@@ -2,6 +2,11 @@
   "overall": 85,
   "files": {
     "crates/dobby-app/src/actions.rs": 95,
+    "crates/dobby-app/src/agent/chat.rs": 95,
+    "crates/dobby-app/src/agent/client.rs": 95,
+    "crates/dobby-app/src/agent/extract.rs": 95,
+    "crates/dobby-app/src/agent/lanes.rs": 95,
+    "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
     "crates/dobby-app/src/conversation.rs": 95,
     "crates/dobby-app/src/registry.rs": 95,
@@ -11,6 +16,11 @@
     "crates/dobby-core/src/redaction.rs": 95,
     "crates/dobby-core/src/visibility.rs": 95,
     "crates/dobby-store/src/actions.rs": 95,
-    "crates/dobby-store/src/channels.rs": 95
+    "crates/dobby-store/src/channels.rs": 95,
+    "crates/dobby-store/src/restore.rs": 95,
+    "crates/dobby-store/src/sign_in.rs": 95,
+    "crates/dobby/src/web/mod.rs": 95,
+    "crates/dobby/src/web/settings.rs": 95,
+    "crates/dobby/src/web/sign_in.rs": 95
   }
 }

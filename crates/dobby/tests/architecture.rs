@@ -120,9 +120,85 @@ fn only_the_models_client_says_what_the_model_wrote() {
     let allowed = ["crates/dobby-app/src/agent/client", "crates/dobby-core/src/redaction"];
     let call = ["FromModel::", "received("].concat();
     for (name, text) in sources() {
-        let is_test = name.contains("/tests/") || name.starts_with("crates/dobby-testkit/");
+        let is_test = name.contains("tests/") || name.starts_with("crates/dobby-testkit/");
         let may = is_test || allowed.iter().any(|path| name.starts_with(path));
         assert!(may || !text.contains(&call), "{name} makes text of the model's");
+    }
+}
+
+/// What the coverage job leaves out; the test below compares it with the workflow.
+const NOT_MEASURED: &str = r"dobby-testkit|/tests/|/tests\.rs$|/testing\.rs$";
+
+/// Whether a line that declares the module `name` stands directly below `#[cfg(test)]`, and no other
+/// line declares it.
+fn only_for_tests(text: &str, name: &str) -> bool {
+    let lines: Vec<_> = text.lines().map(str::trim).collect();
+    let declares =
+        |line: &str| line.split("mod ").nth(1).is_some_and(|rest| rest == format!("{name};"));
+    let found: Vec<_> = (0..lines.len()).filter(|at| declares(lines[*at])).collect();
+    !found.is_empty() && found.iter().all(|at| *at > 0 && lines[at - 1] == "#[cfg(test)]")
+}
+
+#[test]
+fn files_left_out_of_coverage_are_only_for_tests() {
+    let workflow = std::fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert!(workflow.contains(&format!("ignore='{NOT_MEASURED}'")), "the coverage job changed");
+
+    let sources = sources();
+    let mut checked = 0;
+    for (name, text) in &sources {
+        assert!(!text.contains(&["#[", "path"].concat()), "{name}: a module must be where it says");
+        let Some((krate, file)) = name.split_once("/src/") else { continue };
+        if krate == "crates/dobby-testkit" {
+            continue;
+        }
+        // The first part of the path that takes the file out: everything below it is behind it.
+        let parts: Vec<_> = file.split('/').collect();
+        let last = parts.len() - 1;
+        let Some(at) = parts.iter().enumerate().position(|(at, part)| {
+            if at == last { matches!(*part, "tests.rs" | "testing.rs") } else { *part == "tests" }
+        }) else {
+            continue;
+        };
+        let folder = [&[krate, "src"], &parts[..at]].concat().join("/");
+        let parents = [
+            format!("{folder}.rs"),
+            format!("{folder}/mod.rs"),
+            format!("{folder}/lib.rs"),
+            format!("{folder}/main.rs"),
+        ];
+        let module = parts[at].trim_end_matches(".rs");
+        let declared = parents.iter().filter_map(|parent| sources.get(parent));
+        let declared: Vec<_> =
+            declared.filter(|text| text.contains(&format!("mod {module};"))).collect();
+        assert!(!declared.is_empty(), "{name}: nothing declares it");
+        let hidden = declared.iter().all(|text| only_for_tests(text, module));
+        assert!(hidden, "{name} is left out of coverage, so it needs #[cfg(test)]");
+        checked += 1;
+    }
+    assert!(checked >= 6, "the test files were not found");
+}
+
+#[test]
+fn a_module_without_the_test_attribute_is_noticed() {
+    assert!(only_for_tests("mod a;\n#[cfg(test)]\nmod tests;", "tests"));
+    assert!(only_for_tests("#[cfg(test)]\npub(crate) mod tests;", "tests"));
+    assert!(!only_for_tests("mod tests;", "tests"));
+    assert!(!only_for_tests("#[cfg(test)]\nmod a;\npub mod tests;", "tests"));
+    assert!(!only_for_tests("#[cfg(not(test))]\nmod tests;", "tests"));
+}
+
+#[test]
+fn only_the_agent_asks_the_model() {
+    // A schema goes there without redaction. Other lanes use `agent::extract`, whose schema is a
+    // plain function, or tools, which a feature declares before it can read any data.
+    let allowed = ["crates/dobby-app/src/agent/", "crates/dobby-core/src/ports/model.rs"];
+    for (name, text) in sources() {
+        let is_test = name.contains("tests/") || name.starts_with("crates/dobby-testkit/");
+        let may = is_test || allowed.iter().any(|path| name.starts_with(path));
+        for part in ["OutputFormat::", "ModelMessage::", ".complete("] {
+            assert!(may || !text.contains(part), "{name} asks the model itself: {part}");
+        }
     }
 }
 

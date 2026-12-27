@@ -44,8 +44,7 @@ impl Current {
     async fn read(site: &Site) -> Result<Self> {
         let services = &site.app.services;
         let settings = services.store.settings();
-        let (channels, roles) =
-            tokio::join!(services.discord.channels(), services.discord.roles());
+        let (channels, roles) = tokio::join!(services.discord.channels(), services.discord.roles());
         let discord_answers = channels.is_ok() && roles.is_ok();
         let channels = channels.unwrap_or_default().into_iter();
         let roles = roles.unwrap_or_default().into_iter();

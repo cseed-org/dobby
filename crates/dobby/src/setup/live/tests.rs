@@ -42,7 +42,7 @@ async fn a_bot_is_known_by_its_token_and_its_intents() {
 #[tokio::test]
 async fn a_server_tells_what_dobby_lacks_there() {
     let body = json!([
-        {"id": "9", "name": "Club", "permissions": "309237713920"},
+        {"id": "9", "name": "Club", "permissions": "326417583104"},
         {"id": "10", "name": "Other", "permissions": "1024"},
     ]);
     let (_server, live) = server("/api/v10/users/@me/guilds", 200, body).await;
@@ -77,7 +77,7 @@ async fn the_dashboard_and_cloudflare_access_are_told_apart() {
     let own = |code: &str| json!({"error": {"code": code, "message": "synthetic-secret"}});
     for (status, body, says) in [
         (401, own("unauthorized"), "doesn't accept Dobby's token"),
-        (403, own("forbidden"), "lacks a permission"),
+        (403, own("forbidden"), "dobby:read"),
         (302, json!({}), "Cloudflare Access"),
         (403, json!("no"), "Cloudflare Access"),
         (404, own("not_found"), "no officer dashboard"),
@@ -102,7 +102,8 @@ async fn the_dashboard_and_cloudflare_access_are_told_apart() {
         .await;
     let live = Live::new(&Config::default()).unwrap();
     let access = Access { id: "synthetic-id".into(), secret: "synthetic-access".into() };
-    assert_eq!(live.officers(&mock.uri(), Some(&access), &secret()).await.unwrap(), 2);
+    let found = live.officers(&mock.uri(), Some(&access), &secret()).await.unwrap();
+    assert_eq!(found, Officers { active: 2, tried_all: false }, "nobody has a Discord ID");
 }
 
 #[tokio::test]
@@ -156,7 +157,7 @@ fn the_invite_asks_for_exactly_what_is_checked() {
     let link = Url::parse(&invite(42)).unwrap();
     let (_, asked) = link.query_pairs().find(|(name, _)| name == "permissions").unwrap();
     let asked: u64 = asked.parse().unwrap();
-    assert_eq!(asked, 309_237_713_920);
+    assert_eq!(asked, 326_417_583_104);
     assert!(missing(asked).is_empty());
     assert_eq!(asked & ADMINISTRATOR, 0);
     assert_eq!(missing(asked & !(1 << 11)), ["Send Messages"]);
@@ -167,4 +168,30 @@ fn the_invite_asks_for_exactly_what_is_checked() {
 #[test]
 fn a_name_cannot_steer_the_terminal() {
     assert_eq!(readable(&"Club\u{1b}[2J\n\u{9b}".into()), "Club[2J");
+}
+
+/// The dashboard answers a wrong permission and an officer who can't be used with the same status.
+#[tokio::test]
+async fn an_officer_who_is_not_ready_is_not_taken_for_a_missing_permission() {
+    let mock = MockServer::start().await;
+    let answer = |status, body: Value| ResponseTemplate::new(status).set_body_json(body);
+    let error = |code: &str| json!({"error": {"code": code}});
+    let officers = json!({"officers": [{"discordId": "1"}, {"discordId": "2"}]});
+    let at = |place: &str| Mock::given(path(format!("/api/agent/dobby/{place}")));
+    at("officers").respond_with(answer(200, officers)).mount(&mock).await;
+    let options = |officer| at("request-options").and(header("X-Dobby-Officer", officer));
+    options("1").respond_with(answer(403, error("onboarding_required"))).mount(&mock).await;
+    options("2").respond_with(answer(200, json!({}))).mount(&mock).await;
+    at("meetings")
+        .and(header("X-Dobby-Officer", "2"))
+        .respond_with(answer(400, error("bad_request")))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let live = Live::new(&Config::default()).unwrap();
+    let found = live.officers(&mock.uri(), None, &secret()).await.unwrap();
+    assert_eq!(found, Officers { active: 2, tried_all: true });
+    for request in mock.received_requests().await.unwrap() {
+        assert!(!request.headers.contains_key("Idempotency-Key"), "it could change something");
+    }
 }

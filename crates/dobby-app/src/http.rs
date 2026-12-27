@@ -87,19 +87,14 @@ impl Http {
         Self::send(context, request, limit, Ok).await
     }
 
-    /// Asks for `url` when a refusal is worth a closer look, as in `setup` and `doctor`: returns the
-    /// status, whatever it is, and the first `limit` bytes of the answer.
+    /// For when a refusal is worth a closer look, as in `setup` and `doctor`: returns the status,
+    /// whatever it is, and the first `limit` bytes of the answer. Not for a request that changes
+    /// something.
     pub async fn look(
-        &self,
         context: &'static str,
-        url: &str,
-        headers: &[(&str, &str)],
+        request: RequestBuilder,
         limit: usize,
     ) -> Result<(u16, Vec<u8>)> {
-        let mut request = self.request(Method::GET, url);
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
         let work = async {
             let failed = |error| failed(context, error);
             let mut response = request.send().await.map_err(failed)?;
@@ -140,7 +135,8 @@ impl Http {
 
 fn note_accepted(status: StatusCode) {
     if status == StatusCode::SEE_OTHER {
-        ACCEPTED.with(|accepted| accepted.set(true));
+        // Outside `Http::send` there is nobody to tell: a request sent some other way must not panic.
+        let _ = ACCEPTED.try_with(|accepted| accepted.set(true));
     }
 }
 

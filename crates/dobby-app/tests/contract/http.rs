@@ -146,11 +146,25 @@ async fn a_look_shows_a_refusal_and_reads_only_so_much() {
     // Also with the client that follows results, which notes each 303.
     for http in [http(), Http::following_results(LIMIT).unwrap()] {
         let look = async |place: &str| {
-            http.look("testing", &(server.uri() + place), &[("x-key", "synthetic")], 4).await
+            let request = http.request(Method::GET, &(server.uri() + place));
+            Http::look("testing", request.header("x-key", "synthetic"), 4).await
         };
         assert_eq!(look("/no").await.unwrap(), (403, b"0123".to_vec()));
         assert_eq!(look("/away").await.unwrap().0, 303);
-        let error = http.look("testing", "http://127.0.0.1:1", &[], 4).await.unwrap_err();
+        let error = Http::look("testing", http.request(Method::GET, "http://127.0.0.1:1"), 4)
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Unavailable);
     }
+}
+
+#[tokio::test]
+async fn a_request_sent_without_the_helpers_does_not_panic() {
+    let server = MockServer::start().await;
+    let moved = ResponseTemplate::new(303).insert_header("location", "/result");
+    Mock::given(path("/start")).respond_with(moved).mount(&server).await;
+    Mock::given(path("/result")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+    let http = Http::following_results(LIMIT).unwrap();
+    let response = http.request(Method::POST, &(server.uri() + "/start")).send().await;
+    assert_eq!(response.unwrap().status(), 200);
 }

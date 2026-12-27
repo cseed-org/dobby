@@ -8,7 +8,7 @@
 mod forms;
 mod pages;
 mod settings;
-mod sign_in;
+pub mod sign_in;
 
 use crate::config::Config;
 use axum::{
@@ -174,11 +174,7 @@ fn ask_to_sign_in(site: &Site, back: &str) -> Result<Response> {
 }
 
 /// The dashboard sent someone back.
-async fn signed_in(
-    State(site): Shared,
-    RawQuery(query): RawQuery,
-    headers: HeaderMap,
-) -> Response {
+async fn signed_in(State(site): Shared, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
     finish_sign_in(&site, &Fields::parse(query.as_deref().unwrap_or_default()), &headers)
         .await
         .unwrap_or_else(|error| failed(&error))
@@ -238,8 +234,7 @@ async fn sign_out(State(site): Shared, headers: HeaderMap, body: String) -> Resp
                 site.app.services.store.sign_in().sign_out(visitor.token.hash()).await?;
                 let mut response =
                     page(StatusCode::OK, pages::sign_in_problem("You are signed out of Dobby."));
-                if let Ok(gone) =
-                    HeaderValue::from_str(&format!("{SESSION}=; {COOKIE}; Max-Age=0"))
+                if let Ok(gone) = HeaderValue::from_str(&format!("{SESSION}=; {COOKIE}; Max-Age=0"))
                 {
                     response.headers_mut().append(header::SET_COOKIE, gone);
                 }
@@ -277,9 +272,11 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         let Some(visitor) = site.visitor(&headers).await? else {
             return ask_to_sign_in(&site, "/");
         };
-        // The bot's own server answers only if the token and the connection work.
-        let discord = site.app.services.discord.roles().await.is_ok();
-        Ok(page(StatusCode::OK, pages::home(&visitor, discord)))
+        // Discord tells the server's roles only if the token and the connection work.
+        let (discord, health) =
+            tokio::join!(site.app.services.discord.roles(), site.app.connector_health());
+        let zone = site.app.time_zone().await?;
+        Ok(page(StatusCode::OK, pages::home(&visitor, discord.is_ok(), &health?, &zone)))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
 }
@@ -287,10 +284,9 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
 /// The meetings lane puts the recorder here. Its scripts need a `script-src` in [`protect`].
 async fn recorder(State(site): Shared, headers: HeaderMap) -> Response {
     match site.visitor(&headers).await {
-        Ok(Some(_)) => page(
-            StatusCode::OK,
-            pages::message("Recorder", "Recording meetings isn't built yet."),
-        ),
+        Ok(Some(_)) => {
+            page(StatusCode::OK, pages::message("Recorder", "Recording meetings isn't built yet."))
+        }
         Ok(None) => ask_to_sign_in(&site, "/recorder").unwrap_or_else(|error| failed(&error)),
         Err(error) => failed(&error),
     }
