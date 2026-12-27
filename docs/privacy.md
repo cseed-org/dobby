@@ -124,7 +124,8 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
   its channel is an officer, except where someone wrote one into a task's title.
   It shows decisions, and accepted tasks that are due or late with their owners' names. A decision
   that was only proposed, or is unclear, is marked so. What comes from a public thread counts like what comes from its
-  channel. Nothing from a private thread is in it, and no task made in a DM or at a meeting recorded in person.
+  channel. Nothing from a private thread is in it, and no task made in a DM, in the Instagram DM
+  relay or its threads, or at a meeting recorded in person.
 - **Documents:** any officer can find, and ask about, every document that the club's Notion and Google accounts can open,
   also one that wasn't shared with that officer. Notion and Google tell Dobby only what the club's accounts may see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.

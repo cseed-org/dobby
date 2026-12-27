@@ -206,18 +206,29 @@ async fn remove(app: &App, caller: &Caller, id: TaskId) -> Result<Sensitive> {
     }
 }
 
-/// The channel or thread it is made in, by which the digest judges who may read of it. Without one, as
-/// in a DM or in a thread whose channel Discord didn't say, it is in no digest.
+/// The channel or thread it is made in, by which the digest judges who may read of it. Without one,
+/// as in a DM, in the Instagram DM relay or in a thread whose channel Discord didn't say, it is in no
+/// digest.
 async fn place(app: &App, caller: &Caller) -> Option<ChannelPlace> {
     caller.guild?;
     let place = ChannelPlace { id: caller.channel, parent: caller.parent };
-    match propose::is_whole(app, place).await {
+    match may_be_told(app, place).await {
         Ok(is_whole) => is_whole.then_some(place),
         Err(error) => {
             tracing::warn!(%error, "a task is kept out of the digest: its channel is not known");
             None
         }
     }
+}
+
+/// The Instagram DM relay is about people outside the club, so what comes from it or its threads
+/// stays there.
+async fn may_be_told(app: &App, place: ChannelPlace) -> Result<bool> {
+    let relay = app.dm_relay().await?;
+    if relay.is_some() && [Some(place.id), place.parent].contains(&relay) {
+        return Ok(false);
+    }
+    propose::is_whole(app, place).await
 }
 
 async fn create(app: &App, me: UserId, place: Option<ChannelPlace>, new: New) -> Result<Message> {

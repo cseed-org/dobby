@@ -216,6 +216,27 @@ async fn a_task_from_a_thread_is_in_it_only_if_all_its_readers_can_read_the_thre
 }
 
 #[tokio::test]
+async fn a_task_from_the_instagram_relay_is_in_no_digest() {
+    let (world, _) = world(Fixture::default()).await;
+    let (relay, thread) = (TestApp::CHANNEL, ChannelId::new(32));
+    world.test.discord.edit(|state| state.threads.insert(thread, (relay, None)));
+    let due = "Dec 30";
+    world.app.set_dm_relay(Some(relay), SAM).await.unwrap();
+    world.own(SAM, "Refund a stranger", due).await;
+    let place = ChannelPlace { id: thread, parent: Some(relay) };
+    world.own_in(place, SAM, "Answer a stranger", due).await;
+    // The same channel without the relay, so nothing else keeps a task out.
+    world.app.set_dm_relay(None, SAM).await.unwrap();
+    world.own(SAM, "Book the room", due).await;
+    world.set(TRIES[0]);
+    world.work().await;
+    assert_eq!(
+        posts(&world),
+        ["**Weekly digest**\n\n**Due this week**\n- **Book the room**, due Wed, Dec 30 (Sam)"]
+    );
+}
+
+#[tokio::test]
 async fn a_task_of_someone_who_is_no_officer_any_more_is_left_out() {
     let (world, _) = world(Fixture::default()).await;
     world.own(ROBIN, "Book the room", "Dec 30").await;
