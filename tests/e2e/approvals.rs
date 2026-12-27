@@ -1,7 +1,7 @@
 //! A public post from the request in chat to the second officer's yes, in the real program.
 
 use dobby_app::app::ACCESS_POLICY;
-use dobby_core::access::AccessPolicy;
+use dobby_core::{access::AccessPolicy, ids::ChannelId};
 use dobby_store::Store;
 use dobby_testkit::{
     DobbyProcess,
@@ -78,11 +78,12 @@ async fn a_post_asked_for_in_chat_goes_out_once_after_two_officers_said_yes() {
     model.answer_next(Answer::tool("post_to_linkedin", &json!({"text": text})));
     let asked =
         format!("<@{}> post that everyone is welcome at our picnic", SimulatedDiscord::DOBBY);
-    discord.post(sam, channel, &asked);
-    discord.wait_for_message(channel, text);
-    let card = discord.wait_for_message(channel, "Shall I?");
+    // Dobby answers in a thread on the message, which has the message's ID.
+    let thread = ChannelId::new(discord.post(sam, channel, &asked).get());
+    discord.wait_for_message(thread, text);
+    let card = discord.wait_for_message(thread, "Shall I?");
     discord.press(sam, card.at.message, "Approve");
-    let card = discord.wait_for_message(channel, "second officer has to");
+    let card = discord.wait_for_message(thread, "second officer has to");
 
     // The one who asked can't be the second, and a dropped connection loses nothing.
     let again = discord.press(sam, card.at.message, "Approve");
@@ -90,7 +91,7 @@ async fn a_post_asked_for_in_chat_goes_out_once_after_two_officers_said_yes() {
     assert!(posts(&composio).await.is_empty(), "one yes is not enough");
     discord.drop_connection();
     discord.press(kim, card.at.message, "Approve");
-    let done = discord.wait_for_message(channel, "Posted on LinkedIn.");
+    let done = discord.wait_for_message(thread, "Posted on LinkedIn.");
     assert!(done.buttons.is_empty(), "{done:?}");
 
     assert!(dobby.stop().success(), "{}", dobby.log());

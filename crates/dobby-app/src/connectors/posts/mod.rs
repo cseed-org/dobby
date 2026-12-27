@@ -1,15 +1,19 @@
 //! Public posts on Instagram and LinkedIn. The requester confirms, and then a different officer.
 //! A post whose answer got lost ends as `unknown` and is never tried again.
 
+mod commands;
 mod instagram;
+mod jpeg;
 mod linkedin;
+mod picture;
 
 use crate::{
-    Feature,
+    Feature, HelpEntry,
+    command::CommandSpec,
     tool::{Effect, ToolSpec, WriteTool},
 };
 use dobby_core::{
-    Error, ErrorKind, Result, access::AccessLevel, action::ApprovalRule,
+    Error, ErrorKind, Result, access::AccessLevel, action::ApprovalRule, output::Visibility,
     ports::model::ToolDefinition,
 };
 use serde_json::{Value, json};
@@ -19,6 +23,32 @@ pub struct Posts;
 impl Feature for Posts {
     fn name(&self) -> &'static str {
         "posts"
+    }
+
+    fn help(&self) -> Vec<HelpEntry> {
+        let entry =
+            |usage, description| HelpEntry { usage, description, access: AccessLevel::Officer };
+        vec![
+            entry("/instagram posts", "List our latest Instagram posts"),
+            entry("/instagram post", "Post a picture, after two officers confirm it"),
+            entry("/instagram story", "Post a story, after two officers confirm it"),
+            entry("/linkedin post", "Post on LinkedIn, after two officers confirm it"),
+        ]
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new::<commands::Instagram>(
+                AccessLevel::Officer,
+                Visibility::Private,
+                commands::InstagramCommand,
+            ),
+            CommandSpec::new::<commands::LinkedIn>(
+                AccessLevel::Officer,
+                Visibility::Private,
+                commands::LinkedInCommand,
+            ),
+        ]
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -34,10 +64,11 @@ impl Feature for Posts {
             },
             public(
                 "post_to_instagram",
-                "Drafts an Instagram photo post for two officers to confirm",
+                "Drafts an Instagram post of the picture that the person attached, for two officers to \
+                 confirm",
                 object(
                     &json!({
-                        "caption": {"type": "string", "description": "The complete caption"},
+                        "caption": {"type": "string", "description": "The complete caption, or empty"},
                     }),
                     &["caption"],
                 ),
@@ -45,12 +76,14 @@ impl Feature for Posts {
             ),
             public(
                 "post_instagram_story",
-                "Drafts an Instagram story from one of our posts, for two officers to confirm",
+                "Drafts an Instagram story from the picture that the person attached, or from one of our \
+                 posts, for two officers to confirm",
                 object(
                     &json!({
                         "post_number": {
                             "type": ["integer", "null"],
-                            "description": "Which of our posts, from list_instagram_posts",
+                            "description": "Which of our posts, from list_instagram_posts. null if they \
+                                            attached a picture",
                         },
                     }),
                     &["post_number"],
