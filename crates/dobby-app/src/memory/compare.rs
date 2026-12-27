@@ -194,7 +194,8 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     if known.len() >= KNOWN as usize
         && let Some(last) = known.last()
     {
-        until = until.min(last.id);
+        // The limit can cut between two rows of the last message, so that one is left for the next step.
+        until = until.min(MessageId::new(last.id.get().saturating_sub(1)));
     }
     let found: HashMap<MessageId, Fingerprint> =
         page.iter().map(|message| (message.at.message, Fingerprint::of(message))).collect();
