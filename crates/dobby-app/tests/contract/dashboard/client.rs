@@ -268,6 +268,27 @@ async fn a_dashboard_that_is_down_is_unavailable() {
 }
 
 #[tokio::test]
+async fn whose_an_address_is_stays_unknown_if_the_dashboard_does_not_say() {
+    let ask = async |client: Client| {
+        client.are_active_officers(&["ada@example.org".into(), "b@example.org".into()]).await
+    };
+    let answer =
+        |active: Value| ResponseTemplate::new(200).set_body_json(json!({"active": active}));
+    let (server, client) = answering(answer(json!([true, false])), 1).await;
+    assert_eq!(ask(client).await.unwrap(), [true, false]);
+    let request = &server.received_requests().await.unwrap()[0];
+    let sent: Value = request.body_json().unwrap();
+    assert_eq!(sent, json!({"emails": ["ada@example.org", "b@example.org"]}));
+    assert_eq!(request.url.path(), "/api/agent/dobby/officers/check");
+    assert_eq!(request.url.query(), None);
+    let (_server, client) = answering(answer(json!([true])), 1).await;
+    assert_eq!(ask(client).await.unwrap_err().kind(), ErrorKind::Unavailable);
+    // A dashboard without this route.
+    let (_server, client) = answering(refusal(404, "not_found"), 1).await;
+    assert_eq!(ask(client).await.unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[tokio::test]
 async fn an_id_cannot_lead_to_another_route() {
     let (server, client) = answering(refusal(404, "not_found"), 1).await;
     assert_eq!(client.event(Reader::Dobby, "../officers?x=1#y").await.unwrap(), None);

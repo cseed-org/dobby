@@ -14,7 +14,7 @@ pub use records::{
     Purchase, PurchaseNeeds, PurchaseStatus, Ref, RequestOptions, Revision, Rsvps,
 };
 
-use crate::{Result, ids::UserId};
+use crate::{Result, Sensitive, ids::UserId};
 use async_trait::async_trait;
 use jiff::civil::Date;
 use std::borrow::Cow;
@@ -29,6 +29,13 @@ pub trait Dashboard: Send + Sync {
 
     /// Everyone with an account, also the inactive ones.
     async fn officers(&self) -> Result<Vec<Officer>>;
+
+    /// Whether an officer who is active now signs in to the dashboard with each of these email addresses,
+    /// at most 100, in the same order. False also for one that the dashboard doesn't know. No other
+    /// address of an officer may count, such as one for the calendar: people can change those themselves,
+    /// and an address that counts gets files without a second officer's approval. The dashboard gives no
+    /// addresses, so this is the only way to ask.
+    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>>;
 
     /// The latest start first.
     async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>>;
@@ -153,7 +160,7 @@ impl<'a> Approved<'a> {
 pub struct EventQuery {
     pub when: EventTime,
     /// In the name.
-    pub search: Option<crate::Sensitive>,
+    pub search: Option<Sensitive>,
     pub from: Option<Date>,
     pub to: Option<Date>,
 }

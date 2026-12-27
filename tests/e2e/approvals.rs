@@ -1,4 +1,5 @@
-//! A public post from the request to the second officer's yes, in the real program.
+//! From the request to the second officer's yes or no, in the real program: a public post, a file that
+//! someone outside the officers gets, and the trash.
 
 use dobby_app::app::ACCESS_POLICY;
 use dobby_core::{
@@ -8,6 +9,7 @@ use dobby_core::{
 use dobby_store::Store;
 use dobby_testkit::{
     DobbyProcess,
+    dashboard::SimulatedDashboard,
     discord::SimulatedDiscord,
     model::{Answer, SimulatedModel},
 };
@@ -17,6 +19,7 @@ use wiremock::{
     matchers::{method, path},
 };
 
+const KIM: &str = "kim@example.org";
 const PREPARE: &str = "INSTAGRAM_POST_IG_USER_MEDIA";
 const PUBLISH: &str = "INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH";
 const LINKEDIN_POST: &str = "LINKEDIN_CREATE_LINKED_IN_POST";
@@ -42,6 +45,8 @@ async fn composio(service: &str, actions: &[(&str, Value)]) -> MockServer {
 struct Club {
     discord: SimulatedDiscord,
     model: SimulatedModel,
+    /// Kim's address there is [`KIM`].
+    dashboard: SimulatedDashboard,
     composio: MockServer,
     dobby: DobbyProcess,
     /// Two officers.
@@ -60,11 +65,16 @@ impl Club {
         // The owner sees every channel.
         discord.set_roles(discord.owner(), &[officer]);
         let channel = discord.private_channel("officers", &[officer]);
+        let dashboard = SimulatedDashboard::start();
+        dashboard.officer(sam, "Sam");
+        dashboard.set_email(&dashboard.officer(kim, "Kim"), KIM);
         let connectors = format!("[connectors]\ncomposio_url = '{}'\n", composio.uri());
-        let settings = [discord.settings(), model.settings(), connectors].concat();
+        let settings =
+            [discord.settings(), model.settings(), dashboard.settings(), connectors].concat();
         let mut dobby = DobbyProcess::new(env!("CARGO_BIN_EXE_dobby"), &settings);
         dobby.secret("DISCORD_TOKEN_FILE", SimulatedDiscord::TOKEN);
         dobby.secret("MODEL_API_KEY_FILE", "synthetic-model-key");
+        dobby.secret("DASHBOARD_TOKEN_FILE", SimulatedDashboard::TOKEN);
         dobby.secret("COMPOSIO_API_KEY_FILE", "synthetic-composio-key");
         let policy = AccessPolicy { officer: [officer].into(), ..AccessPolicy::default() };
         let now = "2026-12-26T12:00:00Z".parse().unwrap();
@@ -73,7 +83,7 @@ impl Club {
         drop(store);
         dobby.start();
         discord.wait_until_connected();
-        Self { discord, model, composio, dobby, sam, kim, channel }
+        Self { discord, model, dashboard, composio, dobby, sam, kim, channel }
     }
 
     /// What this action was asked to do, each time.
@@ -84,11 +94,21 @@ impl Club {
         runs.map(|request| request.body_json::<Value>().unwrap()["arguments"].take()).collect()
     }
 
+    /// Sam asks in the officers' channel, and the model picks this tool. Returns the thread of the answer.
+    fn ask(&self, words: &str, tool: &str, arguments: &Value) -> ChannelId {
+        let lane = json!({"lane": "change", "tools": [tool]});
+        self.model.answer_next(Answer::Text(lane.to_string()));
+        self.model.answer_next(Answer::tool(tool, arguments));
+        let asked = format!("<@{}> {words}", SimulatedDiscord::DOBBY);
+        ChannelId::new(self.discord.post(self.sam, self.channel, &asked).get())
+    }
+
     /// Stops Dobby. Nothing in the log has this word that people wrote.
     fn end(mut self, private: &str) {
         assert!(self.dobby.stop().success(), "{}", self.dobby.log());
         assert!(!self.dobby.log().contains(private), "what people write is not logged");
         assert_eq!((self.discord.unexpected(), self.model.unexpected()), (vec![], vec![]));
+        assert_eq!(self.dashboard.unexpected(), Vec::<String>::new());
     }
 }
 
@@ -186,4 +206,72 @@ async fn the_picture_on_the_card_is_the_one_that_is_posted() {
     assert_eq!(published.len(), 1);
     assert_eq!(published[0]["creation_id"], "55");
     club.end("Picnic");
+}
+
+const SHARE: &str = "GOOGLEDRIVE_CREATE_PERMISSION";
+const TRASH: &str = "GOOGLEDRIVE_TRASH_FILE";
+
+/// Drive with one file.
+async fn drive() -> Club {
+    let file = json!({
+        "id": "f1", "name": "Picnic plan", "mimeType": "application/pdf", "ownedByMe": true,
+    });
+    let actions = [
+        ("GOOGLEDRIVE_FIND_FILE", json!({"files": [file]})),
+        (SHARE, json!({"id": "p1"})),
+        (TRASH, json!({"id": "f1"})),
+    ];
+    Club::start("googledrive", &actions).await
+}
+
+fn share_with(email: &str) -> Value {
+    json!({"title": "Picnic plan", "email": email, "role": "reader"})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_goes_to_someone_outside_only_after_a_second_officer_said_yes() {
+    let club = drive().await;
+    let discord = &club.discord;
+    let guest = "guest@example.com";
+    let thread = club.ask("share the picnic plan", "share_document", &share_with(guest));
+    discord.wait_for_message(thread, guest);
+    let card = discord.wait_for_message(thread, "Shall I?");
+    discord.press(club.sam, card.at.message, "Approve");
+    discord.wait_for_message(thread, "second officer has to");
+    assert!(club.runs(SHARE).await.is_empty(), "one yes is not enough");
+    discord.press(club.kim, card.at.message, "Approve");
+    discord.wait_for_message(thread, "The file is shared.");
+    let shared = club.runs(SHARE).await;
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0]["email_address"], guest);
+    club.end("icnic");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_goes_to_another_officer_when_the_asker_confirms() {
+    let club = drive().await;
+    club.ask("share the picnic plan with Kim", "share_document", &share_with(KIM));
+    let direct = club.discord.dm(club.sam);
+    let card = club.discord.wait_for_message(direct, "Shall I?");
+    club.discord.press(club.sam, card.at.message, "Approve");
+    club.discord.wait_for_message(direct, "The file is shared.");
+    let shared = club.runs(SHARE).await;
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0]["email_address"], KIM);
+    club.end("icnic");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_a_second_officer_wants_to_keep_stays() {
+    let club = drive().await;
+    let discord = &club.discord;
+    let title = json!({"title": "Picnic plan"});
+    let thread = club.ask("delete the picnic plan", "trash_document", &title);
+    let card = discord.wait_for_message(thread, "Shall I?");
+    discord.press(club.sam, card.at.message, "Approve");
+    discord.wait_for_message(thread, "second officer has to");
+    discord.press(club.kim, card.at.message, "Reject");
+    discord.wait_for_message(thread, "rejected this");
+    assert!(club.runs(TRASH).await.is_empty());
+    club.end("icnic");
 }

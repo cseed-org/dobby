@@ -5,7 +5,7 @@ use super::limits::Limits;
 use crate::http::{Http, Reply, private_address};
 use async_trait::async_trait;
 use dobby_core::{
-    Error, ErrorKind, ExposeSecret, Result, SecretString,
+    Error, ErrorKind, ExposeSecret, Result, SecretString, Sensitive,
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
@@ -20,7 +20,7 @@ use reqwest::{
     header::{CONTENT_TYPE, HeaderValue},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{borrow::Cow, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
@@ -354,6 +354,7 @@ macro_rules! wrapped {
 }
 wrapped! {
     OfficersAnswer { officers: Vec<Officer> }
+    ActiveAnswer { active: Vec<bool> }
     EventAnswer { event: Event }
     ProgramsAnswer { programs: Vec<Program> }
     ProjectsAnswer { projects: Vec<Project> }
@@ -388,6 +389,21 @@ impl Dashboard for Client {
     async fn officers(&self) -> Result<Vec<Officer>> {
         let call = Call::read("reading the officers", &["officers"], Reader::Dobby);
         Ok(self.get::<OfficersAnswer>(call).await?.officers)
+    }
+
+    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>> {
+        let context = "asking whose addresses these are";
+        let mut call = Call::read(context, &["officers", "check"], Reader::Dobby);
+        // Changes nothing. In the body, because an address in a URL ends up in logs.
+        call.method = Method::POST;
+        let addresses: Vec<&str> = addresses.iter().map(Sensitive::expose).collect();
+        call.body = Body::Json(json!({"emails": addresses}));
+        let active = self.get::<ActiveAnswer>(call).await?.active;
+        if active.len() == addresses.len() {
+            Ok(active)
+        } else {
+            Err(Error::new(ErrorKind::Unavailable, context))
+        }
     }
 
     async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>> {

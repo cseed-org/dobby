@@ -17,6 +17,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 const OFFICER: UserId = UserId::new(100_000_000_000_000_001);
+const EMAIL: &str = "sam@example.org";
 const STRANGER: UserId = UserId::new(100_000_000_000_000_002);
 
 fn fake() -> FakeDashboard {
@@ -24,6 +25,7 @@ fn fake() -> FakeDashboard {
     let choice = |id: &str| vec![Ref { id: id.into(), name: "Synthetic".into() }];
     fake.edit(|state| {
         state.officers.push(FakeDashboard::officer("u1", OFFICER));
+        state.addresses.insert(EMAIL.into(), "u1".into());
         let mut event = FakeDashboard::event("e1", "Synthetic mixer");
         event.location = Some("Hall".into());
         state.events.push(event);
@@ -40,6 +42,7 @@ fn fake() -> FakeDashboard {
 fn on_the_fake() -> OnDashboard {
     OnDashboard {
         officer: OFFICER,
+        email: EMAIL.into(),
         stranger: STRANGER,
         event: "e1".into(),
         event_without_lead: "e2".into(),
@@ -58,9 +61,11 @@ async fn the_client_and_the_simulated_dashboard_keep_the_contract() {
     let dashboard = SimulatedDashboard::start();
     dashboard.put_behind_access();
     let officer = dashboard.officer(OFFICER, "Sam");
+    dashboard.set_email(&officer, EMAIL);
     dashboard.edit(&officer, &json!({"teams": [{"id": "team-1", "name": "Synthetic"}]}));
     let there = OnDashboard {
         officer: OFFICER,
+        email: EMAIL.into(),
         stranger: STRANGER,
         event: dashboard.event("Synthetic mixer", &json!({"location": "Hall"})),
         event_without_lead: dashboard.event("Synthetic talk", &json!({"lead": null})),

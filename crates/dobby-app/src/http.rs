@@ -2,8 +2,10 @@
 //! means: above all, whether a write certainly did nothing.
 
 use dobby_core::{Error, ErrorKind, Result};
+use jiff::{Timestamp, fmt::rfc2822};
 use reqwest::{
-    Method, Request, RequestBuilder, Response, StatusCode, Url, header::RETRY_AFTER,
+    Method, Request, RequestBuilder, Response, StatusCode, Url,
+    header::{DATE, RETRY_AFTER},
     redirect::Policy,
 };
 use serde::de::DeserializeOwned;
@@ -124,8 +126,10 @@ impl Http {
             let status = response.status();
             let wait = response.headers().get(RETRY_AFTER).and_then(|wait| wait.to_str().ok());
             let retry_after = wait.and_then(|wait| wait.parse().ok()).map(Duration::from_secs);
+            let date = response.headers().get(DATE).and_then(|date| date.to_str().ok());
+            let date = date.and_then(|date| rfc2822::parse(date).ok()).map(|date| date.timestamp());
             let body = body(context, response, limit).await?;
-            Ok(Reply { status, retry_after, body })
+            Ok(Reply { status, retry_after, date, body })
         };
         ACCEPTED.scope(Cell::new(false), work).await
     }
@@ -158,6 +162,8 @@ pub struct Reply {
     pub status: StatusCode,
     /// How long the service asks to wait, if it says so in seconds.
     pub retry_after: Option<Duration>,
+    /// What time it was for the service, to the second.
+    pub date: Option<Timestamp>,
     pub body: Vec<u8>,
 }
 

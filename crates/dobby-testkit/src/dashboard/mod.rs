@@ -268,9 +268,17 @@ impl SimulatedDashboard {
         lock(&self.world).requests.clone()
     }
 
+    /// Lets this address, in lower case, belong to an officer. No answer shows it.
+    pub fn set_email(&self, officer: &str, email: &str) {
+        self.edit(officer, &json!({"email": email}));
+    }
+
     /// Those that change something, also when they were refused.
     pub fn writes(&self) -> Vec<Request> {
-        self.requests().into_iter().filter(|request| request.method != "GET").collect()
+        self.requests()
+            .into_iter()
+            .filter(|it| it.method != "GET" && it.path != "officers/check")
+            .collect()
     }
 
     /// Waits for a request whose method and path begin with `start`.
