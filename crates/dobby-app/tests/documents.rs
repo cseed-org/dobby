@@ -400,6 +400,7 @@ async fn command(test: &TestApp, part: &str, options: &[(&str, &str)], roles: &[
         user: TestApp::OFFICER,
         roles: Some(roles.iter().copied().collect()),
         channel: TestApp::CHANNEL,
+        parent: None,
         guild: Some(GuildId::new(9)),
         kind: RequestKind::Command {
             name: "notion".into(),

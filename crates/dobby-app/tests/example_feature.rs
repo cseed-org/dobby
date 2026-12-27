@@ -206,6 +206,7 @@ fn greet(user: UserId, roles: &[RoleId]) -> Request {
         user,
         roles: Some(roles.iter().copied().collect()),
         channel: CHANNEL,
+        parent: None,
         guild: Some(GuildId::new(9)),
         kind: RequestKind::Command { name: "greet".into(), options: vec![name], resolved: None },
     }
@@ -240,6 +241,7 @@ async fn a_button_reaches_its_feature_and_a_dm_looks_the_roles_up() {
         user,
         roles: None,
         channel: CHANNEL,
+        parent: None,
         guild: None,
         kind: RequestKind::Button {
             id: id.into(),

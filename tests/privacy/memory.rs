@@ -139,6 +139,7 @@ async fn reply(test: &TestApp, name: &str, options: Vec<(&str, CommandOptionValu
         user: TestApp::OFFICER,
         roles: Some([TestApp::OFFICER_ROLE].into()),
         channel: TestApp::CHANNEL,
+        parent: None,
         guild: Some(GuildId::new(9)),
         kind: RequestKind::Command { name: name.into(), options, resolved: None },
     };
@@ -179,6 +180,7 @@ async fn an_answer_in_a_channel_uses_only_what_everyone_there_can_see() {
         level: AccessLevel::Officer,
         channel: TestApp::CHANNEL,
         thread: None,
+        parent: None,
         guild,
     };
     // Now both read the answer, and only one of them can see the board's channel.
