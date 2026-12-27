@@ -1,0 +1,60 @@
+name: Speech test
+
+# The speed test for a Raspberry Pi in tests/speech, by hand or when it changes. It shows that the
+# test runs and cleans up. How fast this runner is says nothing about a Pi.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [tests/speech/**, .github/workflows/speech.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speech-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scoring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover tests/speech
+      - run: shellcheck tests/speech/*.sh
+
+  measure:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh tests/speech/pi.sh </dev/null | tee result.txt
+      - run: bash tests/speech/left_behind.sh
+      - name: Show the figures
+        run: |
+          { echo 'This runner is not a Raspberry Pi: only the errors carry over, not the speed.'
+            echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  broken-off:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [hangup, reader-gone]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tests/speech/break_off.sh "$HOW"
+        env:
+          HOW: ${{ matrix.how }}
+      - run: bash tests/speech/left_behind.sh

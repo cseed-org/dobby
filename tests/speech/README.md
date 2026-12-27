@@ -1,0 +1,55 @@
+# Speech test
+
+It measures how fast a Raspberry Pi 5 turns a meeting into text, how much memory that takes, how many words are wrong,
+and whether telling speakers apart is worth building. Delete this folder and `.github/workflows/speech.yml` once the
+recorder is built and has tests of its own.
+
+## Run it
+
+As a normal user who may use Docker, on a 64-bit system. It needs no terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cseed-org/dobby/rewrite/rust/tests/speech/pi.sh | sh
+```
+
+To pin a commit, put it in the address and in `DOBBY_REF`: `curl … | DOBBY_REF=<commit> sh`. `MINUTES=30` gives it more
+time than the usual 15. The figures are between the two dashed lines on standard output, and hold no names or addresses.
+
+It downloads about 1.4 GB into one container and removes it all at the end, also when it is stopped or the connection
+is lost. Only `kill -9` or a power cut leaves something: `docker rm -f dobby-speech-test` ends a container that still runs.
+
+Other programs on the computer go first. The container gets 3 GB of memory and the smallest share of the processor, opens
+no port and makes no volume. It stops by itself above 80 °C, or when less than 3 GB of memory is left for the others. It
+uses three threads at most, and four for about one minute of speech.
+
+## What it measures
+
+- **Recording:** ten minutes of meeting ES2004a, heard by one microphone in the middle of the table.
+- **Pieces:** Silero VAD finds the speech, and pieces are at most 30 seconds long, as the recorder will do it.
+- **Threads:** each number of threads gets its own share of the pieces, long and short ones alike. A model that runs out
+  of time has done a mix of pieces from the whole meeting.
+- **Wrong words:** changed, added and missing words for each 100 that were said. Case, punctuation, "um" and the way
+  numbers are written don't count. When people talk at once, the better of two orders counts.
+- **While the meeting runs:** the busiest minute, played at its real speed. For the whole meeting it is worked out.
+- **Speakers:** speaking time that is wrong is the usual diarization error rate, without any tolerance.
+
+The workflow "Speech test" runs it on GitHub's ARM computers. Those are not a Pi: the errors carry over, the speed doesn't.
+
+## What it uses
+
+Everything is pinned by SHA-256 in `measure.py`.
+
+| What | License |
+| --- | --- |
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4 | Apache-2.0 |
+| [Parakeet TDT 0.6b v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) and [v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), NVIDIA | CC BY 4.0 |
+| [Moonshine](https://github.com/moonshine-ai/moonshine) base, English | MIT |
+| [Whisper](https://huggingface.co/openai/whisper-base.en) base.en, OpenAI | Apache-2.0 |
+| [Silero VAD](https://github.com/snakers4/silero-vad) | MIT |
+| [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0) | MIT |
+| [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34-LM, trained on VoxCeleb | CC BY 4.0 |
+
+Moonshine's streaming models are not published for sherpa-onnx, so its best English one that is stands in for them.
+
+The recording and its transcript are from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The test cuts out ten minutes, and makes them louder.
