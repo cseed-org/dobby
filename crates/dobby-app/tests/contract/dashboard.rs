@@ -1,7 +1,6 @@
-//! The fake, and the real client in front of a server that answers as the dashboard does.
+//! One check for the fake, the cache, and the real client in front of the simulated dashboard.
 
 mod client;
-mod server;
 
 use dobby_app::dashboard::Shared;
 use dobby_core::{
@@ -9,9 +8,11 @@ use dobby_core::{
     ports::dashboard::{Ref, RequestOptions},
 };
 use dobby_testkit::{
-    contract,
+    contract::{self, OnDashboard},
+    dashboard::SimulatedDashboard,
     fakes::{FakeClock, FakeDashboard},
 };
+use serde_json::json;
 use std::sync::Arc;
 
 const OFFICER: UserId = UserId::new(100_000_000_000_000_001);
@@ -35,15 +36,37 @@ fn fake() -> FakeDashboard {
     fake
 }
 
-#[tokio::test]
-async fn the_fake_keeps_the_contract() {
-    contract::dashboard(&fake(), OFFICER, STRANGER).await;
+fn on_the_fake() -> OnDashboard {
+    OnDashboard {
+        officer: OFFICER,
+        stranger: STRANGER,
+        event: "e1".into(),
+        event_without_lead: "e2".into(),
+        project: "p1".into(),
+        team: "t1".into(),
+    }
 }
 
 #[tokio::test]
-async fn the_client_keeps_the_contract() {
-    let server = server::start(fake()).await;
-    contract::dashboard(&client::connect(&server.uri()), OFFICER, STRANGER).await;
+async fn the_fake_keeps_the_contract() {
+    contract::dashboard(&fake(), &on_the_fake()).await;
+}
+
+#[tokio::test]
+async fn the_client_and_the_simulated_dashboard_keep_the_contract() {
+    let dashboard = SimulatedDashboard::start();
+    dashboard.put_behind_access();
+    let officer = dashboard.officer(OFFICER, "Sam");
+    dashboard.edit(&officer, &json!({"teams": [{"id": "team-1", "name": "Synthetic"}]}));
+    let there = OnDashboard {
+        officer: OFFICER,
+        stranger: STRANGER,
+        event: dashboard.event("Synthetic mixer", &json!({"location": "Hall"})),
+        event_without_lead: dashboard.event("Synthetic talk", &json!({"lead": null})),
+        project: dashboard.project("Synthetic project", &json!({})),
+        team: "team-1".into(),
+    };
+    contract::dashboard(&client::connect(dashboard.url()), &there).await;
 }
 
 /// Above all: what was just written is never hidden by an older answer.
@@ -51,5 +74,5 @@ async fn the_client_keeps_the_contract() {
 async fn the_cache_keeps_the_contract() {
     let clock = FakeClock::at("2026-12-26T12:00:00Z".parse().unwrap());
     let shared = Shared::new(Arc::new(fake()), Arc::new(clock));
-    contract::dashboard(&shared, OFFICER, STRANGER).await;
+    contract::dashboard(&shared, &on_the_fake()).await;
 }

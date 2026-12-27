@@ -9,7 +9,10 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use serde_json::{Value, json};
 
 /// The club's own zone. The calendar and tentative days use it, whatever zone an officer chose.
-pub const CLUB_ZONE: &str = "America/Los_Angeles";
+pub fn club_zone() -> TimeZone {
+    TimeZone::get("America/Los_Angeles").unwrap()
+}
+
 /// How long an event without an end is in the calendar.
 const EVENT_TIME: SignedDuration = SignedDuration::from_hours(1);
 
@@ -22,7 +25,7 @@ pub fn date(value: &Value) -> Option<Date> {
 }
 
 fn midnight(day: Date) -> Option<Timestamp> {
-    Some(day.to_zoned_datetime(TimeZone::get(CLUB_ZONE).ok()?).ok()?.timestamp())
+    Some(day.to_zoned_datetime(club_zone()).ok()?.timestamp())
 }
 
 /// When an event starts. One with only tentative days counts from the first of them.
