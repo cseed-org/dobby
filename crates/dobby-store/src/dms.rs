@@ -433,7 +433,7 @@ mod tests {
         dms.wait("c2", at(2), at(11)).await.unwrap();
         dms.wait("c1", at(20), at(20)).await.unwrap();
         assert_eq!(ids().await, ["c1", "c2"], "writing again costs nobody their turn");
-        for _ in 0..FORGIVEN {
+        for _ in 0..2 {
             dms.wait_again("c1", at(21)).await.unwrap();
         }
         assert_eq!(ids().await, ["c1", "c2"], "a failure or two costs nobody their turn");
