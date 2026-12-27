@@ -19,7 +19,8 @@ It downloads about 1.4 GB into one container and removes it all at the end, also
 is lost. Only `kill -9` or a power cut leaves something: `docker rm -f dobby-speech-test` ends a container that still runs.
 
 Other programs on the computer go first. The container gets 3 GB of memory and the smallest share of the processor, opens
-no port and makes no volume. It stops by itself above 80 °C, or when less than 3 GB of memory is left for the others. It
+no port and makes no volume. Raspberry Pi OS can ignore Docker's memory limit, so the test also watches its own memory. It
+stops by itself above 80 °C, or when less than 3 GB of memory is left for the others. It
 uses three threads at most, and four for about one minute of speech.
 
 ## What it measures
@@ -36,7 +37,47 @@ uses three threads at most, and four for about one minute of speech.
   When the number of people isn't given, a threshold decides. The library's 0.5 found 47 people instead of 4, and 0.9 was
   the best of three tried on this same recording. With another meeting it can do worse.
 
-The workflow "Speech test" runs it on GitHub's ARM computers. Those are not a Pi: the errors carry over, the speed doesn't.
+The workflow "Speech test" runs it on GitHub's ARM computers, to show that it works and cleans up. For speed only a real Pi
+counts: it took three times as long. The errors of Parakeet were the same within 1 word in 100, but Moonshine's were not.
+
+## Results
+
+### On a Raspberry Pi 5 with 16 GB
+
+Measured on 2026-12-27, while other programs ran on it. Whisper ran out of time after 21 of the 45 pieces.
+
+| Model | One minute of speech, 3 threads | Wrong words in 100 | Where one person speaks alone | Most memory |
+| --- | --- | --- | --- | --- |
+| Parakeet v2 | 8 s | 28 | 10 | 1284 MB |
+| Parakeet v3 | 7 s | 26 | 10 | 1296 MB |
+| Moonshine base | 5 s | 45 (35 on GitHub) | 21 | 486 MB |
+| Whisper base.en | 16 s | 41 | 25 | 754 MB |
+
+- **Parakeet keeps up easily,** and two threads (9 s and 8 s) are almost as fast as three. Four gain nothing.
+- **Delay:** in the busiest minute at real speed, text came at most 9.6 s after its piece ended. Over the whole meeting it
+  would be 18 s. Most of that is waiting: Silero VAD doesn't end a stretch while people keep talking, and the test only
+  cuts it afterwards. The recorder should cut at 30 seconds while it listens.
+- **Missed:** 6 of the wrong words in 100 were never noticed as speech, whatever the model.
+- **Heat:** 48 °C before and 69 °C at most, never throttled. The test took 11 minutes.
+- **Speakers:** 120 s for ten minutes, 350 MB. Told that there are four people, it gave 22 of 100 words to the wrong person
+  or to nobody. Not told, it found six on GitHub's computer and got 28 wrong. That run did not finish on the Pi.
+
+### In a loud room
+
+Measured on GitHub's ARM computer, not on a Pi. Wrong words in 100:
+
+| Crowd | Parakeet v2 | Parakeet v3 |
+| --- | --- | --- |
+| None | 28 | 25 |
+| 10 dB quieter than the people at the table | 38 | 35 |
+| 5 dB quieter | 50 | 52 |
+| 5 dB quieter, noise removed first | 62 | 61 |
+| As loud | 81 | 81 |
+
+- **Notes need a quiet crowd.** At 5 dB every second word is wrong, and as loud as the table almost nothing is left.
+- **Removing the noise first made it worse,** with DPDFNet 2 and its usual settings, the only ones tried.
+- **When only the crowd is heard,** v2 writes 3 to 7 words a minute and v3 16 to 21, in whole sentences that look real. In a
+  loud room v2 is the safer one.
 
 ## In a loud room
 

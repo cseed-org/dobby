@@ -50,7 +50,7 @@ jobs:
       - run: bash tests/speech/left_behind.sh
       - name: Show the figures
         run: |
-          { echo 'This runner is not a Raspberry Pi: only the errors carry over, not the speed.'
+          { echo 'This runner is not a Raspberry Pi: its speed says nothing about one, and the errors can differ too.'
             echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   broken-off:
