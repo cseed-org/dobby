@@ -146,7 +146,7 @@ async fn a_post_that_may_have_arrived_is_not_repeated() {
 async fn late_events_are_only_posted_where_nobody_but_officers_reads() {
     let world = with_channel(vec![event("e1", "Synthetic mixer")]).await;
     let posted = || world.sent_to(Destination::Channel(NEWS));
-    world.run_jobs().await;
+    world.later(31).await;
     assert_eq!(posted().len(), 0, "nobody knows who sees it");
 
     see(&world, OFFICER, true);
@@ -178,7 +178,7 @@ async fn an_officer_who_steps_down_stops_the_posts() {
     let world = with_channel(vec![event("e1", "Synthetic mixer")]).await;
     see(&world, OFFICER, true);
     world.test.discord.edit(|state| state.members.get_mut(&OFFICER).unwrap().roles.clear());
-    world.run_jobs().await;
+    world.later(31).await;
     assert_eq!(world.sent_to(Destination::Channel(NEWS)).len(), 0);
 }
 
@@ -186,8 +186,9 @@ async fn an_officer_who_steps_down_stops_the_posts() {
 async fn late_events_wait_when_discord_cannot_say_who_reads() {
     let world = with_channel(vec![event("e1", "Synthetic mixer")]).await;
     see(&world, OFFICER, true);
-    world.test.discord.fail_next(ErrorKind::Unavailable);
     world.run_jobs().await;
+    world.test.discord.fail_next(ErrorKind::Unavailable);
+    world.later(31).await;
     assert_eq!(world.sent_to(Destination::Channel(NEWS)).len(), 0);
     world.later(31).await;
     assert_eq!(world.sent_to(Destination::Channel(NEWS)).len(), 1);
@@ -199,7 +200,7 @@ async fn a_draft_is_not_named_until_it_is_published() {
     draft.status = EventStatus::Draft;
     let world = with_channel(vec![draft, event("e2", "Synthetic mixer")]).await;
     see(&world, OFFICER, true);
-    world.run_jobs().await;
+    world.later(31).await;
     let posted = || world.sent_to(Destination::Channel(NEWS));
     assert_eq!(posted().len(), 1);
     assert!(posted()[0].contains("mixer") && !posted()[0].contains("gala"));

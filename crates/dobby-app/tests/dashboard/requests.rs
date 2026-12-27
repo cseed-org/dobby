@@ -7,12 +7,13 @@ use dobby_core::{
     ids::UserId,
     ports::{
         dashboard::{ChangeKind, Changed, DesignStage, PurchaseStatus, Ref, RequestOptions},
-        discord::{Attachment, Destination, DiscordEvent, PostedMessage},
+        discord::Destination,
     },
 };
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use serde_json::json;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Barrier;
 
 const PDF: &[u8] = b"%PDF-1.7 synthetic";
 
@@ -524,15 +525,16 @@ async fn a_request_that_may_have_arrived_is_said_not_to_be_followed() {
 async fn a_file_that_came_too_late_is_said_not_to_be_in_it() {
     let world = world().await;
     fill_in_purchase(&world).await;
-    let file = Attachment {
-        name: "receipt.pdf".into(),
-        url: "https://files.example/30".to_owned().into(),
-        content_type: None,
-        bytes: PDF.len() as u64,
+    let hold = Arc::new(Barrier::new(2));
+    world.test.discord.edit(|state| state.hold_next_download = Some(Arc::clone(&hold)));
+    // They write "done" while Dobby still looks at the file.
+    let done = async {
+        hold.wait().await;
+        let card = world.say(31, "done").await;
+        hold.wait().await;
+        card
     };
-    let late = PostedMessage { attachments: vec![file], ..World::dm(30, "") };
-    let work = world.test.app.receive(DiscordEvent::Posted(late)).await.unwrap();
-    assert!(!world.say(31, "done").await.contains("File:"));
-    work.await.unwrap();
+    let (_, card) = tokio::join!(world.send_file(30, "receipt.pdf", PDF), done);
+    assert!(card.contains("Title: Pizza") && !card.contains("File:"), "{card}");
     assert!(dms(&world).last().unwrap().contains("this file isn't in it"));
 }

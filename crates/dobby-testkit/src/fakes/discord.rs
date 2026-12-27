@@ -57,6 +57,8 @@ pub struct DiscordState {
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
     /// and before the answer arrives.
     pub hold_next_read: Option<Arc<Barrier>>,
+    /// The same for the next download.
+    pub hold_next_download: Option<Arc<Barrier>>,
     /// Makes the next lookup of a member this slow.
     pub next_member_takes: Option<Duration>,
     /// Once this many members were looked up, every further lookup fails.
@@ -287,6 +289,10 @@ impl Discord for FakeDiscord {
     }
 
     async fn download(&self, file: &Attachment, max_bytes: u64) -> Result<Vec<u8>> {
+        if let Some(hold) = self.edit(|state| state.hold_next_download.take()) {
+            hold.wait().await;
+            hold.wait().await;
+        }
         self.0.call(|state| {
             let failed = |kind| Error::new(kind, "downloading a file");
             let bytes = state.files.get(file.url.expose()).ok_or(failed(ErrorKind::NotFound))?;
