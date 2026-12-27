@@ -5,7 +5,7 @@ use dobby_app::{
     memory,
 };
 use dobby_core::{
-    ids::{ChannelId, MessageId},
+    ids::{ChannelId, GuildId, MessageId},
     ports::discord::{ChannelInfo, DiscordEvent, MessageRef, PostedMessage},
 };
 use dobby_testkit::TestApp;
@@ -20,7 +20,7 @@ async fn world() -> TestApp {
         let info = ChannelInfo { id: TestApp::CHANNEL, name: "general".into(), category: None };
         state.channels.push(info);
     });
-    memory::turn_on(&test.app, TestApp::CHANNEL, TestApp::OFFICER).await.unwrap();
+    memory::turn_on(&test.app, GuildId::new(9), TestApp::CHANNEL, TestApp::OFFICER).await.unwrap();
     test
 }
 

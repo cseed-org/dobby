@@ -7,7 +7,7 @@ mod channels;
 mod compare;
 
 pub use audience::{audience, sources_for};
-pub use channels::{turn_off, turn_on};
+pub use channels::{GUILD, turn_off, turn_on};
 
 use crate::{
     App, Feature,

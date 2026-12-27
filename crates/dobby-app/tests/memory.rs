@@ -21,6 +21,7 @@ use jiff::{SignedDuration, Timestamp};
 use std::time::Duration;
 
 const CHANNEL: ChannelId = TestApp::CHANNEL;
+const GUILD: GuildId = GuildId::new(9);
 const THREAD: ChannelId = ChannelId::new(70);
 
 async fn world() -> TestApp {
@@ -29,7 +30,7 @@ async fn world() -> TestApp {
         let info = ChannelInfo { id: CHANNEL, name: "general".into(), category: None };
         state.channels.push(info);
     });
-    memory::turn_on(&test.app, CHANNEL, TestApp::OFFICER).await.unwrap();
+    memory::turn_on(&test.app, GUILD, CHANNEL, TestApp::OFFICER).await.unwrap();
     work(&test).await;
     // Whatever is asked for next is not the same comparison.
     test.clock.advance(SignedDuration::from_secs(1));
@@ -70,7 +71,7 @@ const HOUR: SignedDuration = SignedDuration::from_hours(1);
 async fn a_channel_is_read_back_90_days_when_it_is_turned_on() {
     let test = TestApp::new(&memory::features()).await;
     let app = &test.app;
-    let refused = memory::turn_on(app, CHANNEL, TestApp::OFFICER).await.unwrap_err();
+    let refused = memory::turn_on(app, GUILD, CHANNEL, TestApp::OFFICER).await.unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::InvalidInput, "not a channel of the server");
     let mut history = vec![posted(&test, MESSAGES_KEPT + HOUR, 0, "too old")];
     history.extend((1..=620).map(|number| posted(&test, HOUR, number, "recent")));
@@ -78,7 +79,7 @@ async fn a_channel_is_read_back_90_days_when_it_is_turned_on() {
         state.channels.push(ChannelInfo { id: CHANNEL, name: "general".into(), category: None });
         state.posted = history;
     });
-    memory::turn_on(app, CHANNEL, TestApp::OFFICER).await.unwrap();
+    memory::turn_on(app, GUILD, CHANNEL, TestApp::OFFICER).await.unwrap();
     work(&test).await;
     assert_eq!(known(app, CHANNEL).await.len(), 620, "over several runs");
     memory::turn_off(app, CHANNEL, TestApp::OFFICER).await.unwrap();
