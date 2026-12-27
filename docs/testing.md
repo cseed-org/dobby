@@ -75,7 +75,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | An edited or deleted message is hidden at once, with all that came from it | `changes.rs` in `crates/dobby-store` |
 | Only channels that an admin turned on are remembered | `memory.rs` |
 | Messages are deleted after 90 days, without quotes left in summaries | `memory.rs` in `crates/dobby-app/tests`, `messages/tests.rs` in `crates/dobby-store` |
-| Answers use only channels that the person can see at that moment, also after they lost access | `memory.rs`. Waits for a test in the real program |
+| Answers use only channels that the person can see at that moment, also after they lost access | `remembered.rs`, `memory.rs` |
 | A deleted message leaves later answers | `conversations.rs` |
 | A deleted message leaves summaries and search, and does not come back | `messages/tests.rs` in `crates/dobby-store`, `memory.rs` |
 | Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs`, `conversations.rs` |
