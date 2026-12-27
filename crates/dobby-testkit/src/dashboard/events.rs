@@ -2,7 +2,7 @@
 
 use super::{
     World,
-    dates::{date, event_start, need_readable, time},
+    dates::{club_zone, date, event_start, need_readable, time},
     records::merge,
     routes::{Answer, Call, invalid, refuse, wrong},
 };
@@ -26,11 +26,12 @@ impl World {
         };
         let (from, to) = (day("from")?, day("to")?);
         let search = call.query("q").unwrap_or_default().to_lowercase();
+        let zone = if call.officer.is_some() { self.zone.clone() } else { club_zone() };
         let dated = |event: Value| Some((event_start(&event)?, event));
         let mut events: Vec<(Timestamp, Value)> =
             self.list("event").into_iter().filter_map(dated).collect();
         events.retain(|(start, event)| {
-            let day = start.to_zoned_datetime(self.zone.clone()).date();
+            let day = start.to_zoned_datetime(zone.clone()).date();
             let has = |field: &str| {
                 event[field].as_str().unwrap_or_default().to_lowercase().contains(&search)
             };
