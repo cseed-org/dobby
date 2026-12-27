@@ -3,6 +3,8 @@
 
 #[cfg(unix)]
 mod conversations;
+#[cfg(target_os = "linux")]
+mod crashes;
 #[cfg(unix)]
 mod dashboard;
 #[cfg(unix)]

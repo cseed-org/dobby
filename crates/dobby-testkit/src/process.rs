@@ -144,6 +144,11 @@ impl DobbyProcess {
         self.wait_until_idle(1, 0);
     }
 
+    /// Of the running program.
+    pub fn id(&self) -> u32 {
+        self.running.as_ref().expect("it is not running").id()
+    }
+
     pub fn database(&self) -> PathBuf {
         self.folder.path().join("dobby.sqlite3")
     }
