@@ -21,7 +21,8 @@ h2 { font-size: 1rem; }
 h3 { font-size: .875rem; }
 h4 { font-size: .75rem; }
 p { margin: .5rem 0; }
-:focus-visible { box-shadow: 0 0 0 2px var(--brand); outline: 2px solid var(--text); outline-offset: 3px; }
+/* In a time field, the hours and the button inside have the focus. */
+:focus-visible, input[type=time]:focus-within { box-shadow: 0 0 0 2px var(--brand); outline: 2px solid var(--text); outline-offset: 3px; }
 
 .tabs { border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 0 .25rem; }
 .tabs a { border-bottom: 2px solid transparent; color: var(--muted); padding: .75rem .5rem; text-decoration: none; }
