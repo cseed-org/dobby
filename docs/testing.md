@@ -70,17 +70,17 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | A private value never moves to a channel | `untrusted_text.rs` |
 | Backups hold no messages | `backup.rs` in `crates/dobby-store` |
 | An edited or deleted message is hidden at once, with all that came from it | `changes.rs` in `crates/dobby-store` |
-| Only channels that an admin turned on are remembered | Waits for memory |
-| Messages are deleted after 90 days, without quotes left in summaries | Waits for memory |
-| Answers use only channels that the person can see at that moment | Waits for memory |
+| Only channels that an admin turned on are remembered | `memory.rs` |
+| Messages are deleted after 90 days, without quotes left in summaries | `memory.rs` in `crates/dobby-app/tests`, `messages/tests.rs` in `crates/dobby-store` |
+| Answers use only channels that the person can see at that moment | `memory.rs` in `crates/dobby-app/tests` has the rule. Waits for answers from memory |
 | A deleted message leaves later answers | `conversations.rs` |
-| A deleted message leaves summaries and search | Waits for memory |
+| A deleted message leaves summaries and search, and does not come back | `messages/tests.rs` in `crates/dobby-store`, `memory.rs` |
 | Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs`, `conversations.rs` |
 | The model gets a person's own exchanges with Dobby, and nobody else's messages | `conversations.rs` |
 | Finance and member contact records never reach the model | Waits for the dashboard |
 | Dobby sends no DM by itself from 21:00 to 9:00, and offers a task only once | `tasks.rs` in `tests/e2e` |
-| DMs are only about the person's own reminders, requests and onboarding | Waits for reminders |
-| The digest uses only channels that all its readers can see | Waits for the digest |
+| DMs are only about the person's own reminders, requests and onboarding | `tasks.rs` for tasks. Waits for requests and onboarding |
+| The digest uses only channels that all its readers can see | `tasks.rs`, `tasks/digest.rs` in `crates/dobby-app/tests` |
 | No audio or transcript is left after success, failure or a crash | Waits for meetings |
 
 ## Before a release
