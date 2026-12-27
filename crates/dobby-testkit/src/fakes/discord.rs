@@ -40,6 +40,8 @@ pub struct DiscordState {
     pub fail_next_send: Option<ErrorKind>,
     /// Makes the next read of one message fail.
     pub fail_next_read: Option<ErrorKind>,
+    /// After this many more sends, one arrives and never answers: Dobby stops while it is sending.
+    pub hang_after: Option<usize>,
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
     /// and before the answer arrives.
     pub hold_next_read: Option<Arc<Barrier>>,
@@ -116,7 +118,7 @@ impl DiscordState {
 #[async_trait]
 impl Discord for FakeDiscord {
     async fn send(&self, to: Destination, message: &Message) -> Result<MessageRef> {
-        self.0.call(|state| {
+        let sent = self.0.call(|state| {
             if let Some(kind) = state.fail_next_send.take() {
                 return Err(Error::new(kind, "a fake that was told to fail"));
             }
@@ -136,8 +138,14 @@ impl Discord for FakeDiscord {
                 }
                 state.sent.push(SentMessage { to, at: last, message, edits: 0 });
             }
-            Ok(last)
-        })
+            let hangs = state.hang_after == Some(0);
+            state.hang_after = state.hang_after.and_then(|left| left.checked_sub(1));
+            Ok((last, hangs))
+        });
+        match sent? {
+            (_, true) => std::future::pending().await,
+            (last, false) => Ok(last),
+        }
     }
 
     async fn edit(&self, at: MessageRef, message: &Message) -> Result<()> {
