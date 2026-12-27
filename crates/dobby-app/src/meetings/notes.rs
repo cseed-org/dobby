@@ -218,8 +218,8 @@ pub struct Section {
 fn found_schema() -> Value {
     let text_or_null = json!({"type": ["string", "null"]});
     let item = object(&json!({
-        "kind": {"enum": ["decision", "change", "task", "point"]},
-        "status": {"enum": ["decided", "proposed", "unclear"]},
+        "kind": {"type": "string", "enum": ["decision", "change", "task", "point"]},
+        "status": {"type": "string", "enum": ["decided", "proposed", "unclear"]},
         "text": {"type": "string"},
         "about": {"type": "array", "items": {"type": "string"}},
         "owner": text_or_null,
