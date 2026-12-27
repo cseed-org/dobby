@@ -63,8 +63,8 @@ fn a_purchase_never_reaches_the_model_a_channel_or_the_log() {
     club.discord.wait_for_message(dm, "Total: $41.58");
     let card = club.discord.wait_for_message(dm, "Shall I?");
     assert_eq!(dashboard.purchases(), [""; 0], "not before Sam said yes");
-    let pressed = club.discord.press(sam, card.at.message, "Approve");
-    club.discord.answer(pressed);
+    club.discord.press(sam, card.at.message, "Approve");
+    club.discord.wait_for_message(dm, "is on its way");
     let made = dashboard.purchases();
     assert_eq!(made.len(), 1);
     let record = dashboard.record(&made[0]).unwrap();
