@@ -5,6 +5,7 @@
 //! - The recorder is a page of its own at `/recorder`, never in a frame, because a browser gives a
 //!   microphone to a framed page only if the site around it allows that.
 
+mod audit;
 mod forms;
 mod log;
 mod names;
@@ -158,7 +159,7 @@ fn pages_of(site: Arc<Site>) -> Router {
         .route("/", get(home))
         .route("/settings", get(settings::show))
         .route("/settings/{what}", get(to("/settings")).post(settings::save))
-        .route("/audit", get(settings::audit))
+        .route("/audit", get(audit::show))
         .route("/recorder", get(recorder))
         .route("/sign-in", get(signed_in))
         .route("/sign-out", get(to("/")).post(sign_out))
@@ -233,8 +234,11 @@ fn failed(error: &Error) -> Response {
 }
 
 /// Where someone can be sent after signing in. Never another site's address.
-fn way_back(path: &str) -> &'static str {
-    ["/settings", "/audit", "/recorder"].into_iter().find(|known| *known == path).unwrap_or("/")
+fn way_back(path: &str) -> String {
+    audit::way_back(path).unwrap_or_else(|| {
+        let known = ["/settings", "/recorder"].into_iter().find(|known| *known == path);
+        known.unwrap_or("/").into()
+    })
 }
 
 /// Sends someone without a session to the dashboard.
@@ -296,7 +300,7 @@ async fn finish_sign_in(site: &Site, query: &Fields, headers: &HeaderMap) -> Res
     }
     let life = SESSION_LIFE.as_secs();
     Ok(go(
-        way_back(back),
+        &way_back(back),
         &[
             format!("{SESSION}={}; {COOKIE}; Max-Age={life}", token.expose()),
             format!("{SIGNING_IN}=; {COOKIE}; Max-Age=0"),
