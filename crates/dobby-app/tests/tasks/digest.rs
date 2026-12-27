@@ -36,6 +36,7 @@ struct Fixture {
     events_fail: Option<ErrorKind>,
     /// Someone who is no officer reads the digest's channel.
     has_guests: bool,
+    readers_fail: bool,
     made: Mutex<Option<Range<Timestamp>>>,
 }
 
@@ -70,6 +71,9 @@ impl DigestSources for Fixture {
 
     async fn only_officers_read(&self, _: &App, channel: ChannelId) -> Result<bool> {
         assert_eq!(channel, DIGEST);
+        if self.readers_fail {
+            return Err(Error::new(ErrorKind::Unavailable, "asking who reads the digest"));
+        }
         Ok(!self.has_guests)
     }
 }
@@ -184,14 +188,39 @@ async fn long_sections_are_counted() {
 }
 
 #[tokio::test]
-async fn events_are_left_out_where_someone_who_is_no_officer_reads() {
-    let events = vec![("Demo day", "2027-01-02T02:00:00Z")];
-    let (world, _) = world(Fixture { events, has_guests: true, ..Fixture::default() }).await;
-    world.own(SAM, "Book the room", "Dec 30").await;
-    world.set("2026-12-28T17:00:00Z");
-    world.work().await;
-    let [post] = posts(&world).try_into().unwrap();
-    assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");
+async fn events_are_left_out_unless_certainly_only_officers_read() {
+    for (has_guests, readers_fail) in [(true, false), (false, true)] {
+        let events = vec![("Demo day", "2027-01-02T02:00:00Z")];
+        let fixture = Fixture { events, has_guests, readers_fail, ..Fixture::default() };
+        let (world, _) = world(fixture).await;
+        world.own(SAM, "Book the room", "Dec 30").await;
+        world.set("2026-12-28T17:00:00Z");
+        world.work().await;
+        let [post] = posts(&world).try_into().unwrap();
+        assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");
+    }
+}
+
+#[tokio::test]
+async fn four_days_are_enough_also_when_the_clocks_go_forward_in_between() {
+    let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
+    let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
+    let store = &world.app.services.store;
+    for (day, at) in
+        [(Weekday::Thursday, "2027-03-11T17:00:00Z"), (Weekday::Monday, "2027-03-15T16:00:00Z")]
+    {
+        let plan = DigestPlan { channel: DIGEST, day, time: time(9, 0, 0, 0) };
+        let changes = DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap();
+        if day == Weekday::Thursday {
+            world.set("2027-03-09T17:00:00Z");
+        }
+        store.settings().apply(changes, None, world.app.now()).await.unwrap();
+        world.work().await;
+        let count = posts(&world).len();
+        world.set(at);
+        world.work().await;
+        assert_eq!(posts(&world).len(), count + 1, "{at}");
+    }
 }
 
 #[tokio::test]
@@ -324,9 +353,26 @@ async fn a_restore_posts_no_digest_that_was_due_before_it() {
     let world = world.restart(store);
     world.work().await;
     assert_eq!(posts(&world).len(), 1);
+    assert_eq!(last(&world).await, None, "the backup doesn't know that it was posted");
     world.set("2027-01-04T17:00:00Z");
     world.work().await;
     assert_eq!(posts(&world).len(), 2);
+    assert_eq!(last(&world).await, ended("2027-01-04T17:00:00Z", DigestEnd::Posted));
+}
+
+#[tokio::test]
+async fn one_missed_before_a_late_restore_is_not_called_unposted() {
+    let (world, _) = world(Fixture::default()).await;
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("copy.sqlite3");
+    world.app.services.store.backup(&copy).await.unwrap();
+    // Monday's is still planned in the backup, and by Tuesday it is too late for it.
+    world.set("2026-12-29T18:00:00Z");
+    let store = Store::open(&copy).unwrap();
+    store.finish_restore(world.test.clock.now()).await.unwrap();
+    let world = world.restart(store);
+    world.work().await;
+    assert_eq!(last(&world).await, None);
 }
 
 #[tokio::test]

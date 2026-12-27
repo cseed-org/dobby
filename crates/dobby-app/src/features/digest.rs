@@ -32,8 +32,8 @@ const WEEK: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// Of each section. The rest is counted.
 const MAX_LINES: usize = 5;
 /// Between two digests, by when they were due. Otherwise a new day, time or time zone would post the
-/// same things again.
-const AT_LEAST_BETWEEN: SignedDuration = SignedDuration::from_hours(4 * 24);
+/// same things again. A little less than 4 days, because one of them can be an hour shorter.
+const AT_LEAST_BETWEEN: SignedDuration = SignedDuration::from_hours(90);
 /// Dobby finds a decision only once its channel is quiet. So each digest covers the time up to a day
 /// before it, and the next one goes on from there.
 const UNTIL_FOUND: SignedDuration = SignedDuration::from_hours(24);
