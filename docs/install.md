@@ -265,8 +265,9 @@ Read the [release notes](https://github.com/cseed-org/dobby/releases), then:
 ./dobby update
 ```
 
-It names the newest version and asks. Then it makes a backup, gets that version's files and image, starts it and runs `doctor`. If the
-download fails, Dobby stays as it was. `./dobby update X.Y.Z` goes to that version without asking.
+It names the newest version and asks. Then it downloads that version, makes a backup, starts the new version and runs `doctor`.
+If the download fails, Dobby stays as it was. If the update is broken off, run it again. `./dobby update X.Y.Z` goes to that
+version without asking.
 
 `compose.yaml` names the image of its own version. If you set `DOBBY_IMAGE`, that decides instead.
 
