@@ -303,6 +303,15 @@ async fn a_request_that_cannot_be_answered_does_nothing() {
     let Running { discord, posts, sam, channel, .. } = &running;
     discord.fail_next("POST", "/callback", Failure::Status(500));
     discord.command(*sam, *channel, "post", &json!({"text": "lost"}));
+    // Dobby handles both at once, so without this the next one could get the failure.
+    let is_tried = || discord.requests().iter().any(|known| known.path.ends_with("/callback"));
+    for _ in 0..400 {
+        if is_tried() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(is_tried());
     discord.answer(discord.command(*sam, *channel, "help", &json!({})));
     let seen = discord.written_by_dobby();
     assert!(!seen.iter().any(|message| message.text.contains("lost")), "{seen:?}");
