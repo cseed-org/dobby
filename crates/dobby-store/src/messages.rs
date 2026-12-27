@@ -6,7 +6,7 @@
 
 mod removal;
 
-use crate::{Store, audit, from_db, to_db, to_ms};
+use crate::{Reindex, Store, channels, from_db, to_db, to_ms};
 use dobby_core::{
     Result,
     ids::{ChannelId, MessageId, UserId},
@@ -50,52 +50,6 @@ pub struct KnownMessage {
 pub struct Messages<'a>(pub(crate) &'a Store);
 
 impl Messages<'_> {
-    /// Remembers this channel and its threads from now on. Pass a channel that Discord just listed,
-    /// never a thread: if it was once taken for deleted, that was wrong.
-    pub async fn turn_on(self, channel: ChannelId, by: UserId, now: Timestamp) -> Result<()> {
-        self.0
-            .write("turning a channel's memory on", move |db| {
-                let added = db.execute(
-                    "INSERT INTO memory_channels (channel_id, enabled_by, enabled_at)
-                     VALUES (?1, ?2, ?3) ON CONFLICT (channel_id) DO NOTHING",
-                    params![to_db(channel.get()), to_db(by.get()), to_ms(now)],
-                )?;
-                if added == 1 {
-                    audit::insert(db, now, Some(by), "memory.on", &channel.to_string(), "done")?;
-                }
-                db.execute(
-                    "DELETE FROM deleted_channels WHERE channel_id = ?1",
-                    [to_db(channel.get())],
-                )?;
-                Ok(())
-            })
-            .await
-    }
-
-    /// Forgets the channel and its threads: messages, summaries and decisions. Decisions of a
-    /// meeting stay.
-    pub async fn turn_off(self, channel: ChannelId, by: UserId, now: Timestamp) -> Result<()> {
-        self.0
-            .purge("turning a channel's memory off", move |db| {
-                if removal::forget_channel(db, channel, false, now)? {
-                    audit::insert(db, now, Some(by), "memory.off", &channel.to_string(), "done")?;
-                }
-                Ok(())
-            })
-            .await
-    }
-
-    /// The channels an admin turned on.
-    pub async fn remembered(self) -> Result<Vec<ChannelId>> {
-        self.0
-            .read("listing remembered channels", |db| {
-                db.prepare_cached("SELECT channel_id FROM memory_channels ORDER BY channel_id")?
-                    .query_map([], |row| Ok(ChannelId::new(from_db(row.get(0)?))))?
-                    .collect()
-            })
-            .await
-    }
-
     /// Every channel and thread that Dobby has something from, also when only a summary or decision
     /// is left. Ask Discord which of them someone can see.
     pub async fn places(self) -> Result<Vec<ChannelPlace>> {
@@ -182,7 +136,9 @@ impl Messages<'_> {
     /// old ones.
     pub async fn edit(self, message: PostedMessage, now: Timestamp) -> Result<()> {
         self.0
-            .purge("changing a remembered message", move |db| put(db, &message, now).map(drop))
+            .purge("changing a remembered message", Reindex::Soon, move |db| {
+                put(db, &message, now).map(drop)
+            })
             .await
     }
 
@@ -194,7 +150,7 @@ impl Messages<'_> {
         now: Timestamp,
     ) -> Result<()> {
         self.0
-            .purge("forgetting deleted messages", move |db| {
+            .purge("forgetting deleted messages", Reindex::Soon, move |db| {
                 messages.iter().try_for_each(|id| removal::delete(db, channel, *id, now))
             })
             .await
@@ -203,27 +159,36 @@ impl Messages<'_> {
     /// The same for a channel with its threads, or for one thread.
     pub async fn delete_channel(self, channel: ChannelId, now: Timestamp) -> Result<()> {
         self.0
-            .purge("forgetting a deleted channel", move |db| {
+            .purge("forgetting a deleted channel", Reindex::Now, move |db| {
                 db.execute(
                     "INSERT OR IGNORE INTO deleted_channels VALUES (?1, ?2)",
                     params![to_db(channel.get()), to_ms(now)],
                 )?;
-                removal::forget_channel(db, channel, true, now).map(drop)
+                channels::remove(db, channel, true, now).map(drop)
             })
             .await
     }
 
-    /// Removes messages that are 90 days old. Also empties the log of older changes, so run it even
-    /// when nothing is due. Returns how many it removed.
+    /// Removes messages that are 90 days old, and returns how many.
     pub async fn expire(self, now: Timestamp) -> Result<usize> {
+        const EXPIRING: &str = "removing messages after 90 days";
+        let old = "SELECT EXISTS (SELECT 1 FROM messages WHERE expires_at <= ?1)
+                       OR EXISTS (SELECT 1 FROM topics
+                                  WHERE hidden_at IS NOT NULL AND last_message_at <= ?2)";
+        let before = to_ms(now - MESSAGES_KEPT);
+        let find = move |db: &Connection| db.query_row(old, [to_ms(now), before], |row| row.get(0));
+        // Otherwise the search indexes would be made again each time for nothing.
+        if !self.0.read::<bool>(EXPIRING, find).await? {
+            return Ok(0);
+        }
         self.0
-            .purge("removing messages after 90 days", move |db| {
+            .purge(EXPIRING, Reindex::Soon, move |db| {
                 let removed =
                     db.execute("DELETE FROM messages WHERE expires_at <= ?1", [to_ms(now)])?;
                 // These only said that there was nothing worth keeping in their messages.
                 db.execute(
                     "DELETE FROM topics WHERE hidden_at IS NOT NULL AND last_message_at <= ?1",
-                    [to_ms(now - MESSAGES_KEPT)],
+                    [before],
                 )?;
                 Ok(removed)
             })

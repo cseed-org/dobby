@@ -24,7 +24,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | --- | --- |
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages, channels and threads were deleted | Only their IDs and when, so that nothing late brings them back and a restored summary can be checked. For the whole server |
-| Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and the time of the last edit, without quotes or a hash. This list has every message the model read for a summary, not only the quoted ones |
+| Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and the time of the last edit, without quotes or a hash. This list has every message the model read for a summary, not only the quoted ones |
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
@@ -101,6 +101,11 @@ This describes how Dobby works. It is not legal advice.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
 - **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
   restore, Dobby reads recent messages from Discord again and compares the summaries' messages with it.
+- **Search:** a deleted message, or what you edited out, can't be found any more at once. Single words of it can stay
+  inside the search index's file, unreadable through Dobby, until the index is made again: within ten minutes, or at the
+  next start.
+- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
+  that backup brings them back and turns the channel on again, so turn it off again right after the restore.
 
 **While Dobby is offline** it hears nothing. When it is back, it compares the last 90 days of every remembered channel with
 Discord and handles what changed as above. Until that is done, which can take a few minutes, an answer can still use a

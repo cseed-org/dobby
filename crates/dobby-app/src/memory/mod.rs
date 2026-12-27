@@ -7,7 +7,7 @@ mod channels;
 mod compare;
 
 pub use audience::{audience, sources_for};
-pub use channels::{GUILD, turn_off, turn_on};
+pub use channels::{GUILD, keep_relay_out, turn_off, turn_on};
 
 use crate::{
     App, Feature,
@@ -65,6 +65,7 @@ impl EventListener for Memory {
         let (messages, now) = (app.services.store.messages(), app.now());
         match event {
             DiscordEvent::Posted(message) => {
+                keep_relay_out(app).await?;
                 // Dobby hears of a thread by its first message, so it may have missed some.
                 let threads = messages.save(vec![message.clone()], now).await?;
                 compare::plan(app, threads, compare::Reach::Kept).await
@@ -76,7 +77,10 @@ impl EventListener for Memory {
             DiscordEvent::ChannelDeleted { channel } => {
                 messages.delete_channel(*channel, now).await
             }
-            DiscordEvent::Reconnected => compare::plan_all(app, compare::Reach::Kept).await,
+            DiscordEvent::Reconnected => {
+                keep_relay_out(app).await?;
+                compare::plan_all(app, compare::Reach::Kept).await
+            }
         }
     }
 }

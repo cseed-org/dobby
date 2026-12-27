@@ -38,7 +38,7 @@ fn in_thread(message: PostedMessage, parent: Option<ChannelId>) -> PostedMessage
 
 async fn remembering() -> (Store, tempfile::TempDir) {
     let (store, folder) = store();
-    store.messages().turn_on(CHANNEL, ADMIN, at(0)).await.unwrap();
+    store.channels().remember([CHANNEL].into(), ADMIN, at(0)).await.unwrap();
     (store, folder)
 }
 
@@ -140,7 +140,6 @@ async fn only_chosen_channels_and_their_threads_are_remembered() {
     assert_eq!(new, [thread], "a new thread is told once");
     let places = store.messages().places().await.unwrap();
     assert_eq!(places, [ChannelPlace { id: CHANNEL, parent: None }, thread]);
-    assert_eq!(store.messages().remembered().await.unwrap(), [CHANNEL]);
 }
 
 #[tokio::test]
@@ -167,7 +166,7 @@ async fn a_late_edit_or_page_never_brings_a_deleted_message_back() {
     messages.delete_channel(CHANNEL, at(15)).await.unwrap();
     messages.save(vec![message(7, "late")], at(17)).await.unwrap();
     assert!(words(&store).await.is_empty());
-    messages.turn_on(CHANNEL, ADMIN, at(16)).await.unwrap();
+    store.channels().remember([CHANNEL].into(), ADMIN, at(16)).await.unwrap();
     messages.save(vec![message(7, "here"), message(1, "page")], at(17)).await.unwrap();
     assert_eq!(words(&store).await, ["here"], "a deleted message stays deleted");
 }
@@ -274,8 +273,9 @@ async fn what_was_removed_is_in_no_file() {
                 assert_eq!(messages.expire(at(9) + MESSAGES_KEPT).await.unwrap(), 2);
             }
             "delete channel" => messages.delete_channel(CHANNEL, at(11)).await.unwrap(),
-            _ => messages.turn_off(CHANNEL, ADMIN, at(11)).await.unwrap(),
+            _ => store.channels().forget([CHANNEL].into(), ADMIN, at(11)).await.unwrap(),
         }
+        store.sweep().await.unwrap();
         assert!(!found(), "{how}");
         assert!(all(&store, TOPICS).await.is_empty(), "{how}");
         assert!(all(&store, DECISIONS).await.is_empty(), "{how}");
@@ -290,8 +290,8 @@ async fn turning_a_channel_off_keeps_a_meetings_decision_and_deleting_it_does_no
                INSERT INTO decisions (channel_id, meeting_id, subject, value, status, decided_at)
                    VALUES (2, 1, 'venue', 'hall', 'decided', 1);";
     store.write("adding a meeting", |db| db.execute_batch(add)).await.unwrap();
-    store.messages().turn_off(CHANNEL, ADMIN, at(5)).await.unwrap();
-    store.messages().turn_off(CHANNEL, ADMIN, at(5)).await.unwrap();
+    store.channels().forget([CHANNEL].into(), ADMIN, at(5)).await.unwrap();
+    store.channels().forget([CHANNEL].into(), ADMIN, at(5)).await.unwrap();
     assert_eq!(all(&store, DECISIONS).await, ["venue"]);
     let place = ChannelPlace { id: CHANNEL, parent: None };
     assert_eq!(store.messages().places().await.unwrap(), [place], "it is still checked");
@@ -401,7 +401,7 @@ async fn forgetting_a_channel_reaches_what_points_to_it_from_elsewhere() {
                INSERT INTO decisions (id, channel_id, subject, value, status, decided_at,
                    superseded_by) VALUES (7, 3, 'date', 'May 2', 'decided', 1, 8);";
     store.write("adding", |db| db.execute_batch(add)).await.unwrap();
-    store.messages().turn_off(CHANNEL, ADMIN, at(6)).await.unwrap();
+    store.channels().forget([CHANNEL].into(), ADMIN, at(6)).await.unwrap();
     assert_eq!(all(&store, DECISIONS).await, ["venue"], "the replaced one is not current again");
     assert_eq!(all(&store, "SELECT message_id || '' FROM task_sources").await, ["9"]);
     assert_eq!(all(&store, "SELECT title FROM tasks").await, ["chairs"]);
@@ -416,7 +416,7 @@ async fn an_edit_in_a_thread_counts_without_its_parent() {
     store.messages().edit(now, at(6)).await.unwrap();
     assert_eq!(words(&store).await, ["removed"]);
     // And it still goes with its channel.
-    store.messages().turn_off(CHANNEL, ADMIN, at(7)).await.unwrap();
+    store.channels().forget([CHANNEL].into(), ADMIN, at(7)).await.unwrap();
     assert!(all(&store, "SELECT content FROM messages").await.is_empty());
 }
 

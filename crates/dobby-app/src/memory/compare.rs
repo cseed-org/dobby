@@ -136,7 +136,7 @@ impl JobHandler for Compare {
 /// others are compared anyway.
 async fn plan_threads(app: &App, channel: ChannelId) -> Result<()> {
     let messages = app.services.store.messages();
-    if !messages.remembered().await?.contains(&channel) {
+    if !app.services.store.channels().remembered().await?.contains_key(&channel) {
         // Only a meeting's decision is known from here.
         return Ok(());
     }

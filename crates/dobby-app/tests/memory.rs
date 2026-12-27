@@ -3,6 +3,7 @@
 
 use dobby_app::{
     App,
+    connectors::INSTAGRAM_RELAY_CHANNEL,
     jobs::{JobRunner, Runner},
     memory,
 };
@@ -232,6 +233,26 @@ async fn a_history_that_cannot_be_read_is_not_taken_for_deleted() {
     work(&test).await;
     a_minute(&test).await;
     assert!(known(app, CHANNEL).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_channel_of_the_instagram_relay_is_never_remembered() {
+    let test = world().await;
+    let app = &test.app;
+    app.receive(DiscordEvent::Posted(posted(&test, HOUR, 1, "a"))).await;
+    memory::keep_relay_out(app).await.unwrap();
+    assert_eq!(known(app, CHANNEL).await.len(), 1, "there is no relay");
+    let settings = app.services.store.settings();
+    settings.set(&INSTAGRAM_RELAY_CHANNEL, &CHANNEL, None, app.now()).await.unwrap();
+    // Even if nobody tells memory about the setting.
+    app.receive(DiscordEvent::Posted(in_thread(posted(&test, HOUR, 2, "a DM")))).await;
+    for place in [CHANNEL, THREAD] {
+        assert!(known(app, place).await.is_empty());
+    }
+    let refused = memory::turn_on(app, GUILD, CHANNEL, TestApp::OFFICER).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    let log = app.services.store.audit().latest(1).await.unwrap();
+    assert_eq!((&*log[0].action, log[0].actor), ("memory.off", None), "Dobby did it itself");
 }
 
 #[tokio::test]

@@ -17,6 +17,7 @@
     "crates/dobby-store/src/actions.rs": 95,
     "crates/dobby-store/src/backup.rs": 95,
     "crates/dobby-store/src/changes.rs": 95,
+    "crates/dobby-store/src/channels.rs": 95,
     "crates/dobby-store/src/messages.rs": 95,
     "crates/dobby-store/src/messages/removal.rs": 95
   }
