@@ -73,7 +73,7 @@ pub fn day(text: &str, today: Date) -> Option<Date> {
         Ok(number) => number,
         Err(_) => {
             let is_it = |name: &&str| month.len() >= 3 && name.starts_with(month);
-            i8::try_from(MONTHS.iter().position(|name| is_it(name))?).ok()? + 1
+            i8::try_from(MONTHS.iter().position(is_it)?).ok()? + 1
         }
     };
     let date: i8 = date.trim_end_matches(char::is_alphabetic).parse().ok()?;
