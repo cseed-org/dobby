@@ -150,7 +150,7 @@ impl App {
     async fn check(&self, request: Request) -> Result<Plan<'_>> {
         let level = self.access_level(request.user, request.roles.as_ref()).await?;
         let Request { user, channel, guild, .. } = request;
-        let caller = Caller { user, level, channel, guild };
+        let caller = Caller { user, level, channel, thread: None, guild };
         match request.kind {
             RequestKind::Command { name, options, resolved } => {
                 let spec = self.registry.command(&name).ok_or_else(unknown)?;

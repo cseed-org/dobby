@@ -90,8 +90,10 @@ impl App {
         let sent = send_card(self, &proposed.action, proposed.card, to, caller).await?;
         Ok(match (to, caller.guild) {
             (Destination::Person(_), Some(_)) => Message::new("I sent you a DM to confirm it."),
-            (Destination::Channel(channel), guild) if channel != caller.channel => {
-                let answer = Message::new(format!("Confirm it on the card in <#{channel}>."));
+            // Where it is, not where it was meant to go: a thread may have taken no messages.
+            (Destination::Channel(_), guild) if sent.channel != caller.answered_in() => {
+                let answer =
+                    Message::new(format!("Confirm it on the card in <#{}>.", sent.channel));
                 // A DM has no server to link to.
                 match guild {
                     Some(guild) => answer.link(link(guild, sent)?),
@@ -134,7 +136,9 @@ async fn card_place(app: &App, tool: &str, caller: Caller) -> Result<Destination
     let chosen = approvals_channel(app).await?;
     let channel = match chosen {
         Some(channel) => channel,
-        None if caller.guild.is_some() => caller.channel,
+        None if caller.guild.is_some() => {
+            return Ok(Destination::Channel(caller.answered_in()));
+        }
         None => {
             return Err(Error::new(ErrorKind::NotConfigured, context).told(
                 "Someone else has to approve this too. Ask me in a channel that other officers see.",
@@ -188,6 +192,9 @@ async fn send_card(
         let _alone = app.sending_card.lock().await;
         let sent = match to {
             Destination::Person(_) => app.send_dm(caller, &card).await?,
+            Destination::Channel(channel) if channel == caller.answered_in() => {
+                app.answer_in(caller.channel, caller.thread, &card).await?
+            }
             Destination::Channel(_) => app.services.discord.send(to, &card).await?,
         };
         actions.sent(action.id, sent).await?;
