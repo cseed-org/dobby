@@ -10,7 +10,7 @@ mod render;
 
 use crate::config::{Config, DISCORD_TOKEN, DiscordConfig};
 use client::Rest;
-use dobby_app::App;
+use dobby_app::{App, http::private_address};
 use dobby_core::{
     Error, ErrorKind, ExposeSecret, Result, SecretString, clock::Clock, ids::GuildId,
     ports::Discord,
@@ -22,7 +22,6 @@ use twilight_model::{
     application::{command::Command, interaction::InteractionContextType},
     id::{Id, marker::ApplicationMarker},
 };
-use url::Url;
 
 /// What the live connection needs.
 struct Connection {
@@ -55,7 +54,7 @@ impl Connection {
         let mut http = Client::builder().token(token.expose_secret().to_owned());
         let mut origin = None;
         if let Some(address) = api_url {
-            let url = Url::parse(address).map_err(|_| wrong("reading discord.api_url"))?;
+            let url = private_address("reading discord.api_url", address)?;
             let host = url.host_str().ok_or(wrong("reading discord.api_url"))?;
             let host = url.port().map_or(host.to_owned(), |port| format!("{host}:{port}"));
             http = http.proxy(host, url.scheme() == "http");
@@ -63,7 +62,7 @@ impl Connection {
         }
         if let Some(address) = &gateway_url {
             // The library panics on an address it can't read.
-            Url::parse(address).map_err(|_| wrong("reading discord.gateway_url"))?;
+            private_address("reading discord.gateway_url", address)?;
         }
         let http = Arc::new(http.build());
         let rest = Rest::new(Arc::clone(&http), guild, clock, origin)?;

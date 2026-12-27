@@ -1,5 +1,8 @@
 use super::{QUICK, TIME_LIMIT, address, expired, is_refused, secret_header};
-use crate::{connectors::actions::Effect, http::Http};
+use crate::{
+    connectors::actions::Effect,
+    http::{Http, private_address},
+};
 use dobby_core::{
     ErrorKind, Result, SecretString,
     ports::connectors::{ConnectionStatus, ConnectorCall},
@@ -20,9 +23,11 @@ pub struct Luma {
 impl Luma {
     /// `address` replaces Luma's own, for tests.
     pub fn new(key: &SecretString, address: Option<&str>) -> Result<Self> {
+        let address = address.unwrap_or(ADDRESS);
+        private_address("reading Luma's address", address)?;
         Ok(Self {
             http: Http::new(TIME_LIMIT)?,
-            address: address.unwrap_or(ADDRESS).to_owned(),
+            address: address.to_owned(),
             key: secret_header(key)?,
         })
     }
