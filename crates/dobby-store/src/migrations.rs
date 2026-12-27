@@ -7,7 +7,10 @@ use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
 /// One line per file in `migrations/`, in order. Never change a file that is on `main`.
-const FILES: &[(&str, &str)] = &[("0001_base.sql", include_str!("../migrations/0001_base.sql"))];
+const FILES: &[(&str, &str)] = &[
+    ("0001_base.sql", include_str!("../migrations/0001_base.sql")),
+    ("0002_tasks.sql", include_str!("../migrations/0002_tasks.sql")),
+];
 
 fn all() -> Migrations<'static> {
     Migrations::new(FILES.iter().map(|(_, sql)| M::up(sql).foreign_key_check()).collect())
