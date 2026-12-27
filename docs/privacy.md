@@ -23,7 +23,9 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages were deleted | Only their IDs, so that a restored summary can be checked |
 | Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
-| Tasks, reminders and requests, with their receipts | Until removed |
+| Tasks: a title of at most 80 characters, who proposed it, whom it was offered to and what they answered, its dates, event and channel | Until its owner deletes it with `/task remove`, or whoever proposed it does while nobody has it |
+| Whether you turned Dobby's DMs about tasks off, or your DMs were closed, and the day of your last reminder | Until removed |
+| Requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
 | Messages passed on by the Instagram DM relay, if an admin turns it on; it is off by default | **To fill in** (connections stage) |
@@ -70,6 +72,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   private threads you aren't in.
 - Summaries are made per channel. They are combined only for one answer, after that check.
 - `/catchup` replies only to you. DMs are only about your own reminders, requests and onboarding.
+- Officers can propose a task to another officer. The DM shows who proposed it and the task's title, date and event, nothing
+  else they wrote. One person can offer another at most 10 tasks a day.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
@@ -91,6 +95,8 @@ This describes how Dobby works. It is not legal advice.
 - **Delete:** the message leaves search, and summaries and decisions that used it are hidden at once. They are rebuilt if
   their other messages are still kept. Otherwise the parts that used it are removed.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
+- **Tasks:** one that was found in the message and that nobody accepted yet is deleted, also after an edit. An accepted task
+  stays with its owner, but no longer points to the message and is left out of the weekly digest.
 - **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
   restore, Dobby reads recent messages from Discord again and checks the summaries against the deletions it knows of.
   This check comes with the memory stage.
@@ -100,7 +106,7 @@ This describes how Dobby works. It is not legal advice.
 ## Have your data removed
 
 1. **Your messages:** delete them in Discord. Dobby follows, as above.
-2. **Reminders:** mute them in the DM.
+2. **Reminders:** press **Stop these DMs** in the DM, or use `/task reminders`. Delete a task with `/task remove`.
 3. **Your calendar email:** remove it with `/email`.
 4. **Anything else**, such as a summary, a task or meeting notes about you: ask a CSEED officer. Don't use a public GitHub
    issue.
