@@ -162,16 +162,58 @@ async fn a_late_edit_or_page_never_brings_a_deleted_message_back() {
     // The same for a whole thread, whose channel is still remembered.
     let late = || vec![in_thread(message(5, "late"), Some(CHANNEL))];
     messages.save(late(), at(12)).await.unwrap();
-    messages.delete_channel(THREAD, at(13)).await.unwrap();
+    deleted(&store, THREAD, 13).await;
     messages.save(late(), at(14)).await.unwrap();
     assert!(words(&store).await.is_empty());
     // And for a channel, until it is turned on again: then Discord listed it, so it is not gone.
-    messages.delete_channel(CHANNEL, at(15)).await.unwrap();
+    deleted(&store, CHANNEL, 15).await;
     messages.save(vec![message(7, "late")], at(17)).await.unwrap();
     assert!(words(&store).await.is_empty());
     store.channels().remember([CHANNEL].into(), ADMIN, at(16)).await.unwrap();
     messages.save(vec![message(7, "here"), message(1, "page")], at(17)).await.unwrap();
     assert_eq!(words(&store).await, ["here"], "a deleted message stays deleted");
+}
+
+/// Discord says that the channel or thread was deleted.
+async fn deleted(store: &Store, channel: ChannelId, second: i64) {
+    let change = vec![MessageChange::ChannelDeleted(channel)];
+    let pending = store.changes().begin(change, at(second)).await.unwrap();
+    store.messages().delete_channel(channel, at(second)).await.unwrap();
+    store.changes().done(&pending).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_thread_that_was_only_not_found_can_come_back() {
+    let (store, _folder) = remembering().await;
+    let messages = store.messages();
+    let page = || vec![in_thread(message(5, "a"), Some(CHANNEL))];
+    messages.save(page(), at(5)).await.unwrap();
+    store.changes().not_found(THREAD, at(6)).await.unwrap();
+    assert!(words(&store).await.is_empty(), "hidden at once");
+    let pending = store.changes().retry(at(100)).await.unwrap().unwrap();
+    assert_eq!(pending.change, MessageChange::ChannelDeleted(THREAD));
+    messages.delete_channel(THREAD, at(100)).await.unwrap();
+    store.changes().done(&[pending]).await.unwrap();
+    assert!(all(&store, "SELECT content FROM messages").await.is_empty());
+    messages.save(page(), at(101)).await.unwrap();
+    assert_eq!(words(&store).await, ["a"]);
+}
+
+#[tokio::test]
+async fn a_restored_meetings_decision_stays_hidden_when_its_channel_is_turned_off() {
+    let (store, _folder) = remembering().await;
+    let add = "INSERT INTO meetings (id, organizer_id, title, state, started_at)
+                   VALUES (1, 1, 'Weekly', 'filed', 0);
+               INSERT INTO decisions (id, channel_id, meeting_id, subject, value, status, decided_at)
+                   VALUES (1, 2, 1, 'venue', 'hall', 'decided', 1);
+               INSERT INTO decision_sources VALUES (1, 1, x'00');
+               INSERT INTO unchecked_messages VALUES (1, 2);";
+    store.write("adding", |db| db.execute_batch(add)).await.unwrap();
+    assert!(all(&store, DECISIONS).await.is_empty());
+    store.channels().forget([CHANNEL].into(), ADMIN, at(5)).await.unwrap();
+    assert!(all(&store, DECISIONS).await.is_empty(), "nobody compared its message yet");
+    store.messages().checked(CHANNEL, MessageId::new(0), MessageId::new(1)).await.unwrap();
+    assert_eq!(all(&store, DECISIONS).await, ["venue"]);
 }
 
 #[tokio::test]

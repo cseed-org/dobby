@@ -9,7 +9,7 @@ use dobby_core::{
     ports::discord::ChannelPlace,
 };
 use dobby_store::tasks::{NewTask, TaskEvent, TaskKey};
-use jiff::{ToSpan, civil::Date};
+use jiff::{Timestamp, ToSpan, civil::Date};
 
 /// The tasks found in the notes of one meeting.
 #[derive(Clone, Debug)]
@@ -20,6 +20,9 @@ pub struct MeetingTasks {
     /// The meeting's channel, for a thread with its parent. `None` if it was recorded in person: its
     /// tasks are never in the digest.
     pub place: Option<ChannelPlace>,
+    /// If Dobby remembers that channel: since when, read before the messages were. Its tasks are
+    /// refused if it was turned off meanwhile.
+    pub remembered_since: Option<Timestamp>,
     pub tasks: Vec<NotedTask>,
 }
 
@@ -79,6 +82,7 @@ pub async fn propose_from_notes(app: &App, found: MeetingTasks) -> Result<Vec<Ou
                     place: found.place,
                     meeting: Some(found.meeting),
                     sources: noted.sources,
+                    remembered_since: found.remembered_since,
                 };
                 add(app, task).await
             }

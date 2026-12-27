@@ -2,9 +2,7 @@
 
 use crate::world::{ADA, GUEST, ROBIN, SAM, World, message, person, refusal, text};
 use dobby_app::{
-    App, Registry, Services,
     app::ACCESS_POLICY,
-    features,
     features::tasks::{MeetingTasks, NotedTask, Outcome, propose_from_notes},
 };
 use dobby_core::{
@@ -18,7 +16,6 @@ use dobby_core::{
 };
 use dobby_store::Store;
 use dobby_testkit::TestApp;
-use std::sync::Arc;
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
 #[tokio::test]
@@ -350,6 +347,15 @@ async fn an_admin_can_delete_what_someone_left_behind() {
     assert!(remove(SAM).await.starts_with("You have no task with that number"));
     assert_eq!(remove(ADA).await, "Task #1 **Book the room** is deleted.");
     assert!(!list(ADA).await.contains("Left behind"));
+
+    // One that waits for an answer is in its proposer's list, until both have left.
+    roles(ROBIN, &[TestApp::OFFICER_ROLE]);
+    world.propose(SAM, ROBIN, "Order pizza", "Jan 9").await;
+    roles(ROBIN, &[]);
+    assert!(!list(ADA).await.contains("Left behind"));
+    roles(SAM, &[]);
+    assert!(list(ADA).await.ends_with("\n- #1 **Order pizza**, due Sat, Jan 9, 2027 (Robin)"));
+    assert_eq!(remove(ADA).await, "Task #1 **Order pizza** is deleted.");
 }
 
 #[tokio::test]
@@ -381,9 +387,7 @@ async fn an_offer_from_before_a_restore_is_not_sent_again() {
     world.set("2026-12-26T18:30:00Z");
     let store = Store::open(&copy).unwrap();
     store.finish_restore(world.app.now()).await.unwrap();
-    let registry = Registry::new(&features::tasks::features()).unwrap();
-    let services = Services { store, ..world.app.services.clone() };
-    let world = World { app: Arc::new(App::new(services, registry)), ..world };
+    let world = world.restart(store);
     world.work().await;
     assert_eq!(world.dms(ROBIN).len(), 1, "it was sent before the restore");
     world.set("2026-12-26T18:31:00Z");
@@ -533,6 +537,7 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
         meeting,
         organizer: SAM,
         place: Some(ChannelPlace { id: TestApp::CHANNEL, parent: None }),
+        remembered_since: None,
         tasks: vec![
             noted("Book the room", Some(ROBIN)),
             noted("Order pizza", None),
@@ -548,6 +553,10 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
         let unknown = propose_from_notes(&world.app, MeetingTasks { place, ..found() }).await;
         assert_eq!(unknown.unwrap_err().kind(), ErrorKind::InvalidInput);
     }
+    // Turned off while the notes were being made.
+    let forgotten = MeetingTasks { remembered_since: Some(world.app.now()), ..found() };
+    let outcomes = propose_from_notes(&world.app, forgotten).await.unwrap();
+    assert!(matches!(outcomes[0], Outcome::Refused(why) if why.contains("doesn't remember")));
     world.test.discord.fail_next(ErrorKind::Unavailable);
     assert!(propose_from_notes(&world.app, found()).await.is_err());
     let outcomes = propose_from_notes(&world.app, found()).await.unwrap();

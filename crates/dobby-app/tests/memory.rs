@@ -242,6 +242,102 @@ async fn a_history_that_cannot_be_read_is_not_taken_for_deleted() {
 }
 
 #[tokio::test]
+async fn a_page_with_gaps_is_not_taken_for_deleted() {
+    let test = world().await;
+    let app = &test.app;
+    let all: Vec<_> = (1..=5).map(|number| posted(&test, HOUR, number, "a")).collect();
+    test.discord.edit(|state| {
+        state.posted.clone_from(&all);
+        state.pages_with_gaps = true;
+    });
+    app.services.store.messages().save(all, app.now()).await.unwrap();
+    app.receive(DiscordEvent::Reconnected).await;
+    work(&test).await;
+    a_minute(&test).await;
+    assert_eq!(known(app, CHANNEL).await.len(), 5);
+    // The same page without the others is true once they are gone.
+    test.discord.edit(|state| state.posted.drain(..4).for_each(drop));
+    app.receive(DiscordEvent::Reconnected).await;
+    test.clock.advance(HOUR);
+    work(&test).await;
+    a_minute(&test).await;
+    assert_eq!(known(app, CHANNEL).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_thread_is_forgotten_only_when_discord_does_not_list_it_either() {
+    let test = world().await;
+    let app = &test.app;
+    let message = in_thread(posted(&test, HOUR, 1, "a"));
+    let long_ago = test.clock.now() - MESSAGES_KEPT - HOUR;
+    test.discord.edit(|state| {
+        // Archived for long, so only a search from the beginning finds it.
+        state.threads.insert(THREAD, (CHANNEL, Some(long_ago)));
+        state.posted = vec![message.clone()];
+        state.not_found.insert(THREAD);
+    });
+    app.receive(DiscordEvent::Posted(message)).await;
+    let compare = async || {
+        app.receive(DiscordEvent::Reconnected).await;
+        // Also the retries of a comparison that failed.
+        for _ in 0..3 {
+            test.clock.advance(HOUR);
+            work(&test).await;
+        }
+    };
+    compare().await;
+    assert_eq!(known(app, THREAD).await.len(), 1, "it is still in Discord's list");
+
+    // Dobby was removed from it, or it is gone.
+    test.discord.edit(|state| state.threads.clear());
+    compare().await;
+    assert!(known(app, THREAD).await.is_empty());
+
+    // Let in again, Dobby remembers it again.
+    test.discord.edit(|state| {
+        state.not_found.clear();
+        state.threads.insert(THREAD, (CHANNEL, None));
+    });
+    compare().await;
+    assert_eq!(known(app, THREAD).await.len(), 1);
+
+    // When Discord itself says that it was deleted, that is for good.
+    app.receive(DiscordEvent::ChannelDeleted { channel: THREAD }).await;
+    compare().await;
+    assert!(known(app, THREAD).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_edit_is_found_where_a_part_of_the_known_messages_ends() {
+    let test = world().await;
+    let app = &test.app;
+    let store = &app.services.store;
+    let many: Vec<_> = (1..=500).map(|number| posted(&test, HOUR, number, "a")).collect();
+    let last = many[499].clone();
+    store.messages().save(many, app.now()).await.unwrap();
+    // The last message is known twice, and only the first fits in the 500. The second one differs.
+    let other = PostedMessage { edited_at: Some(app.now()), ..last.clone() };
+    let source = (last.at.message, Fingerprint::of(&other));
+    store.add_summary_from(CHANNEL, vec![source]).await.unwrap();
+    let rows = async || {
+        let known = known(app, CHANNEL).await;
+        known.iter().filter(|known| known.id == last.at.message).count()
+    };
+    assert_eq!(rows().await, 2);
+    test.discord.edit(|state| state.posted = vec![last.clone()]);
+    app.receive(DiscordEvent::Reconnected).await;
+    work(&test).await;
+    // Handling hundreds of deletions takes several rounds.
+    for _ in 0..30 {
+        a_minute(&test).await;
+        if known(app, CHANNEL).await.len() == 1 {
+            break;
+        }
+    }
+    assert_eq!(rows().await, 1, "the summary's version is gone");
+}
+
+#[tokio::test]
 async fn a_channel_turned_off_before_its_comparison_is_not_read_again() {
     let test = world().await;
     let app = &test.app;
@@ -370,6 +466,10 @@ async fn after_a_restore_every_feature_hears_which_sources_of_tasks_are_gone() {
     let ids = |messages: &[PostedMessage]| messages.iter().map(|one| one.at.message).collect();
     store.add_task_from(elsewhere, ids(&there)).await.unwrap();
     store.add_task_from(CHANNEL, ids(&here)).await.unwrap();
+    // The last message that is looked up in the first step is known twice, and only the second differs.
+    let later = PostedMessage { edited_at: Some(test.app.now()), ..there[3].clone() };
+    let source = (later.at.message, Fingerprint::of(&later));
+    store.add_summary_from(elsewhere, vec![source]).await.unwrap();
     store.add_task_from(gone, vec![MessageId::new(9)]).await.unwrap();
     // Deleted after the backup: the first and last there, and the first here.
     let mut left = there[1..5].to_vec();
@@ -398,13 +498,14 @@ async fn after_a_restore_every_feature_hears_which_sources_of_tasks_are_gone() {
         .iter()
         .map(|event| match event {
             DiscordEvent::Deleted { channel, messages } => (*channel, messages.clone()),
+            DiscordEvent::Edited(message) => (message.at.channel, vec![message.at.message]),
             other => panic!("nothing else happened: {other:?}"),
         })
         .collect();
     heard.sort();
     let one = |message: &PostedMessage| (message.at.channel, vec![message.at.message]);
-    let mut expected =
-        vec![one(&here[0]), one(&there[0]), one(&there[5]), (gone, vec![MessageId::new(9)])];
+    let mut expected = vec![(gone, vec![MessageId::new(9)])];
+    expected.extend([&here[0], &there[0], &there[3], &there[5]].map(one));
     expected.sort();
     assert_eq!(heard, expected, "each once, and nothing about those that are still there");
     assert!(store.messages().unchecked_places().await.unwrap().is_empty());

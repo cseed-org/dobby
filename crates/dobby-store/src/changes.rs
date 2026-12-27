@@ -8,7 +8,7 @@ use dobby_core::{
     ports::discord::MessageRef,
 };
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageChange {
@@ -28,39 +28,31 @@ pub struct Changes<'a>(pub(crate) &'a Store);
 
 impl Changes<'_> {
     /// Hides what the changes touch. Unless [`done`](Self::done) follows, they are due for another
-    /// try in a minute.
+    /// try in a minute. Nothing is stored any more from a channel that Discord says was deleted.
     pub async fn begin(
         self,
         changes: Vec<MessageChange>,
         now: Timestamp,
     ) -> Result<Vec<PendingChange>> {
-        let retry_at = to_ms(now + SignedDuration::from_mins(1));
         self.0
             .write("hiding a changed message", move |db| {
-                let mut insert = db.prepare_cached(
-                    "INSERT INTO message_changes (kind, channel_id, message_id, retry_at)
-                     VALUES (?1, ?2, ?3, ?4)",
-                )?;
-                changes
-                    .into_iter()
-                    .map(|change| {
-                        let (kind, channel, message) = match change {
-                            MessageChange::Edited(at) => ("edited", at.channel, Some(at.message)),
-                            MessageChange::Deleted(at) => ("deleted", at.channel, Some(at.message)),
-                            MessageChange::ChannelDeleted(id) => ("channel_deleted", id, None),
-                        };
-                        let message = message.map(|id| to_db(id.get()));
-                        let id = insert.insert(params![
-                            kind,
-                            to_db(channel.get()),
-                            message,
-                            retry_at
-                        ])?;
-                        Ok(PendingChange { id, change })
-                    })
-                    .collect()
+                let mut refuse =
+                    db.prepare_cached("INSERT OR IGNORE INTO deleted_channels VALUES (?1, ?2)")?;
+                for change in &changes {
+                    if let MessageChange::ChannelDeleted(channel) = change {
+                        refuse.execute([to_db(channel.get()), to_ms(now)])?;
+                    }
+                }
+                changes.into_iter().map(|change| insert(db, change, now)).collect()
             })
             .await
+    }
+
+    /// Discord did not find this channel or thread, but never said that it was deleted. What came from
+    /// it goes in the same way, and it can come back: Dobby may only have been removed from a thread.
+    pub async fn not_found(self, channel: ChannelId, now: Timestamp) -> Result<()> {
+        let change = MessageChange::ChannelDeleted(channel);
+        self.0.write("hiding a missing channel", move |db| insert(db, change, now).map(drop)).await
     }
 
     /// Every feature handled them.
@@ -109,6 +101,27 @@ impl Changes<'_> {
             })
             .await
     }
+}
+
+fn insert(
+    db: &Connection,
+    change: MessageChange,
+    now: Timestamp,
+) -> rusqlite::Result<PendingChange> {
+    let (kind, channel, message) = match change {
+        MessageChange::Edited(at) => ("edited", at.channel, Some(at.message)),
+        MessageChange::Deleted(at) => ("deleted", at.channel, Some(at.message)),
+        MessageChange::ChannelDeleted(id) => ("channel_deleted", id, None),
+    };
+    let message = message.map(|id| to_db(id.get()));
+    let retry_at = to_ms(now + SignedDuration::from_mins(1));
+    let id = db
+        .prepare_cached(
+            "INSERT INTO message_changes (kind, channel_id, message_id, retry_at)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .insert(params![kind, to_db(channel.get()), message, retry_at])?;
+    Ok(PendingChange { id, change })
 }
 
 #[cfg(test)]

@@ -99,13 +99,6 @@ pub(crate) fn remove(
     let was_on = db.execute("DELETE FROM memory_channels WHERE channel_id = ?1", [id])? > 0;
     // Before the messages, which tell what came from them.
     tasks::forget_channel(db, id)?;
-    // While the topics and decisions are still here to find these by.
-    db.execute(
-        "DELETE FROM unchecked_messages WHERE channel_id = ?1
-             OR channel_id IN (SELECT channel_id FROM topics WHERE parent_id = ?1)
-             OR channel_id IN (SELECT channel_id FROM decisions WHERE parent_id = ?1)",
-        [id],
-    )?;
     // Another channel's decision that one of these replaced is not current again.
     db.execute(
         "UPDATE decisions SET hidden_at = ?2

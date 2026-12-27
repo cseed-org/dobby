@@ -42,10 +42,16 @@ pub struct DiscordState {
     pub no_history: BTreeSet<ChannelId>,
     /// Pages come empty, though each message is still there when asked for alone.
     pub empty_pages: bool,
+    /// Pages have only their last message, though the others are still there too.
+    pub pages_with_gaps: bool,
+    /// Discord doesn't find these when their messages are asked for, whatever it lists.
+    pub not_found: BTreeSet<ChannelId>,
     /// Dobby lacks the permission to read what people write: every text comes empty.
     pub no_texts: bool,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
+    /// After this many more sends, one arrives and never answers: Dobby stops while it is sending.
+    pub hang_after: Option<usize>,
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
     /// and before the answer arrives.
     pub hold_next_read: Option<Arc<Barrier>>,
@@ -108,7 +114,7 @@ impl DiscordState {
 #[async_trait]
 impl Discord for FakeDiscord {
     async fn send(&self, to: Destination, message: &Message) -> Result<MessageRef> {
-        self.0.call(|state| {
+        let sent = self.0.call(|state| {
             if let Some(kind) = state.fail_next_send.take() {
                 return Err(Error::new(kind, "a fake that was told to fail"));
             }
@@ -125,8 +131,14 @@ impl Discord for FakeDiscord {
                 last.message = MessageId::new(FIRST_SENT + state.sent.len() as u64);
                 state.sent.push(SentMessage { to, at: last, message, edits: 0 });
             }
-            Ok(last)
-        })
+            let hangs = state.hang_after == Some(0);
+            state.hang_after = state.hang_after.and_then(|left| left.checked_sub(1));
+            Ok((last, hangs))
+        });
+        match sent? {
+            (_, true) => std::future::pending().await,
+            (last, false) => Ok(last),
+        }
     }
 
     async fn edit(&self, at: MessageRef, message: &Message) -> Result<()> {
@@ -208,6 +220,9 @@ impl Discord for FakeDiscord {
         range: MessageRange,
     ) -> Result<Vec<PostedMessage>> {
         self.0.call(|state| {
+            if state.not_found.contains(&channel) {
+                return Err(Error::new(ErrorKind::NotFound, "reading messages"));
+            }
             let mut found = state.history(channel);
             if state.empty_pages || state.no_history.contains(&channel) {
                 found.clear();
@@ -220,7 +235,8 @@ impl Discord for FakeDiscord {
                     found.truncate(100);
                 }
             }
-            Ok(found.split_off(found.len().saturating_sub(100)))
+            let most = if state.pages_with_gaps { 1 } else { 100 };
+            Ok(found.split_off(found.len().saturating_sub(most)))
         })
     }
 
