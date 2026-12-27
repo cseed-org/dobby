@@ -3,17 +3,20 @@
 
 use dobby_app::{
     actions::Proposed,
+    command::Answer,
     connectors::{
         self,
         actions::{docs, drive, notion},
         documents::NOTION_PARENT,
     },
+    router::{Plan, Request, RequestKind},
     tool::ToolOutput,
 };
 use dobby_core::{
     ErrorKind, Result,
     access::AccessLevel,
     action::ActionState,
+    ids::{GuildId, RoleId},
     ports::{
         connectors::{ConnectionStatus, Service},
         model::{ModelMessage, ModelReply, OutputFormat},
@@ -23,6 +26,9 @@ use dobby_core::{
 use dobby_store::Approval;
 use dobby_testkit::TestApp;
 use serde_json::{Value, json};
+use twilight_model::application::interaction::application_command::{
+    CommandDataOption, CommandOptionValue,
+};
 
 const PARENT: &str = "59833787-2cf9-4fdf-8782-e53db20768a5";
 const DOC: &str = "application/vnd.google-apps.document";
@@ -363,4 +369,54 @@ async fn only_the_beginning_of_a_long_document_goes_to_the_model() {
     let Some(ModelMessage::User(sent)) = requests[0].messages.last() else { panic!() };
     let sent = sent.as_str().len();
     assert!((39_000..41_000).contains(&sent), "{sent}");
+}
+
+/// Uses `/notion` in a channel. Returns the reply.
+async fn command(test: &TestApp, part: &str, options: &[(&str, &str)], roles: &[RoleId]) -> String {
+    let option = |name: &str, value| CommandDataOption { name: name.into(), value };
+    let options =
+        options.iter().map(|(name, text)| option(name, CommandOptionValue::String((*text).into())));
+    let options = CommandOptionValue::SubCommand(options.collect());
+    let request = Request {
+        user: TestApp::OFFICER,
+        roles: Some(roles.iter().copied().collect()),
+        channel: TestApp::CHANNEL,
+        guild: Some(GuildId::new(9)),
+        kind: RequestKind::Command {
+            name: "notion".into(),
+            options: vec![option(part, options)],
+            resolved: None,
+        },
+    };
+    match test.app.plan(request).await {
+        Plan::Reply(_, run) => match run.run(&test.app).await {
+            Answer::Message(message) | Answer::Private(message) => message.text(),
+            Answer::Handled => panic!(),
+        },
+        Plan::Refuse(message) => message.text(),
+        Plan::Ask(_) | Plan::Update(_) => panic!(),
+    }
+}
+
+#[tokio::test]
+async fn the_notion_command_searches_and_asks_before_it_writes() {
+    let officer = &[TestApp::OFFICER_ROLE];
+    let search = [("words", "Plan")];
+    let test = world(NOTION, [pages(&[page(PARENT, "Plan")])]).await;
+    let refused = command(&test, "search", &search, &[]).await;
+    assert!(refused.contains("don't have access"), "{refused}");
+    assert_eq!(test.connectors.edit(|state| state.calls.len()), 0);
+    let found = command(&test, "search", &search, officer).await;
+    assert!(found.contains("Plan"), "{found}");
+
+    let test = world(NOTION, [pages(&[page(PARENT, "Notes")])]).await;
+    let note = [("title", "Picnic"), ("text", "Bring *cake*"), ("parent", "Notes")];
+    command(&test, "note", &note, officer).await;
+    let card = test.discord.edit(|state| {
+        assert!(!state.sent.last().unwrap().message.buttons().is_empty());
+        state.sent.iter().map(|sent| sent.message.text()).collect::<String>()
+    });
+    assert!(card.contains("Picnic") && card.contains("Bring *cake*"), "{card}");
+    // Only the search for the parent, nothing written.
+    assert_eq!(test.connectors.edit(|state| state.calls.len()), 1);
 }

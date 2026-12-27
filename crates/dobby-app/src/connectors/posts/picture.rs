@@ -102,7 +102,7 @@ mod tests {
     fn the_size_is_read_from_the_header() {
         let comment = [0xFF, 0xFE, 0, 4, 1, 2];
         let header = [0xFF, 0xC2, 0, 11, 8, 4, 56, 7, 128, 1, 1, 0x11, 0];
-        let picture = [&[0xFF, 0xD8][..], &comment, &[0xFF], &header].concat();
+        let picture = [&[0xFF, 0xD8][..], &comment, &[0xFF, 0x01], &[0xFF], &header].concat();
         assert_eq!(jpeg_size(&picture), Some((1920, 1080)));
         for bad in [
             &b""[..],

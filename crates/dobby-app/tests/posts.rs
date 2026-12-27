@@ -255,6 +255,13 @@ async fn a_picture_that_instagram_would_not_take_is_refused_before_anyone_is_ask
     let png = attached(&test, b"\x89PNG\r\n\x1a\n".to_vec());
     let error = ask(&test, "post_to_instagram", post.clone(), vec![png]).await.unwrap_err();
     assert!(error.user_text().contains("only JPEG"));
+    // Larger than Discord said, and gone before Dobby could read it.
+    let large = Attachment { bytes: 4, ..attached(&test, vec![0; 8_000_001]) };
+    let error = ask(&test, "post_to_instagram", post.clone(), vec![large.clone()]).await;
+    assert!(error.unwrap_err().user_text().contains("at most 8 MB"));
+    test.discord.edit(|state| state.files.clear());
+    let error = ask(&test, "post_to_instagram", post.clone(), vec![large]).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
     assert_eq!((calls(&test).len(), test.discord.edit(|state| state.sent.len())), (0, 0));
 
     let test = world([instagram_account()]).await;
