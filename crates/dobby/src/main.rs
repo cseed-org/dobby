@@ -5,6 +5,7 @@ mod doctor;
 mod health;
 mod lock;
 mod logging;
+mod restore;
 mod run;
 mod setup;
 mod wiring;

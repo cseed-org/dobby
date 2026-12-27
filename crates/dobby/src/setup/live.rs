@@ -3,9 +3,12 @@
 
 use crate::config::Config;
 use dobby_app::http::Http;
-use dobby_core::{ExposeSecret, Result, SecretString, ids::GuildId};
+use dobby_core::{
+    ExposeSecret, Result, SecretString,
+    ids::{ChannelId, GuildId},
+};
 use serde_json::Value;
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use url::Url;
 
 const CHECKING: &str = "checking a connection";
@@ -130,6 +133,20 @@ impl Live {
             })
             .collect::<Option<_>>()
             .ok_or_else(|| strange("Discord"))
+    }
+
+    /// The server's channels that the bot can see, by name.
+    pub async fn channels(
+        &self,
+        token: &SecretString,
+        guild: GuildId,
+    ) -> Checked<BTreeMap<ChannelId, String>> {
+        let answer = self.discord(token, &format!("guilds/{guild}/channels")).await?;
+        let Some(Value::Array(channels)) = answer.body else { return Err(strange("Discord")) };
+        let named = channels.iter().filter_map(|channel| {
+            Some((channel["id"].as_str()?.parse().ok()?, readable(&channel["name"])))
+        });
+        Ok(named.collect())
     }
 
     async fn discord(&self, token: &SecretString, path: &str) -> Checked<Answer> {

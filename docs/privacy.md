@@ -97,8 +97,8 @@ This describes how Dobby works. It is not legal advice.
 
 - **Search:** a deleted message can't be found any more at once. Single words of it can stay inside the search
   index's file, unreadable through Dobby, until the index is made again: within ten minutes, or at the next start.
-- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
-  that backup brings them back and turns the channel on again, so turn it off again right after the restore.
+- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. `restore` lists
+  such channels, and brings them back only if the admin says so. Otherwise it removes what was made from them.
 
 **To fill in** (memory stage): how Dobby finds messages that were edited or deleted while it was offline.
 

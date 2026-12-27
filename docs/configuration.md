@@ -25,10 +25,31 @@ In the container, everything is in the `data` volume, at `/data`:
 
 ## Backups
 
-`docker compose run --rm dobby backup` copies the database while Dobby runs, and never replaces a file. A backup leaves out
+`docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. To put the copy
+on the machine itself, or on another one, write it to a file there:
+
+```sh
+docker compose run --rm -T dobby backup - > dobby-backup.sqlite3
+```
+
+A backup leaves out
 messages and their search index: after a restore, Dobby reads recent messages from Discord again. It doesn't hold the
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
 actions that wait or were done, such as posts.
+
+To restore one, stop Dobby first. Give the name of a file in `/data/backups`, or `-` to read a file of the machine:
+
+```sh
+docker compose stop
+docker compose run --rm -T dobby restore - < dobby-backup.sqlite3
+docker compose up -d
+```
+
+Dobby backs up what is there now before it replaces it. On a new machine, run `setup` first, then restore.
+
+A backup can hold channels that an admin turned off since. `restore` lists them. With a file from `/data/backups` it asks whether
+to remember them again. With `-` it can't ask, so it stops, and you run it again with `--channels forget`, which also removes
+what was made from them, or `--channels remember`.
 
 After a restore, no approval card from before works, so ask again for what was still waiting. Jobs that were due while Dobby
 was off run, except those that must not happen twice, such as sending a reminder: they are skipped.

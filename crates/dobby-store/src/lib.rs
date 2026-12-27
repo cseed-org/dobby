@@ -26,7 +26,7 @@ pub use audit::{Audit, AuditEntry};
 pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
-pub use restore::Checked;
+pub use restore::{Checked, Restore};
 pub use settings::{Setting, SettingChange, Settings};
 
 use connection::Worker;

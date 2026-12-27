@@ -61,7 +61,7 @@ impl Channels<'_> {
     pub async fn forget(
         self,
         channels: BTreeSet<ChannelId>,
-        by: UserId,
+        by: Option<UserId>,
         now: Timestamp,
     ) -> Result<()> {
         self.0
@@ -75,7 +75,7 @@ impl Channels<'_> {
 fn forget_one(
     db: &Connection,
     channel: ChannelId,
-    by: UserId,
+    by: Option<UserId>,
     now: Timestamp,
 ) -> rusqlite::Result<()> {
     let id = to_db(channel.get());
@@ -99,7 +99,7 @@ fn forget_one(
         db.execute(&format!("DELETE FROM {table} WHERE channel_id = ?1 OR parent_id = ?1"), [id])?;
     }
     if was_on {
-        audit::insert(db, now, Some(by), "memory.off", &format!("channel:{channel}"), "done")?;
+        audit::insert(db, now, by, "memory.off", &format!("channel:{channel}"), "done")?;
     }
     Ok(())
 }

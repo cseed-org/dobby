@@ -5,15 +5,16 @@ use crate::{
     config::{Config, ConfigError, DEFAULT_FILE},
     doctor::{self, Check, Finding},
     health::{self, Probe},
-    lock::DataLock,
-    logging, run,
+    logging,
+    restore::{self, Channels},
+    run,
     setup::{self, Step, console::Console},
 };
 use clap::{Parser, Subcommand};
-use dobby_core::{Error, ErrorKind, Result};
+use dobby_core::{Error, Result};
 use dobby_store::Store;
 use std::{
-    io::{IsTerminal, Read, Write},
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -61,6 +62,10 @@ enum Command {
         /// Don't back up what is there now. For a database that is broken.
         #[arg(long)]
         discard_current: bool,
+        /// What to do with channels that are not remembered now, but were when the backup was made.
+        /// Without it, Dobby asks.
+        #[arg(long, value_enum)]
+        channels: Option<Channels>,
     },
     /// Ask the running Dobby whether it works. For the container's health check.
     Health {
@@ -81,8 +86,8 @@ pub fn main() -> ExitCode {
         Command::Setup { step } => setup(cli.config.as_deref(), step),
         Command::Doctor { check, list } => doctor(load(), check, list),
         Command::Backup { file } => with(load(), |config| report(backup(config, file))),
-        Command::Restore { file, discard_current } => {
-            with(load(), |config| report(restore(config, &file, discard_current)))
+        Command::Restore { file, discard_current, channels } => {
+            with(load(), |config| report(restore::run(config, &file, discard_current, channels)))
         }
         Command::Health { probe } => {
             with(load(), |config| report(health::ask(config.listen, probe)))
@@ -146,7 +151,7 @@ fn doctor(config: Result<Config, ConfigError>, only: Option<Check>, list: bool) 
 }
 
 /// Where backups go that nobody named, called after the time.
-fn new_backup(config: &Config) -> Result<PathBuf> {
+pub fn new_backup(config: &Config) -> Result<PathBuf> {
     let folder = config.data_dir.join("backups");
     std::fs::create_dir_all(&folder)
         .map_err(|error| Error::internal("creating the backups folder").caused_by(error))?;
@@ -177,44 +182,6 @@ fn backup(config: &Config, file: Option<PathBuf>) -> Result<()> {
     eprintln!(
         "It holds no messages, but summaries, decisions, tasks, the action log, and the exact\n\
          content of actions that wait or were done, such as posts. Keep it private."
-    );
-    Ok(())
-}
-
-fn restore(config: &Config, file: &Path, discard: bool) -> Result<()> {
-    let mut input: Box<dyn Read> = if file == Path::new("-") {
-        Box::new(std::io::stdin().lock())
-    } else {
-        // A name alone means a file in the backups folder.
-        let file = match file.parent() {
-            Some(folder) if folder == Path::new("") && !file.exists() => {
-                config.data_dir.join("backups").join(file)
-            }
-            _ => file.to_owned(),
-        };
-        Box::new(std::fs::File::open(file).map_err(|error| {
-            Error::new(ErrorKind::NotFound, "opening the backup")
-                .told("Dobby can't open that file. Backups are in /data/backups.")
-                .caused_by(error)
-        })?)
-    };
-    let _lock = DataLock::take(&config.data_dir)?;
-    let database = config.database();
-    if database.exists() && !discard {
-        let saved = new_backup(config)?;
-        let store = Store::open(&database);
-        let made = store.and_then(|store| run::block_on(store.backup(&saved)).flatten());
-        made.map_err(|error| {
-            error.told(
-                "The data that is there now can't be backed up, so nothing was changed. To lose it, \
-                 add --discard-current.",
-            )
-        })?;
-        eprintln!("Saved what was there as {}", saved.display());
-    }
-    Store::restore(&mut input, &database)?;
-    eprintln!(
-        "Restored. Approval cards from before no longer work. Start Dobby: docker compose up -d"
     );
     Ok(())
 }

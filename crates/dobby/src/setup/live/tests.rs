@@ -52,6 +52,15 @@ async fn a_server_tells_what_dobby_lacks_there() {
 }
 
 #[tokio::test]
+async fn channels_have_names() {
+    let body = json!([{"id": "7", "name": "general"}, {"id": "8", "name": "board\u{1b}"}]);
+    let (_server, live) = server("/api/v10/guilds/9/channels", 200, body).await;
+    let names = live.channels(&secret(), GuildId::new(9)).await.unwrap();
+    assert_eq!(names[&ChannelId::new(7)], "general");
+    assert_eq!(names[&ChannelId::new(8)], "board");
+}
+
+#[tokio::test]
 async fn models_are_listed_and_a_wrong_address_or_key_is_refused() {
     let body = json!({"data": [{"id": "small"}, {"id": "large"}]});
     let (mock, live) = server("/v1/models", 200, body).await;

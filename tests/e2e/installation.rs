@@ -1,6 +1,7 @@
 //! What an admin runs: setup, doctor, backup and restore.
 
 use dobby_app::app::TIME_ZONE;
+use dobby_core::ids::{ChannelId, UserId};
 use dobby_store::{NewJob, Store};
 use dobby_testkit::DobbyProcess;
 use std::{
@@ -100,6 +101,38 @@ fn a_restore_brings_the_backup_back_and_keeps_what_was_there() {
     assert_eq!(zone(&dobby).as_deref(), Some("Asia/Tokyo"));
     dobby.start();
     assert!(dobby.stop().success());
+}
+
+#[test]
+fn a_channel_that_was_turned_off_needs_a_decision_before_it_comes_back() {
+    let dobby = dobby("");
+    let (channel, admin) = (ChannelId::new(7), UserId::new(1));
+    let now = "2026-12-26T12:00:00Z".parse().unwrap();
+    let remembered = || {
+        with_store(&dobby, async |store| {
+            store.channels().remembered().await.unwrap().contains_key(&channel)
+        })
+    };
+    with_store(&dobby, async |store| {
+        store.channels().remember([channel].into(), admin, now).await.unwrap();
+    });
+    let backup = dobby.command(&["backup", "-"]).stdout;
+    with_store(&dobby, async |store| {
+        store.channels().forget([channel].into(), Some(admin), now).await.unwrap();
+    });
+
+    let asked = feed(&dobby, &["restore", "-"], &backup);
+    assert!(!asked.status.success());
+    assert!(said(&asked).contains("ID 7") && said(&asked).contains("--channels"));
+    assert!(!remembered(), "nothing was changed");
+    let forgotten =
+        feed(&dobby, &["restore", "--discard-current", "--channels", "forget", "-"], &backup);
+    assert!(forgotten.status.success(), "{}", said(&forgotten));
+    assert!(!remembered());
+    let back =
+        feed(&dobby, &["restore", "--discard-current", "--channels", "remember", "-"], &backup);
+    assert!(back.status.success(), "{}", said(&back));
+    assert!(remembered());
 }
 
 #[test]
