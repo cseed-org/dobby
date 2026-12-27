@@ -74,7 +74,7 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
 
 - **SQL** only in `dobby-store`. Tested.
 - **Outside systems** only behind a port. The store is not one: tests use real SQLite.
-- **What Dobby says** is a `Message`. It cannot ping anyone, and it removes every URL from its text. Add links with `Link`
+- **What Dobby says** is a `Message`. It cannot ping anyone, and it removes every URL from its text and parts `](`. Add links with `Link`
   or `LinkPolicy`, and sources with `cite`. It can be any length: sending splits it. Only `dobby/src/discord/render.rs`
   turns it into Discord messages.
 - **Approvals**: a card shows what will happen with `Message::exact`, never shortened and in messages of its own. Everything a write needs is in its

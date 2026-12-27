@@ -301,6 +301,29 @@ fn the_image_builds_with_the_pinned_rust() {
 }
 
 #[test]
+fn an_installation_gets_one_version_and_leaves_no_core_dump() {
+    let text = |path: &str| std::fs::read_to_string(root().join(path)).unwrap();
+    let dobby = manifest(&root().join("crates/dobby/Cargo.toml"));
+    let version = dobby["package"]["version"].as_str().unwrap().to_owned();
+    // release-please finds the version by these marks.
+    let image =
+        format!("{{DOBBY_IMAGE:-ghcr.io/cseed-org/dobby:{version}}} # x-release-please-version");
+    let (compose, guide) = (text("compose.yaml"), text("docs/install.md"));
+    assert!(compose.contains(&image));
+    assert!(compose.contains("ulimits:\n      core: 0\n"));
+    let marked = guide.split("<!-- x-release-please-start-version -->").skip(1);
+    let marked: Vec<_> =
+        marked.map(|rest| rest.split_once("<!-- x-release-please-end -->").unwrap().0).collect();
+    assert!(marked.iter().any(|part| part.contains(&format!("git clone --branch v{version} "))));
+    assert_eq!(guide.matches("git clone").count(), 1);
+    assert!(!guide.contains("git pull"));
+    let updated = text("release-please-config.json");
+    for path in ["compose.yaml", "docs/install.md"] {
+        assert!(updated.contains(&format!("{{ \"type\": \"generic\", \"path\": \"{path}\" }}")));
+    }
+}
+
+#[test]
 fn what_only_tests_may_turn_on_stays_out_of_the_program() {
     // The end of `"testing"` and of `"dobby-store/testing"`.
     let feature = "testing\"";

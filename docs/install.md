@@ -62,12 +62,19 @@ already prints 2 or higher, go on with step 3.
 
 ## Install and start
 
+<!-- x-release-please-start-version -->
+
 ```sh
-git clone https://github.com/cseed-org/dobby.git
+git clone --branch v0.1.0 https://github.com/cseed-org/dobby.git
 cd dobby
 docker compose run --rm dobby setup
 docker compose up -d
 ```
+
+<!-- x-release-please-end -->
+
+This installs exactly that version, and it stays until you [update](#update). Git's note about a "detached HEAD" is
+expected.
 
 `setup` goes through seven parts, tries each value for real and saves it as soon as it works:
 
@@ -179,14 +186,23 @@ Once Dobby is installed, run `docker compose run --rm dobby doctor swap` after a
 
 ## Update
 
-Make a backup first.
+Dobby never updates itself. To hear about new versions, open the [repository](https://github.com/cseed-org/dobby), choose
+**Watch**, then **Custom**, then **Releases**. Update soon when a release fixes a security problem: only the newest version
+gets fixes.
+
+Read the [release notes](https://github.com/cseed-org/dobby/releases), make a backup, and put the new version in place of
+`X.Y.Z`:
 
 ```sh
 docker compose run --rm dobby backup
-git pull
+git fetch --tags
+git checkout vX.Y.Z
 docker compose pull
 docker compose up -d
+docker compose run --rm dobby doctor
 ```
+
+`compose.yaml` names the image of its own version. If you set `DOBBY_IMAGE`, that decides instead.
 
 [Backups](configuration.md#backups) says where the backup is and how to restore it.
 
