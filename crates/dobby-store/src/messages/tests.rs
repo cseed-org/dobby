@@ -19,6 +19,7 @@ fn message(id: u64, content: &str) -> PostedMessage {
         author_name: "Sam".into(),
         author_roles: None,
         author_is_bot: false,
+        is_system: false,
         mentions_dobby: false,
         reply_to: None,
         sent_at: at(id.cast_signed()),
@@ -130,6 +131,7 @@ async fn only_chosen_channels_and_their_threads_are_remembered() {
                 in_thread(message(4, "second in thread"), Some(CHANNEL)),
                 in_thread(message(5, "parent known from before"), None),
                 PostedMessage { author_is_bot: true, ..message(6, "bot") },
+                PostedMessage { is_system: true, ..message(7, "Sam pinned a message") },
             ],
             at(10),
         )
