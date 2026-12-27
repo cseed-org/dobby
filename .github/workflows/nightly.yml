@@ -40,6 +40,8 @@ jobs:
         with:
           save-if: false
       - run: LONG_SEED="$GITHUB_RUN_ID${{ matrix.run }}" LONG_STEPS=600 cargo test --locked -p dobby --test long -- --ignored
+        # Shorter than the job, whose own limit counts as cancelled and opens no issue.
+        timeout-minutes: 35
 
   properties:
     # The parsers and rules with many more random inputs than in a pull request.
@@ -54,6 +56,8 @@ jobs:
         with:
           save-if: false
       - run: PROPTEST_CASES=20000 cargo test --locked -p dobby-core -p dobby-app -p dobby --lib --bins --no-fail-fast
+        # Shorter than the job, whose own limit counts as cancelled and opens no issue.
+        timeout-minutes: 35
 
   report:
     needs: [weeks, properties]

@@ -130,6 +130,8 @@ impl Club {
 
     /// Lets time pass, and checks every DM that came.
     fn wait(&mut self, time: SignedDuration) {
+        // What the last step set off, such as an offer, still belongs to the time before.
+        self.simulation.set_time(&self.now.to_string());
         self.look();
         let before = self.dms.len();
         self.now += time;
