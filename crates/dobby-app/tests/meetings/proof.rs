@@ -58,3 +58,34 @@ async fn a_statement_that_says_the_opposite_becomes_what_was_said() {
     ];
     assert_eq!(filed(&test), said);
 }
+
+#[tokio::test]
+async fn a_not_outside_of_the_quote_counts_too() {
+    let test = world().await;
+    let long = format!("book the gym {}but not on Friday", "auditoriums ".repeat(60));
+    let said =
+        [("Sam", "don't book the gym"), ("Raj", "book the gym, not the hall"), ("Eve", &*long)];
+    held(&test, None, &said).await;
+    end(&test).await;
+    let book = |source| item("decision", "decided", "Book the gym", None, source, "book the gym");
+    found(&test, &[book(1), book(2), book(3)]);
+    written(
+        &test,
+        "Book the gym.",
+        &[(1, "Book the gym"), (2, "Book the gym"), (3, "Book the gym")],
+    );
+    write(&test).await;
+    let filed = filed(&test);
+    let whole = [
+        "",
+        "[] decision: Sam: \"don't book the gym\"",
+        "[] decision: Raj: \"book the gym, not the hall\"",
+    ];
+    assert_eq!(filed[..3], whole);
+    // The end isn't shown, so nobody can tell from it.
+    assert!(
+        filed[3].starts_with("[] unclear decision: Eve: \"book the gym auditoriums"),
+        "{filed:?}"
+    );
+    assert!(filed[3].ends_with(" ...") && filed.len() == 4, "{filed:?}");
+}

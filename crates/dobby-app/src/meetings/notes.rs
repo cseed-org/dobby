@@ -5,7 +5,8 @@ use super::{
     about::{Topic, choose, normal, says_nothing},
     budget,
     proof::{
-        first_name, has_numbers_of, has_words, is_negated, mentioned, names_another, with_names,
+        cut_words, first_name, has_numbers_of, has_words, is_negated, mentioned, names_another,
+        sentences, with_names,
     },
     transcript::{CHUNK_CHARS, Piece, Transcript},
 };
@@ -154,6 +155,8 @@ pub struct Item {
     pub kind: Kind,
     pub status: Status,
     pub text: String,
+    /// Whether that is what people said, word for word. Then it stays so.
+    pub is_quoted: bool,
     /// Any number of them, each once.
     pub about: Vec<About>,
     /// As said, for a task.
@@ -288,15 +291,20 @@ fn check(
     let writers: Vec<_> =
         cited.iter().filter_map(|index| pieces[*index].speaker.as_ref()).collect();
     let everyone: Vec<_> = speakers.iter().map(|(name, _)| *name).collect();
-    let quotes: Vec<_> = item.sources.iter().map(|quote| quote.said().1).collect();
-    let text = if is_negated(&text) != is_negated(&quotes.join("\n")) {
+    // The model may quote "book the gym" from "don't book the gym".
+    let said: Vec<_> =
+        item.sources.iter().filter_map(|quote| sentence(sources, pieces, quote)).collect();
+    let is_quoted = said.iter().any(|(_, said)| is_negated(said)) != is_negated(&text);
+    let (text, is_cut) = if is_quoted {
         // It may say the opposite. Their own words can't.
-        in_their_words(pieces, speakers, &item.sources)?
+        in_their_words(&said, speakers)
     } else if has_numbers_of(&text, &proof) && !names_another(&text, &proof, &writers, &everyone) {
-        text
+        (text, false)
     } else {
         return None;
     };
+    // The "not" can be in what is missing.
+    let status = if is_cut { Status::Unclear } else { item.status };
     let is_task = item.kind == Kind::Task;
     let short = |text: Option<String>| {
         let text = one_line(&text?);
@@ -318,20 +326,31 @@ fn check(
     let about = item.about.into_iter().filter_map(|name| short(Some(name)).filter(named));
     let about = about.map(|name| About { called: Some(name), topic: None }).collect();
     let pieces = cited.into_iter().map(|index| start + index).collect();
-    Some(Item { kind: item.kind, status: item.status, text, about, owner, due, pieces })
+    Some(Item { kind: item.kind, status, text, is_quoted, about, owner, due, pieces })
 }
 
-/// The quotes, each with the name of who said it.
+/// The whole sentence that a quote stands in, and who said it.
+fn sentence<'a>(
+    sources: &Sources<'_>,
+    pieces: &'a [Piece],
+    quote: &Quote,
+) -> Option<(Option<&'a Sensitive>, String)> {
+    let (number, quote) = quote.said();
+    let text = sources.text(number)?;
+    let piece = pieces.get(number.checked_sub(1)?)?;
+    // Only the message has its lines. If something in it is private, it isn't used.
+    let lines = Some(piece.text.expose()).filter(|lines| one_line(lines) == text);
+    Some((piece.speaker.as_ref(), sentences(lines.unwrap_or(text), quote)))
+}
+
+/// The sentences, each with the name of who said it, and whether something of them is missing.
 fn in_their_words(
-    pieces: &[Piece],
+    sentences: &[(Option<&Sensitive>, String)],
     speakers: &[(&Sensitive, Option<UserId>)],
-    quotes: &[Quote],
-) -> Option<String> {
+) -> (String, bool) {
     let mut said: Vec<String> = Vec::new();
-    for quote in quotes {
-        let (number, text) = quote.said();
-        let speaker = pieces.get(number.checked_sub(1)?)?.speaker.as_ref();
-        let text = format!("\"{}\"", with_names(&one_line(text), speakers));
+    for (speaker, text) in sentences {
+        let text = format!("\"{}\"", with_names(text, speakers));
         let text = match speaker {
             Some(name) => format!("{}: {text}", one_line(name.expose())),
             None => text,
@@ -340,7 +359,7 @@ fn in_their_words(
             said.push(text);
         }
     }
-    Some(said.join(" ")).filter(|text| text.chars().count() <= MAX_TEXT_CHARS)
+    cut_words(said.join(" "), MAX_TEXT_CHARS)
 }
 
 /// How a text begins that says nothing of its subject.
@@ -497,7 +516,8 @@ fn apply(found: &Notes, written: Written) -> Notes {
         // Each is read without the others, so it keeps the names in it.
         let has = |text: &str, name: &str| has_words(&normal(text), &normal(name));
         let mut names = item.about.iter().filter_map(About::name);
-        let is_good = !text.is_empty()
+        let is_good = !item.is_quoted
+            && !text.is_empty()
             && names.all(|name| has(&text, name) || !has(&item.text, name))
             && (names_one_of(&text, &item.about) || !is_vague(&text) || is_vague(&item.text))
             && text.chars().count() <= item.text.chars().count().max(MAX_NAME_CHARS)
@@ -521,7 +541,7 @@ fn apply(found: &Notes, written: Written) -> Notes {
         !text.is_empty()
             && !sources.is_empty()
             // It stands on top without a mark, so nothing in it may be open.
-            && sources.iter().all(|item| item.status == Status::Decided)
+            && sources.iter().all(|item| item.status == Status::Decided && !item.is_quoted)
             && count(text) <= MAX_SUMMARY_WORDS
             && has_numbers_of(text, &proof)
             && is_negated(text) == is_negated(&proof)

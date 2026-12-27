@@ -224,6 +224,70 @@ fn numbers(text: &str) -> Vec<Number> {
     found
 }
 
+/// The whole sentences that the quote stands in: a "not" can be in another part of them. All of the text if the
+/// quote isn't found.
+pub fn sentences(text: &str, quote: &str) -> String {
+    // Each word with the number of its sentence.
+    let (mut words, mut sentence, mut was_empty) = (Vec::new(), 0, false);
+    for line in text.lines() {
+        let mut in_line = line.split_whitespace().peekable();
+        let Some(first) = in_line.peek() else {
+            was_empty = true;
+            continue;
+        };
+        // A line can go on with the sentence before it, but not the next one of a list.
+        sentence += usize::from(was_empty || is_list_mark(first));
+        was_empty = false;
+        for word in in_line {
+            words.push((word, sentence));
+            sentence += usize::from(ends_sentence(word));
+        }
+    }
+    let (mut all, mut ends) = (String::new(), Vec::new());
+    for (word, _) in &words {
+        all.push_str(&word.to_lowercase());
+        ends.push(all.len());
+        all.push(' ');
+    }
+    let quote = normal(quote);
+    let mut wanted: Vec<usize> = Vec::new();
+    for (at, _) in all.match_indices(&quote).filter(|_| !quote.is_empty()) {
+        let first = ends.partition_point(|end| *end <= at);
+        let last = ends.partition_point(|end| *end < at + quote.len());
+        wanted.extend(words.iter().take(last + 1).skip(first).map(|(_, sentence)| *sentence));
+    }
+    let is_wanted = |sentence: usize| wanted.is_empty() || wanted.contains(&sentence);
+    let words = words.into_iter().filter(|(_, sentence)| is_wanted(*sentence));
+    words.map(|(word, _)| word).collect::<Vec<_>>().join(" ")
+}
+
+fn is_list_mark(word: &str) -> bool {
+    let number = word.strip_suffix(['.', ')']);
+    ["-", "*", "\u{2022}"].contains(&word)
+        || number.is_some_and(|it| !it.is_empty() && it.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Not after "e.g.", "6 p.m." or "well...", where it can go on.
+fn ends_sentence(word: &str) -> bool {
+    let word = word.trim_end_matches(['"', '\'', ')', '*', '_', '\u{201d}', '\u{2019}']);
+    word.ends_with(['!', '?']) || word.strip_suffix('.').is_some_and(|word| !word.contains('.'))
+}
+
+/// At most this many characters, with whole words and a mark where something is missing, and whether that is so.
+pub fn cut_words(text: String, most: usize) -> (String, bool) {
+    const MARK: &str = " ...";
+    if text.chars().count() <= most {
+        return (text, false);
+    }
+    // One more: the last word may end right there.
+    let start: String = text.chars().take(most.saturating_sub(MARK.len()) + 1).collect();
+    let whole = start.rsplit_once(' ').map(|(whole, _)| whole.trim_end().to_owned());
+    let start = whole
+        .filter(|it| !it.is_empty())
+        .unwrap_or_else(|| start.chars().take(most.saturating_sub(MARK.len())).collect());
+    (start + MARK, true)
+}
+
 /// Whether it says that something is not so.
 pub fn is_negated(text: &str) -> bool {
     let text = normal(text).replace('\u{2019}', "'");

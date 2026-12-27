@@ -3,7 +3,16 @@ use dobby_core::ports::dashboard::NoteTarget;
 
 fn item(kind: Kind, status: Status, text: &str) -> Item {
     let (owner, due) = (None, None);
-    Item { kind, status, text: text.into(), about: vec![], owner, due, pieces: vec![0] }
+    Item {
+        kind,
+        status,
+        text: text.into(),
+        is_quoted: false,
+        about: vec![],
+        owner,
+        due,
+        pieces: vec![0],
+    }
 }
 
 fn called(name: &str) -> About {
@@ -229,6 +238,15 @@ fn a_summary_holds_only_what_is_decided() {
         let notes = apply(&found, written("The fair starts at 6.", vec![1, 2], &lines));
         assert_eq!(notes.summary.is_some(), is_said, "{status:?}");
     }
+}
+
+#[test]
+fn what_people_said_word_for_word_stays_so() {
+    let text = "Sam: \"book the gym, not the hall\"";
+    let said = Item { is_quoted: true, ..item(Kind::Decision, Status::Decided, text) };
+    let wrong = "Don't book the gym";
+    let made = apply(&notes(vec![said]), written(wrong, vec![1], &[(1, wrong)]));
+    assert_eq!((&*made.sections[0].items[0].text, made.summary), (text, None));
 }
 
 #[test]

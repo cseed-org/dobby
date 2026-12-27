@@ -112,3 +112,41 @@ fn a_mention_is_the_name_of_whom_it_means() {
     assert!(of("<@1234>, 123 and <#123>").is_empty());
     assert_eq!(with_names("<@!12> or <@123> or <@5>", &speakers), "Maya or Raj Patel or <@5>");
 }
+
+#[test]
+fn a_quote_is_read_with_its_whole_sentence() {
+    for (text, quote, whole) in [
+        ("Don't book the gym", "book the gym", "Don't book the gym"),
+        ("ok. book the gym, not the hall. bye", "book the gym", "book the gym, not the hall."),
+        ("No! Book the GYM\ttoday", "book the gym", "Book the GYM today"),
+        (
+            "We won't, e.g. at 6 p.m. book the gym",
+            "book the gym",
+            "We won't, e.g. at 6 p.m. book the gym",
+        ),
+        ("don't... book the gym", "book the gym", "don't... book the gym"),
+        ("we will not\nbook the gym", "book the gym", "we will not book the gym"),
+        ("- no dogs\n- book the gym\n2) not now", "book the gym", "- book the gym"),
+        ("not today\n\nbook the gym", "book the gym", "book the gym"),
+        // In two of them, and over the end of one.
+        (
+            "Don't book the gym. Ok. Book the gym",
+            "book the gym",
+            "Don't book the gym. Book the gym",
+        ),
+        ("Not that. Book it. Ok", "that. book", "Not that. Book it."),
+        ("Not here. Ok", "elsewhere", "Not here. Ok"),
+    ] {
+        assert_eq!(sentences(text, quote), whole, "{text}");
+    }
+}
+
+#[test]
+fn what_is_too_long_is_cut_between_words() {
+    let cut = |text: &str, most| cut_words(text.into(), most);
+    assert_eq!(cut("one two three", 13), ("one two three".into(), false));
+    assert_eq!(cut("one two three", 12), ("one two ...".into(), true));
+    assert_eq!(cut("one two three", 11), ("one two ...".into(), true));
+    assert_eq!(cut("one two three", 10), ("one ...".into(), true));
+    assert_eq!(cut(&"\u{e4}".repeat(20), 10), ("\u{e4}".repeat(6) + " ...", true));
+}

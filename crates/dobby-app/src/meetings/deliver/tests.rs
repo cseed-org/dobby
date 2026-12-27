@@ -6,6 +6,7 @@ fn item(text: &str) -> Item {
         kind: Kind::Task,
         status: Status::Unclear,
         text: text.into(),
+        is_quoted: false,
         about: vec![],
         owner: None,
         due: None,

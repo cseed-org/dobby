@@ -59,7 +59,7 @@ impl<'a> Sources<'a> {
         let number = self.lines.len() + 1;
         let about = self.redact(&format!("[{number}] {about}:"))?;
         let text = self.redact(text)?;
-        self.texts.push(self.scope.restore(text.as_str(), self.audience)?.to_lowercase());
+        self.texts.push(self.scope.restore(text.as_str(), self.audience)?);
         self.lines.push(RedactedText::join(&[about, text], " "));
         Ok(())
     }
@@ -113,6 +113,11 @@ impl<'a> Sources<'a> {
         Ok(RedactedText::join(&parts, "\n"))
     }
 
+    /// All that this source says, on one line, as `audience` may see it.
+    pub fn text(&self, number: usize) -> Option<&str> {
+        self.texts.get(number.checked_sub(1)?).map(String::as_str)
+    }
+
     /// The statement and the indexes of its sources, or `None` if any part of it does not hold: a
     /// source that was not given, a quote that is not in it, or no source at all.
     pub fn check(&self, statement: &str, quotes: &[Quote]) -> Option<(String, Vec<usize>)> {
@@ -123,9 +128,9 @@ impl<'a> Sources<'a> {
         let mut sources = Vec::new();
         for Quote { source, quote } in quotes {
             let index = source.checked_sub(1)?;
-            let text = self.texts.get(index)?;
+            let text = self.texts.get(index)?.to_lowercase();
             let quote = one_line(quote).to_lowercase();
-            let is_enough = quote.chars().count() >= MIN_QUOTE_CHARS || quote == *text;
+            let is_enough = quote.chars().count() >= MIN_QUOTE_CHARS || quote == text;
             if quote.is_empty() || !is_enough || !text.contains(&quote) {
                 return None;
             }
