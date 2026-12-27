@@ -22,11 +22,11 @@ async fn how_saving_went_is_said_at_the_setting() {
     let refused = browser.save("time-zone", &[("zone", "Moon/Base")]).await.text;
     assert!(setting(&refused, "time-zone").contains("isn't a time zone"), "{refused}");
     // The browser may show the top of the page.
-    assert!(refused.contains("<a href=\"#time-zone\">Time zone</a> wasn't saved."), "{refused}");
+    assert!(refused.contains("Not saved: <a href=\"#time-zone\">Time zone</a>."), "{refused}");
 
     for unknown in ["/settings?saved=1", "/settings?saved=%3Cb%3E"] {
         let page = browser.get(unknown).await.text;
-        assert!(!page.contains("Saved.") && !page.contains("wasn't saved"), "{page}");
+        assert!(!page.contains("Saved.") && !page.contains("Not saved"), "{page}");
     }
 }
 

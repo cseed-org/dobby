@@ -291,7 +291,7 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&Notice<'_>
             p class="notice" {
                 @match known_setting(notice.what) {
                     // Whoever comes back from the dashboard is not at its box.
-                    Some((name, title)) => { a href={ "#" (name) } { (title) } " wasn't saved." }
+                    Some((name, title)) => { "Not saved: " a href={ "#" (name) } { (title) } "." }
                     None => (notice.text),
                 }
             }
