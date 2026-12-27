@@ -8,6 +8,7 @@ mod logging;
 mod restore;
 mod run;
 mod setup;
+mod web;
 mod wiring;
 
 fn main() -> std::process::ExitCode {

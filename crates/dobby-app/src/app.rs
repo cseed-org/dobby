@@ -17,7 +17,7 @@ pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
 /// The club's time zone, for due dates, quiet hours and everything else that is local. Read it with
 /// [`App::time_zone`].
 pub const TIME_ZONE: Setting<String> = Setting::new("time_zone");
-const DEFAULT_TIME_ZONE: &str = "America/Los_Angeles";
+pub const DEFAULT_TIME_ZONE: &str = "America/Los_Angeles";
 
 /// The world outside the features. Tests put fakes and a temporary database here.
 #[derive(Clone)]

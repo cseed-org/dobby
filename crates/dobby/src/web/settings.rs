@@ -1,0 +1,291 @@
+//! Dobby's settings, for dashboard admins.
+
+use super::{
+    Shared, Site, Visitor, ask_to_sign_in, failed,
+    forms::Fields,
+    page, pages, posted,
+    sign_in::{same, sha256},
+};
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
+use dobby_app::{
+    app::{ACCESS_POLICY, DEFAULT_TIME_ZONE, TIME_ZONE},
+    connectors::INSTAGRAM_RELAY_CHANNEL,
+    features::{countdown::LATE_EVENT_CHANNEL, digest::DigestPlan},
+};
+use dobby_core::{
+    Result,
+    access::{AccessLevel, AccessPolicy},
+    ids::{ChannelId, RoleId, UserId},
+};
+use dobby_store::{Setting, SettingChange};
+use std::collections::{BTreeMap, BTreeSet};
+
+const AUDIT_ENTRIES: u32 = 50;
+
+/// Everything that the page shows, as it is now.
+pub struct Current {
+    pub discord_answers: bool,
+    pub channels: BTreeMap<ChannelId, String>,
+    /// Without `@everyone`, which would let everyone in.
+    pub roles: BTreeMap<RoleId, String>,
+    pub policy: AccessPolicy,
+    pub remembered: BTreeSet<ChannelId>,
+    pub digest: Option<DigestPlan>,
+    pub late_events: Option<ChannelId>,
+    pub relay: Option<ChannelId>,
+    pub zone: String,
+}
+
+impl Current {
+    async fn read(site: &Site) -> Result<Self> {
+        let services = &site.app.services;
+        let settings = services.store.settings();
+        let (channels, roles) =
+            tokio::join!(services.discord.channels(), services.discord.roles());
+        let discord_answers = channels.is_ok() && roles.is_ok();
+        let channels = channels.unwrap_or_default().into_iter();
+        let roles = roles.unwrap_or_default().into_iter();
+        Ok(Self {
+            discord_answers,
+            channels: channels.map(|one| (one.id, one.name.into_exposed())).collect(),
+            roles: roles
+                .map(|one| (one.id, one.name.into_exposed()))
+                .filter(|(_, name)| name != "@everyone")
+                .collect(),
+            policy: settings.get(&ACCESS_POLICY).await?.unwrap_or_default(),
+            remembered: services.store.channels().remembered().await?.into_keys().collect(),
+            digest: DigestPlan::read(&services.store).await?,
+            late_events: settings.get(&LATE_EVENT_CHANNEL).await?,
+            relay: settings.get(&INSTAGRAM_RELAY_CHANNEL).await?,
+            zone: settings.get(&TIME_ZONE).await?.unwrap_or_else(|| DEFAULT_TIME_ZONE.into()),
+        })
+    }
+
+    /// Changes whenever this setting does, so that nobody overwrites what they didn't see.
+    pub fn version(&self, what: &str) -> String {
+        let value = match what {
+            "roles" => format!("{:?}", self.policy),
+            "memory" => format!("{:?}", self.remembered),
+            "digest" => format!("{:?} {}", self.digest, self.zone),
+            "late-events" => format!("{:?}", self.late_events),
+            "relay" => format!("{:?}", self.relay),
+            _ => self.zone.clone(),
+        };
+        sha256(&[what, " ", &value]).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+fn not_admin() -> Response {
+    let text = "Only dashboard admins can see and change Dobby's settings.";
+    page(StatusCode::FORBIDDEN, pages::message("Settings", text))
+}
+
+pub async fn show(State(site): Shared, headers: HeaderMap) -> Response {
+    let shown = async {
+        match site.visitor(&headers).await? {
+            None => ask_to_sign_in(&site, "/settings"),
+            Some(visitor) if !visitor.session.is_admin => Ok(not_admin()),
+            Some(visitor) => {
+                let current = Current::read(&site).await?;
+                Ok(page(StatusCode::OK, pages::settings(&visitor, &current, None)))
+            }
+        }
+    };
+    shown.await.unwrap_or_else(|error| failed(&error))
+}
+
+pub async fn audit(State(site): Shared, headers: HeaderMap) -> Response {
+    let shown = async {
+        let Some(visitor) = site.visitor(&headers).await? else {
+            return ask_to_sign_in(&site, "/audit");
+        };
+        if !visitor.session.is_admin {
+            return Ok(not_admin());
+        }
+        let services = &site.app.services;
+        let entries = services.store.audit().latest(AUDIT_ENTRIES).await?;
+        let actors: BTreeSet<UserId> = entries.iter().filter_map(|entry| entry.actor).collect();
+        let mut names = BTreeMap::new();
+        for actor in actors {
+            // Without an answer, the ID is shown.
+            if let Ok(Some(member)) = services.discord.member(actor).await {
+                names.insert(actor, member.display_name.into_exposed());
+            }
+        }
+        let zone = site.app.time_zone().await?;
+        Ok(page(StatusCode::OK, pages::audit(&visitor, &entries, &names, &zone)))
+    };
+    shown.await.unwrap_or_else(|error| failed(&error))
+}
+
+pub async fn save(
+    State(site): Shared,
+    Path(what): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let saved = async {
+        let (visitor, fields) = match posted(&site, &headers, &body).await? {
+            Ok(posted) => posted,
+            Err(refused) => return Ok(refused),
+        };
+        if !visitor.session.is_admin {
+            return Ok(not_admin());
+        }
+        let current = Current::read(&site).await?;
+        let answer = |status, current: &Current, text: &str| {
+            page(status, pages::settings(&visitor, current, Some(text)))
+        };
+        if !same(&current.version(&what), fields.get("was")) {
+            let text = "Someone changed this in the meantime. Nothing was saved. Look again.";
+            return Ok(answer(StatusCode::CONFLICT, &current, text));
+        }
+        let outcome = match what.as_str() {
+            "memory" => memory(&site, &visitor, &current, &fields).await?,
+            _ => match change(&site, &current, &what, &fields).await? {
+                Ok(changes) => {
+                    let store = &site.app.services.store;
+                    let by = Some(visitor.session.user);
+                    store.settings().apply(changes, by, site.app.now()).await?;
+                    Outcome::Saved
+                }
+                Err(text) => Outcome::Refused(text),
+            },
+        };
+        Ok(match outcome {
+            Outcome::Saved => answer(StatusCode::OK, &Current::read(&site).await?, "Saved."),
+            Outcome::Refused(text) => answer(StatusCode::BAD_REQUEST, &current, text),
+            Outcome::Ask(question) => question,
+        })
+    };
+    saved.await.unwrap_or_else(|error| failed(&error))
+}
+
+enum Outcome {
+    Saved,
+    Refused(&'static str),
+    Ask(Response),
+}
+
+const NO_CHANNEL: &str = "Dobby can't see that channel. Nothing was saved.";
+
+/// What to save, or why not. Only what Discord has now can be chosen, or what was chosen before.
+async fn change(
+    site: &Site,
+    current: &Current,
+    what: &str,
+    fields: &Fields,
+) -> Result<std::result::Result<Vec<SettingChange>, &'static str>> {
+    let store = &site.app.services.store;
+    let channel = |before: Option<ChannelId>| match fields.get("channel") {
+        "" => Ok(None),
+        text => {
+            let chosen: Option<ChannelId> = text.parse().ok();
+            let is_known =
+                chosen.is_some_and(|one| current.channels.contains_key(&one)) || chosen == before;
+            if is_known && chosen.is_some() { Ok(chosen) } else { Err(NO_CHANNEL) }
+        }
+    };
+    let one = |setting: &Setting<ChannelId>, before| match channel(before) {
+        Ok(Some(chosen)) => SettingChange::set(setting, &chosen).map(|change| Ok(vec![change])),
+        Ok(None) => Ok(Ok(vec![SettingChange::clear(setting)])),
+        Err(text) => Ok(Err(text)),
+    };
+    match what {
+        "late-events" => one(&LATE_EVENT_CHANNEL, current.late_events),
+        "relay" => one(&INSTAGRAM_RELAY_CHANNEL, current.relay),
+        "roles" => match policy(current, fields) {
+            Ok(policy) => Ok(Ok(vec![SettingChange::set(&ACCESS_POLICY, &policy)?])),
+            Err(text) => Ok(Err(text)),
+        },
+        "time-zone" => {
+            let zone = fields.get("zone");
+            if jiff::tz::TimeZone::get(zone).is_err() {
+                return Ok(Err("That isn't a time zone, such as America/Los_Angeles."));
+            }
+            DigestPlan::changes_for_zone(store, zone).await.map(Ok)
+        }
+        "digest" => {
+            let channel = match channel(current.digest.map(|plan| plan.channel)) {
+                Ok(channel) => channel,
+                Err(text) => return Ok(Err(text)),
+            };
+            let day = pages::DAYS.into_iter().find(|(name, _)| *name == fields.get("day"));
+            let time = jiff::civil::Time::strptime("%H:%M", fields.get("time"));
+            let (Some((_, day)), Ok(time)) = (day, time) else {
+                return Ok(Err("Choose a day and a time, such as 09:00."));
+            };
+            let plan = channel.map(|channel| DigestPlan { channel, day, time });
+            DigestPlan::changes(plan, &current.zone).map(Ok)
+        }
+        _ => Ok(Err("There is no such setting.")),
+    }
+}
+
+/// Roles that Discord doesn't show now keep what they have.
+fn policy(current: &Current, fields: &Fields) -> std::result::Result<AccessPolicy, &'static str> {
+    const WRONG: &str = "That role isn't on the server. Nothing was saved.";
+    let mut policy = current.policy.clone();
+    for (role, choice) in fields.roles().ok_or(WRONG)? {
+        let level = pages::LEVELS.into_iter().find(|(name, _)| *name == choice);
+        let (Some((_, level)), true) = (level, current.roles.contains_key(&role)) else {
+            return Err(WRONG);
+        };
+        for (roles, gives) in [
+            (&mut policy.member, AccessLevel::Member),
+            (&mut policy.officer, AccessLevel::Officer),
+            (&mut policy.director, AccessLevel::Director),
+            (&mut policy.leadership, AccessLevel::Leadership),
+        ] {
+            if gives == level {
+                roles.insert(role);
+            } else {
+                roles.remove(&role);
+            }
+        }
+    }
+    Ok(policy)
+}
+
+async fn memory(
+    site: &Site,
+    visitor: &Visitor,
+    current: &Current,
+    fields: &Fields,
+) -> Result<Outcome> {
+    let Some(ticked) = fields.channels("channel") else {
+        return Ok(Outcome::Refused(NO_CHANNEL));
+    };
+    let on: BTreeSet<_> = ticked.difference(&current.remembered).copied().collect();
+    let off: BTreeSet<_> = current.remembered.difference(&ticked).copied().collect();
+    if on.iter().any(|channel| !current.channels.contains_key(channel)) {
+        return Ok(Outcome::Refused(NO_CHANNEL));
+    }
+    if !off.is_empty() && fields.get("sure") != "yes" {
+        let (ticked, off): (Vec<_>, Vec<_>) =
+            (ticked.into_iter().collect(), off.into_iter().collect());
+        let question = pages::confirm_forget(visitor, current, &ticked, &off);
+        return Ok(Outcome::Ask(page(StatusCode::OK, question)));
+    }
+    let channels = site.app.services.store.channels();
+    let (by, now) = (visitor.session.user, site.app.now());
+    if !on.is_empty() {
+        channels.remember(on, by, now).await?;
+    }
+    if !off.is_empty() {
+        // The channels are off then, but someone read the database for so long that a copy of what
+        // was deleted may be left in its log.
+        let forgotten = channels.forget(off, Some(by), now).await;
+        forgotten.map_err(|error| {
+            error.told(
+                "Dobby may not have deleted everything yet. Look at Settings: if a channel is still \
+                 ticked, turn it off again. Otherwise the rest goes within ten minutes.",
+            )
+        })?;
+    }
+    Ok(Outcome::Saved)
+}

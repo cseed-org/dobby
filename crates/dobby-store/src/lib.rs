@@ -16,6 +16,7 @@ pub mod messages;
 mod migrations;
 mod restore;
 mod settings;
+mod sign_in;
 pub mod tasks;
 #[cfg(test)]
 mod testing;
@@ -28,6 +29,7 @@ pub use channels::Channels;
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use restore::{Checked, Restore};
 pub use settings::{Setting, SettingChange, Settings};
+pub use sign_in::{Session, SignIn, TokenHash};
 
 use connection::Worker;
 use dobby_core::{Error, Result};
@@ -89,6 +91,10 @@ impl Store {
 
     pub fn settings(&self) -> Settings<'_> {
         Settings(self)
+    }
+
+    pub fn sign_in(&self) -> SignIn<'_> {
+        SignIn(self)
     }
 
     pub fn jobs(&self) -> Jobs<'_> {
