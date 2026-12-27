@@ -148,7 +148,8 @@ ask Dobby about, everything these accounts can open, also what wasn't shared wit
 
 Officers name a document by its exact title or its link. In Drive, a search also finds words inside documents; in Notion it
 finds only titles. Dobby can replace a text inside a Google Doc if it is there exactly once and within one paragraph.
-It can also create a folder, and move a file but not a whole folder: the card shows from where to where.
+It can also create a folder, and move a file but not a whole folder: the card shows from where to where. A file
+in another folder has that folder's sharing, and so does a new folder inside one.
 
 The officer dashboard is the main one: it covers people, events, purchases, design requests and the club calendar. Dobby
 doesn't see anyone's personal calendar.
@@ -160,7 +161,7 @@ doesn't see anyone's personal calendar.
 | Google Drive and Google Docs | Composio, as two connections | Sign in to both with the club's Google account. Dobby can open only what that account can |
 | Instagram | Composio | A Business or Creator account, linked to a Facebook Page, and your own Meta app with `instagram_basic` and `instagram_content_publish`; for the DM relay also `instagram_manage_messages` |
 | LinkedIn | Composio | Your own LinkedIn app with **Share on LinkedIn** (`w_member_social`) and **Sign In with LinkedIn using OpenID Connect** (`openid`, `profile`), which tells Dobby whom it posts as |
-| Luma | Directly | A key of the club's Luma calendar, which needs a **Luma Plus** subscription. Used only for what the dashboard doesn't cover: guests, invitations, and approving or declining a guest. Dobby creates no events there and gives no refunds |
+| Luma | Directly | A key of the club's Luma calendar, which needs a **Luma Plus** subscription. Used only for what the dashboard doesn't cover: guests, invitations, and approving or declining a guest. Dobby creates no events there and gives no refunds. Approving someone who waits with a paid ticket charges them |
 
 Every Instagram or LinkedIn post needs the requester's confirmation and then a different officer's approval.
 Until it is posted, any officer can reject it on its card, and Dobby tells the requester who did.

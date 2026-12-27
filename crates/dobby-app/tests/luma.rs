@@ -209,8 +209,8 @@ async fn confirm(test: &TestApp, proposed: dobby_app::actions::Proposed) -> Acti
 async fn a_guest_is_approved_or_declined_as_the_card_says() {
     let ada = || registered("gst-1", "Ada", "ada@example.org", "pending_approval");
     let grace = registered("gst-2", "Grace", "grace@example.org", "approved");
-    for (named, decision, status, shows_address) in
-        [("ada", "approve", "approved", false), ("Ada@example.org", "decline", "declined", true)]
+    for (named, decision, status) in
+        [("ada", "approve", "approved"), ("Ada@example.org", "decline", "declined")]
     {
         let answers = [events(&["Picnic"]), list(&[grace.clone(), ada()]), ada(), json!({})];
         let test = world(answers).await;
@@ -218,7 +218,9 @@ async fn a_guest_is_approved_or_declined_as_the_card_says() {
         let card = proposed.card.text();
         assert!(card.contains("Ada") && card.contains("Picnic"), "{card}");
         assert!(card.contains("Waiting for approval") && !card.contains("Grace"), "{card}");
-        assert_eq!(card.contains("ada@example.org"), shows_address, "{card}");
+        // Guests type their name themselves: the address tells who it is.
+        assert!(card.contains("ada@example.org"), "{card}");
+        assert_eq!(card.contains("Luma charges them now"), decision == "approve", "{card}");
         assert_eq!(card.contains("no refund"), decision == "decline", "{card}");
         assert!(calls(&test).iter().all(|(action, _)| *action != luma::DECIDE));
         assert_eq!(confirm(&test, proposed).await, ActionState::Done);
@@ -268,5 +270,21 @@ async fn a_guest_who_answered_in_the_meantime_is_left_alone() {
         assert_eq!(confirm(&test, proposed).await, state);
         let asked = calls(&test).iter().filter(|(action, _)| *action == luma::DECIDE).count();
         assert_eq!(asked, writes);
+    }
+}
+
+#[tokio::test]
+async fn the_card_says_when_the_guest_never_said_yes() {
+    for (status, decision, told) in [
+        ("invited", "approve", Some("never answered")),
+        ("declined", "approve", Some("not going")),
+        ("waitlist", "approve", None),
+        ("invited", "decline", None),
+    ] {
+        let ada = registered("gst-1", "Ada", "ada@example.org", status);
+        let test = world([events(&["Picnic"]), list(&[ada])]).await;
+        let card = decide(&test, "Ada", decision).await.unwrap().card.text();
+        assert_eq!(card.contains("Careful"), told.is_some(), "{card}");
+        assert!(card.contains(told.unwrap_or_default()), "{card}");
     }
 }

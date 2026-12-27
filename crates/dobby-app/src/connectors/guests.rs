@@ -24,9 +24,11 @@ impl WriteTool for Decide {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
         let arguments = &call.arguments.0;
         let (decision, question, after) = match arguments["decision"].as_str() {
-            Some("approve") => {
-                ("approved", "Approve this guest on Luma?", "Luma tells them that they are going.")
-            }
+            Some("approve") => (
+                "approved",
+                "Approve this guest on Luma?",
+                "Luma tells them that they are going. If their ticket costs money, Luma charges them now.",
+            ),
             Some("decline") => (
                 "declined",
                 "Decline this guest on Luma?",
@@ -59,17 +61,24 @@ impl WriteTool for Decide {
         if before == decision {
             return Err(invalid("That is already so on Luma. Nothing to do."));
         }
-        // The address only if they gave it: the name says enough otherwise.
-        let mut who = guest["user_name"].as_str().unwrap_or("(no name)").to_owned();
-        if is_wanted(&guest["user_email"]) {
-            who = format!("{who}\n{}", guest["user_email"].as_str().unwrap_or_default());
-        }
+        // Guests type their name themselves, so only the address tells who it is.
+        let name = guest["user_name"].as_str().unwrap_or("(no name)");
+        let who = format!("{name}\n{}", guest["user_email"].as_str().unwrap_or("(no address)"));
+        let never_said_yes = match before {
+            "invited" => "\n**Careful:** They were invited and never answered.",
+            "declined" => {
+                "\n**Careful:** They are not going: they cancelled, or someone declined them."
+            }
+            _ => "",
+        };
+        let never_said_yes = if decision == "approved" { never_said_yes } else { "" };
         let zone = app.time_zone().await?;
         let card = Message::new(question)
             .exact(&who)
             .then(format!("Now: {}. Event on {}:", status(guest), event.day(&zone)))
             .exact(&event.name)
-            .then(after);
+            .then(after)
+            .then(never_said_yes);
         let parameters =
             json!({"event": event.id, "guest": id, "before": before, "decision": decision});
         Ok(Proposal { parameters: Hidden(parameters), card })

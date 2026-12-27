@@ -73,14 +73,16 @@ fn to_events() -> Value {
 #[tokio::test]
 async fn a_file_moves_from_and_to_the_folders_on_the_card() {
     let old = item("d1", "Old things", FOLDER, "root1");
-    let answers = [found(&[plan("d1")]), found(&[events()]), old, plan("d1"), json!({"id": "f1"})];
+    let answers =
+        [found(&[plan("d1")]), found(&[events()]), old, plan("d1"), events(), json!({"id": "f1"})];
     let test = world(answers).await;
     let proposed = propose(&test, MOVE, to_events()).await.unwrap();
     let card = proposed.card.text();
     let at = |text: &str| card.find(text).unwrap_or_else(|| panic!("{text}: {card}"));
     assert!(at("Plan") < at("From:") && at("From:") < at("Old things"), "{card}");
     assert!(at("Old things") < at("To:") && at("To:") < at("Events"), "{card}");
-    assert!(card.contains("Everyone who can open the new folder"), "{card}");
+    assert!(card.contains("open or edit that folder"), "{card}");
+    assert!(card.contains("only through the old folder lose it"), "{card}");
     // A file named like the folder is not asked for.
     let query = calls(&test)[1].1["q"].as_str().unwrap().to_owned();
     assert!(query.contains(FOLDER) && query.contains("name = 'events'"), "{query}");
@@ -101,7 +103,7 @@ async fn the_card_says_what_dobby_cannot_tell_about_the_folders() {
     theirs["ownedByMe"] = json!(false);
     let test = world([found(&[hidden]), found(&[theirs])]).await;
     let card = propose(&test, MOVE, to_events()).await.unwrap().card.text();
-    assert!(card.contains("can't see") && card.contains("Careful"), "{card}");
+    assert!(card.contains("couldn't open") && card.contains("Careful"), "{card}");
 }
 
 #[tokio::test]
@@ -136,12 +138,18 @@ async fn a_move_that_is_not_certain_is_refused() {
 }
 
 #[tokio::test]
-async fn a_file_that_someone_moved_since_the_card_stays_there() {
+async fn a_file_stays_where_it_is_if_anything_changed_since_the_card() {
+    let mut trashed = events();
+    trashed["trashed"] = json!(true);
+    let no_folder = item("d2", "Events", "application/pdf", "root1");
     for (later, state, writes) in [
+        (vec![plan("d1"), trashed], ActionState::Failed, 0),
+        (vec![plan("d1"), no_folder], ActionState::Failed, 0),
+        (vec![plan("d1")], ActionState::Failed, 0),
         (vec![plan("d9")], ActionState::Failed, 0),
         (vec![], ActionState::Failed, 0),
         // The answer to the move itself is lost: nobody knows.
-        (vec![plan("d1")], ActionState::Unknown, 1),
+        (vec![plan("d1"), events()], ActionState::Unknown, 1),
     ] {
         let old = item("d1", "Old things", FOLDER, "root1");
         let test = world([found(&[plan("d1")]), found(&[events()]), old]).await;
@@ -155,11 +163,12 @@ async fn a_file_that_someone_moved_since_the_card_stays_there() {
 
 #[tokio::test]
 async fn a_folder_is_made_where_the_card_says() {
-    let test = world([found(&[events()]), json!({"id": "d5"})]).await;
+    let test = world([found(&[events()]), found(&[]), events(), json!({"id": "d5"})]).await;
     let arguments = json!({"title": "Picnic", "parent": "Events"});
     let proposed = propose(&test, "create_folder", arguments).await.unwrap();
     let card = proposed.card.text();
     assert!(card.contains("Picnic") && card.contains("Events"), "{card}");
+    assert!(card.contains("takes that folder's sharing") && !card.contains("already"), "{card}");
     let (state, output) = confirm(&test, proposed).await;
     assert_eq!(state, ActionState::Done);
     assert!(output.unwrap().message.text().contains("open?id=d5"));
@@ -167,10 +176,34 @@ async fn a_folder_is_made_where_the_card_says() {
     let sent = json!({"name": "Picnic", "parent_id": "d2"});
     assert_eq!(calls(&test).last().unwrap(), &(drive::CREATE_FOLDER, sent));
 
-    let test = world([json!({"id": "d5"})]).await;
+    let test = world([found(&[]), json!({"id": "d5"})]).await;
     let arguments = json!({"title": "Picnic", "parent": null});
     let proposed = propose(&test, "create_folder", arguments).await.unwrap();
     assert!(proposed.card.text().contains("the top of the Drive"));
     assert_eq!(confirm(&test, proposed).await.0, ActionState::Done);
-    assert_eq!(calls(&test), [(drive::CREATE_FOLDER, json!({"name": "Picnic"}))]);
+    let made = (drive::CREATE_FOLDER, json!({"name": "Picnic"}));
+    assert_eq!(calls(&test).last().unwrap(), &made);
+}
+
+#[tokio::test]
+async fn a_second_folder_with_the_same_name_is_told() {
+    let twin = item("d5", "PICNIC", FOLDER, "root1");
+    let test = world([found(&[twin])]).await;
+    let arguments = json!({"title": "Picnic", "parent": null});
+    let card = propose(&test, "create_folder", arguments).await.unwrap().card.text();
+    assert!(card.contains("already a folder with this name"), "{card}");
+}
+
+#[tokio::test]
+async fn no_folder_is_made_in_one_that_is_gone_since_the_card() {
+    let mut trashed = events();
+    trashed["trashed"] = json!(true);
+    for later in [vec![trashed], vec![]] {
+        let test = world([found(&[events()]), found(&[])]).await;
+        let arguments = json!({"title": "Picnic", "parent": "Events"});
+        let proposed = propose(&test, "create_folder", arguments).await.unwrap();
+        test.connectors.edit(|state| state.answers.extend(later));
+        assert_eq!(confirm(&test, proposed).await.0, ActionState::Failed);
+        assert!(calls(&test).iter().all(|(action, _)| *action != drive::CREATE_FOLDER));
+    }
 }

@@ -268,17 +268,24 @@ pub async fn document(app: &App, place: Place, name: &str) -> Result<Document> {
 pub async fn folder(app: &App, name: &str) -> Result<Document> {
     let folder = match links::named_by(name)? {
         Some((place, id)) => place.open(app, &id).await?,
-        None => {
-            let name_is = quoted(name);
-            let query = format!("name = '{name_is}' and mimeType = '{FOLDER}' and trashed = false");
-            Place::Google.only(app, name, &query).await?
-        }
+        None => Place::Google.only(app, name, &folders_named(name)).await?,
     };
     if is_folder(&folder) {
         Ok(folder)
     } else {
         Err(invalid("That is not a folder in Google Drive."))
     }
+}
+
+fn folders_named(name: &str) -> String {
+    format!("name = '{}' and mimeType = '{FOLDER}' and trashed = false", quoted(name))
+}
+
+/// Whether Drive has a folder with this name, wherever it is.
+pub async fn has_folder(app: &App, name: &str) -> Result<bool> {
+    let found = Place::Google.ask(app, &folders_named(name), LOOKED_AT, None).await?;
+    let wanted = name.trim().to_lowercase();
+    Ok(found.documents.iter().any(|folder| folder.title.trim().to_lowercase() == wanted))
 }
 
 impl Owner {
