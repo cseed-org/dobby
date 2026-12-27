@@ -351,9 +351,10 @@ async fn the_answer_to_the_question_leads_to_the_card() {
     assert_eq!(sent[1].message.text(), "I sent you a DM.");
 
     // They can answer in the DM, or in the thread where they asked.
-    let in_thread = TestApp::posted(10, "i meant sam sample");
+    let in_thread = TestApp::posted(10, "<@999> i meant sam sample");
     let at = MessageRef { channel: ChannelId::new(1), ..in_thread.at };
-    let in_thread = PostedMessage { at, parent: Some(TestApp::CHANNEL), ..in_thread };
+    let in_thread =
+        PostedMessage { at, parent: Some(TestApp::CHANNEL), mentions_dobby: true, ..in_thread };
     for answer in [World::dm(10, "i meant sam sample"), in_thread] {
         let before = world.sent().len();
         will_invite("Sam Sample");
