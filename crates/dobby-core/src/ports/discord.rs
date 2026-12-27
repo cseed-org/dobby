@@ -39,7 +39,8 @@ pub trait Discord: Send + Sync {
     /// The message as it is now, or `None` if it is gone.
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>>;
 
-    /// At most 100 messages of a channel or thread, oldest first.
+    /// At most 100 messages of a channel or thread, oldest first, with those that Discord made.
+    /// `NotAllowed` if Dobby may not read them, so an empty list means that there are none.
     async fn messages(&self, channel: ChannelId, range: MessageRange)
     -> Result<Vec<PostedMessage>>;
 
@@ -139,6 +140,9 @@ pub struct PostedMessage {
     /// `None` when Discord does not send them: in a DM, and for a message read later.
     pub author_roles: Option<BTreeSet<RoleId>>,
     pub author_is_bot: bool,
+    /// Discord made it, such as "Sam joined the server", though it names a person as the author. Don't
+    /// remember it as something they wrote.
+    pub is_system: bool,
     pub mentions_dobby: bool,
     pub reply_to: Option<MessageId>,
     pub sent_at: Timestamp,

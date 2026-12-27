@@ -68,6 +68,7 @@ impl DiscordState {
             author_name: "Dobby".into(),
             author_roles: None,
             author_is_bot: true,
+            is_system: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: Timestamp::UNIX_EPOCH,

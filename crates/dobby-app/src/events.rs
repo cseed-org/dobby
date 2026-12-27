@@ -39,7 +39,7 @@ impl App {
     /// it, however often that has to be tried. Answering a message happens in the returned task.
     pub async fn receive(self: &Arc<Self>, event: DiscordEvent) -> Option<JoinHandle<()>> {
         // Before waiting for the turn, so that it is hidden at once.
-        let listed = self.list(&event).await;
+        let listed = self.list(changes(&event)).await;
         {
             let mut compare_at = self.turn.lock().await;
             let handled = self.hear(&event).await;
@@ -55,7 +55,7 @@ impl App {
             }
         }
         let DiscordEvent::Posted(message) = event else { return None };
-        if message.author_is_bot {
+        if message.author_is_bot || message.is_system {
             return None;
         }
         let app = Arc::clone(self);
@@ -68,10 +68,23 @@ impl App {
         }))
     }
 
-    /// Lists the event's changes, so that what they touch is hidden. The disk may be full for a
+    /// For an edit that the connection can't describe now. The message is hidden, and read again a
+    /// minute later.
+    pub async fn edited_unread(&self, at: MessageRef) {
+        if self.list(vec![MessageChange::Edited(at)]).await.is_err() {
+            self.compare_soon().await;
+        }
+    }
+
+    /// For something the connection missed. However often it is called, the listeners compare with
+    /// Discord once, a minute after the first call.
+    pub async fn compare_soon(&self) {
+        self.turn.lock().await.get_or_insert(self.now() + COMPARE_AGAIN);
+    }
+
+    /// Lists changes, so that what they touch is hidden. The disk may be full for a
     /// moment, so it tries more than once.
-    async fn list(&self, event: &DiscordEvent) -> Result<Vec<PendingChange>> {
-        let changes = changes(event);
+    async fn list(&self, changes: Vec<MessageChange>) -> Result<Vec<PendingChange>> {
         if changes.is_empty() || self.registry.listeners().next().is_none() {
             return Ok(vec![]);
         }

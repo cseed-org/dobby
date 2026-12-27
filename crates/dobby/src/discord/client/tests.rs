@@ -341,3 +341,43 @@ async fn files_come_only_from_discord() {
         assert!(rest.download(&file(url, 1), 100).await.is_err(), "{url}");
     }
 }
+
+#[tokio::test]
+async fn an_empty_page_is_told_apart_from_a_history_dobby_may_not_read() {
+    let server = MockServer::start().await;
+    server_with_channels(&server).await;
+    // Here Dobby is person 1, who reads channel 7 and is no officer.
+    let mut me = user(1);
+    me["mfa_enabled"] = json!(false);
+    answer(&server, "GET", "users/@me", 200, me).await;
+    for id in ["7", "8"] {
+        let channel = json!({"id": id, "type": 0, "guild_id": "9", "permission_overwrites": []});
+        answer(&server, "GET", &format!("channels/{id}"), 200, channel).await;
+        answer(&server, "GET", &format!("channels/{id}/messages"), 200, json!([])).await;
+    }
+    let rest = rest(&server).await;
+    assert!(rest.messages(CHANNEL, MessageRange::Latest).await.unwrap().is_empty());
+    let hidden = rest.messages(ChannelId::new(8), MessageRange::Latest).await.unwrap_err();
+    assert_eq!(hidden.kind(), ErrorKind::NotAllowed);
+}
+
+#[tokio::test]
+async fn what_discord_wrote_itself_stays_in_the_page_and_is_marked() {
+    let server = MockServer::start().await;
+    let mut me = user(999);
+    me["mfa_enabled"] = json!(false);
+    answer(&server, "GET", "users/@me", 200, me).await;
+    answer(&server, "GET", "channels/7", 200, json!({"id": "7", "type": 0, "guild_id": "9"})).await;
+    let of_kind = |id, kind| {
+        let mut message = message(id, "");
+        message["type"] = json!(kind);
+        message
+    };
+    // Newest first: a slash command's answer, a reply, someone who joined, and a plain message.
+    let page = json!([of_kind(6, 20), of_kind(5, 19), of_kind(4, 7), of_kind(3, 0)]);
+    answer(&server, "GET", "channels/7/messages", 200, page).await;
+    let messages = rest(&server).await.messages(CHANNEL, MessageRange::Latest).await.unwrap();
+    let marks: Vec<_> =
+        messages.iter().map(|message| (message.at.message.get(), message.is_system)).collect();
+    assert_eq!(marks, [(3, false), (4, true), (5, false), (6, false)]);
+}

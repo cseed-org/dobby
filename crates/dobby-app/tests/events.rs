@@ -434,3 +434,35 @@ async fn a_retry_that_breaks_a_listener_leaves_the_runner_and_the_others_alone()
     runner.tick(&test.app).await.unwrap();
     assert_eq!(memory.0.lock().unwrap().0, ["edited: text", "edited: text"]);
 }
+
+#[tokio::test]
+async fn what_the_connection_could_not_look_up_is_caught_up_without_a_flood() {
+    let memory = Memory::default();
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let heard = || std::mem::take(&mut memory.0.lock().unwrap().0);
+    // An edit is read again later, with everything known about it.
+    let posted = TestApp::posted(1, "newest");
+    test.discord.edit(|state| state.posted.push(posted.clone()));
+    test.app.edited_unread(posted.at).await;
+    runner.tick(&test.app).await.unwrap();
+    assert!(heard().is_empty());
+    test.clock.advance(SignedDuration::from_mins(1));
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(heard(), ["edited: newest"]);
+    // Many missed messages lead to one comparison.
+    for _ in 0..5 {
+        test.app.compare_soon().await;
+    }
+    test.clock.advance(SignedDuration::from_mins(1));
+    runner.tick(&test.app).await.unwrap();
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(heard(), ["compare"]);
+}
+
+#[tokio::test]
+async fn nobody_answers_what_discord_wrote_itself() {
+    let test = TestApp::new(&[Box::new(Talker("chat", true))]).await;
+    let joined = PostedMessage { is_system: true, mentions_dobby: true, ..TestApp::posted(1, "") };
+    assert_eq!(answers(&test, joined).await, [""; 0]);
+}

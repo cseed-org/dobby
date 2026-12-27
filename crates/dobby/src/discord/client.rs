@@ -27,7 +27,10 @@ use std::{
 use tokio::sync::OnceCell;
 use twilight_http::Client;
 use twilight_model::{
-    channel::{Channel, ChannelType, Message as DiscordMessage, thread::ThreadsListing},
+    channel::{
+        Channel, ChannelType, Message as DiscordMessage, message::MessageType,
+        thread::ThreadsListing,
+    },
     id::Id,
     util::Timestamp as DiscordTime,
 };
@@ -128,6 +131,15 @@ impl Rest {
         Ok(known)
     }
 
+    /// Where a message is that Discord just sent: a thread's message follows its channel's rules, and
+    /// the event doesn't name that channel. `None` for a DM.
+    pub async fn place_of(&self, message: &DiscordMessage) -> Result<Option<Known>> {
+        if message.guild_id.is_none() {
+            return Ok(None);
+        }
+        self.known(ChannelId::new(message.channel_id.get())).await.map(Some)
+    }
+
     async fn server(&self) -> Result<Server> {
         let guild = id(self.guild.get())?;
         let (server, channels) = tokio::try_join!(
@@ -174,6 +186,11 @@ impl Rest {
         Ok(Some((parent, place)))
     }
 
+    async fn can_read(&self, person: UserId, channel: ChannelId) -> Result<bool> {
+        let place = [ChannelPlace { id: channel, parent: None }];
+        self.visible_channels(person, &place).await.map(|visible| !visible.is_empty())
+    }
+
     async fn dm(&self, person: UserId) -> Result<ChannelId> {
         if let Some(channel) = lock(&self.dms).get(&person) {
             return Ok(*channel);
@@ -212,6 +229,13 @@ impl Rest {
             author_roles: member
                 .map(|member| member.roles.iter().map(|role| RoleId::new(role.get())).collect()),
             author_is_bot: message.author.bot || message.webhook_id.is_some(),
+            is_system: !matches!(
+                message.kind,
+                MessageType::Regular
+                    | MessageType::Reply
+                    | MessageType::ChatInputCommand
+                    | MessageType::ContextMenuCommand
+            ),
             mentions_dobby: message.mentions.iter().any(|person| person.id.get() == me.get()),
             reply_to: message
                 .reference
@@ -416,6 +440,10 @@ impl Discord for Rest {
             }
         };
         let (known, me) = tokio::try_join!(self.known(channel), self.me())?;
+        // Discord answers an empty list when Dobby may not read the history.
+        if messages.is_empty() && known.guild.is_some() && !self.can_read(me, channel).await? {
+            return Err(Error::new(ErrorKind::NotAllowed, context));
+        }
         messages.sort_by_key(|message| message.id);
         Ok(messages.iter().map(|message| Self::posted(message, Some(known), me)).collect())
     }

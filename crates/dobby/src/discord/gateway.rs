@@ -4,7 +4,7 @@ use super::{Connection, client::Rest, interactions};
 use dobby_app::App;
 use dobby_core::{
     ids::{ChannelId, MessageId, UserId},
-    ports::discord::DiscordEvent,
+    ports::discord::{DiscordEvent, MessageRef},
 };
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
@@ -13,7 +13,7 @@ use twilight_gateway::{
     error::ReceiveMessageErrorType,
 };
 use twilight_model::{
-    channel::{Message, message::MessageType},
+    channel::Message,
     gateway::CloseCode,
     id::{Id, marker::ApplicationMarker},
 };
@@ -254,45 +254,34 @@ async fn handle(
         let event = match next {
             Heard::NewSession => DiscordEvent::Reconnected,
             Heard::Gone(event) => *event,
-            Heard::Posted(message, me) => match posted(&connection.rest, &message, me).await {
-                Some(event) => event,
-                None => continue,
+            Heard::Posted(message, me) => match connection.rest.place_of(&message).await {
+                Ok(known) => DiscordEvent::Posted(Rest::posted(&message, known, me)),
+                Err(error) => {
+                    tracing::warn!(%error, "a new message's channel is not known; comparing");
+                    app.compare_soon().await;
+                    continue;
+                }
             },
             Heard::Edited(message, me) => {
                 // Discord also says "updated" when it adds a link's preview.
                 if message.edited_timestamp.is_none() {
                     continue;
                 }
-                let known = connection.rest.known(ChannelId::new(message.channel_id.get())).await;
-                DiscordEvent::Edited(Rest::posted(&message, known.ok(), me))
+                match connection.rest.place_of(&message).await {
+                    Ok(known) => DiscordEvent::Edited(Rest::posted(&message, known, me)),
+                    Err(error) => {
+                        tracing::warn!(%error, "an edited message's channel is not known; reading it later");
+                        app.edited_unread(MessageRef {
+                            channel: ChannelId::new(message.channel_id.get()),
+                            message: MessageId::new(message.id.get()),
+                        })
+                        .await;
+                        continue;
+                    }
+                }
             }
         };
         // The answer goes on by itself; Dobby waits for it when it stops.
         drop(app.receive(event).await);
     }
-}
-
-/// `None` for what no person wrote, such as "Sam joined the server".
-async fn posted(rest: &Rest, message: &Message, me: UserId) -> Option<DiscordEvent> {
-    let is_written = matches!(
-        message.kind,
-        MessageType::Regular
-            | MessageType::Reply
-            | MessageType::ChatInputCommand
-            | MessageType::ContextMenuCommand
-    );
-    if !is_written {
-        return None;
-    }
-    if message.guild_id.is_none() {
-        return Some(DiscordEvent::Posted(Rest::posted(message, None, me)));
-    }
-    // A thread's message belongs to its channel's rules, and the event doesn't name that channel.
-    Some(match rest.known(ChannelId::new(message.channel_id.get())).await {
-        Ok(known) => DiscordEvent::Posted(Rest::posted(message, Some(known), me)),
-        Err(error) => {
-            tracing::warn!(%error, "a message's channel is not known; comparing instead");
-            DiscordEvent::Reconnected
-        }
-    })
 }
