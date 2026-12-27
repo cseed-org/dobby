@@ -264,7 +264,8 @@ impl Recordings<'_> {
     }
 
     pub async fn gaps(self, id: RecordingId) -> Result<Vec<RecordingGap>> {
-        self.0
+        let gaps: Vec<RecordingGap> = self
+            .0
             .read("reading a recording's gaps", move |db| {
                 db.prepare_cached(
                     "SELECT from_ms, to_ms, why FROM recording_gaps WHERE recording_id = ?1
@@ -281,7 +282,18 @@ impl Recordings<'_> {
                 })?
                 .collect()
             })
-            .await
+            .await?;
+        // Several pieces in a row can get lost.
+        let mut joined: Vec<RecordingGap> = Vec::new();
+        for gap in gaps {
+            match joined.last_mut() {
+                Some(last) if last.why == gap.why && gap.from_ms <= last.to_ms => {
+                    last.to_ms = last.to_ms.max(gap.to_ms);
+                }
+                _ => joined.push(gap),
+            }
+        }
+        Ok(joined)
     }
 
     /// Deletes ended ones with everything that was said, if they ended before this. Returns how many.

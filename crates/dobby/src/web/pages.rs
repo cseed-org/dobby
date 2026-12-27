@@ -505,7 +505,7 @@ const ANNOUNCEMENT: &str =
 pub fn recorder(key: &str, meeting: &str, draft: &NotesDraft, url: &str, goes_on: bool) -> Markup {
     let content = html! {
         noscript { p class="notice" { "The recorder needs JavaScript." } }
-        div id="recorder" data-key=(key) data-meeting=(meeting) {
+        div id="recorder" data-key=(key) data-meeting=(meeting) data-goes-on=[goes_on.then_some("yes")] {
             section {
                 h2 { (draft.title.expose()) }
                 @if let Some(event) = &draft.event { p { "Event: " (event.expose()) } }
@@ -542,7 +542,7 @@ fn before_recording(goes_on: bool) -> Markup {
                 p id="microphone-problem" class="notice" role="alert" hidden {}
                 div id="level-test" hidden {
                     div id="choice" hidden { label { "Microphone" select id="microphone" {} } }
-                    label { "Say something" meter id="test-level" min="0" max="1" {} }
+                    label { "What Dobby hears" meter id="test-level" min="0" max="1" {} }
                     p id="test-says" role="status" {}
                 }
             }
@@ -557,9 +557,8 @@ fn before_recording(goes_on: bool) -> Markup {
                 p class="quiet" { "Dobby notes that you confirmed this, and when." }
             }
             p id="start-problem" role="status" {}
-            button id="start" disabled {
-                @if goes_on { "Go on recording" } @else { "Start recording" }
-            }
+            @let start = if goes_on { "Go on recording" } else { "Start recording" };
+            button id="start" data-says=(start) disabled { (start) }
         }
     }
 }

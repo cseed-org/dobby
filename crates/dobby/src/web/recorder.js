@@ -8,8 +8,20 @@ const PIECE = 5 * RATE;
 const MOST_WAITING = 360;
 /** More than this between two batches, and something was missed. */
 const MISSED_MS = 2000;
-const TOO_QUIET = 0.004;
+const TOO_QUIET = 0.002;
 const TOO_LOUD = 0.98;
+/**
+ * How far speech has to stand above the room, in dB. Estimates: with a crowd mixed into recorded speech, half
+ * of the words were wrong at 5 dB. No real room has been tried yet.
+ */
+const CLEAR_DB = 15;
+const USABLE_DB = 5;
+const ROOM_SECONDS = 3;
+const SENTENCE_SECONDS = 5;
+/** In levels: the microphone tells ten a second. */
+const MINUTE = 600;
+const DISTORTED = "The sound is distorted. Move the microphone a little away.";
+const HEARS_NOTHING = "Dobby hears almost nothing. Is this the right microphone, and is it close enough?";
 
 const id = (name) => document.getElementById(name);
 const page = id("recorder").dataset;
@@ -53,7 +65,8 @@ function show(name) {
 
 async function listen() {
   const chosen = id("microphone").value;
-  const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: true };
+  // Speech to text understands less after noise was removed. Not every browser lets it be turned off.
+  const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
   if (chosen) audio.deviceId = { exact: chosen };
   const heard = await navigator.mediaDevices.getUserMedia({ audio });
   stream?.getTracks().forEach((track) => track.stop());
@@ -77,6 +90,7 @@ async function listen() {
   source = context.createMediaStreamSource(stream);
   source.connect(node);
   await context.resume();
+  quiet.since = Date.now();
   await listMicrophones(track);
 }
 
@@ -106,11 +120,11 @@ async function testMicrophone() {
     await listen();
     say(id("microphone-problem"), "");
     id("level-test").hidden = false;
-    id("test").hidden = true;
+    say(id("test"), "Test again");
+    measure();
   } catch (error) {
     say(id("microphone-problem"), microphoneProblem(error));
     id("level-test").hidden = true;
-    id("test").hidden = false;
   }
   mayStart();
 }
@@ -137,25 +151,119 @@ async function hearAgain() {
 const quiet = { since: Date.now(), loud: [] };
 
 function hear({ samples, level, peak, until }) {
-  if (stream.getAudioTracks()[0].muted) return;
+  // An ended microphone gives silence.
+  const [track] = stream.getAudioTracks();
+  if (track.muted || track.readyState === "ended") return;
   const meter = state === "before" ? id("test-level") : id("level");
   // As ears do: half as loud is not half of the line.
   meter.value = Math.max(0, Math.min(1, 1 + Math.log10(Math.max(level, 1e-6)) / 2.5));
+  if (state === "before") hearTest(level, peak);
+  if (state !== "recording") return;
   warn(level, peak, until);
-  if (state === "recording") keep(samples, until - began);
+  keep(samples, until - began);
 }
 
 function warn(level, peak, now) {
   if (level > TOO_QUIET) quiet.since = now;
   quiet.loud.push(peak >= TOO_LOUD);
   if (quiet.loud.length > 50) quiet.loud.shift();
-  const loud = quiet.loud.filter(Boolean).length > 10;
-  const seconds = state === "before" ? 4 : 20;
+  minute.levels.push(level);
+  if (minute.levels.length > MINUTE) minute.levels.shift();
+  if (minute.levels.length === MINUTE && ++minute.since >= 100) {
+    minute.since = 0;
+    minute.isBad = isTooLoudNow(minute.levels);
+  }
   let text = "";
-  if (loud) text = "Too loud. Move the microphone a little away.";
-  else if (now - quiet.since > seconds * 1000) text = "Dobby hears almost nothing. Is this the right microphone, and is it close enough?";
-  else if (state === "before") text = "Dobby hears you.";
-  say(state === "before" ? id("test-says") : id("level-says"), text);
+  if (isDistorted()) text = DISTORTED;
+  else if (now - quiet.since > 20000) text = HEARS_NOTHING;
+  else if (minute.isBad) text = "The room has become too loud for good notes. Move the phone closer to whoever speaks.";
+  say(id("level-says"), text);
+}
+
+const isDistorted = () => quiet.loud.filter(Boolean).length > 10;
+
+/** The levels of the last minute, looked at every ten seconds. */
+const minute = { levels: [], since: 0, isBad: false };
+
+function forgetMinute() {
+  Object.assign(minute, { levels: [], since: 0, isBad: false });
+}
+
+// ---------- How loud the room is ----------
+
+const mean = (levels) => levels.reduce((sum, level) => sum + level * level, 0) / levels.length;
+
+/** Speech has pauses, so only its louder half counts. */
+function louderHalf(levels) {
+  const sorted = levels.toSorted((one, other) => other - one);
+  return mean(sorted.slice(0, Math.ceil(sorted.length / 2)));
+}
+
+/** How far speech stands above the room, in dB, from the power of both together and of the room alone. */
+const above = (both, room) => 10 * Math.log10(Math.max(both - room, 1e-12) / Math.max(room, 1e-10));
+
+/** What the test measures now, and the power of the sentence in the last one. */
+let test = null;
+let sentence = null;
+/** "clear", "loud", "unusable" or, without a test, null. */
+let verdict = null;
+
+function measure() {
+  test = { room: [], sentence: [] };
+  verdict = null;
+  isWarned = false;
+  id("start").textContent = id("start").dataset.says;
+  say(id("start-problem"), "");
+  say(id("test-says"), `Don't speak for ${ROOM_SECONDS} seconds. Dobby listens to the room.`);
+  mayStart();
+}
+
+function hearTest(level, peak) {
+  if (!test) return;
+  if (test.room.length < ROOM_SECONDS * 10) {
+    test.room.push(level);
+    if (test.room.length === ROOM_SECONDS * 10) {
+      quiet.loud = [];
+      say(id("test-says"), "Now say one sentence, from where people will sit.");
+    }
+    return;
+  }
+  quiet.loud.push(peak >= TOO_LOUD);
+  test.sentence.push(level);
+  if (test.sentence.length < SENTENCE_SECONDS * 10) return;
+  const room = mean(test.room);
+  const both = louderHalf(test.sentence);
+  sentence = Math.max(both - room, 0);
+  const db = above(both, room);
+  test = null;
+  if (Math.sqrt(both) < TOO_QUIET) {
+    verdict = "clear";
+    say(id("test-says"), HEARS_NOTHING);
+  } else if (db < USABLE_DB) {
+    verdict = "unusable";
+    say(id("test-says"), "Too loud for good notes. Find a quieter place, or move the phone closer. Then test again.");
+  } else if (isDistorted()) {
+    verdict = "loud";
+    say(id("test-says"), DISTORTED);
+  } else if (db < CLEAR_DB) {
+    verdict = "loud";
+    say(id("test-says"), "It's loud here. Move the phone closer to whoever speaks.");
+  } else {
+    verdict = "clear";
+    say(id("test-says"), "Dobby hears you clearly.");
+  }
+  mayStart();
+}
+
+/**
+ * Whether speech has hardly stood out for a minute. When nobody speaks, it doesn't either: so the room must
+ * also have become too loud for the sentence of the test.
+ */
+function isTooLoudNow(levels) {
+  if (sentence === null) return false;
+  const quietest = levels.toSorted((one, other) => one - other).slice(0, levels.length / 5);
+  const room = mean(quietest);
+  return above(louderHalf(levels), room) < USABLE_DB && above(sentence + room, room) < USABLE_DB;
 }
 
 function keep(samples, end) {
@@ -273,10 +381,21 @@ function showWaiting() {
 // ---------- Course ----------
 
 function mayStart() {
-  id("start").disabled = !(id("agreed").checked && stream && !id("level-test").hidden);
+  // An open recording goes on without delay.
+  const isTested = stream && !id("level-test").hidden && (verdict || page.goesOn);
+  id("start").disabled = !(id("agreed").checked && isTested);
 }
 
+let isWarned = false;
+
 async function start() {
+  if (verdict === "unusable" && !isWarned) {
+    isWarned = true;
+    say(id("start-problem"), "It is too loud here: Dobby would get about half of the words wrong. Press again to start all the same.");
+    id("start").textContent = "Start anyway";
+    return;
+  }
+  test = null;
   id("start").disabled = true;
   say(id("start-problem"), "Dobby is getting ready. This can take a minute.");
   let answer;
@@ -354,6 +473,7 @@ function pause() {
   } else {
     state = "recording";
     quiet.since = Date.now();
+    forgetMinute();
   }
   const isPaused = state === "paused";
   id("during-title").textContent = isPaused ? "Paused" : "Recording";

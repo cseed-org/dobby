@@ -136,6 +136,16 @@ async fn a_recording_becomes_text_with_its_pauses() {
 }
 
 #[tokio::test]
+async fn getting_ready_is_no_gap_but_a_tab_closed_at_once_is() {
+    for (started_after, gaps) in [(20, 0), (300, 1)] {
+        let world = World::recording().await;
+        world.pass(started_after);
+        world.hear(0, u64::try_from(started_after).unwrap() * 1_000).await.unwrap();
+        assert_eq!(world.gaps().await.len(), gaps, "{started_after}");
+    }
+}
+
+#[tokio::test]
 async fn a_piece_counts_once_and_in_order() {
     let world = World::recording().await;
     world.hear(0, 0).await.unwrap();
@@ -282,6 +292,8 @@ async fn a_restart_of_dobby_costs_only_unfinished_words() {
         App::new(services, dobby_app::Registry::new(&[Box::new(Recordings)]).unwrap());
     restarted.registry = Arc::clone(&world.app.registry);
     world.app = Arc::new(restarted);
+    // A schedule counts from the first look at it.
+    world.run_jobs().await;
     world.pass(300);
     world.run_jobs().await;
     assert_eq!(world.state().await, Some(RecordingState::Heard));

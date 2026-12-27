@@ -85,6 +85,25 @@ async fn pieces_count_once_in_order_and_only_while_it_is_open() {
 }
 
 #[tokio::test]
+async fn gaps_that_touch_are_one() {
+    let (store, _folder) = store();
+    let id = begin(&store, new(1, "m1", 1), 0).await.id;
+    let gap = |from_ms, to_ms, why| RecordingGap { from_ms, to_ms, why };
+    let (lost, paused) = (GapReason::Lost, GapReason::Paused);
+    let gaps = vec![
+        gap(0, 0, lost),
+        gap(5_000, 10_000, lost),
+        gap(10_000, 10_000, lost),
+        gap(10_000, 15_000, lost),
+        gap(15_000, 20_000, paused),
+    ];
+    let piece = Progress { piece: 0, heard_ms: 20_000, gaps, text: vec![] };
+    store.recordings().took(id, piece, at(20)).await.unwrap();
+    let joined = [gap(0, 0, lost), gap(5_000, 15_000, lost), gap(15_000, 20_000, paused)];
+    assert_eq!(store.recordings().gaps(id).await.unwrap(), joined);
+}
+
+#[tokio::test]
 async fn silence_is_no_failure_but_lost_sound_without_a_word_is() {
     let (store, _folder) = store();
     let lost = RecordingGap { from_ms: 0, to_ms: 0, why: GapReason::Lost };

@@ -44,6 +44,8 @@ const ASK_AGAIN: SignedDuration = SignedDuration::from_mins(1);
 const CLOCKS_APART_MS: u64 = 30_000;
 /// Less than this between two pieces is only how the browser rounds.
 const SMALLEST_GAP_MS: u64 = 1_000;
+/// Starting the speech to text can take this long, before the page says that it records.
+const GETTING_READY_MS: u64 = 60_000;
 /// After that many failures, the speech to text goes on without a piece.
 const TRIES: u8 = 3;
 
@@ -166,7 +168,9 @@ impl App {
         }
         let Some(live) = live.as_mut() else { return Err(Error::internal(context)) };
         if live.pushed == piece.number {
-            if at_ms > recording.heard_ms + SMALLEST_GAP_MS {
+            // Getting ready at the start is no gap.
+            let smallest = if piece.number == 0 { GETTING_READY_MS } else { SMALLEST_GAP_MS };
+            if at_ms > recording.heard_ms + smallest {
                 live.gap(recording.heard_ms, at_ms, piece.gap);
             }
             live.push(self, at_ms, &piece.samples).await?;
