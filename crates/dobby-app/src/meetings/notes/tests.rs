@@ -221,8 +221,8 @@ fn what_the_model_has_no_line_for_is_never_lost_in_silence() {
     for lines in [&[][..], &[(4, "The gym is closed")], &[(9, "None")]] {
         assert_eq!(shown(&apply(&found, written("", vec![], lines))), all);
     }
-    let some = apply(&found, written("", vec![], &[(1, "At 6")]));
-    assert_eq!(shown(&some), "**Decisions**\n- At 6\nAnd 2 more, left out to stay short.");
+    let some = apply(&found, written("", vec![], &[(1, "Meet at 6")]));
+    assert_eq!(shown(&some), "**Decisions**\n- Meet at 6\nAnd 2 more, left out to stay short.");
 
     let mut two = found.clone();
     two.sections.push(section(vec![item(Kind::Decision, Status::Decided, "Invite alumni")]));

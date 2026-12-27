@@ -230,7 +230,7 @@ async fn sixteen_full_parts_end_in_short_notes() {
     let letter = |number: u8| char::from(b'a' + number);
     for part in 0..16 {
         let one = |number: u8| {
-            let kind = if number % 2 == 0 { "decision" } else { "point" };
+            let kind = if number.is_multiple_of(2) { "decision" } else { "point" };
             let text = format!("Plan {}{} {}", letter(part), letter(number), "is good ".repeat(12));
             item(kind, "decided", &text, None, 1, "word word word")
         };
