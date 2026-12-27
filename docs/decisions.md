@@ -51,6 +51,7 @@ How it fits together is in [Architecture](architecture.md).
 
 - Modal can be set to keep nothing. The other two keep requests for up to 30 days, but need no endpoint of one's own.
 - One is active at a time, and Dobby never falls back to another: that would send the club's text to a company nobody chose.
+- Each has a key file of its own. With one file for all, a change of the settings would send the key of one to another.
 - Each is asked through its own API: OpenAI through Responses, because its newest models take no tools in chat completions, and Anthropic
   through Messages, because it calls its imitation of OpenAI's API no solution for production.
 - The newest Claude models can't be forced to call a tool. They are told to, and an answer in plain text counts as none.

@@ -46,14 +46,15 @@ struct Endpoint {
 }
 
 /// The model of Dobby's own settings file, with the key where Dobby has it: in the file that
-/// `MODEL_API_KEY_FILE` names, or in `secrets` in the data folder. An error never has what is in a file.
-fn connect(file: &Path, key: Option<PathBuf>) -> Result<ModelClient, String> {
+/// `MODEL_API_KEY_FILE`, `OPENAI_API_KEY_FILE` or `ANTHROPIC_API_KEY_FILE` names, or in `secrets` in the data folder. An error never has what is in a file.
+fn connect(file: &Path, key: impl Fn(Provider) -> Option<PathBuf>) -> Result<ModelClient, String> {
     let text = std::fs::read_to_string(file)
         .map_err(|_| format!("can't read the settings in {}", file.display()))?;
     let Settings { data_dir, model } = toml::from_str(&text)
         .map_err(|_| format!("the settings in {} are not valid", file.display()))?;
     let folder = data_dir.unwrap_or_else(|| "/data".into());
-    let key = key.unwrap_or_else(|| folder.join("secrets/model-api-key"));
+    let key = key(model.provider)
+        .unwrap_or_else(|| folder.join("secrets").join(model.provider.key_file()));
     let text = std::fs::read_to_string(&key)
         .map_err(|_| format!("can't read the model's key in {}", key.display()))?;
     let own = model.provider.address().map(str::to_owned);
@@ -69,7 +70,7 @@ fn connect(file: &Path, key: Option<PathBuf>) -> Result<ModelClient, String> {
 fn from_environment() -> ModelClient {
     let path = |name| std::env::var_os(name).map(PathBuf::from);
     let file = path("EVAL_CONFIG").unwrap_or_else(|| "/data/dobby.toml".into());
-    connect(&file, path("MODEL_API_KEY_FILE")).unwrap_or_else(|problem| panic!("{problem}"))
+    connect(&file, |provider| path(provider.key_variable())).unwrap_or_else(|problem| panic!("{problem}"))
 }
 
 /// Tells a model that doesn't answer from one that answers badly, and how long it takes.
@@ -314,7 +315,7 @@ async fn the_table_says_how_often_each_case_passed_and_why_not() {
     ];
     let notes = [notes.clone(), notes.clone(), notes].concat();
     answers.into_iter().chain(notes).for_each(|answer| model.answer_next(answer));
-    let client = connect(&folder.path().join("dobby.toml"), None).unwrap();
+    let client = connect(&folder.path().join("dobby.toml"), |_| None).unwrap();
     let mut table = String::new();
     let mut cases = cases(&["greeting-capabilities", "invite-known-person"]);
     // Made up here, because the real ones get closed.
@@ -347,13 +348,13 @@ async fn it_stops_when_the_model_does_not_answer() {
     let file = folder.path().join("dobby.toml");
     let cases = cases(&["greeting-capabilities", "nonsense-input"]);
     let mut table = String::new();
-    let client = Arc::new(connect(&file, None).unwrap());
+    let client = Arc::new(connect(&file, |_| None).unwrap());
     assert!(!report(client, &cases, &[], 2, |line| table += &line).await);
     assert!(table.starts_with("The model doesn't answer"), "{table}");
 
     is_ready(&model);
     let mut table = String::new();
-    let client = Arc::new(connect(&file, None).unwrap());
+    let client = Arc::new(connect(&file, |_| None).unwrap());
     assert!(!report(client, &cases, &meetings::ALL, 2, |line| table += &format!("{line}\n")).await);
     assert!(table.contains("| greeting-capabilities | 0 of 2, 2 no answer | - | - |"), "{table}");
     assert!(table.contains("Stopped: 3 conversations in a row"), "{table}");
@@ -372,9 +373,11 @@ fn what_is_missing_in_the_settings_is_named_without_what_is_in_them() {
     let model = SimulatedModel::start();
     let folder = installation(&model);
     let file = folder.path().join("dobby.toml");
-    let problem = |file: &Path, key| connect(file, key).err().unwrap();
+    let problem = |file: &Path, key: Option<&str>| {
+        connect(file, |_| key.map(PathBuf::from)).err().unwrap()
+    };
     assert!(problem(&folder.path().join("none.toml"), None).contains("can't read the settings"));
-    assert!(problem(&file, Some("/not/there".into())).contains("can't read the model's key"));
+    assert!(problem(&file, Some("/not/there")).contains("can't read the model's key"));
     let write = |text: &str| std::fs::write(&file, text).unwrap();
     write("[model]\nbase_url = synthetic-secret");
     let shown = problem(&file, None);
@@ -389,10 +392,13 @@ fn it_can_ask_each_provider() {
     let folder = installation(&model);
     let file = folder.path().join("dobby.toml");
     let place = folder.path().display();
-    for provider in ["openai", "anthropic"] {
-        let settings =
-            format!("data_dir = '{place}'\n[model]\nprovider = '{provider}'\nname = 'a'");
+    for provider in [Provider::OpenAi, Provider::Anthropic] {
+        let name = provider.setting();
+        let settings = format!("data_dir = '{place}'\n[model]\nprovider = '{name}'\nname = 'a'");
         std::fs::write(&file, settings).unwrap();
-        assert!(connect(&file, None).is_ok(), "without an address: {provider}");
+        let problem = connect(&file, |_| None).err().unwrap();
+        assert!(problem.contains(provider.key_file()), "not the other key: {problem}");
+        std::fs::write(folder.path().join("secrets").join(provider.key_file()), "x").unwrap();
+        assert!(connect(&file, |_| None).is_ok(), "without an address: {name}");
     }
 }

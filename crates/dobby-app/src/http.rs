@@ -126,11 +126,13 @@ impl Http {
             let status = response.status();
             let wait = response.headers().get(RETRY_AFTER).and_then(|wait| wait.to_str().ok());
             let retry_after = wait.and_then(|wait| wait.parse().ok()).map(Duration::from_secs);
+            let should_retry = response.headers().get("x-should-retry");
+            let should_retry = should_retry.and_then(|it| it.to_str().ok()?.parse().ok());
             let date = response.headers().get(DATE).and_then(|date| date.to_str().ok());
             let date = date.and_then(|date| rfc2822::parse(date).ok()).map(|date| date.timestamp());
             let body = body(context, response, limit).await?;
             let accepted = ACCEPTED.with(Cell::get);
-            Ok(Reply { status, accepted, retry_after, date, body })
+            Ok(Reply { status, accepted, retry_after, should_retry, date, body })
         };
         ACCEPTED.scope(Cell::new(false), work).await
     }
@@ -165,6 +167,8 @@ pub struct Reply {
     pub accepted: bool,
     /// How long the service asks to wait, if it says so in seconds.
     pub retry_after: Option<Duration>,
+    /// Whether another try can help, if it says so, as OpenAI and Anthropic do.
+    pub should_retry: Option<bool>,
     /// What time it was for the service, to the second.
     pub date: Option<Timestamp>,
     pub body: Vec<u8>,

@@ -87,7 +87,7 @@ pub async fn model(port: &dyn Model) {
     };
     let reply = port.complete(&request).await.unwrap();
     assert_eq!((reply.text.as_str(), reply.cut_off), ("pong", false));
-    assert!(port.ready().is_ok());
+    assert!(port.ready().is_ok() && !port.is_waking());
     let parameters = json!({
         "type": "object",
         "properties": {"id": {"type": "integer"}},

@@ -89,7 +89,7 @@ async fn people_who_give_up_on_a_waking_server_do_not_pause_it() {
     for _ in 0..=FAILURES {
         let asked = tokio::time::timeout(Duration::from_millis(300), client.complete(&question));
         assert!(asked.await.is_err(), "it still waits");
-        assert!(client.waking.goes_on() && client.ready().is_ok());
+        assert!(client.is_waking() && client.ready().is_ok());
     }
     assert_eq!(client.complete(&question).await.unwrap().text.as_str(), "pong");
 }

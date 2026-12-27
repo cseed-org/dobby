@@ -1,6 +1,6 @@
 //! OpenAI's Responses API: <https://developers.openai.com/api/docs/guides/migrate-to-responses>.
 
-use super::{CONTEXT, ROOM_TO_THINK, Thinking};
+use super::{CONTEXT, Thinking};
 use dobby_core::{
     Error, ErrorKind, Result,
     ports::model::{
@@ -17,7 +17,7 @@ pub fn body(name: &str, thinking: Thinking, request: &ModelRequest) -> Value {
     let mut body = json!({
         "model": name,
         "input": input,
-        "max_output_tokens": request.max_tokens.saturating_add(ROOM_TO_THINK),
+        "max_output_tokens": request.max_tokens.saturating_add(thinking.room()),
         // Otherwise it is kept for a month, to be fetched again.
         "store": false,
     });

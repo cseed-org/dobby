@@ -25,6 +25,18 @@ pub enum Trouble {
     Overloaded,
 }
 
+/// How long to wait before the next try, or `None` to give up. The provider can say how long, and
+/// whether to try at all.
+pub(super) fn wait(trouble: Option<Trouble>, reply: &Reply, tries: u32) -> Option<Duration> {
+    let may_pass = match trouble {
+        Some(Trouble::Busy | Trouble::Overloaded) => reply.should_retry != Some(false),
+        Some(Trouble::Key | Trouble::Credit | Trouble::Limit) => false,
+        None => reply.should_retry == Some(true),
+    };
+    let wait = reply.retry_after.unwrap_or(Duration::from_secs(1 << tries.min(8)));
+    (may_pass && tries < TRIES && wait <= LONGEST_WAIT).then_some(wait)
+}
+
 impl Trouble {
     const ALL: [Self; 5] = [Self::Key, Self::Credit, Self::Limit, Self::Busy, Self::Overloaded];
 
@@ -48,14 +60,6 @@ impl Trouble {
             503 | 529 => Self::Overloaded,
             _ => return None,
         })
-    }
-
-    /// How long to wait before the next try, or `None` to give up. `asked` is what the provider asks
-    /// for.
-    pub(super) fn wait(self, tries: u32, asked: Option<Duration>) -> Option<Duration> {
-        let may_pass = matches!(self, Self::Busy | Self::Overloaded);
-        let wait = asked.unwrap_or(Duration::from_secs(1 << tries.min(8)));
-        (may_pass && tries < TRIES && wait <= LONGEST_WAIT).then_some(wait)
     }
 
     const fn context(self) -> &'static str {
@@ -108,17 +112,28 @@ impl Trouble {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::StatusCode;
 
     #[test]
     fn only_what_may_pass_is_tried_again_and_never_after_a_long_wait() {
+        use Trouble::{Busy, Credit, Key, Limit, Overloaded};
         let seconds = |number| Some(Duration::from_secs(number));
-        assert_eq!(Trouble::Busy.wait(1, seconds(7)), seconds(7));
-        assert_eq!(Trouble::Busy.wait(1, seconds(21)), None);
-        assert_eq!(Trouble::Overloaded.wait(1, None), seconds(2));
-        assert_eq!(Trouble::Overloaded.wait(2, None), seconds(4));
-        assert_eq!(Trouble::Overloaded.wait(3, None), None);
-        for trouble in [Trouble::Key, Trouble::Credit, Trouble::Limit] {
-            assert_eq!(trouble.wait(1, seconds(0)), None);
+        let wait = |trouble, tries, retry_after, should_retry| {
+            let (status, date, body) = (StatusCode::SERVICE_UNAVAILABLE, None, vec![]);
+            let reply = Reply { status, accepted: false, retry_after, should_retry, date, body };
+            super::wait(trouble, &reply, tries)
+        };
+        assert_eq!(wait(Some(Busy), 1, seconds(7), None), seconds(7));
+        assert_eq!(wait(Some(Busy), 1, seconds(21), Some(true)), None);
+        assert_eq!(wait(Some(Overloaded), 1, None, None), seconds(2));
+        assert_eq!(wait(Some(Overloaded), 2, None, Some(true)), seconds(4));
+        assert_eq!(wait(Some(Overloaded), 3, None, Some(true)), None);
+        // The provider knows best.
+        assert_eq!(wait(Some(Overloaded), 1, None, Some(false)), None);
+        assert_eq!(wait(None, 1, None, Some(true)), seconds(2));
+        assert_eq!(wait(None, 1, None, None), None);
+        for trouble in [Key, Credit, Limit] {
+            assert_eq!(wait(Some(trouble), 1, seconds(0), Some(true)), None);
             assert!(!trouble.error().kind().may_pass(), "a job would try for hours");
         }
         for trouble in Trouble::ALL {

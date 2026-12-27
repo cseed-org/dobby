@@ -4,6 +4,7 @@
 mod chat_completions;
 mod messages;
 mod responses;
+mod spelling;
 mod trouble;
 mod waking;
 
@@ -31,6 +32,10 @@ const FAILURES: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(60);
 /// What thoughts may take, in tokens, on top of the answer.
 const ROOM_TO_THINK: u32 = 8192;
+/// The same at OpenAI and Anthropic when nobody told the model to think little. What OpenAI advises to
+/// begin with: <https://developers.openai.com/api/docs/guides/reasoning>. An answer that is cut off is
+/// paid for too.
+const ROOM_TO_THINK_FREELY: u32 = 25_000;
 const MAX_ANSWER_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Who runs the model, and so which API it speaks.
@@ -62,6 +67,25 @@ impl Provider {
             Self::Compatible => "compatible",
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+        }
+    }
+
+    /// Each provider has a key file of its own, so that no change of the settings can send the key of
+    /// one to another. This is the variable that names the file.
+    pub const fn key_variable(self) -> &'static str {
+        match self {
+            Self::Compatible => "MODEL_API_KEY_FILE",
+            Self::OpenAi => "OPENAI_API_KEY_FILE",
+            Self::Anthropic => "ANTHROPIC_API_KEY_FILE",
+        }
+    }
+
+    /// The file's name in the data folder's `secrets`.
+    pub const fn key_file(self) -> &'static str {
+        match self {
+            Self::Compatible => "model-api-key",
+            Self::OpenAi => "openai-api-key",
+            Self::Anthropic => "anthropic-api-key",
         }
     }
 
@@ -100,6 +124,16 @@ pub enum Thinking {
     On,
     /// It never does. For servers and models that refuse the switch as unknown.
     Never,
+}
+
+impl Thinking {
+    /// At OpenAI and Anthropic, where nearly every model thinks.
+    const fn room(self) -> u32 {
+        match self {
+            Self::Off => ROOM_TO_THINK,
+            Self::On | Self::Never => ROOM_TO_THINK_FREELY,
+        }
+    }
 }
 
 pub struct ModelClient {
@@ -201,7 +235,7 @@ async fn patiently(send: impl Fn() -> RequestBuilder) -> Result<Vec<u8>> {
         let Some(kind) = reply.kind() else { return Ok(reply.body) };
         tries += 1;
         let trouble = Trouble::in_reply(&reply);
-        match trouble.and_then(|trouble| trouble.wait(tries, reply.retry_after)) {
+        match trouble::wait(trouble, &reply, tries) {
             Some(wait) => tokio::time::sleep(wait).await,
             None => {
                 let error = trouble.map_or(Error::new(kind, CONTEXT), Trouble::error);
@@ -222,17 +256,22 @@ impl Model for ModelClient {
         self.pause.check()
     }
 
+    fn is_waking(&self) -> bool {
+        self.waking.goes_on()
+    }
+
     /// A failed question isn't tried again here, unless the provider was only too busy for it. A job is
     /// tried again by its runner, and a person can ask again.
     async fn complete(&self, request: &ModelRequest) -> Result<ModelReply> {
         self.pause.check()?;
         let started = Instant::now();
         let answer = self.ask(request).await?;
-        let reply = match self.provider {
+        let mut reply = match self.provider {
             Provider::Compatible => chat_completions::read(parse(&answer)?, self.thinking),
             Provider::OpenAi => responses::read(parse(&answer)?)?,
             Provider::Anthropic => messages::read(parse(&answer)?),
         };
+        spelling::correct(&mut reply, &request.output);
         let TokenUse { input, output } = reply.tokens;
         let seconds = started.elapsed().as_secs();
         tracing::info!(input, output, seconds, cut_off = reply.cut_off, "the model answered");

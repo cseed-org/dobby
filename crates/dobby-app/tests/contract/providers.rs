@@ -192,6 +192,9 @@ async fn a_model_that_knows_no_effort_is_not_told_one() {
         assert!(!client.thinks_unasked().await.unwrap(), "nothing to ask");
         let sent = sent(&server).await;
         assert!(!sent[0].to_string().contains("effort"), "{}", sent[0]);
+        // It may think for longer then.
+        let room = [&sent[0]["max_tokens"], &sent[0]["max_output_tokens"]];
+        assert!(room.contains(&&json!(16 + 25_000)), "{}", sent[0]);
     }
 }
 
@@ -202,6 +205,7 @@ async fn every_tool_of_dobbys_is_within_anthropics_limits() {
         for refused in ["minimum", "maximum", "maxItems", "multipleOf", "uniqueItems"] {
             assert!(schema[refused].is_null() || schema[refused].is_object(), "{schema}");
         }
+        assert!(schema["enum"].is_null() || schema["type"].is_string(), "{schema}");
         assert!(schema["minItems"].as_u64().unwrap_or_default() <= 1, "{schema}");
         let fields = schema["properties"].as_object().into_iter().flat_map(|all| all.values());
         let either = schema["anyOf"].as_array().into_iter().flatten();
@@ -397,5 +401,37 @@ async fn the_key_goes_nowhere_else() {
         let client = client(provider, Thinking::Off, &server);
         assert!(client.complete(&request(OutputFormat::Text)).await.is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_provider_can_say_that_another_try_is_useless() {
+    for provider in BOTH {
+        let server = MockServer::start().await;
+        let busy = refusal(503, &json!({})).insert_header("retry-after", "0");
+        respond_once(provider, &server, busy.insert_header("x-should-retry", "false")).await;
+        let client = client(provider, Thinking::Off, &server);
+        assert!(client.complete(&request(OutputFormat::Text)).await.is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn other_capitals_do_not_spoil_an_answer() {
+    let schema = json!({
+        "type": "object",
+        "properties": {"lane": {"type": "string", "enum": ["read"]}},
+        "required": ["lane"],
+        "additionalProperties": false,
+    });
+    for provider in BOTH {
+        let server = MockServer::start().await;
+        let [done, ..] = ends(provider);
+        let said = said(provider, "{\"lane\":\"Read\"}");
+        respond_once(provider, &server, answer(provider, &said, done)).await;
+        let output = OutputFormat::Json { name: "route", schema: schema.clone() };
+        let client = client(provider, Thinking::Off, &server);
+        let reply = client.complete(&request(output)).await.unwrap();
+        assert_eq!(reply.text.as_str(), "{\"lane\":\"read\"}");
     }
 }

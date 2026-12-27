@@ -7,15 +7,15 @@ use dobby_core::{
 };
 use std::sync::Arc;
 
-/// Without its address, name or key, Dobby runs and says that the model isn't set up.
+/// Without its address, its name or a key for this very provider, Dobby runs and says that the model isn't set up.
 pub fn connect(config: &Config) -> Result<Arc<dyn Model>> {
-    let key = config.secrets.get("MODEL_API_KEY_FILE");
+    let provider = config.model.provider;
+    let key = config.secrets.model_key(provider);
     let (Some(url), Some(name), Some(key)) = (config.model.address(), &config.model.name, key)
     else {
         return Ok(Arc::new(NotSetUp));
     };
-    let (provider, thinking) = (config.model.provider, config.model.thinking);
-    let limit = ModelClient::TIME_LIMIT;
+    let (thinking, limit) = (config.model.thinking, ModelClient::TIME_LIMIT);
     Ok(Arc::new(ModelClient::new(provider, url, name, key.clone(), thinking, limit)?))
 }
 

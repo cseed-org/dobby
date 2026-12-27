@@ -169,7 +169,7 @@ async fn each_fault_is_named_with_its_fix() {
 #[tokio::test]
 async fn it_asks_the_provider_that_was_chosen() {
     for provider in [Provider::OpenAi, Provider::Anthropic] {
-        let (_folder, services, mut config) = healthy().await;
+        let (folder, services, mut config) = healthy().await;
         config.model.provider = provider;
         config.model.api_url = Some(format!("{}/hosted", services.uri()));
         let models = ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "other"}]}));
@@ -184,6 +184,13 @@ async fn it_asks_the_provider_that_was_chosen() {
         let asked = services.received_requests().await.unwrap();
         assert!(asked.iter().all(|request| request.url.path().starts_with("/hosted/")));
         assert!(look(Check::Settings, &config).await.line(Check::Settings).contains("provider"));
+
+        // The keys for the others are still there, and stay there.
+        let file = config.secret_file(provider.key_variable()).unwrap();
+        std::fs::remove_file(file).unwrap();
+        config.secrets = Config::load(Some(&folder.path().join("dobby.toml"))).unwrap().secrets;
+        assert!(look(Check::Model, &config).await.line(Check::Model).contains("not set up"));
+        assert_eq!(services.received_requests().await.unwrap().len(), asked.len());
     }
 }
 

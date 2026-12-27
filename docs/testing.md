@@ -123,8 +123,8 @@ In CI a script plays the model, so the evals show nothing about the real one. Th
 model that the settings name, which costs money. The cases hold only made-up people, and the tools only note what they were asked, so
 nothing real can happen.
 
-They read `[model]` in a `dobby.toml`, and the key from the file that `MODEL_API_KEY_FILE` names, or else from
-`secrets/model-api-key` in its data folder, as Dobby does. Without `EVAL_CONFIG` they read `/data/dobby.toml`.
+They read `[model]` in a `dobby.toml`, and the key from the file that `MODEL_API_KEY_FILE`, `OPENAI_API_KEY_FILE` or
+`ANTHROPIC_API_KEY_FILE` names, whichever belongs to the provider, or else from `secrets` in its data folder, as Dobby does. Without `EVAL_CONFIG` they read `/data/dobby.toml`.
 
 To compare the providers, keep a `dobby.toml` and a key file for each, and run the cases with one after the other. For OpenAI and
 Anthropic, `[model]` needs only `provider` and `name`. `every_case` asks a few hundred questions, so look at the price first.

@@ -18,7 +18,6 @@ use std::{
 pub const DEFAULT_FILE: &str = "/data/dobby.toml";
 
 pub const DISCORD_TOKEN: &str = "DISCORD_TOKEN_FILE";
-pub const MODEL_API_KEY: &str = "MODEL_API_KEY_FILE";
 pub const DASHBOARD_TOKEN: &str = "DASHBOARD_TOKEN_FILE";
 /// The dashboard is behind Cloudflare Access: these two go into the headers `CF-Access-Client-Id` and
 /// `CF-Access-Client-Secret`. Without them, send neither.
@@ -31,9 +30,11 @@ pub const TUNNEL_TOKEN: &str = "TUNNEL_TOKEN_FILE";
 
 /// The variables that name a secret's file, what the secret is, and the file's name in the data
 /// folder's `secrets` when the variable is not set.
-pub const SECRET_FILES: [(&str, &str, &str); 8] = [
+pub const SECRET_FILES: [(&str, &str, &str); 10] = [
     (DISCORD_TOKEN, "Discord bot token", "discord-token"),
-    (MODEL_API_KEY, "model key", "model-api-key"),
+    model_key(Provider::Compatible, "model key"),
+    model_key(Provider::OpenAi, "OpenAI key"),
+    model_key(Provider::Anthropic, "Anthropic key"),
     (DASHBOARD_TOKEN, "dashboard token", "dashboard-token"),
     (DASHBOARD_ACCESS_ID, "Cloudflare Access client ID", "dashboard-access-client-id"),
     (DASHBOARD_ACCESS_SECRET, "Cloudflare Access client secret", "dashboard-access-client-secret"),
@@ -41,6 +42,13 @@ pub const SECRET_FILES: [(&str, &str, &str); 8] = [
     (LUMA_API_KEY, "Luma key", "luma-api-key"),
     (TUNNEL_TOKEN, "tunnel's token", "tunnel-token"),
 ];
+
+const fn model_key(
+    provider: Provider,
+    what: &'static str,
+) -> (&'static str, &'static str, &'static str) {
+    (provider.key_variable(), what, provider.key_file())
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -253,6 +261,11 @@ impl Secrets {
             }
         }
         Ok(Self(secrets))
+    }
+
+    /// The key for this provider, and never one for another.
+    pub fn model_key(&self, provider: Provider) -> Option<&SecretString> {
+        self.get(provider.key_variable())
     }
 
     /// The secret from the file that `name` points to, one of [`SECRET_FILES`]. Expose it only where

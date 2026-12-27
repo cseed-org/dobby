@@ -1,6 +1,6 @@
 use super::*;
 use crate::{config::TUNNEL_TOKEN, setup::live::tests::model_answers};
-use dobby_app::agent::Thinking;
+use dobby_app::agent::{Provider, Thinking};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -9,6 +9,8 @@ use wiremock::{
 
 mod model;
 
+/// For a server of the club's own.
+const OWN_KEY: &str = Provider::Compatible.key_variable();
 const ALL_PERMISSIONS: &str = "326417583104";
 
 /// An empty installation, with every service simulated by one server.
@@ -124,7 +126,7 @@ async fn a_first_run_asks_for_everything_and_never_repeats_a_secret() {
     assert_eq!(config.discord.api_url.as_deref(), Some(&*uri), "other settings stay");
     for (name, value) in [
         (DISCORD_TOKEN, "synthetic-discord"),
-        (MODEL_API_KEY, "synthetic-model"),
+        (OWN_KEY, "synthetic-model"),
         (DASHBOARD_TOKEN, "synthetic-dashboard"),
         (DASHBOARD_ACCESS_ID, "synthetic-id"),
         (DASHBOARD_ACCESS_SECRET, "synthetic-access"),
@@ -343,7 +345,7 @@ async fn a_wrong_model_key_is_not_called_a_wrong_address() {
     ended.unwrap();
     assert!(said.contains("doesn't accept the key"), "{said}");
     assert!(!said.contains("no OpenAI-compatible model"), "{said}");
-    assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("synthetic-model"));
+    assert_eq!(club.secret(OWN_KEY).as_deref(), Some("synthetic-model"));
 }
 
 #[tokio::test]
@@ -389,7 +391,7 @@ async fn a_model_without_tools_is_named_and_can_be_kept() {
     let (ended, said) = club.setup(Some(Step::Model), &lines).await;
     ended.unwrap();
     assert!(said.contains("--enable-auto-tool-choice"), "{said}");
-    assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("synthetic-model"));
+    assert_eq!(club.secret(OWN_KEY).as_deref(), Some("synthetic-model"));
 }
 
 #[tokio::test]

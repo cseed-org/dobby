@@ -10,7 +10,7 @@ mod page;
 use crate::{
     config::{
         COMPOSIO_API_KEY, Config, ConfigError, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET,
-        DASHBOARD_TOKEN, DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY,
+        DASHBOARD_TOKEN, DISCORD_TOKEN, LUMA_API_KEY,
     },
     lock,
 };
@@ -69,7 +69,8 @@ impl Step {
             Self::Server => config.discord.guild_id.is_some(),
             Self::Model => {
                 let model = &config.model;
-                model.address().is_some() && model.name.is_some() && secret(MODEL_API_KEY)
+                let has_key = secret(model.provider.key_variable());
+                model.address().is_some() && model.name.is_some() && has_key
             }
             Self::Dashboard => config.dashboard.url.is_some() && secret(DASHBOARD_TOKEN),
             Self::Page => config.site.url.is_some(),

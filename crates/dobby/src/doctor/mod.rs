@@ -7,7 +7,7 @@ use crate::{
     clock,
     config::{
         COMPOSIO_API_KEY, Config, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET, DASHBOARD_TOKEN,
-        DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY, SECRET_FILES, TUNNEL_TOKEN,
+        DISCORD_TOKEN, LUMA_API_KEY, SECRET_FILES, TUNNEL_TOKEN,
     },
     disk::Space,
     lock::{self, InUse},
@@ -368,12 +368,12 @@ async fn discord(config: &Config, live: &Live) -> Finding {
 }
 
 async fn model(config: &Config, live: &Live) -> Finding {
-    let key = config.secrets.get(MODEL_API_KEY);
+    let provider = config.model.provider;
+    let key = config.secrets.model_key(provider);
     let (Some(address), Some(name), Some(key)) = (config.model.address(), &config.model.name, key)
     else {
         return broken("not set up", NOT_SET_UP);
     };
-    let provider = config.model.provider;
     let endpoint = Endpoint { provider, address: address.trim_end_matches('/'), key };
     match live.models(endpoint).await {
         // The other providers also take names that they don't list.

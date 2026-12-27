@@ -5,7 +5,8 @@ const LIMIT: Duration = Duration::from_secs(10 * 60);
 
 fn reply(status: u16) -> Reply {
     let status = StatusCode::from_u16(status).unwrap();
-    Reply { status, accepted: false, retry_after: None, date: None, body: Vec::new() }
+    let (accepted, retry_after, should_retry, date) = (false, None, None, None);
+    Reply { status, accepted, retry_after, should_retry, date, body: vec![] }
 }
 
 /// Asks a server that wakes up at that time. Returns the status, and how often it was asked.

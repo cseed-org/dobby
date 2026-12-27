@@ -24,7 +24,7 @@ use std::{
 };
 use url::Url;
 
-pub use model::{Endpoint, Models, no_model};
+pub use model::{Endpoint, Models, name, no_model};
 
 const NEW_TOKEN: &str = "Ask a dashboard admin whether the token was revoked, and for a new one.";
 const FULL_TOKEN: &str =

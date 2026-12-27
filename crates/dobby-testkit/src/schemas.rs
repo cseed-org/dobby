@@ -59,6 +59,10 @@ fn look(schema: &Value, place: &str, depth: usize, found: &mut Vec<String>) {
     if has("anyOf") == has("type") && !has("$ref") {
         note("needs either `type` or `anyOf`");
     }
+    // Anthropic's rules name only this form.
+    if has("enum") && kinds.is_array() {
+        note("has several types beside `enum`: use `anyOf`");
+    }
     if has("format") && !FORMATS.iter().any(|format| schema["format"] == *format) {
         note("has an unknown `format`");
     }

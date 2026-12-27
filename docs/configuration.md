@@ -15,7 +15,8 @@ In the container, everything is in the `data` volume, at `/data`:
 | File | Holds |
 | --- | --- |
 | `secrets/discord-token` | Discord bot token |
-| `secrets/model-api-key` | Key of the model endpoint, or of OpenAI or Anthropic |
+| `secrets/model-api-key` | Key of the club's own model endpoint |
+| `secrets/openai-api-key`, `secrets/anthropic-api-key` | The key for OpenAI or Anthropic, if one of them runs the model |
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
 | `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access. Dobby doesn't start with only one of the two |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
@@ -112,8 +113,12 @@ Dobby uses one language model, from one of three providers. `./dobby setup model
   at the provider. When it is reached, or no credit is left, Dobby says so and its commands still work.
 - `setup` gets the list of models from the provider and suggests its newest middle-sized one. Models that the provider is about to
   switch off aren't offered.
-- The addresses of OpenAI and Anthropic are fixed, so a key for them can't go anywhere else. `base_url` counts only for
-  `"compatible"`.
+- Each provider has a key file of its own, and Dobby reads only the one that belongs to `provider`. If you change `provider` in the file
+  by hand and there is no key for the new one, the model is not set up, and nothing is sent. The key for the provider before stays
+  in its file, so that you can go back. Delete that file if you won't.
+- The addresses of OpenAI and Anthropic are fixed. `base_url` counts only for `"compatible"`, and its key belongs to that address: to
+  change it, run `./dobby setup model`, which asks for the key again. `api_url` is for tests. `setup` says if it is there, and removes
+  it when it saves.
 - If OpenAI or Anthropic is too busy for a question, Dobby waits as long as it is asked to, at most 20 seconds, and tries twice more.
 
 `dobby.toml` has all this under `[model]`, with the model's `name`, and `thinking` for models that think before they answer. For a
@@ -126,7 +131,8 @@ server of your own:
 | `"never"` | A server that refuses the switch as an unknown setting, with a model that doesn't think |
 
 With OpenAI and Anthropic, `"off"` asks the model to think only a little (`effort: low`). `"on"` and `"never"` leave it to the model,
-and `setup` chooses `"never"` for one that doesn't know that setting. There is always room to think.
+and `setup` chooses `"never"` for one that doesn't know that setting. There is always room to think: 8,192 tokens on top of the answer with
+`"off"`, and 25,000 otherwise. The provider charges for what is used.
 
 A server of your own may sleep while nobody asks. Dobby gives it ten minutes to wake up. A Web Function on Modal keeps the question
 until then. A Modal [Server](https://modal.com/docs/guide/servers) or [Endpoint](https://modal.com/docs/guide/endpoints) answers
@@ -146,6 +152,10 @@ can't do. With OpenAI or Anthropic, these questions cost a little each time.
 Mention Dobby in a channel with a question, and it answers in a thread on your message. What needs no thought, such as a
 limit that was reached, it says in the channel. To go on, mention it again in that thread: there it
 knows what you two said in the last 30 minutes. A new mention in the channel starts a new thread. In a DM you need no mention.
+
+One question in chat usually takes 2 or 3 requests to the model: one to find out what is needed, one to answer or to choose a tool, and
+one more if the tool reads a text for the answer. An answer that Dobby can't read is asked for once more, so it can be 5. A question with
+`/ask` takes 1 or 2. So the 300 questions a day below are at most 1,500 requests, and summaries and meeting notes have limits of their own.
 
 In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every
 question costs money or time on the endpoint. A question that never went to the model doesn't count, and a restart starts the count

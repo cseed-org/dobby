@@ -49,6 +49,7 @@ fn a_loose_schema_is_noticed() {
     for bad in [
         json!({"type": "array", "items": text}),
         object(json!({"kind": {"enum": ["a", "b"]}}), json!(["kind"])),
+        object(json!({"kind": {"type": ["string", "null"], "enum": ["a", null]}}), json!(["kind"])),
         object(json!({"size": {"type": "integer", "multipleOf": 2}}), json!(["size"])),
         object(json!({"day": {"type": "string", "format": "day"}}), json!(["day"])),
         missing,

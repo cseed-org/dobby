@@ -1,6 +1,6 @@
 //! Anthropic's Messages API: <https://platform.claude.com/docs/en/api/messages/create>.
 
-use super::{ROOM_TO_THINK, Thinking};
+use super::Thinking;
 use dobby_core::{
     ports::model::{
         ModelMessage, ModelReply, ModelRequest, ModelToolCall, OutputFormat, TokenUse,
@@ -58,7 +58,7 @@ pub fn body(name: &str, thinking: Thinking, request: &ModelRequest) -> Value {
     let mut body = json!({
         "model": name,
         "messages": messages,
-        "max_tokens": request.max_tokens.saturating_add(ROOM_TO_THINK),
+        "max_tokens": request.max_tokens.saturating_add(thinking.room()),
     });
     if thinking == Thinking::Off {
         body["output_config"] = json!({"effort": "low"});
@@ -129,6 +129,9 @@ fn inner(schema: &Value) -> impl Iterator<Item = &Value> {
 /// The schema without what the API refuses.
 fn fitting(schema: &Value) -> Value {
     let Some(parts) = schema.as_object() else { return schema.clone() };
+    if let (Some(kinds), Some(allowed)) = (schema["type"].as_array(), schema["enum"].as_array()) {
+        return fitting(&one_kind_each(parts, kinds, allowed));
+    }
     let fit = |(name, part): (&String, &Value)| {
         let part = match (&**name, part) {
             (refused, _) if REFUSED.contains(&refused) => return None,
@@ -143,6 +146,25 @@ fn fitting(schema: &Value) -> Value {
         Some((name.clone(), part))
     };
     parts.iter().filter_map(fit).collect()
+}
+
+/// The API wants no list of types beside `enum`, so each type gets a branch of its own.
+fn one_kind_each(parts: &Map<String, Value>, kinds: &[Value], allowed: &[Value]) -> Value {
+    let branch = |kind: &Value| {
+        let is_of_kind = |value: &&Value| match kind.as_str() {
+            Some("string") => value.is_string(),
+            Some("integer" | "number") => value.is_number(),
+            Some("boolean") => value.is_boolean(),
+            _ => false,
+        };
+        let values: Vec<_> = allowed.iter().filter(is_of_kind).collect();
+        if values.is_empty() { json!({"type": kind}) } else { json!({"type": kind, "enum": values}) }
+    };
+    let mut whole = parts.clone();
+    whole.remove("type");
+    whole.remove("enum");
+    whole.insert("anyOf".into(), kinds.iter().map(branch).collect());
+    whole.into()
 }
 
 // Without `Debug`: these hold what the model wrote.
@@ -250,5 +272,15 @@ mod tests {
         assert_eq!(strict(&[tool(10), tool(7), tool(6), tool(1)]), [true, false, true, false]);
         let many = strict(&vec![tool(0); 21]);
         assert_eq!(many.iter().filter(|strict| **strict).count(), 20);
+    }
+
+    #[test]
+    fn a_named_value_or_none_has_a_branch_for_each() {
+        let list = json!({"type": ["string", "null"], "enum": ["a", null], "description": "d"});
+        let fitted = fitting(&json!({"type": "object", "properties": {"calendar": list}}));
+        let branches = json!([{"type": "string", "enum": ["a"]}, {"type": "null"}]);
+        let calendar = json!({"description": "d", "anyOf": branches});
+        assert_eq!(fitted, json!({"type": "object", "properties": {"calendar": calendar}}));
+        assert_eq!(choices(&fitted), 1);
     }
 }

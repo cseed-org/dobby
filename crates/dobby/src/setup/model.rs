@@ -1,9 +1,9 @@
 //! The step for the language model: who runs it, the key and which model.
 
 use super::{Setup, live};
-use crate::config::MODEL_API_KEY;
+use crate::config::Config;
 use dobby_app::agent::{Provider, Thinking};
-use dobby_core::{Result, SecretString};
+use dobby_core::Result;
 use live::{Endpoint, Models};
 
 const PROVIDERS: [(Provider, &str); 3] = [
@@ -61,6 +61,13 @@ impl Setup<'_, '_> {
     async fn hosted_model(&mut self, provider: Provider) -> Result<bool> {
         // A test may have put the provider elsewhere.
         let own = provider.address().unwrap_or_default();
+        if let Some(address) = &self.config.model.api_url {
+            self.console.say(&format!(
+                "dobby.toml has another address in place of {}'s, for tests: {address:?}. Dobby asks \
+                 there now, also with the key you give. Setup removes it when it saves.",
+                live::name(provider)
+            ))?;
+        }
         let address = self.config.model.api_url.clone().unwrap_or_else(|| own.to_owned());
         loop {
             let question = "API key, or press Enter to choose who runs the model again";
@@ -175,11 +182,36 @@ impl Setup<'_, '_> {
         let settings = [
             ("model", "provider", (!is_own).then_some(to.provider.setting())),
             ("model", "base_url", is_own.then_some(to.address)),
+            // Only for tests. Left there, it would get the key and everything Dobby asks.
+            ("model", "api_url", None),
             ("model", "name", Some(name)),
             ("model", "thinking", thinking),
         ];
-        let key: &SecretString = to.key;
-        self.save(&[(MODEL_API_KEY, key)], &settings)?;
+        let had_test_address = self.config.model.api_url.is_some();
+        // Whatever fails on the way, and wherever it stops, no key is ever beside the address of another
+        // server: the old key goes first, and the new one comes last.
+        let variable = to.provider.key_variable();
+        let old_address = self.config.model.base_url.clone();
+        let moves = is_own && old_address.as_deref() != Some(to.address);
+        let old_key = self.config.secrets.get(variable).filter(|_| moves).cloned();
+        if old_key.is_some() {
+            self.remove(variable)?;
+        }
+        if let Err(error) = self.save(&[], &settings) {
+            let is_unchanged = Config::load(Some(&self.file))
+                .is_ok_and(|config| config.model.base_url == old_address);
+            // If this fails too, Dobby says that the model isn't set up.
+            if let Some(key) = old_key.filter(|_| is_unchanged)
+                && let Err(error) = self.save(&[(variable, &key)], &[])
+            {
+                tracing::warn!(%error, "could not put the old model key back");
+            }
+            return Err(error);
+        }
+        self.save(&[(variable, to.key)], &[])?;
+        if had_test_address {
+            self.console.say("Removed the address for tests (model.api_url) from dobby.toml.")?;
+        }
         self.console.say(&format!("Saved: Dobby uses \"{name}\"."))
     }
 }

@@ -591,6 +591,10 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     }
     #[async_trait]
     impl Model for Slow {
+        fn is_waking(&self) -> bool {
+            true
+        }
+
         async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
             self.asked.notify_one();
             self.answer.notified().await;
@@ -606,11 +610,16 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     // Time stands still only for this step. Otherwise it would run ahead whenever everything waits for
     // the database, past the limit for the whole answer.
     model.asked.notified().await;
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(10)).await;
-    tokio::time::resume();
-    while test.messages_sent() == 0 {
-        tokio::task::yield_now().await;
+    let mut seconds = 0;
+    for (after, said) in [(10, 1), (30, 2)] {
+        while test.messages_sent() < said {
+            seconds += 1;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::time::resume();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(seconds + 1 >= after, "{said} after {seconds} seconds");
     }
     for id in [2, 3] {
         let message = mention(id, "hi?");
@@ -623,10 +632,10 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     let sent = test
         .discord
         .edit(|state| state.sent.iter().map(|sent| sent.message.text()).collect::<Vec<_>>());
-    assert_eq!(sent.len(), 4, "{sent:?}");
-    assert!(sent[0].contains("waking up"), "{sent:?}");
-    assert!(sent[1].contains("One moment") && sent[2].contains("One moment"), "{sent:?}");
-    assert_eq!(sent[3], "Awake now.");
+    assert_eq!(sent.len(), 5, "{sent:?}");
+    assert!(sent[0].contains("still thinking") && sent[1].contains("waking up"), "{sent:?}");
+    assert!(sent[2].contains("One moment") && sent[3].contains("One moment"), "{sent:?}");
+    assert_eq!(sent[4], "Awake now.");
 }
 
 #[tokio::test(start_paused = true)]
@@ -644,6 +653,7 @@ async fn nobody_waits_longer_than_ten_minutes() {
     let chat = Chat { test: chat.test, app: Arc::new(App::new(services, registry)) };
     let sent = chat.hear(mention(1, "hi")).await;
     assert!(sent.last().unwrap().1.contains("isn't answering"), "{sent:?}");
+    assert!(!sent.iter().any(|sent| sent.1.contains("waking up")), "nobody knows that: {sent:?}");
 }
 
 #[tokio::test]
