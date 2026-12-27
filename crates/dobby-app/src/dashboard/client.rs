@@ -34,7 +34,7 @@ const PAGE: &str = "100";
 /// A thousand events are more than any question needs.
 const MAX_PAGES: usize = 10;
 /// No try of a write begins later than this after the first one: an approved action has two minutes.
-const LAST_TRY: Duration = Duration::from_secs(60);
+const LAST_TRY: Duration = Duration::from_secs(45);
 const USUAL_WAIT: Duration = Duration::from_secs(10);
 
 const NOT_SET_UP: Error = Error::new(ErrorKind::NotConfigured, "asking the dashboard: not set up");

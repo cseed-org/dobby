@@ -7,7 +7,7 @@ use dobby_core::{
     redaction::{Finding, PrivateKind, Redactor},
 };
 use regex::Regex;
-use std::ops::Range;
+use std::{cmp::Reverse, ops::Range};
 
 /// What may stand between two digits of a phone number, Markdown included. No line break.
 const GAP: &str = r"[\p{Zs}\t.()*_~|`·•\p{Pd}]{0,4}";
@@ -20,7 +20,8 @@ const LAST_LABEL: &str = r"\p{L}[\p{L}\p{M}\p{N}-]+";
 const ENDINGS: &str = "com|org|net|edu|gov|io|co|app|dev|gg|ai|xyz|info|uk|us|ca|de|ee|me|ly|gle\
                        |link|site|online|tech|club|page";
 /// Seven digits without a dash are a phone number only when one of these is this near.
-const PHONE_WORDS: &str = "call|text|phone|cell|cellphone|number|mobile|tel|sms|dial|reach";
+const PHONE_WORDS: &str = "call|text|txt|phone|ph|cell|cellphone|number|mobile|tel|sms|whatsapp|dial\
+                           |reach|contact";
 const NEAR: usize = 30;
 
 pub struct PatternRedactor {
@@ -135,7 +136,7 @@ impl Redactor for PatternRedactor {
             found.add(id.range(), PrivateKind::DiscordId);
         }
         self.find_numbers(&plain.text, &mut found);
-        found.0.into_iter().map(|finding| plain.locate(finding)).collect()
+        found.outermost().into_iter().map(|finding| plain.locate(finding)).collect()
     }
 }
 
@@ -215,19 +216,27 @@ fn is_closing(character: char) -> bool {
     ".,;:!?)]}'\"*_~|`".contains(character)
 }
 
-fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
-    outer.start <= inner.start && inner.end <= outer.end
-}
-
-/// Findings that are not part of an earlier one: the ID in a link is not a phone number.
+/// Findings, first the kinds that win when two are the same.
 #[derive(Default)]
 struct Found(Vec<Finding>);
 
 impl Found {
     fn add(&mut self, range: Range<usize>, kind: PrivateKind) {
-        if !range.is_empty() && !self.0.iter().any(|finding| contains(&finding.range, &range)) {
+        if !range.is_empty() {
             self.0.push(Finding { range, kind });
         }
+    }
+
+    /// Without those inside another: the ID in a link is not a phone number.
+    fn outermost(mut self) -> Vec<Finding> {
+        self.0.sort_by_key(|finding| (finding.range.start, Reverse(finding.range.end)));
+        let mut end = 0;
+        self.0.retain(|finding| {
+            let is_new = finding.range.end > end;
+            end = end.max(finding.range.end);
+            is_new
+        });
+        self.0
     }
 }
 

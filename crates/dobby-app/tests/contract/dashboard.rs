@@ -1,5 +1,6 @@
 //! The fake, and the real client in front of a server that answers as the dashboard does.
 
+mod answers;
 mod client;
 mod server;
 
