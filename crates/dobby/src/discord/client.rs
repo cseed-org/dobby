@@ -9,13 +9,14 @@ use async_trait::async_trait;
 use dobby_app::{command::attachment, http::Http};
 use dobby_core::{
     Error, ErrorKind, Result,
+    clock::Clock,
     ids::{ChannelId, GuildId, MessageId, RoleId, UserId},
     output::Message,
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
         MessageRef, PostedMessage, RoleInfo,
     },
-    visibility::{Place, VisibleChannels},
+    visibility::{ChannelAccess, Place, VisibleChannels},
 };
 use jiff::Timestamp;
 use reqwest::Method;
@@ -27,7 +28,11 @@ use std::{
 use tokio::sync::OnceCell;
 use twilight_http::Client;
 use twilight_model::{
-    channel::{Channel, ChannelType, Message as DiscordMessage, thread::ThreadsListing},
+    channel::{
+        Channel, ChannelType, Message as DiscordMessage, message::MessageType,
+        thread::ThreadsListing,
+    },
+    guild::Member as DiscordMember,
     id::Id,
     util::Timestamp as DiscordTime,
 };
@@ -42,7 +47,8 @@ const DOWNLOAD: Duration = Duration::from_secs(60);
 /// Where Discord keeps the files people attach.
 const FILE_HOSTS: [&str; 2] = ["cdn.discordapp.com", "media.discordapp.net"];
 
-/// What never changes about a channel or thread, so it is asked for only once.
+/// What a channel or thread is. Asked for once and then remembered: the server and the parent never
+/// change, nor does the kind of a thread. The kind of a channel can, so [`Rest::ask`] for that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Known {
     pub kind: ChannelType,
@@ -65,6 +71,7 @@ impl Known {
 pub struct Rest {
     http: Arc<Client>,
     guild: GuildId,
+    clock: Arc<dyn Clock>,
     files: Http,
     /// Another address than Discord's own, in tests. Files may come from there then.
     file_origin: Option<Url>,
@@ -87,6 +94,17 @@ fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether Discord made it, such as "Sam joined the server".
+pub fn is_system(message: &DiscordMessage) -> bool {
+    !matches!(
+        message.kind,
+        MessageType::Regular
+            | MessageType::Reply
+            | MessageType::ChatInputCommand
+            | MessageType::ContextMenuCommand
+    )
+}
+
 /// Turns "it isn't there" into `None`.
 fn found<T>(result: Result<T>) -> Result<Option<T>> {
     match result {
@@ -97,10 +115,16 @@ fn found<T>(result: Result<T>) -> Result<Option<T>> {
 }
 
 impl Rest {
-    pub fn new(http: Arc<Client>, guild: GuildId, file_origin: Option<Url>) -> Result<Self> {
+    pub fn new(
+        http: Arc<Client>,
+        guild: GuildId,
+        clock: Arc<dyn Clock>,
+        file_origin: Option<Url>,
+    ) -> Result<Self> {
         Ok(Self {
             http,
             guild,
+            clock,
             files: Http::new(DOWNLOAD)?,
             file_origin,
             me: OnceCell::new(),
@@ -122,10 +146,24 @@ impl Rest {
         if let Some(known) = lock(&self.known).get(&channel) {
             return Ok(*known);
         }
+        self.ask(channel).await
+    }
+
+    /// The same as it is now.
+    async fn ask(&self, channel: ChannelId) -> Result<Known> {
         let asked = one("reading a channel", self.http.channel(id(channel.get())?)).await?;
         let known = Known::of(&asked);
         lock(&self.known).insert(channel, known);
         Ok(known)
+    }
+
+    /// Where a message is that Discord just sent: a thread's message follows its channel's rules, and
+    /// the event doesn't name that channel. `None` for a DM.
+    pub async fn place_of(&self, message: &DiscordMessage) -> Result<Option<Known>> {
+        if message.guild_id.is_none() {
+            return Ok(None);
+        }
+        self.known(ChannelId::new(message.channel_id.get())).await.map(Some)
     }
 
     async fn server(&self) -> Result<Server> {
@@ -174,6 +212,47 @@ impl Rest {
         Ok(Some((parent, place)))
     }
 
+    /// Where each of them belongs now, with its [`place`](Self::place). Leaves out what Discord doesn't
+    /// say.
+    async fn places(
+        &self,
+        server: &Server,
+        among: &[ChannelPlace],
+        reader: Option<UserId>,
+    ) -> Result<Vec<(ChannelId, ChannelId, Place)>> {
+        // Five at a time: one after the other, hundreds of threads would take too long.
+        let (waiting, found) = (Mutex::new(among.iter()), Mutex::new(vec![]));
+        let some = || self.some_places(server, &waiting, &found, reader);
+        tokio::try_join!(some(), some(), some(), some(), some())?;
+        Ok(found.into_inner().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    async fn some_places(
+        &self,
+        server: &Server,
+        waiting: &Mutex<std::slice::Iter<'_, ChannelPlace>>,
+        found: &Mutex<Vec<(ChannelId, ChannelId, Place)>>,
+        reader: Option<UserId>,
+    ) -> Result<()> {
+        loop {
+            let Some(asked) = lock(waiting).next() else { return Ok(()) };
+            // Discord says which channel a thread belongs to; what Dobby remembers doesn't count.
+            if let Some((channel, place)) = self.place(server, asked.id, reader).await? {
+                lock(found).push((asked.id, channel, place));
+            }
+        }
+    }
+
+    async fn asked_member(&self, person: UserId) -> Result<Option<DiscordMember>> {
+        let asked = self.http.guild_member(id(self.guild.get())?, id(person.get())?);
+        found(one("reading a member", asked).await)
+    }
+
+    async fn can_read(&self, person: UserId, channel: ChannelId) -> Result<bool> {
+        let place = [ChannelPlace { id: channel, parent: None }];
+        self.visible_channels(person, &place).await.map(|visible| !visible.is_empty())
+    }
+
     async fn dm(&self, person: UserId) -> Result<ChannelId> {
         if let Some(channel) = lock(&self.dms).get(&person) {
             return Ok(*channel);
@@ -212,6 +291,7 @@ impl Rest {
             author_roles: member
                 .map(|member| member.roles.iter().map(|role| RoleId::new(role.get())).collect()),
             author_is_bot: message.author.bot || message.webhook_id.is_some(),
+            is_system: is_system(message),
             mentions_dobby: message.mentions.iter().any(|person| person.id.get() == me.get()),
             reply_to: message
                 .reference
@@ -326,9 +406,7 @@ impl Discord for Rest {
     }
 
     async fn member(&self, person: UserId) -> Result<Option<Member>> {
-        let asked = self.http.guild_member(id(self.guild.get())?, id(person.get())?);
-        let member = found(one("reading a member", asked).await)?;
-        Ok(member.map(|member| {
+        Ok(self.asked_member(person).await?.map(|member| {
             let name = member.nick.as_ref().or(member.user.global_name.as_ref());
             Member {
                 user: person,
@@ -346,17 +424,17 @@ impl Discord for Rest {
         if among.is_empty() {
             return Ok(VisibleChannels::default());
         }
-        let (server, member) = tokio::try_join!(self.server(), self.member(person))?;
+        let (server, member) = tokio::try_join!(self.server(), self.asked_member(person))?;
         let Some(member) = member else { return Ok(VisibleChannels::default()) };
-        let person = Person { user: person, roles: member.roles };
-        let mut access = vec![];
-        for asked in among {
-            // Discord says which channel a thread belongs to; what Dobby remembers doesn't count.
-            if let Some((channel, place)) = self.place(&server, asked.id, Some(person.user)).await?
-            {
-                access.push((asked.id, server.access(&person, channel, place)));
-            }
-        }
+        let silenced_until = member.communication_disabled_until.map(time);
+        let person = Person {
+            user: person,
+            roles: member.roles.iter().map(|role| RoleId::new(role.get())).collect(),
+            is_silenced: silenced_until.is_some_and(|until| until > self.clock.now()),
+        };
+        let places = self.places(&server, among, Some(person.user)).await?.into_iter();
+        let access =
+            places.map(|(asked, channel, place)| (asked, server.access(&person, channel, place)));
         Ok(VisibleChannels::from_access(access))
     }
 
@@ -374,19 +452,12 @@ impl Discord for Rest {
         let Some((audience, _)) = self.place(&server, audience, None).await? else {
             return Ok(VisibleChannels::default());
         };
-        let mut access = vec![];
-        for asked in among {
-            if let Some((channel, place)) = self.place(&server, asked.id, None).await?
-                && server.all_readers_can_read(audience, channel)
-            {
-                let access_of_all = dobby_core::visibility::ChannelAccess {
-                    view_channel: true,
-                    read_message_history: true,
-                    place,
-                };
-                access.push((asked.id, access_of_all));
-            }
-        }
+        let places = self.places(&server, among, None).await?.into_iter();
+        let shared =
+            places.filter(|(_, channel, _)| server.all_viewers_can_read(audience, *channel));
+        let access = shared.map(|(asked, _, place)| {
+            (asked, ChannelAccess { view_channel: true, read_message_history: true, place })
+        });
         Ok(VisibleChannels::from_access(access))
     }
 
@@ -416,6 +487,10 @@ impl Discord for Rest {
             }
         };
         let (known, me) = tokio::try_join!(self.known(channel), self.me())?;
+        // Discord answers an empty list when Dobby may not read the history.
+        if messages.is_empty() && known.guild.is_some() && !self.can_read(me, channel).await? {
+            return Err(Error::new(ErrorKind::NotAllowed, context));
+        }
         messages.sort_by_key(|message| message.id);
         Ok(messages.iter().map(|message| Self::posted(message, Some(known), me)).collect())
     }
@@ -466,7 +541,7 @@ impl Discord for Rest {
     }
 
     async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ChannelPlace>> {
-        let has_private = match self.known(channel).await?.kind {
+        let has_private = match self.ask(channel).await?.kind {
             ChannelType::GuildText => true,
             ChannelType::GuildAnnouncement | ChannelType::GuildForum | ChannelType::GuildMedia => {
                 false
@@ -510,7 +585,7 @@ impl Discord for Rest {
     }
 
     async fn create_thread(&self, channel: ChannelId, name: &str) -> Result<ChannelId> {
-        let kind = match self.known(channel).await?.kind {
+        let kind = match self.ask(channel).await?.kind {
             ChannelType::GuildAnnouncement => ChannelType::AnnouncementThread,
             _ => ChannelType::PublicThread,
         };

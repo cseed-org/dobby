@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Duration,
 };
 use tokio::sync::Barrier;
 
@@ -40,6 +41,8 @@ pub struct DiscordState {
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
     /// and before the answer arrives.
     pub hold_next_read: Option<Arc<Barrier>>,
+    /// Makes the next lookup of a member this slow.
+    pub next_member_takes: Option<Duration>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
     pub sent: Vec<SentMessage>,
 }
@@ -68,6 +71,7 @@ impl DiscordState {
             author_name: "Dobby".into(),
             author_roles: None,
             author_is_bot: true,
+            is_system: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: Timestamp::UNIX_EPOCH,
@@ -126,7 +130,13 @@ impl Discord for FakeDiscord {
     }
 
     async fn member(&self, person: UserId) -> Result<Option<Member>> {
-        self.0.call(|state| Ok(state.members.get(&person).cloned()))
+        let (pause, member) = self.0.call(|state| {
+            Ok((state.next_member_takes.take(), state.members.get(&person).cloned()))
+        })?;
+        if let Some(pause) = pause {
+            tokio::time::sleep(pause).await;
+        }
+        Ok(member)
     }
 
     async fn visible_channels(
@@ -143,18 +153,18 @@ impl Discord for FakeDiscord {
         among: &[ChannelPlace],
     ) -> Result<VisibleChannels> {
         self.0.call(|state| {
-            let readers = state
+            let viewers = state
                 .access
                 .iter()
-                .filter(|((_, channel), access)| *channel == audience && access.can_read());
-            let readers: Vec<_> = readers.map(|((person, _), _)| *person).collect();
+                .filter(|((_, channel), access)| *channel == audience && access.view_channel);
+            let viewers: Vec<_> = viewers.map(|((person, _), _)| *person).collect();
             let seen_by_all = |place: &&ChannelPlace| {
                 let can_see = |person: &UserId| state.readable(*person, &[**place]);
-                !readers.is_empty() && readers.iter().all(|person| !can_see(person).is_empty())
+                !viewers.is_empty() && viewers.iter().all(|person| !can_see(person).is_empty())
             };
             let shared: Vec<_> = among.iter().filter(seen_by_all).copied().collect();
-            // What all readers can see, any one of them can.
-            let one = readers.first().map(|person| state.readable(*person, &shared));
+            // What all viewers can read, any one of them can.
+            let one = viewers.first().map(|person| state.readable(*person, &shared));
             Ok(one.unwrap_or_default())
         })
     }

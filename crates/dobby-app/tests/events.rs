@@ -8,6 +8,7 @@ use dobby_app::{
     conversation::{
         Conversation, ConversationCall, ConversationHandler, ConversationSpec, OpenConversation,
     },
+    events::changes,
     feature::EventListener,
     jobs::{JobRunner, Runner},
 };
@@ -18,7 +19,7 @@ use dobby_core::{
     output::Message,
     ports::discord::{DiscordEvent, MessageRef, PostedMessage},
 };
-use dobby_store::Setting;
+use dobby_store::{MessageChange, Setting};
 use dobby_testkit::TestApp;
 use jiff::SignedDuration;
 use std::{
@@ -433,4 +434,66 @@ async fn a_retry_that_breaks_a_listener_leaves_the_runner_and_the_others_alone()
     let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
     runner.tick(&test.app).await.unwrap();
     assert_eq!(memory.0.lock().unwrap().0, ["edited: text", "edited: text"]);
+}
+
+#[tokio::test]
+async fn what_the_connection_could_not_look_up_is_caught_up_without_a_flood() {
+    let memory = Memory::default();
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let heard = || std::mem::take(&mut memory.0.lock().unwrap().0);
+    // An edit is read again later, with everything known about it.
+    let posted = TestApp::posted(1, "newest");
+    test.discord.edit(|state| state.posted.push(posted.clone()));
+    test.app.try_later(test.app.hide(vec![MessageChange::Edited(posted.at)])).await;
+    runner.tick(&test.app).await.unwrap();
+    assert!(heard().is_empty());
+    test.clock.advance(SignedDuration::from_mins(1));
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(heard(), ["edited: newest"]);
+    // Many missed messages lead to one comparison.
+    for _ in 0..5 {
+        test.app.compare_soon().await;
+    }
+    test.clock.advance(SignedDuration::from_mins(1));
+    runner.tick(&test.app).await.unwrap();
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(heard(), ["compare"]);
+}
+
+#[tokio::test]
+async fn nobody_answers_what_discord_wrote_itself() {
+    let test = TestApp::new(&[Box::new(Talker("chat", true))]).await;
+    let joined = PostedMessage { is_system: true, mentions_dobby: true, ..TestApp::posted(1, "") };
+    assert_eq!(answers(&test, joined).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_deletion_is_hidden_while_earlier_events_wait_and_heard_in_its_turn() {
+    let memory = Memory::default();
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let posted = TestApp::posted(1, "text");
+    let deleted =
+        DiscordEvent::Deleted { channel: posted.at.channel, messages: vec![posted.at.message] };
+    // The deletion arrived, but its message still waits to be heard.
+    let hiding = test.app.hide(changes(&deleted));
+    let store = &test.app.services.store;
+    let listed = async {
+        let later = test.app.now() + SignedDuration::from_mins(1);
+        while store.changes().retry(later).await.unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), listed).await.unwrap();
+    // Even an hour later no retry overtakes the message.
+    test.clock.advance(SignedDuration::from_hours(1));
+    runner.tick(&test.app).await.unwrap();
+    test.app.receive(DiscordEvent::Posted(posted)).await;
+    assert_eq!(memory.0.lock().unwrap().0, ["posted"]);
+    test.app.receive_hidden(deleted, hiding).await;
+    assert_eq!(memory.0.lock().unwrap().0, ["posted", "deleted: 1"]);
+    test.clock.advance(SignedDuration::from_hours(2));
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(memory.0.lock().unwrap().0.len(), 2, "it was handled");
 }

@@ -1,19 +1,30 @@
 //! The live connection: it hears what happens in the server and passes it on in order.
 
-use super::{Connection, client::Rest, interactions};
-use dobby_app::App;
+use super::{
+    Connection,
+    client::{Rest, is_system},
+    interactions,
+};
+use dobby_app::{
+    App,
+    events::{Hiding, changes},
+};
 use dobby_core::{
     ids::{ChannelId, MessageId, UserId},
-    ports::discord::DiscordEvent,
+    ports::discord::{DiscordEvent, MessageRef},
 };
+use dobby_store::MessageChange;
 use std::{sync::Arc, time::Duration};
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
 use twilight_gateway::{
     CloseFrame, ConfigBuilder, Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _,
     error::ReceiveMessageErrorType,
 };
 use twilight_model::{
-    channel::{Message, message::MessageType},
+    channel::Message,
     gateway::CloseCode,
     id::{Id, marker::ApplicationMarker},
 };
@@ -39,8 +50,11 @@ const EVENTS: EventTypeFlags = EventTypeFlags::READY
 const AFTER_REFUSAL: Duration = Duration::from_secs(5 * 60);
 const AFTER_BUG: Duration = Duration::from_secs(10);
 const GOODBYE: Duration = Duration::from_secs(3);
+
 /// Between tries to register the commands.
-const REGISTER_AGAIN: [u64; 4] = [5, 30, 120, 600];
+fn register_again() -> impl Iterator<Item = Duration> {
+    [5, 30, 120].into_iter().chain(std::iter::repeat(600)).map(Duration::from_secs)
+}
 
 enum Ended {
     Stopped,
@@ -75,9 +89,11 @@ enum Heard {
     /// Everything may have changed: the first connection, or one that could not go on where the last
     /// one ended.
     NewSession,
+    /// An event that can't be read, so nobody knows what it was about.
+    Unreadable,
     Posted(Box<Message>, UserId),
-    Edited(Box<Message>, UserId),
-    Gone(Box<DiscordEvent>),
+    Edited(Box<Message>, UserId, Hiding),
+    Gone(Box<DiscordEvent>, Hiding),
 }
 
 async fn connect(
@@ -94,6 +110,11 @@ async fn connect(
     let handling = tokio::spawn(handle(Arc::clone(&connection), Arc::clone(&app), heard));
     // Until Discord has said who Dobby is, nothing else comes.
     let mut me = UserId::new(0);
+    let mut registering = JoinSet::new();
+    let gone = |event| {
+        let hiding = app.hide(changes(&event));
+        Heard::Gone(Box::new(event), hiding)
+    };
     let ended = loop {
         let event = tokio::select! {
             event = shard.next_event(EVENTS) => event,
@@ -112,9 +133,8 @@ async fn connect(
                     _ => "a message from Discord can't be read",
                 };
                 tracing::warn!(what, "trouble with the Discord connection");
-                // What it was about is not known, so compare.
                 if !matches!(error.kind(), ReceiveMessageErrorType::Reconnect) {
-                    let _ = events.send(Heard::NewSession);
+                    let _ = events.send(Heard::Unreadable);
                 }
                 continue;
             }
@@ -126,9 +146,13 @@ async fn connect(
             Event::Ready(ready) => {
                 me = UserId::new(ready.user.id.get());
                 tracing::info!("connected to Discord");
-                let register =
-                    register(Arc::clone(&connection), Arc::clone(&app), ready.application.id);
-                tokio::spawn(register);
+                // Instead of an older try that still goes on.
+                registering.abort_all();
+                registering.spawn(register(
+                    Arc::clone(&connection),
+                    Arc::clone(&app),
+                    ready.application.id,
+                ));
                 Heard::NewSession
             }
             Event::Resumed => {
@@ -152,31 +176,41 @@ async fn connect(
                 });
                 continue;
             }
-            Event::MessageCreate(message) if is_ours(guild(message.guild_id)) => {
+            // "Sam joined" and the like are nothing that a person wrote.
+            Event::MessageCreate(message)
+                if is_ours(guild(message.guild_id)) && !is_system(&message.message) =>
+            {
                 Heard::Posted(Box::new(message.message), me)
             }
-            Event::MessageUpdate(message) if is_ours(guild(message.guild_id)) => {
-                Heard::Edited(Box::new(message.0), me)
+            // Discord also says "updated" when it adds a link's preview.
+            Event::MessageUpdate(message)
+                if is_ours(guild(message.guild_id))
+                    && !is_system(&message.0)
+                    && message.0.edited_timestamp.is_some() =>
+            {
+                let hiding = app.hide(vec![MessageChange::Edited(MessageRef {
+                    channel: ChannelId::new(message.channel_id.get()),
+                    message: MessageId::new(message.id.get()),
+                })]);
+                Heard::Edited(Box::new(message.0), me, hiding)
             }
-            Event::MessageDelete(gone) if is_ours(guild(gone.guild_id)) => {
-                Heard::Gone(Box::new(DiscordEvent::Deleted {
-                    channel: ChannelId::new(gone.channel_id.get()),
-                    messages: vec![MessageId::new(gone.id.get())],
-                }))
+            Event::MessageDelete(message) if is_ours(guild(message.guild_id)) => {
+                gone(DiscordEvent::Deleted {
+                    channel: ChannelId::new(message.channel_id.get()),
+                    messages: vec![MessageId::new(message.id.get())],
+                })
             }
-            Event::MessageDeleteBulk(gone) if is_ours(guild(gone.guild_id)) => {
-                Heard::Gone(Box::new(DiscordEvent::Deleted {
-                    channel: ChannelId::new(gone.channel_id.get()),
-                    messages: gone.ids.iter().map(|id| MessageId::new(id.get())).collect(),
-                }))
+            Event::MessageDeleteBulk(many) if is_ours(guild(many.guild_id)) => {
+                gone(DiscordEvent::Deleted {
+                    channel: ChannelId::new(many.channel_id.get()),
+                    messages: many.ids.iter().map(|id| MessageId::new(id.get())).collect(),
+                })
             }
             Event::ChannelDelete(channel) if is_ours(guild(channel.guild_id)) => {
-                let channel = ChannelId::new(channel.id.get());
-                Heard::Gone(Box::new(DiscordEvent::ChannelDeleted { channel }))
+                gone(DiscordEvent::ChannelDeleted { channel: ChannelId::new(channel.id.get()) })
             }
             Event::ThreadDelete(thread) if is_ours(Some(thread.guild_id.get())) => {
-                let channel = ChannelId::new(thread.id.get());
-                Heard::Gone(Box::new(DiscordEvent::ChannelDeleted { channel }))
+                gone(DiscordEvent::ChannelDeleted { channel: ChannelId::new(thread.id.get()) })
             }
             _ => continue,
         };
@@ -227,22 +261,15 @@ fn report_close(frame: Option<&CloseFrame<'_>>) {
     tracing::error!(code, advice, "Discord refuses the connection; trying again in 5 minutes");
 }
 
-/// Tells Discord the commands, replacing what it knew.
+/// Tells Discord the commands, replacing what it knew. Tries until it works.
 async fn register(connection: Arc<Connection>, app: Arc<App>, application: Id<ApplicationMarker>) {
     let commands = app.registry.discord_commands();
-    let mut pauses = REGISTER_AGAIN.into_iter();
-    loop {
-        let error = match connection.register(application, commands.clone()).await {
-            Ok(()) => {
-                tracing::info!(count = commands.len(), "the commands are registered");
-                return;
-            }
-            Err(error) => error,
-        };
+    let mut pauses = register_again();
+    while let Err(error) = connection.register(application, commands.clone()).await {
         tracing::error!(%error, "the commands could not be registered");
-        let Some(pause) = pauses.next() else { return };
-        tokio::time::sleep(Duration::from_secs(pause)).await;
+        tokio::time::sleep(pauses.next().unwrap_or(AFTER_REFUSAL)).await;
     }
+    tracing::info!(count = commands.len(), "the commands are registered");
 }
 
 async fn handle(
@@ -251,48 +278,43 @@ async fn handle(
     mut heard: mpsc::UnboundedReceiver<Heard>,
 ) {
     while let Some(next) = heard.recv().await {
-        let event = match next {
-            Heard::NewSession => DiscordEvent::Reconnected,
-            Heard::Gone(event) => *event,
-            Heard::Posted(message, me) => match posted(&connection.rest, &message, me).await {
-                Some(event) => event,
-                None => continue,
-            },
-            Heard::Edited(message, me) => {
-                // Discord also says "updated" when it adds a link's preview.
-                if message.edited_timestamp.is_none() {
-                    continue;
+        // The answer to a message goes on by itself; Dobby waits for it when it stops.
+        match next {
+            Heard::NewSession => drop(app.receive(DiscordEvent::Reconnected).await),
+            Heard::Unreadable => app.compare_soon().await,
+            Heard::Gone(event, hiding) => drop(app.receive_hidden(*event, hiding).await),
+            Heard::Posted(message, me) => match connection.rest.place_of(&message).await {
+                Ok(known) => {
+                    let event = DiscordEvent::Posted(Rest::posted(&message, known, me));
+                    drop(app.receive(event).await);
                 }
-                let known = connection.rest.known(ChannelId::new(message.channel_id.get())).await;
-                DiscordEvent::Edited(Rest::posted(&message, known.ok(), me))
-            }
-        };
-        // The answer goes on by itself; Dobby waits for it when it stops.
-        drop(app.receive(event).await);
+                Err(error) => {
+                    tracing::warn!(%error, "a new message's channel is not known; comparing");
+                    app.compare_soon().await;
+                }
+            },
+            Heard::Edited(message, me, hiding) => match connection.rest.place_of(&message).await {
+                Ok(known) => {
+                    let event = DiscordEvent::Edited(Rest::posted(&message, known, me));
+                    drop(app.receive_hidden(event, hiding).await);
+                }
+                // Without its channel, a listener can't tell whether it remembers the message.
+                Err(error) => {
+                    tracing::warn!(%error, "an edit's channel is not known; reading it later");
+                    app.try_later(hiding).await;
+                }
+            },
+        }
     }
 }
 
-/// `None` for what no person wrote, such as "Sam joined the server".
-async fn posted(rest: &Rest, message: &Message, me: UserId) -> Option<DiscordEvent> {
-    let is_written = matches!(
-        message.kind,
-        MessageType::Regular
-            | MessageType::Reply
-            | MessageType::ChatInputCommand
-            | MessageType::ContextMenuCommand
-    );
-    if !is_written {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registering_the_commands_never_gives_up() {
+        let pauses: Vec<_> = register_again().take(7).map(|pause| pause.as_secs()).collect();
+        assert_eq!(pauses, [5, 30, 120, 600, 600, 600, 600]);
     }
-    if message.guild_id.is_none() {
-        return Some(DiscordEvent::Posted(Rest::posted(message, None, me)));
-    }
-    // A thread's message belongs to its channel's rules, and the event doesn't name that channel.
-    Some(match rest.known(ChannelId::new(message.channel_id.get())).await {
-        Ok(known) => DiscordEvent::Posted(Rest::posted(message, Some(known), me)),
-        Err(error) => {
-            tracing::warn!(%error, "a message's channel is not known; comparing instead");
-            DiscordEvent::Reconnected
-        }
-    })
 }

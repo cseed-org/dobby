@@ -19,7 +19,7 @@ async fn the_fake_keeps_the_contract() {
 }
 
 #[tokio::test]
-async fn the_fake_finds_what_all_readers_of_a_channel_share() {
+async fn the_fake_finds_what_everyone_who_sees_a_channel_can_read() {
     use dobby_core::{
         ports::{Discord, discord::ChannelPlace},
         visibility::{ChannelAccess, Place},
@@ -36,5 +36,9 @@ async fn the_fake_finds_what_all_readers_of_a_channel_share() {
     let shared = fake.visible_to_all_of(ChannelId::new(7), &among).await.unwrap();
     assert_eq!(shared.iter().map(ChannelId::get).collect::<Vec<_>>(), [7, 8]);
     let unknown = fake.visible_to_all_of(ChannelId::new(5), &among).await.unwrap();
-    assert!(unknown.is_empty(), "nobody known reads it, so nothing is shared");
+    assert!(unknown.is_empty(), "nobody known sees it, so nothing is shared");
+    // Someone who sees only new messages there.
+    let new_only = ChannelAccess { read_message_history: false, ..open };
+    fake.edit(|state| state.access.insert((UserId::new(3), ChannelId::new(7)), new_only));
+    assert!(fake.visible_to_all_of(ChannelId::new(7), &among).await.unwrap().is_empty());
 }
