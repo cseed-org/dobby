@@ -29,6 +29,9 @@ assert!(discord.unexpected().is_empty());
 - **What people see:** `seen_by(person, channel)` follows Discord's permissions and includes that person's private answers.
   `written_by_dobby()` is everything Dobby said to anyone.
 - **What leaves the machine:** `SimulatedModel::requests()` has every request's whole body.
+- **The dashboard:** `SimulatedDashboard` starts empty. Add officers, events and meetings, change them with `edit` as someone
+  does on the dashboard, and look with `record` and `writes()`. It keeps the dashboard's rules: who may see a request, what
+  changed since Dobby read it, and one change per key.
 - **Failures:** `fail_next` gives one request a rate limit, a status, or an answer that gets lost after the request took
   effect. `drop_connection` breaks the gateway but keeps the session; `go_down` loses what happens until `come_back`.
 - **Time:** give `SimulatedDiscord::set_time` and `DobbyProcess::set_time` the same time, Discord first. The second returns
