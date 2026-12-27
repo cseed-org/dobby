@@ -98,7 +98,7 @@ impl Store {
     #[cfg(feature = "testing")]
     fn fails(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
-        self.0.failures.fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok()
+        self.0.failures.try_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok()
     }
 
     /// Runs `work` in one transaction, committed if it succeeds. It finishes even when the caller
