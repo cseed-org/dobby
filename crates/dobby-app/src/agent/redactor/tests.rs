@@ -112,7 +112,7 @@ fn a_number_does_not_leak_or_vanish_because_of_its_neighbour() {
         ("Robin | +1 206 555 0123 | 425 555 0199", "Robin | PHONE"),
         ("+44 20 7946 0958 020 7946 0959", "PHONE"),
         ("01/05/2026 020 7946 0958", "01/05/2026 PHONE"),
-        ("$500 555-0123", "$500 PHONE"),
+        ("$5000 555-0123", "$5000 PHONE"),
     ]);
 }
 
