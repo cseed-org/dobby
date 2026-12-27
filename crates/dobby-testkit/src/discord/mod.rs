@@ -15,6 +15,7 @@ mod json;
 mod rest;
 mod world;
 
+use rest::Expected;
 pub use rest::{Failure, Request};
 
 use crate::server::{Server, wait_for};
@@ -499,15 +500,18 @@ impl SimulatedDiscord {
     pub fn unexpected(&self) -> Vec<String> {
         self.look(|world| {
             let missing = world.rules.expected.iter();
-            let missing = missing.map(|code| format!("the expected refusal {code} never came"));
+            let missing = missing.map(|Expected { method, path, code }| {
+                format!("{method} {path}: the expected refusal {code} never came")
+            });
             world.rules.unexpected.iter().cloned().chain(missing).collect()
         })
     }
 
-    /// The test provokes one refusal with this code, so [`unexpected`](Self::unexpected) leaves the
-    /// next one out.
-    pub fn expect_refusal(&self, code: u32) {
-        self.change(|world| world.rules.expected.push(code));
+    /// The test provokes one refusal with this code, of a request with this method whose path
+    /// contains `path`. [`unexpected`](Self::unexpected) leaves the next such one out.
+    pub fn expect_refusal(&self, method: &str, path: &str, code: u32) {
+        let expected = Expected { method: method.into(), path: path.into(), code };
+        self.change(|world| world.rules.expected.push(expected));
     }
 
     /// The intents of each session.

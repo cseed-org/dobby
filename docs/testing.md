@@ -37,6 +37,7 @@ assert!(discord.unexpected().is_empty());
 - **Time:** give `SimulatedDiscord::set_time` and `DobbyProcess::set_time` the same time, Discord first. The second returns
   when all scheduled work that is due has ended.
   Whether a connected service answers is remembered for a minute of real time, so moving the clock does not ask it again.
+  Wait for the answer to a command, a button or a form before you move the clock: it can be answered for only 15 minutes.
 - **That Dobby did not answer:** an answer comes a moment later, so a check right after `post` proves nothing. Call
   `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered all it heard. Dobby
   never hears messages that Discord wrote itself, or what was posted while it was off: post an ordinary message afterwards
@@ -45,7 +46,7 @@ assert!(discord.unexpected().is_empty());
   to get a new one.
 - **`unexpected()`** lists what only a mistake of Dobby's can cause, such as a message that is too long or a second answer to
   a command. End each test with a check that it is empty. Does the test provoke such a refusal? Announce it with
-  `expect_refusal(code)`. What people can cause, such as closed DMs or missing permissions, is not in it.
+  `expect_refusal(method, path, code)`. What people can cause, such as closed DMs or missing permissions, is not in it.
 
 The simulated Discord follows Discord's documentation and twilight's types. It leaves out sharding, voice, compression, and
 rate limits that no test asked for.

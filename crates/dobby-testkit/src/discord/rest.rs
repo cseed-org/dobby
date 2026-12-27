@@ -60,8 +60,8 @@ pub struct Rules {
     pub requests: Vec<Request>,
     /// What real Discord would not have liked, or this one does not know.
     pub unexpected: Vec<String>,
-    /// Codes of refusals that the test provokes.
-    pub expected: Vec<u32>,
+    /// Refusals that the test provokes.
+    pub expected: Vec<Expected>,
     /// The message that each one made, and when.
     nonces: BTreeMap<String, (u64, Timestamp)>,
 }
@@ -78,13 +78,28 @@ impl Rule {
     }
 }
 
+/// A refusal with this code, for a request with this method and this in its path.
+pub struct Expected {
+    pub method: String,
+    pub path: String,
+    pub code: u32,
+}
+
+impl Expected {
+    fn matches(&self, request: &Request, refusal: &Refusal) -> bool {
+        refusal.code == self.code
+            && request.method == self.method
+            && request.path.contains(&self.path)
+    }
+}
+
 impl Rules {
     pub fn fail_next(&mut self, method: &str, path: &str, failure: Failure) {
         self.failures.push(Rule { method: method.into(), path: path.into(), failure });
     }
 
     fn note_refusal(&mut self, request: &Request, refusal: &Refusal) {
-        if let Some(at) = self.expected.iter().position(|code| *code == refusal.code) {
+        if let Some(at) = self.expected.iter().position(|it| it.matches(request, refusal)) {
             self.expected.remove(at);
         } else if MISTAKES.contains(&refusal.code) {
             let Refusal { code, message, .. } = refusal;
@@ -470,7 +485,7 @@ fn send(world: &mut World, channel: u64, body: &Value) -> Result<Reply, Refusal>
     if !body["nonce"].is_null() && nonce.chars().count() > 25 {
         return Err(refuse(400, 50035, "Invalid Form Body"));
     }
-    let nonce = (body["enforce_nonce"] == true).then_some(nonce);
+    let nonce = (body["enforce_nonce"] == true && !body["nonce"].is_null()).then_some(nonce);
     let now = world.now;
     world.rules.nonces.retain(|_, (_, sent)| *sent + NONCE_TIME > now);
     if let Some((id, _)) = nonce.as_ref().and_then(|nonce| world.rules.nonces.get(nonce)) {

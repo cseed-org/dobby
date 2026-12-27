@@ -366,12 +366,18 @@ async fn a_mistake_of_dobbys_is_unexpected_unless_the_test_said_so() {
     let noted = discord.unexpected();
     assert!(noted.len() == 1 && noted[0].contains("50035"), "{noted:?}");
 
-    discord.expect_refusal(50035);
+    discord.expect_refusal("POST", "/messages", 50035);
     assert!(discord.unexpected()[1].contains("never came"));
+    let wrong = json!([{"name": "Not A Name", "description": "Synthetic"}]);
+    let application = client(&discord).current_user_application().await.unwrap();
+    let commands = format!("applications/{}/commands", application.model().await.unwrap().id);
+    assert_eq!(send(&discord, "PUT", &commands, &wrong).await, 50035);
+    let noted = [&noted[..], &discord.unexpected()[1..2]].concat();
+    assert!(noted[1].starts_with("PUT"), "the same code for another request: {noted:?}");
     assert_eq!(send(&discord, "POST", &path, &too_long).await, 50035);
     assert_eq!(discord.unexpected(), noted, "the expected one is left out");
     assert_eq!(send(&discord, "POST", &path, &too_long).await, 50035);
-    assert_eq!(discord.unexpected().len(), 2, "only one was expected");
+    assert_eq!(discord.unexpected().len(), 3, "only one was expected");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -388,6 +394,11 @@ async fn a_nonce_stops_a_repeat_for_some_minutes() {
     assert_eq!(send(&discord, "POST", &path, &short).await, 0);
     assert_eq!(discord.written_by_dobby().len(), 2);
     assert_eq!(send(&discord, "POST", &path, &body(&"n".repeat(26))).await, 50035);
+    for expected in [3, 4] {
+        let without = json!({"content": "again", "enforce_nonce": true});
+        assert_eq!(send(&discord, "POST", &path, &without).await, 0);
+        assert_eq!(discord.written_by_dobby().len(), expected, "nothing to compare");
+    }
 }
 
 /// Reads a file at its address, as Dobby does: without the token.
@@ -448,14 +459,14 @@ async fn uploads_have_limits_and_a_file_is_enough_for_a_message() {
     };
     send_file(20 << 20).await.unwrap();
     let card = MessageId::new(discord.written_by_dobby()[0].at.message.get());
-    discord.expect_refusal(40005);
+    discord.expect_refusal("POST", "/messages", 40005);
     assert_eq!(code(send_file((20 << 20) + 1).await), 40005);
 
     let path = format!("channels/{channel}/messages/{card}");
     for (body, expected) in
         [(json!({"attachments": [{"id": "5"}]}), 50035), (json!({"attachments": []}), 50006)]
     {
-        discord.expect_refusal(expected);
+        discord.expect_refusal("PATCH", "/messages/", expected);
         assert_eq!(send(&discord, "PATCH", &path, &body).await, u64::from(expected), "{body}");
     }
     assert_eq!(discord.files(card).len(), 1);
@@ -679,7 +690,7 @@ async fn a_button_opens_a_form_and_the_form_changes_the_message() {
     let callback = format!("interactions/{}/{}/callback", got.id, got.token);
     for parts in [vec![part("Text"); 6], vec![part(&"x".repeat(46))], vec![part("a"), part("b")]] {
         let bad = json!({"custom_id": "x", "title": "Edit", "components": parts});
-        discord.expect_refusal(50035);
+        discord.expect_refusal("POST", "/callback", 50035);
         assert_eq!(
             send(&discord, "POST", &callback, &json!({"type": 9, "data": bad})).await,
             50035

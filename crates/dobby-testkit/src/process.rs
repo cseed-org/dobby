@@ -22,7 +22,7 @@ fn own_address() -> SocketAddr {
     SocketAddr::from((ip, port))
 }
 
-/// What the program reports when nothing is due and it answers nobody.
+/// What the program reports when nothing is due and no answer to a message is under way.
 struct Idle {
     /// How many times it did so.
     reports: u64,
@@ -88,7 +88,9 @@ impl DobbyProcess {
     }
 
     /// Waits until the program has heard this message or a later one since it started, and has
-    /// answered all it heard. Afterwards, an answer that isn't there never comes.
+    /// answered every message it heard. Afterwards, an answer that isn't there doesn't come at this
+    /// time. Work that failed can still be tried again after [`set_time`](Self::set_time).
+    /// Commands, buttons and forms are not counted: wait for their answer.
     pub fn wait_until_heard(&mut self, message: MessageId) {
         self.wait_until_idle(1, message.get());
     }
