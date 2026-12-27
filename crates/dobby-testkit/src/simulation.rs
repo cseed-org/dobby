@@ -11,7 +11,7 @@ use dobby_core::{
     ids::{ChannelId, MessageId, RoleId, UserId},
 };
 use dobby_store::Store;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub struct Simulation {
     pub discord: SimulatedDiscord,
@@ -61,6 +61,12 @@ impl Simulation {
         self.discord.person(name, &[self.officers])
     }
 
+    /// A channel that only officers see. The server's owner sees every channel, so they become one.
+    pub fn officers_channel(&self, name: &str) -> ChannelId {
+        self.discord.set_roles(self.discord.owner(), &[self.officers]);
+        self.discord.private_channel(name, &[self.officers])
+    }
+
     /// Someone who may ask Dobby, and is no officer.
     pub fn member(&self, name: &str) -> UserId {
         self.discord.person(name, &[self.members])
@@ -83,6 +89,13 @@ impl Simulation {
     pub fn will_say(&self, answer: &str) {
         self.model.answer_next(Answer::Text(json!({"lane": "chat", "tools": []}).to_string()));
         self.model.answer_next(Answer::Text(answer.into()));
+    }
+
+    /// The next request is one for this write tool, and this is how the model calls it.
+    pub fn will_call(&self, tool: &str, arguments: &Value) {
+        self.model
+            .answer_next(Answer::Text(json!({"lane": "change", "tools": [tool]}).to_string()));
+        self.model.answer_next(Answer::tool(tool, arguments));
     }
 
     /// Posts a message that mentions Dobby, and returns when Dobby has answered it or never will.
