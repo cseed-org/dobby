@@ -472,3 +472,62 @@ async fn a_file_is_uploaded_with_the_last_part_and_an_edit_keeps_it() {
     // Discord keeps the files that an edit doesn't mention.
     assert!(bodies[2].contains("Posted.") && !bodies[2].contains("attachments"));
 }
+
+#[tokio::test]
+async fn a_channel_is_for_officers_only_if_everyone_who_sees_it_is_one() {
+    let server = MockServer::start().await;
+    server_with_channels(&server).await;
+    let member = |id, roles: Value, is_bot: bool| {
+        let mut user = user(id);
+        user["bot"] = json!(is_bot);
+        json!({
+            "user": user, "roles": roles, "deaf": false, "mute": false, "flags": 0,
+            "joined_at": "2026-01-01T00:00:00.000000+00:00",
+        })
+    };
+    // Channel 8 is for role 20. The owner, person 8, sees it too and has the role only later.
+    let without_role = ResponseTemplate::new(200).set_body_json(member(8, json!([]), false));
+    Mock::given(path("/api/v10/guilds/9/members/8"))
+        .respond_with(without_role)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let owner = member(8, json!(["20"]), false);
+    answer(&server, "GET", "guilds/9/members/8", 200, owner).await;
+    let rest = rest(&server).await;
+    let officers = [RoleId::new(20)].into();
+    let only = async |id| rest.seen_only_by(ChannelId::new(id), &officers).await.unwrap();
+    assert!(!only(8).await, "the owner is no officer");
+    assert!(only(8).await);
+    // Open to all, a thread of that, a private thread, and one that is gone.
+    for id in [7, 30, 31, 32] {
+        assert!(!only(id).await, "{id}");
+    }
+    let nobody = rest.seen_only_by(ChannelId::new(8), &[].into()).await.unwrap();
+    assert!(!nobody, "without officer roles in the settings, nothing is certain");
+
+    // A bot that a rule lets in is no person; someone else is.
+    for (id, is_bot) in [(60, true), (61, false)] {
+        answer(
+            &server,
+            "GET",
+            &format!("guilds/9/members/{id}"),
+            200,
+            member(id, json!([]), is_bot),
+        )
+        .await;
+        let view = (1_u64 << 10).to_string();
+        let rules = json!([
+            {"id": "9", "type": 0, "allow": "0", "deny": view},
+            {"id": id.to_string(), "type": 1, "allow": view, "deny": "0"},
+        ]);
+        let channels = json!([{"id": "8", "type": 0, "permission_overwrites": rules}]);
+        Mock::given(path("/api/v10/guilds/9/channels"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(channels))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert_eq!(only(8).await, is_bot, "{id}");
+    }
+}

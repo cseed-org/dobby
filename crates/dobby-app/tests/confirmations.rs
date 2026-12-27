@@ -466,22 +466,28 @@ async fn the_picture_on_the_card_is_the_one_that_is_posted_also_after_an_edit() 
 }
 
 #[tokio::test]
-async fn a_picture_that_is_gone_is_not_made_up() {
-    let test = Test::new().await;
-    test.ask_with_picture("hello").await;
-    let card = test.card();
-    test.press(ASKER, &card, "Approve").await.card();
-    let nonce = dobby_store::Nonce::new(
-        card.message.buttons()[0].id.to_string().rsplit(':').next().unwrap(),
-    );
-    let (app, id) = (&test.test.app, ActionId::new(1));
-    let actions = app.services.store.actions();
-    let approved = actions.approve(id, nonce, SECOND, AccessLevel::Officer, app.now());
-    let dobby_store::Approval::Claimed(claimed) = approved.await.unwrap() else { panic!() };
-    // Someone deletes the card before it runs.
-    test.test.discord.edit(|state| state.sent.retain(|sent| sent.at != card.at));
-    app.execute(claimed).await.1.unwrap();
-    assert_eq!(*test.posts.0.lock().unwrap(), ["hello"], "the tool sees that there is none");
+async fn a_picture_that_is_gone_or_cannot_be_read_is_not_made_up() {
+    for is_deleted in [true, false] {
+        let test = Test::new().await;
+        test.ask_with_picture("hello").await;
+        let card = test.card();
+        test.press(ASKER, &card, "Approve").await.card();
+        test.test.discord.edit(|state| {
+            if is_deleted {
+                state.sent.retain(|sent| sent.at != card.at);
+            } else {
+                state.fail_next_read = Some(ErrorKind::Unavailable);
+            }
+        });
+        let id = card.message.buttons()[0].id.to_string();
+        let nonce = dobby_store::Nonce::new(id.rsplit(':').next().unwrap());
+        let (app, level) = (&test.test.app, AccessLevel::Officer);
+        let actions = app.services.store.actions();
+        let approved = actions.approve(ActionId::new(1), nonce, SECOND, level, app.now()).await;
+        let dobby_store::Approval::Claimed(claimed) = approved.unwrap() else { panic!() };
+        app.execute(claimed).await.1.unwrap();
+        assert_eq!(*test.posts.0.lock().unwrap(), ["hello"], "the tool sees that there is none");
+    }
 }
 
 #[tokio::test]

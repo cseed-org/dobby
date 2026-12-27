@@ -83,6 +83,13 @@ impl App {
             .map_err(|error| Error::internal("reading the club's time zone").caused_by(error))
     }
 
+    /// Whether everyone who sees this channel certainly is at least an officer, for a message that only
+    /// officers may read. In doubt no. Ask right before each message: roles and channels change.
+    pub async fn only_officers_see(&self, channel: ChannelId) -> Result<bool> {
+        let policy = self.services.store.settings().get(&ACCESS_POLICY).await?.unwrap_or_default();
+        self.services.discord.seen_only_by(channel, &policy.officers()).await
+    }
+
     /// The person's level now. Pass the roles if Discord just sent them, as it does with a command
     /// used in the server; otherwise they are looked up. Someone who left is a guest.
     pub async fn access_level(

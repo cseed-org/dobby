@@ -2,7 +2,7 @@ use super::{Shared, fake};
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
-    ids::{ChannelId, MessageId, UserId},
+    ids::{ChannelId, MessageId, RoleId, UserId},
     output::{File, Message},
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
@@ -38,6 +38,8 @@ pub struct DiscordState {
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
+    /// Makes the next read of one message fail.
+    pub fail_next_read: Option<ErrorKind>,
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
     /// and before the answer arrives.
     pub hold_next_read: Option<Arc<Barrier>>,
@@ -189,8 +191,26 @@ impl Discord for FakeDiscord {
         })
     }
 
+    async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
+        self.0.call(|state| {
+            let sees = |((_, id), access): &(&(UserId, ChannelId), &ChannelAccess)| {
+                *id == channel && access.view_channel
+            };
+            let mut viewers = state.access.iter().filter(sees).peekable();
+            // Of a channel that nobody is known to see, nothing is certain.
+            Ok(viewers.peek().is_some()
+                && viewers.all(|((person, _), _)| {
+                    let member = state.members.get(person);
+                    member.is_some_and(|member| !member.roles.is_disjoint(roles))
+                }))
+        })
+    }
+
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
         let (hold, answer) = self.0.call(|state| {
+            if let Some(kind) = state.fail_next_read.take() {
+                return Err(Error::new(kind, "a fake that was told to fail"));
+            }
             let found = state.history(at.channel).into_iter().find(|message| message.at == at);
             Ok((state.hold_next_read.take(), found))
         })?;

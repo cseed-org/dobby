@@ -162,6 +162,33 @@ fn who_sees_a_channel_may_not_read_its_history() {
 }
 
 #[test]
+fn whoever_could_see_a_channel_is_named_or_it_is_open_to_anyone() {
+    let admin = Permissions::ADMINISTRATOR;
+    let mut open = guild(&[(SERVER, READ), (20, NONE), (21, VIEW), (22, admin), (23, admin)]);
+    let mut closed = guild(&[(SERVER, NONE), (20, NONE), (21, VIEW)]);
+    // Role 23 is a bot's own.
+    open.roles[4].tags = serde_json::from_value(json!({"bot_id": "77"})).unwrap();
+    let (shut, officers) = ((false, SERVER, NONE, VIEW), (false, 20, VIEW, NONE));
+    let viewers = |guild: &Guild, rules: &[Rule]| {
+        let server = Server::new(guild, vec![channel(7, ChannelType::GuildText, rules)]);
+        let viewers = server.viewers(ChannelId::new(7))?;
+        let roles: Vec<_> = viewers.roles.into_iter().map(RoleId::get).collect();
+        let people: Vec<_> = viewers.people.into_iter().map(UserId::get).collect();
+        Some((roles, people))
+    };
+    assert_eq!(viewers(&open, &[]), None);
+    assert_eq!(viewers(&open, &[shut, officers]), Some((vec![20, 22], vec![OWNER])));
+    let one = (true, PERSON, VIEW, NONE);
+    assert_eq!(viewers(&open, &[shut, one]), Some((vec![22], vec![PERSON, OWNER])));
+    assert_eq!(viewers(&open, &[(false, SERVER, VIEW, NONE)]), None);
+    // Without a rule for everyone, a role's own permission is enough.
+    assert_eq!(viewers(&closed, &[officers]), Some((vec![20, 21], vec![OWNER])));
+    assert_eq!(Server::new(&open, vec![]).viewers(ChannelId::new(7)), None);
+    closed.roles[0].permissions = admin;
+    assert_eq!(viewers(&closed, &[shut]), None);
+}
+
+#[test]
 fn a_time_out_leaves_only_seeing_and_reading() {
     let all = READ | Permissions::MANAGE_THREADS | Permissions::CONNECT;
     let guild = guild(&[(SERVER, all), (22, Permissions::ADMINISTRATOR)]);
@@ -211,6 +238,17 @@ proptest! {
         let text = |id, rules: &[Rule]| channel(id, ChannelType::GuildText, rules);
         let server = Server::new(&guild, vec![text(1, &from), text(2, &to)]);
         let (from, to) = (ChannelId::new(1), ChannelId::new(2));
+        if let Some(viewers) = server.viewers(from) {
+            for user in [PERSON, 2, OWNER] {
+                for roles in [&[][..], &[20], &[21], &[20, 21]] {
+                    let person = person(user, roles);
+                    let is_named = viewers.people.contains(&person.user)
+                        || !viewers.roles.is_disjoint(&person.roles);
+                    let sees = server.access(&person, from, Place::Channel).view_channel;
+                    prop_assert!(!sees || is_named, "{} {:?} is missing", user, roles);
+                }
+            }
+        }
         if server.all_viewers_can_read(from, to) {
             for user in [PERSON, 2, OWNER] {
                 for roles in [&[][..], &[20], &[21], &[20, 21]] {
