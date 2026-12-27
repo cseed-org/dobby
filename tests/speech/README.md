@@ -38,6 +38,17 @@ uses three threads at most, and four for about one minute of speech.
 
 The workflow "Speech test" runs it on GitHub's ARM computers. Those are not a Pi: the errors carry over, the speed doesn't.
 
+## In a loud room
+
+`TEST=crowd MINUTES=30` before `sh` runs the second test instead. It mixes a crowd of about 12 voices behind the same
+meeting, 10, 5 and 0 dB quieter than the people at the table, and counts wrong words for Parakeet v2 and v3.
+
+It also counts what they write when only the crowd is heard. Some of that is really said by somebody in the crowd, but
+none of it belongs in the notes. Nothing removes the noise first, except in one last run at 5 dB.
+
+The crowd is made of headset recordings, so it lacks the echo of a real room, and the people at the table don't raise
+their voices as they would in one.
+
 ## What it uses
 
 Everything is pinned by SHA-256 in `measure.py`.
@@ -50,9 +61,10 @@ Everything is pinned by SHA-256 in `measure.py`.
 | [Whisper](https://huggingface.co/openai/whisper-base.en) base.en, OpenAI | Apache-2.0 |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | MIT |
 | [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0) | MIT |
+| [DPDFNet](https://github.com/ceva-ip/DPDFNet) 2, for removing noise | Apache-2.0 |
 | [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34-LM, trained on VoxCeleb | CC BY 4.0 |
 
 Moonshine's streaming models are not published for sherpa-onnx, so its best English one that is stands in for them.
 
-The recording and its transcript are from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), under
+The recording, its transcript and the crowd (meetings ES2002b, ES2008b, IS1006b and TS3005b) are from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The test cuts out ten minutes, and makes them louder.

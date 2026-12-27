@@ -31,12 +31,22 @@ jobs:
 
   measure:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 35
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [measure, crowd]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sh tests/speech/pi.sh </dev/null | tee result.txt
+      # As it is started on a Pi: from this commit's address, not from the files here.
+      - run: curl -fsSL "https://raw.githubusercontent.com/$REPOSITORY/$DOBBY_REF/tests/speech/pi.sh" | sh | tee result.txt
+        env:
+          REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          DOBBY_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          TEST: ${{ matrix.test }}
+          MINUTES: ${{ matrix.test == 'crowd' && '30' || '15' }}
       - run: bash tests/speech/left_behind.sh
       - name: Show the figures
         run: |

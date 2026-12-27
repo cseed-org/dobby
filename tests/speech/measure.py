@@ -51,7 +51,6 @@ numpy==2.5.5 \
 # 10 minutes of ES2004a from the AMI Meeting Corpus (CC BY 4.0): four people around a table, heard
 # by one microphone in the middle of it. Not from its start, where they mostly draw.
 MEETING, FROM, LENGTH = "ES2004a", 420, 600
-FIRST_BYTE = 44 + FROM * RATE * 2
 RECORDING = (
     f"{AMI}/AMICorpusMirror/amicorpus/{MEETING}/audio/{MEETING}.Array1-01.wav",
     "68b5dd97c28fddada84bd86faf1838afe10fd6235c0f6aa24a861c2053a450f2",
@@ -122,15 +121,16 @@ def ask(url, headers=None):
 
 def fetch(source, headers=None):
     url, wanted = source
-    for left in (2, 1, 0):
+    # The meetings' server turns people away when they ask often.
+    for wait in (5, 10, 20, 40, 60, None):
         try:
             with ask(url, headers) as answer:
                 data = answer.read()
             break
         except OSError:
-            if not left:
+            if wait is None:
                 raise
-            time.sleep(3)
+            time.sleep(wait)
     if hashlib.sha256(data).hexdigest() != wanted:
         raise ValueError(f"{url} is not the file this test was written for")
     return data
@@ -168,6 +168,10 @@ def unpack(name, source):
         raise ValueError(f"{url} is not the file this test was written for")
 
 
+def save(name, source):
+    (HOME / name).write_bytes(fetch(source))
+
+
 def packages():
     wanted = HOME / "packages.txt"
     wanted.write_text(PACKAGES)
@@ -180,9 +184,14 @@ def packages():
     )
 
 
+def cut(source, start, length):
+    """`length` seconds of a recording: one voice track of 16-bit samples behind a short header."""
+    first = 44 + start * RATE * 2
+    return fetch(source, {"Range": f"bytes={first}-{first + length * RATE * 2 - 1}"})
+
+
 def recording():
-    last = FIRST_BYTE + LENGTH * RATE * 2 - 1
-    (HOME / "meeting.raw").write_bytes(fetch(RECORDING, {"Range": f"bytes={FIRST_BYTE}-{last}"}))
+    (HOME / "meeting.raw").write_bytes(cut(RECORDING, FROM, LENGTH))
 
 
 def transcript():
@@ -208,14 +217,18 @@ def transcript():
     (HOME / "words.json").write_text(json.dumps(words))
 
 
-def prepare():
+def in_turn(*jobs):
+    for job in jobs:
+        job()
+
+
+def prepare(models, *more):
+    """Gets everything, three things at a time. `more` is what else to get in the same way."""
     HOME.mkdir()
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
-        jobs = [pool.submit(unpack, name, source) for name, source in MODELS.items()]
-        jobs += [pool.submit(unpack, "segmentation", SEGMENTATION)]
-        jobs += [pool.submit(job) for job in (packages, recording, transcript)]
-        for name, source in (("vad.onnx", VAD), ("voices.onnx", VOICES)):
-            jobs.append(pool.submit(lambda n=name, s=source: (HOME / n).write_bytes(fetch(s))))
+        jobs = [pool.submit(unpack, name, source) for name, source in models.items()]
+        jobs += [pool.submit(packages), pool.submit(save, "vad.onnx", VAD)]
+        jobs += [pool.submit(*job) for job in more]
         for job in concurrent.futures.as_completed(jobs):
             job.result()
 
@@ -227,10 +240,10 @@ def tell(**fact):
     print(json.dumps(fact), flush=True)
 
 
-def sound():
+def sound(name="meeting"):
     import numpy as np
 
-    samples = np.fromfile(HOME / "meeting.raw", dtype="<i2").astype(np.float32)
+    samples = np.fromfile(HOME / f"{name}.raw", dtype="<i2").astype(np.float32)
     # As loud as a browser would make it. The microphone on the table was set very low.
     return samples * (0.9 / np.abs(samples).max())
 
@@ -242,7 +255,7 @@ def detector():
     config.silero_vad.model = str(HOME / "vad.onnx")
     config.silero_vad.max_speech_duration = 25
     config.sample_rate = RATE
-    return sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=120)
+    return sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=LENGTH)
 
 
 def parts(start, samples, longest=30 * RATE):
@@ -311,8 +324,8 @@ def write(model, samples):
     return stream.result.text, time.monotonic() - began
 
 
-def stage_pieces():
-    samples, vad = sound(), detector()
+def stage_pieces(name="meeting"):
+    samples, vad = sound(name), detector()
     began, found = time.monotonic(), []
     for at in range(0, len(samples), 512):
         vad.accept_waveform(samples[at : at + 512])
@@ -323,8 +336,8 @@ def stage_pieces():
     tell(pieces=pieces, seconds=time.monotonic() - began)
 
 
-def stage_write(name, threads, pieces):
-    samples, model = sound(), recogniser(name, int(threads))
+def stage_write(name, threads, pieces, heard="meeting"):
+    samples, model = sound(heard), recogniser(name, int(threads))
     write(model, samples[: 3 * RATE])
     for start, end, _ in json.loads(pieces):
         text, seconds = write(model, samples[round(start * RATE) : round(end * RATE)])
@@ -469,13 +482,13 @@ class Watch:
             os._exit(3)
 
 
-def stage(watch, name, limit, *words):
+def stage(watch, name, limit, *words, script=__file__):
     """Runs one stage and returns the facts it told. After `limit` seconds it is ended."""
     if watch.why or limit <= 5:
         return []
-    say(f"\n{name}" + (f", {words[2]} threads" if len(words) > 2 else ""))
+    say(f"\n{name}" + (f", {words[2]} threads" if words[0] == "write" else ""))
     process = subprocess.Popen(
-        [sys.executable, __file__, *words],
+        [sys.executable, script, *words],
         stdout=subprocess.PIPE,
         text=True,
         env={**os.environ, "PYTHONPATH": str(HOME / "packages")},
@@ -571,6 +584,20 @@ def report_speakers(facts, words, watch):
     return lines
 
 
+def report_computer(watch, start_heat, began, downloaded):
+    if start_heat is None:
+        print("Heat: this computer doesn't tell")
+    else:
+        print(f"Heat: {start_heat:.0f} C before, {watch.warmest:.0f} C at most, {degrees():.0f} C after")
+    if watch.clock:
+        slow = sum(clock < 0.95 for clock in watch.clock)
+        print(f"Processor below full speed: {hundred(slow, len(watch.clock))}% of the time")
+    print(f"Took {(time.monotonic() - began) / 60:.0f} minutes, {downloaded / 60:.1f} of them downloading")
+    if watch.why:
+        print(f"Stopped early: {watch.why}.")
+    return 3 if watch.why else 0
+
+
 def main():
     began = time.monotonic()
     minutes = int(os.environ.get("MINUTES", "15"))
@@ -578,7 +605,12 @@ def main():
     watch = Watch()
     start_heat = degrees()
     say("Downloading")
-    prepare()
+    prepare(
+        MODELS,
+        (unpack, "segmentation", SEGMENTATION),
+        (save, "voices.onnx", VOICES),
+        (in_turn, recording, transcript),
+    )
     downloaded = time.monotonic() - began
     words = json.loads((HOME / "words.json").read_text())
 
@@ -627,17 +659,7 @@ def main():
                     f"text at most {max(waits):.1f} s after its piece ended, {len(waits)} pieces"
                 ]
         print("\n".join(lines))
-    if start_heat is None:
-        print("Heat: this computer doesn't tell")
-    else:
-        print(f"Heat: {start_heat:.0f} C before, {watch.warmest:.0f} C at most, {degrees():.0f} C after")
-    if watch.clock:
-        slow = sum(clock < 0.95 for clock in watch.clock)
-        print(f"Processor below full speed: {hundred(slow, len(watch.clock))}% of the time")
-    print(f"Took {(time.monotonic() - began) / 60:.0f} minutes, {downloaded / 60:.1f} of them downloading")
-    if watch.why:
-        print(f"Stopped early: {watch.why}.")
-    return 3 if watch.why else 0
+    return report_computer(watch, start_heat, began, downloaded)
 
 
 if __name__ == "__main__":
