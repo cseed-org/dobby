@@ -16,12 +16,14 @@ use serde_json::{Value, json};
 const MAX_CHARS: usize = 3000;
 
 /// The post's text in LinkedIn's "little text format", where these characters mean something unless
-/// a backslash is before them. `#` stays, so that hashtags work; mentions don't, because an `@` could
-/// name someone the card does not show.
+/// a backslash is before them. A `#` before a letter stays, so that hashtags work; mentions don't,
+/// because an `@` could name someone the card does not show.
 fn little_text(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if r"\|{}@[]()<>*_~".contains(character) {
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let is_hashtag = characters.peek().is_some_and(|next| next.is_alphabetic());
+        if r"\|{}@[]()<>*_~".contains(character) || (character == '#' && !is_hashtag) {
             escaped.push('\\');
         }
         escaped.push(character);
@@ -93,5 +95,6 @@ mod tests {
         let text = "Join us (free) @[Ada](urn:li:person:1) #picnic a_b \\ 50% ünï";
         let sent = r"Join us \(free\) \@\[Ada\]\(urn:li:person:1\) #picnic a\_b \\ 50% ünï";
         assert_eq!(little_text(text), sent);
+        assert_eq!(little_text("C# is #1, #über ##a #"), r"C\# is \#1, #über \##a \#");
     }
 }

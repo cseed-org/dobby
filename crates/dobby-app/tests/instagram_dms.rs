@@ -186,6 +186,9 @@ async fn a_new_dm_opens_a_thread_and_the_next_one_uses_it() {
     let (world, thread) = World::with_thread().await;
     assert_eq!(world.test.discord.edit(|state| state.threads[&thread].0), RELAY);
     assert_eq!((world.shown("@maya"), world.shown(HELLO)), (1, 1));
+    assert_eq!(world.shown("becomes a draft"), 1);
+    let offered = world.test.app.registry.tool_definitions(AccessLevel::Leadership);
+    assert!(!offered.is_empty() && offered.iter().all(|t| t.name != "reply_to_instagram_dm"));
     let second = dm("m2", "12:03:00", "maya", "Are you there?");
     let first = dm("m1", "12:01:00", "maya", HELLO);
     world.poll_one("12:03:00", vec![second.clone(), first.clone()]).await;

@@ -47,8 +47,9 @@ fn pages(pages: &[Value]) -> Value {
 }
 
 fn files(files: &[(&str, &str, &str)]) -> Value {
-    let files =
-        files.iter().map(|(id, name, kind)| json!({"id": id, "name": name, "mimeType": kind}));
+    let files = files.iter().map(
+        |(id, name, kind)| json!({"id": id, "name": name, "mimeType": kind, "ownedByMe": true}),
+    );
     json!({"files": files.collect::<Vec<_>>()})
 }
 
@@ -124,7 +125,9 @@ async fn a_search_says_when_a_place_did_not_answer() {
 
 #[tokio::test]
 async fn a_notion_page_needs_a_parent_and_is_made_as_shown() {
-    let arguments = json!({"place": "notion", "title": "Picnic", "text": "Bring *cake*"});
+    let arguments = json!({
+        "place": "notion", "title": "Picnic", "text": "Bring *cake*", "parent": null,
+    });
     let test = world(NOTION, [json!({"id": "p9"})]).await;
     let error = propose(&test, "create_document", arguments.clone()).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
@@ -223,5 +226,67 @@ async fn a_folder_is_neither_shared_nor_trashed() {
         let error = propose(&test, tool, arguments).await.unwrap_err();
         assert!(error.user_text().contains("That is a folder"), "{tool}");
         assert_eq!(last_call(&test).0, drive::FIND);
+    }
+}
+
+#[tokio::test]
+async fn the_card_says_when_a_file_is_not_the_clubs() {
+    let arguments = json!({"place": "google", "title": "Plan", "text": "More"});
+    for (owner, is_ours) in [
+        (json!({"ownedByMe": true}), true),
+        (json!({"ownedByMe": false, "driveId": "0AB"}), true),
+        (json!({"ownedByMe": false}), false),
+        // Google didn't say.
+        (json!({}), false),
+    ] {
+        let mut found = files(&[("f1", "Plan", DOC)]);
+        let file = found["files"][0].as_object_mut().unwrap();
+        file.remove("ownedByMe");
+        file.extend(owner.as_object().unwrap().clone());
+        let test = world(GOOGLE, [found]).await;
+        let card = propose(&test, "add_to_document", arguments.clone()).await.unwrap().card.text();
+        assert_eq!(!card.contains("belongs to someone else"), is_ours, "{owner}");
+        let fields = last_call(&test).1["fields"].as_str().unwrap().to_owned();
+        for field in ["nextPageToken", "incompleteSearch", "ownedByMe", "driveId"] {
+            assert!(fields.contains(field), "{fields}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_document_with_that_title_is_noticed_on_a_later_page() {
+    let more = |mut page: Value, fields: Value| {
+        let fields = fields.as_object().unwrap().clone();
+        let inner = if page["files"].is_array() { &mut page } else { &mut page["response_data"] };
+        inner.as_object_mut().unwrap().extend(fields);
+        page
+    };
+    let plan = |id| pages(&[page(id, "Plan")]);
+    let notion = || more(plan("p1"), json!({"has_more": true, "next_cursor": "two"}));
+    let google = |id| more(files(&[(id, "Plan", DOC)]), json!({"nextPageToken": "two"}));
+    let cut = more(files(&[("f1", "Plan", DOC)]), json!({"incompleteSearch": true}));
+    for (place, services, answers, expected) in [
+        ("notion", NOTION, vec![notion(), pages(&[page("p2", "Other")])], None),
+        // The same one again.
+        ("notion", NOTION, vec![notion(), plan("p1")], None),
+        ("notion", NOTION, vec![notion(), plan("p2")], Some("Several documents")),
+        ("google", GOOGLE, vec![google("f1"), files(&[("f2", "Plan", DOC)])], Some("Several")),
+        ("notion", NOTION, vec![more(plan("p1"), json!({"has_more": true}))], Some("be sure")),
+        ("google", GOOGLE, vec![cut], Some("be sure")),
+        // A search without an end.
+        ("google", GOOGLE, vec![google("f1"); 9], Some("be sure")),
+    ] {
+        let test = world(services, answers).await;
+        let arguments = json!({"place": place, "title": "Plan", "text": "More"});
+        let result = propose(&test, "add_to_document", arguments).await;
+        let told = result.err().map(|error| error.user_text().to_string());
+        match expected {
+            None => {
+                assert_eq!(told, None);
+                assert_eq!(last_call(&test).1["start_cursor"], "two");
+            }
+            Some(text) => assert!(told.clone().unwrap().contains(text), "{told:?}"),
+        }
+        assert!(test.connectors.edit(|state| state.calls.len()) <= 5);
     }
 }

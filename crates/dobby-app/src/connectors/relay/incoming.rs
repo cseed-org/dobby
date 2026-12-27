@@ -1,5 +1,7 @@
 //! From Instagram to Discord. The place in each conversation is saved after every message, so a
-//! failure or a restart loses nothing and repeats at most the message it was at.
+//! failure or a restart repeats at most the message it was at and loses nothing, with two rare
+//! exceptions: more than 100 conversations with news at once, and a conversation that keeps failing
+//! while more than 20 newer ones succeed.
 
 use super::RelayTo;
 use crate::{
@@ -214,8 +216,8 @@ async fn post(
     let thread =
         app.services.discord.create_thread(channel, &format!("Instagram DM: {who}")).await?;
     app.services.store.dms().open_thread(conversation, thread, app.now()).await?;
-    let hint = "Officers: write your answer here. Dobby shows it to you first and sends it only \
-                when you confirm. `/dm close` ends this without an answer.\n\n";
+    let hint = "Officers: every message you write here becomes a draft of the answer. Dobby shows \
+                it to you first and sends it only when you confirm. `/dm close` ends this without an answer.\n\n";
     let message = after(Message::new(hint));
     app.services.discord.send(Destination::Channel(thread), &message).await?;
     Ok(thread)

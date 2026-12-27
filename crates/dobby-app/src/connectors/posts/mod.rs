@@ -22,8 +22,6 @@ impl Feature for Posts {
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
-        let image =
-            json!({"type": "string", "description": "Public https address of a JPEG image"});
         vec![
             ToolSpec {
                 definition: ToolDefinition {
@@ -39,26 +37,23 @@ impl Feature for Posts {
                 "Drafts an Instagram photo post for two officers to confirm",
                 object(
                     &json!({
-                        "image_url": image,
                         "caption": {"type": "string", "description": "The complete caption"},
                     }),
-                    &["image_url", "caption"],
+                    &["caption"],
                 ),
                 instagram::Post,
             ),
             public(
                 "post_instagram_story",
-                "Drafts an Instagram story for two officers to confirm. Give either an image or the \
-                 number of one of our posts",
+                "Drafts an Instagram story from one of our posts, for two officers to confirm",
                 object(
                     &json!({
-                        "image_url": image,
                         "post_number": {
-                            "type": "integer",
+                            "type": ["integer", "null"],
                             "description": "Which of our posts, from list_instagram_posts",
                         },
                     }),
-                    &[],
+                    &["post_number"],
                 ),
                 instagram::Story,
             ),

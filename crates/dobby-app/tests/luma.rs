@@ -51,12 +51,17 @@ async fn guests_of_every_page_are_listed_by_answer_without_their_addresses() {
         "entries": [guest(Some("Ada"), "approved"), guest(None, "waitlist")],
         "has_more": true, "next_cursor": "two",
     });
-    let second = json!({"entries": [guest(Some("Grace"), "approved")], "has_more": false});
+    let second = json!({"entries": [guest(Some("Grace"), "approved"), guest(Some("Lin"), "session")], "has_more": false});
     let test = world([events(&["Winter Picnic", "Demo Night"]), first, second]).await;
     let output = guests(&test, "picnic").await.unwrap();
     assert!(output.for_model.is_none());
     let text = output.message.text();
-    for shown in ["Winter Picnic", "Going (2): Ada, Grace", "On the waitlist (1): (no name)"] {
+    for shown in [
+        "Winter Picnic",
+        "Going (2): Ada, Grace",
+        "On the waitlist (1): (no name)",
+        "Other (1): Lin",
+    ] {
         assert!(text.contains(shown), "{text}");
     }
     assert!(!text.contains("example.org") && !text.contains("Not going"), "{text}");

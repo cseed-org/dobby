@@ -25,6 +25,15 @@ const MAX_INVITED: usize = 50;
 /// Luma's limit.
 const MAX_NOTE_CHARS: usize = 200;
 const CONTEXT: &str = "working with Luma";
+const STATUSES: &[(&str, &str)] = &[
+    ("approved", "Going"),
+    ("pending_approval", "Waiting for approval"),
+    ("waitlist", "On the waitlist"),
+    ("invited", "Invited, no answer yet"),
+    ("declined", "Not going"),
+];
+/// Luma has more statuses, and may add some.
+const OTHER: &str = "Other";
 
 pub struct Luma;
 
@@ -59,9 +68,12 @@ impl Feature for Luma {
                         "properties": {
                             "event": text("The exact title of the event"),
                             "emails": {"type": "array", "items": {"type": "string"}},
-                            "note": text("A short note in the invitation, if they want one"),
+                            "note": {
+                                "type": ["string", "null"],
+                                "description": "A short note in the invitation, if they want one",
+                            },
                         },
-                        "required": ["event", "emails"],
+                        "required": ["event", "emails", "note"],
                         "additionalProperties": false,
                     }),
                 },
@@ -161,22 +173,21 @@ impl ReadTool for Guests {
         let event = found.pop().ok_or_else(no_event)?;
         let guests = all(app, luma::GUESTS, json!({"event_id": event.id})).await?;
         let mut message = Message::new(format!("{} ({})", event.name, event.day(&zone)));
-        for (status, heading) in [
-            ("approved", "Going"),
-            ("pending_approval", "Waiting for approval"),
-            ("waitlist", "On the waitlist"),
-            ("invited", "Invited, no answer yet"),
-            ("declined", "Not going"),
-        ] {
+        let heading = |guest: &Value| {
+            let status = guest["approval_status"].as_str();
+            let known = STATUSES.iter().find(|(name, _)| status == Some(*name));
+            known.map_or(OTHER, |(_, heading)| *heading)
+        };
+        for shown in STATUSES.iter().map(|(_, heading)| *heading).chain([OTHER]) {
             let names: Vec<&str> = guests
                 .iter()
-                .filter(|guest| guest["approval_status"] == status)
+                .filter(|guest| heading(guest) == shown)
                 .map(|guest| guest["user_name"].as_str().unwrap_or("(no name)"))
                 .collect();
             if !names.is_empty() {
+                let count = names.len();
                 let names = names.join(", ").replace(['\n', '\r'], " ");
-                let count = guests.iter().filter(|g| g["approval_status"] == status).count();
-                message = message.then(format!("\n{heading} ({count}): {names}"));
+                message = message.then(format!("\n{shown} ({count}): {names}"));
             }
         }
         if guests.is_empty() {

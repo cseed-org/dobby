@@ -16,9 +16,11 @@ use dobby_core::{
 use serde_json::{Value, json};
 
 const SHOWN: usize = 10;
-/// Enough to notice that a title is not unique.
+/// To find one document, Dobby looks through this many at a time, and at most this many times.
 const LOOKED_AT: usize = 50;
+const MAX_PAGES: usize = 5;
 const GOOGLE_DOC: &str = "application/vnd.google-apps.document";
+const FIELDS: &str = "nextPageToken,incompleteSearch,files(id,name,mimeType,ownedByMe,driveId)";
 const FOLDER: &str = "application/vnd.google-apps.folder";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,17 @@ pub struct Document {
     pub has_text: bool,
     /// Whatever happens to a folder happens to everything in it.
     pub is_folder: bool,
+    /// Owned by the club's account or in a shared drive. Anyone can share a file with the club's
+    /// address, under any title. Always true in Notion, which has only what the club connected.
+    pub is_ours: bool,
+}
+
+/// One page of a search.
+struct Found {
+    documents: Vec<Document>,
+    next: Option<String>,
+    /// There is more, and no way to get it.
+    is_cut: bool,
 }
 
 impl Place {
@@ -59,7 +72,7 @@ impl Place {
             Self::Notion => words.to_owned(),
             Self::Google => format!("name contains '{}' and trashed = false", quoted(words)),
         };
-        self.ask(app, query, SHOWN).await
+        Ok(self.ask(app, &query, SHOWN, None).await?.documents)
     }
 
     /// The one document with exactly this title, apart from upper and lower case. A card that names
@@ -70,20 +83,40 @@ impl Place {
             Self::Google => format!("name = '{}' and trashed = false", quoted(title)),
         };
         let wanted = title.trim().to_lowercase();
-        let found = self.ask(app, query, LOOKED_AT).await?.into_iter();
-        let mut same = found.filter(|found| found.title.trim().to_lowercase() == wanted);
-        match (same.next(), same.next()) {
-            (Some(document), None) => Ok(document),
-            (Some(_), Some(_)) => Err(invalid(
-                "Several documents have that title, so Dobby can't tell which one you mean.",
-            )),
-            (None, _) => Err(Error::new(ErrorKind::NotFound, CONTEXT)
-                .told("Dobby found no document with exactly that title.")),
+        let mut only: Option<Document> = None;
+        let mut page = None;
+        for _ in 0..MAX_PAGES {
+            let found = self.ask(app, &query, LOOKED_AT, page.as_deref()).await?;
+            for document in found.documents {
+                let is_same = document.title.trim().to_lowercase() == wanted;
+                if !is_same || only.as_ref().is_some_and(|only| only.id == document.id) {
+                    continue;
+                }
+                if only.replace(document).is_some() {
+                    return Err(invalid(
+                        "Several documents have that title, so Dobby can't tell which one you mean.",
+                    ));
+                }
+            }
+            if found.is_cut {
+                break;
+            }
+            page = found.next;
+            if page.is_none() {
+                return only.ok_or(
+                    Error::new(ErrorKind::NotFound, CONTEXT)
+                        .told("Dobby found no document with exactly that title."),
+                );
+            }
         }
+        // Another one with the same title could be in what Dobby did not see.
+        Err(invalid(
+            "Dobby couldn't look through everything, so it can't be sure which one you mean.",
+        ))
     }
 
-    async fn ask(self, app: &App, query: String, limit: usize) -> Result<Vec<Document>> {
-        let (service, action, arguments, field) = match self {
+    async fn ask(self, app: &App, query: &str, limit: usize, page: Option<&str>) -> Result<Found> {
+        let (service, action, mut arguments, field) = match self {
             Self::Notion => (
                 Service::Notion,
                 notion::SEARCH,
@@ -93,14 +126,31 @@ impl Place {
             Self::Google => (
                 Service::GoogleDrive,
                 drive::FIND,
-                json!({"q": query, "fields": "files(id,name,mimeType)", "pageSize": limit}),
+                json!({"q": query, "fields": FIELDS, "pageSize": limit}),
                 "files",
             ),
         };
+        if let Some(page) = page {
+            let name = if self == Self::Notion { "start_cursor" } else { "pageToken" };
+            arguments[name] = json!(page);
+        }
         let answer = app.call_service(service, action, arguments).await?;
         let found = answer::list(&answer, &[field])
             .ok_or(Error::new(ErrorKind::Unavailable, "reading a document search"))?;
-        Ok(found.iter().filter_map(|item| self.document(item)).take(limit).collect())
+        let (next, is_cut) = match self {
+            Self::Notion => {
+                let has_more = answer::is_true(&answer, "has_more");
+                let next = answer::text(&answer, &["next_cursor"]).filter(|_| has_more);
+                let is_cut = has_more && next.is_none();
+                (next, is_cut)
+            }
+            Self::Google => (
+                answer::text(&answer, &["nextPageToken"]),
+                answer::is_true(&answer, "incompleteSearch"),
+            ),
+        };
+        let documents = found.iter().filter_map(|item| self.document(item)).take(limit).collect();
+        Ok(Found { documents, next, is_cut })
     }
 
     fn document(self, item: &Value) -> Option<Document> {
@@ -120,7 +170,9 @@ impl Place {
         let title: String = title;
         let title = if title.trim().is_empty() { "Untitled".to_owned() } else { title };
         let is_folder = self == Self::Google && item["mimeType"] == FOLDER;
-        Some(Document { place: self, id, title, has_text, is_folder })
+        let is_ours =
+            self == Self::Notion || item["ownedByMe"] == true || item["driveId"].is_string();
+        Some(Document { place: self, id, title, has_text, is_folder, is_ours })
     }
 }
 

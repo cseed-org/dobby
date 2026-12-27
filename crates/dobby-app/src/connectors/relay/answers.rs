@@ -63,6 +63,11 @@ pub(super) struct Reply;
 
 #[async_trait]
 impl WriteTool for Reply {
+    fn for_model(&self) -> bool {
+        // In its thread, `InThread` answers before the chat does, and elsewhere it can't work.
+        false
+    }
+
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
         let text = call.arguments.0["text"].as_str().unwrap_or_default();
         if text.trim().is_empty() {

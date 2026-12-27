@@ -75,45 +75,63 @@ fn changes(test: &TestApp) -> usize {
     calls(test).iter().filter(|(action, _)| changing.contains(action)).count()
 }
 
+const STORY: &str = "https://cdn.example.com/v.mp4";
+
 #[tokio::test]
-async fn a_photo_is_posted_as_shown_after_a_second_officer_agreed() {
-    let answers = [instagram_account(), json!({"id": "55"}), json!({"id": "77"}), posts()];
+async fn a_story_of_our_post_is_published_as_shown_after_a_second_officer_agreed() {
+    let answers = [posts(), instagram_account(), json!({"id": "55"}), json!({"id": "80"})];
     let test = world(answers).await;
-    let arguments = json!({"image_url": IMAGE, "caption": "Picnic! #example"});
-    let proposed = propose(&test, "post_to_instagram", arguments).await.unwrap();
+    let proposed = propose(&test, "post_instagram_story", json!({"post_number": 2})).await.unwrap();
     let card = proposed.card.text();
-    for shown in ["@example_club", IMAGE, "Picnic! #example"] {
+    for shown in ["@example_club", STORY, "(no caption)"] {
         assert!(card.contains(shown), "{card}");
     }
-    assert_eq!(changes(&test), 0, "nothing happens before both agreed");
-
     let claimed = approve(&test, proposed).await;
     assert_eq!(claimed.action().target, "instagram:17841");
-    assert_eq!(changes(&test), 0);
+    assert_eq!(changes(&test), 0, "nothing happens before both agreed");
     let (state, output) = test.app.execute(claimed).await;
     assert_eq!(state, ActionState::Done);
-    let output = output.unwrap();
-    assert_eq!(output.external_id.as_deref(), Some("77"));
-    assert!(output.message.text().contains("https://www.instagram.com/p/abc/"));
+    assert_eq!(output.unwrap().external_id.as_deref(), Some("80"));
     let calls = calls(&test);
-    let draft = json!({"ig_user_id": "17841", "image_url": IMAGE, "caption": "Picnic! #example"});
-    assert_eq!(calls[1], (actions::instagram::PREPARE, draft));
-    assert_eq!(calls[2].0, actions::instagram::PUBLISH);
-    assert_eq!(calls[2].1["creation_id"], "55");
+    let draft = json!({"ig_user_id": "17841", "media_type": "STORIES", "video_url": STORY});
+    assert_eq!(calls[2], (actions::instagram::PREPARE, draft));
+    assert_eq!(calls[3].0, actions::instagram::PUBLISH);
+    assert_eq!(calls[3].1["creation_id"], "55");
+
+    for number in [0, 4, -1, /* an album */ 3] {
+        let test = world([posts(), instagram_account()]).await;
+        let arguments = json!({"post_number": number});
+        let error = propose(&test, "post_instagram_story", arguments).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{number}");
+    }
+}
+
+#[tokio::test]
+async fn a_picture_that_the_second_officer_cannot_see_is_not_taken() {
+    let test = world([posts(), instagram_account()]).await;
+    for (tool, arguments) in [
+        ("post_to_instagram", json!({"caption": "Hi"})),
+        ("post_to_instagram", json!({"image_url": IMAGE, "caption": "Hi"})),
+        ("post_instagram_story", json!({"image_url": IMAGE})),
+        ("post_instagram_story", json!({"post_number": null})),
+    ] {
+        let error = propose(&test, tool, arguments).await.unwrap_err();
+        assert!(error.user_text().contains("can't post new pictures yet"), "{tool}");
+    }
+    assert_eq!(calls(&test).len(), 0);
 }
 
 #[tokio::test]
 async fn a_draft_that_failed_posted_nothing_and_a_lost_post_is_unknown() {
-    let arguments = json!({"image_url": IMAGE, "caption": ""});
     for (answers, expected, sent) in [
-        (vec![instagram_account()], ActionState::Failed, 1),
-        (vec![instagram_account(), json!({"note": "no ID"})], ActionState::Failed, 1),
-        (vec![instagram_account(), json!({"id": "55"})], ActionState::Unknown, 2),
-        (vec![instagram_account(), json!({"id": "55"}), json!({})], ActionState::Unknown, 2),
+        (vec![], ActionState::Failed, 1),
+        (vec![json!({"note": "no ID"})], ActionState::Failed, 1),
+        (vec![json!({"id": "55"})], ActionState::Unknown, 2),
+        (vec![json!({"id": "55"}), json!({})], ActionState::Unknown, 2),
     ] {
-        let test = world(answers).await;
-        let proposed = propose(&test, "post_to_instagram", arguments.clone()).await.unwrap();
-        assert!(proposed.card.text().contains("no caption"));
+        let test = world([posts(), instagram_account()].into_iter().chain(answers)).await;
+        let arguments = json!({"post_number": 1});
+        let proposed = propose(&test, "post_instagram_story", arguments).await.unwrap();
         let (id, nonce) = (proposed.action.id, proposed.action.nonce.clone());
         let (state, result) = publish(&test, proposed).await;
         assert_eq!(state, expected);
@@ -125,40 +143,6 @@ async fn a_draft_that_failed_posted_nothing_and_a_lost_post_is_unknown() {
         let again = again.approve(id, nonce, SECOND, AccessLevel::Officer, test.app.now()).await;
         assert!(!matches!(again, Ok(Approval::Claimed(_))));
         assert_eq!(changes(&test), sent);
-    }
-}
-
-#[tokio::test]
-async fn a_story_shows_an_image_or_one_of_our_posts() {
-    let test =
-        world([posts(), instagram_account(), json!({"id": "55"}), json!({"id": "80"})]).await;
-    let proposed = propose(&test, "post_instagram_story", json!({"post_number": 2})).await.unwrap();
-    assert!(proposed.card.text().contains("https://cdn.example.com/v.mp4"));
-    assert_eq!(publish(&test, proposed).await.0, ActionState::Done);
-    let story = json!({
-        "ig_user_id": "17841", "media_type": "STORIES", "video_url": "https://cdn.example.com/v.mp4",
-    });
-    assert_eq!(calls(&test)[2].1, story);
-
-    let test = world([instagram_account(), json!({"id": "55"}), json!({"id": "80"})]).await;
-    let proposed =
-        propose(&test, "post_instagram_story", json!({"image_url": IMAGE})).await.unwrap();
-    assert_eq!(publish(&test, proposed).await.0, ActionState::Done);
-    assert_eq!(calls(&test)[1].1["image_url"], IMAGE);
-
-    for arguments in [
-        json!({}),
-        json!({"image_url": IMAGE, "post_number": 1}),
-        json!({"image_url": "https://10.0.0.1/a.jpg"}),
-        json!({"post_number": 0}),
-        json!({"post_number": 4}),
-        json!({"post_number": -1}),
-        // An album.
-        json!({"post_number": 3}),
-    ] {
-        let test = world([posts(), instagram_account()]).await;
-        let error = propose(&test, "post_instagram_story", arguments.clone()).await.unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{arguments}");
     }
 }
 
@@ -200,16 +184,12 @@ async fn linkedin_gets_the_text_that_was_shown() {
 
 #[tokio::test]
 async fn what_cannot_be_posted_is_refused_before_anyone_is_asked() {
-    let long = "a".repeat(2201);
     for (tool, arguments, answer) in [
-        ("post_to_instagram", json!({"image_url": IMAGE, "caption": long}), None),
-        ("post_to_instagram", json!({"image_url": "a picnic", "caption": "Hi"}), None),
         ("post_to_linkedin", json!({"text": " "}), None),
         ("post_to_linkedin", json!({"text": "a".repeat(3001)}), None),
         ("post_to_linkedin", json!({"text": "(".repeat(1501)}), None),
         // Dobby does not know as whom it would post.
         ("post_to_linkedin", json!({"text": "Hi"}), Some(json!({"sub": "a b"}))),
-        ("post_to_instagram", json!({"image_url": IMAGE, "caption": "Hi"}), Some(json!({}))),
     ] {
         let test = world(answer).await;
         assert!(propose(&test, tool, arguments).await.is_err(), "{tool}");

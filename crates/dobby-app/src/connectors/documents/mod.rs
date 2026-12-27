@@ -63,9 +63,12 @@ impl Feature for Documents {
                     "place": place,
                     "title": text("The new document's title"),
                     "text": text("The complete text"),
-                    "parent": text("Notion only: the exact title of the page to put it under"),
+                    "parent": {
+                        "type": ["string", "null"],
+                        "description": "Notion only: the exact title of the page to put it under",
+                    },
                 }),
-                json!(["place", "title", "text"]),
+                json!(["place", "title", "text", "parent"]),
                 confirmed(changes::Create),
             ),
             tool(

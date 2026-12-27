@@ -16,8 +16,6 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use std::net::IpAddr;
 
-/// Instagram's limit.
-const MAX_CAPTION_CHARS: usize = 2200;
 const MAX_URL_CHARS: usize = 2000;
 const RECENT: usize = 10;
 /// For Instagram to fetch the image or video; the whole action has two minutes.
@@ -38,7 +36,6 @@ async fn account(app: &App) -> Result<Account> {
 }
 
 struct Media {
-    id: String,
     caption: String,
     is_video: bool,
     /// Where the image or video is. Carousels have none.
@@ -60,7 +57,6 @@ async fn recent(app: &App) -> Result<Vec<Media>> {
     let media = posts.iter().take(RECENT).map(|post| {
         let field = |name| post[name].as_str().map(str::to_owned);
         Media {
-            id: field("id").unwrap_or_default(),
             caption: field("caption").unwrap_or_default(),
             is_video: post["media_type"] == "VIDEO",
             url: field("media_url").filter(|_| post["media_type"] != "CAROUSEL_ALBUM"),
@@ -121,7 +117,7 @@ async fn publish(app: &App, call: &ApprovedCall, mut media: Value) -> Result<Str
     media["ig_user_id"] = json!(account);
     let nothing_posted = || {
         Error::new(ErrorKind::InvalidInput, CONTEXT)
-            .told("Instagram didn't accept the image or the text, so nothing was posted.")
+            .told("Instagram didn't accept the image or video, so nothing was posted.")
     };
     // A draft is invisible, so whatever goes wrong here, nothing was posted.
     let draft =
@@ -140,58 +136,31 @@ async fn publish(app: &App, call: &ApprovedCall, mut media: Value) -> Result<Str
         .ok_or(Error::new(ErrorKind::Unsure, CONTEXT))
 }
 
-fn card(what: &str, account: &Account) -> Message {
-    Message::new(format!(
-        "Publish this {what} on Instagram as @{}? Everyone can see it.",
-        account.name
-    ))
-}
-
 fn target(parameters: &Value) -> Result<String> {
     Ok(format!("instagram:{}", parameter(parameters, "account")?))
+}
+
+/// Two officers approve a picture only if both see it and nobody can replace it. An address can show
+/// something else later, so this needs the file itself on the card.
+fn no_pictures() -> Error {
+    Error::new(ErrorKind::NotConfigured, "posting a picture")
+        .told("Dobby can't post new pictures yet. Post this one on Instagram yourself.")
 }
 
 pub struct Post;
 
 #[async_trait]
 impl WriteTool for Post {
-    async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
-        let arguments = &call.arguments.0;
-        let image = arguments["image_url"].as_str().unwrap_or_default().trim();
-        let caption = arguments["caption"].as_str().unwrap_or_default().trim();
-        check_media_url(image)?;
-        if caption.chars().count() > MAX_CAPTION_CHARS {
-            return Err(invalid("Instagram allows 2,200 characters in a caption. Shorten it."));
-        }
-        let account = account(app).await?;
-        let mut card = card("photo post", &account).then("\nImage:").exact(image);
-        card = if caption.is_empty() {
-            card.then("It has no caption.")
-        } else {
-            card.then("Caption:").exact(caption)
-        };
-        let parameters = json!({"account": account.id, "image_url": image, "caption": caption});
-        Ok(Proposal { parameters: Hidden(parameters), card })
+    async fn prepare(&self, _: &App, _: ToolCall) -> Result<Proposal> {
+        Err(no_pictures())
     }
 
-    fn target(&self, parameters: &Value) -> Result<String> {
-        target(parameters)
+    fn target(&self, _: &Value) -> Result<String> {
+        Err(no_pictures())
     }
 
-    async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput> {
-        let media = json!({
-            "image_url": parameter(&call.parameters.0, "image_url")?,
-            "caption": parameter(&call.parameters.0, "caption")?,
-        });
-        let id = publish(app, &call, media).await?;
-        let mut message = Message::new("Posted on Instagram.");
-        // Only for the link: the post is there, whatever happens now.
-        if let Ok(posts) = recent(app).await
-            && let Some(link) = posts.into_iter().find(|post| post.id == id).and_then(|p| p.link)
-        {
-            message = message.link(link);
-        }
-        Ok(ToolOutput { message, for_model: None, external_id: Some(id) })
+    async fn run(&self, _: &App, _: ApprovedCall) -> Result<ToolOutput> {
+        Err(no_pictures())
     }
 }
 
@@ -200,36 +169,31 @@ pub struct Story;
 #[async_trait]
 impl WriteTool for Story {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
-        const EITHER: &str = "Give either an image or the number of one of our posts.";
-        let arguments = &call.arguments.0;
-        let image = arguments["image_url"].as_str().map(str::trim).filter(|url| !url.is_empty());
-        let number = &arguments["post_number"];
-        let (field, url, featured) = match (image, number.is_null()) {
-            (Some(image), true) => ("image_url", image.to_owned(), None),
-            (None, false) => {
-                let place = number.as_u64().and_then(|number| usize::try_from(number).ok());
-                let place = place.and_then(|number| number.checked_sub(1));
-                let mut posts = recent(app).await?;
-                let post = place
-                    .filter(|place| *place < posts.len())
-                    .map(|place| posts.swap_remove(place))
-                    .ok_or(invalid("There is no post with that number in the latest ten."))?;
-                let field = if post.is_video { "video_url" } else { "image_url" };
-                let url = post.url.ok_or(invalid(
-                    "That post has several images, and Dobby can't make a story of those.",
-                ))?;
-                (field, url, Some(post.caption))
-            }
-            _ => return Err(invalid(EITHER)),
-        };
+        let number = &call.arguments.0["post_number"];
+        if number.is_null() {
+            return Err(no_pictures());
+        }
+        let place = number.as_u64().and_then(|number| usize::try_from(number).ok());
+        let place = place.and_then(|number| number.checked_sub(1));
+        let mut posts = recent(app).await?;
+        let post = place
+            .filter(|place| *place < posts.len())
+            .map(|place| posts.swap_remove(place))
+            .ok_or(invalid("There is no post with that number in the latest ten."))?;
+        let field = if post.is_video { "video_url" } else { "image_url" };
+        let url = post.url.ok_or(invalid(
+            "That post has several images, and Dobby can't make a story of those.",
+        ))?;
         check_media_url(&url)?;
         let account = account(app).await?;
-        let mut card = card("story", &account);
-        if let Some(caption) = featured {
-            let caption = if caption.is_empty() { "(no caption)" } else { &caption };
-            card = card.then("\nIt shows the image or video of our post:").exact(caption);
-        }
-        let card = card.then("\nImage or video:").exact(&url);
+        let caption = if post.caption.is_empty() { "(no caption)" } else { &post.caption };
+        let question =
+            format!("Publish this story on Instagram as @{}? Everyone can see it.", account.name);
+        let card = Message::new(question)
+            .then("\nIt shows the image or video of our post:")
+            .exact(caption)
+            .then("Image or video:")
+            .exact(&url);
         let parameters = json!({"account": account.id, field: url});
         Ok(Proposal { parameters: Hidden(parameters), card })
     }

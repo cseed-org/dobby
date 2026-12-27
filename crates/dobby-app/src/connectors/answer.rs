@@ -32,6 +32,11 @@ pub fn list<'a>(answer: &'a Value, names: &[&str]) -> Option<&'a Vec<Value>> {
     names.iter().find_map(|name| answer.get(name)?.as_array())
 }
 
+/// Whether the answer says so in this field.
+pub fn is_true(answer: &Value, name: &str) -> bool {
+    inner(answer).get(name).is_some_and(|value| *value == true)
+}
+
 /// Where the next page starts, in the way of Meta's API. `None` on the last page.
 pub fn after(answer: &Value) -> Option<&str> {
     // Next to a `data` that is the list itself, or in the wrapper.

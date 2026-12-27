@@ -184,7 +184,12 @@ impl WriteTool for Add {
 /// The question, with the document's exact title and a link to check that it is the right one.
 fn named(question: &str, document: &Document) -> Result<Message> {
     let card = Message::new(question).then(" ").cite(document.link()?);
-    Ok(card.exact(&document.title))
+    let card = card.exact(&document.title);
+    Ok(if document.is_ours {
+        card
+    } else {
+        card.then("**Careful:** this file belongs to someone else, not to the club's account.\n")
+    })
 }
 
 /// The one file in Drive with this title. Not a folder: the card would not show what is in it.
