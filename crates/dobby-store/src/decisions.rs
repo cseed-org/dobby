@@ -20,6 +20,7 @@ use rusqlite::{
     types::{FromSql, FromSqlError, FromSqlResult, ValueRef},
 };
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,6 +120,44 @@ impl Decisions<'_> {
                      ORDER BY d.decided_at DESC, d.id DESC LIMIT ?3"
                 ))?
                 .query_map(params![visible, to_ms(since), limit], decision)?
+                .collect()
+            })
+            .await
+    }
+
+    /// Where something was decided in that time that nothing replaced, start included and end not. For
+    /// asking Discord who can see it, before [`made`](Self::made).
+    pub async fn places_made(self, time: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
+        self.0
+            .read("listing the places of decisions", move |db| {
+                db.prepare_cached(
+                    "SELECT DISTINCT channel_id, parent_id FROM readable_decisions
+                     WHERE decided_at >= ?1 AND decided_at < ?2 AND superseded_by IS NULL
+                         AND channel_id IS NOT NULL ORDER BY channel_id",
+                )?
+                .query_map([to_ms(time.start), to_ms(time.end)], |row| place(row, 0))?
+                .collect()
+            })
+            .await
+    }
+
+    /// What was decided there in that time and nothing replaced, the latest first.
+    pub async fn made(
+        self,
+        visible: &VisibleChannels,
+        time: Range<Timestamp>,
+        limit: u32,
+    ) -> Result<Vec<Decision>> {
+        let visible = visible_json(visible);
+        self.0
+            .read("reading the decisions of a time", move |db| {
+                db.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM readable_decisions AS d
+                     WHERE d.decided_at >= ?2 AND d.decided_at < ?3 AND d.superseded_by IS NULL
+                         AND d.channel_id IN (SELECT value FROM json_each(?1))
+                     ORDER BY d.decided_at DESC, d.id DESC LIMIT ?4"
+                ))?
+                .query_map(params![visible, to_ms(time.start), to_ms(time.end), limit], decision)?
                 .collect()
             })
             .await

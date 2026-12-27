@@ -81,6 +81,25 @@ async fn decisions_are_found_only_in_visible_channels() {
     assert_eq!(still, [friday, monday]);
 }
 
+#[tokio::test]
+async fn the_decisions_of_a_time_leave_out_replaced_ones() {
+    let (store, _folder, [friday, monday, sunday]) = world().await;
+    let decisions = store.decisions();
+    let found = async |channels: &[u64], from, until| -> (Vec<u64>, Vec<DecisionId>) {
+        let time = at(from)..at(until);
+        let places = decisions.places_made(time.clone()).await.unwrap();
+        let made = decisions.made(&seeing(channels), time, 9).await.unwrap();
+        let places = places.iter().map(|place| place.id.get()).collect();
+        (places, made.iter().map(|one| one.id).collect())
+    };
+    assert_eq!(found(&[2, 3], 5, 7).await, (vec![2], vec![monday, friday]));
+    assert_eq!(found(&[2, 3], 6, 8).await, (vec![2, 3], vec![sunday, monday]));
+    assert_eq!(found(&[2], 5, 8).await.1, [monday, friday], "the other channel is hidden");
+    decisions.same_matter(friday, monday).await.unwrap();
+    assert_eq!(found(&[2, 3], 5, 6).await, (vec![], vec![]));
+    assert_eq!(found(&[2], 5, 8).await.1, [monday]);
+}
+
 #[test]
 fn a_status_is_named_only_when_it_is_not_settled() {
     use DecisionStatus::{Decided, Proposed, Unclear};
