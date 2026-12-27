@@ -139,7 +139,7 @@ async fn connect(
                 report_close(frame.as_ref());
                 continue;
             }
-            Event::InteractionCreate(interaction) => {
+            Event::InteractionCreate(interaction) if is_ours(guild(interaction.guild_id)) => {
                 let (connection, app) = (Arc::clone(&connection), Arc::clone(&app));
                 let tasks = app.tasks.clone();
                 let work = tasks.spawn(async move {
@@ -232,7 +232,7 @@ async fn register(connection: Arc<Connection>, app: Arc<App>, application: Id<Ap
     let commands = app.registry.discord_commands();
     let mut pauses = REGISTER_AGAIN.into_iter();
     loop {
-        let error = match connection.register(application, &commands).await {
+        let error = match connection.register(application, commands.clone()).await {
             Ok(()) => {
                 tracing::info!(count = commands.len(), "the commands are registered");
                 return;

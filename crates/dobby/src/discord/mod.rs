@@ -18,7 +18,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use twilight_http::Client;
 use twilight_model::{
-    application::command::Command,
+    application::{command::Command, interaction::InteractionContextType},
     id::{Id, marker::ApplicationMarker},
 };
 use url::Url;
@@ -71,16 +71,25 @@ impl Connection {
         self.token.expose_secret().to_owned()
     }
 
+    /// Discord shows a server's own commands only there, so these are for everywhere, limited to
+    /// servers and DMs with Dobby.
     async fn register(
         &self,
         application: Id<ApplicationMarker>,
-        commands: &[Command],
+        mut commands: Vec<Command>,
     ) -> Result<()> {
         let guild = Id::new_checked(self.guild.get());
         let guild = guild.ok_or(Error::new(ErrorKind::InvalidInput, "reading the server's ID"))?;
+        for command in &mut commands {
+            command.contexts =
+                Some(vec![InteractionContextType::Guild, InteractionContextType::BotDm]);
+        }
         let interaction = self.http.interaction(application);
-        let request = interaction.set_guild_commands(guild, commands);
-        error::list("registering the commands", request).await.map(drop)
+        let request = interaction.set_global_commands(&commands);
+        error::list("registering the commands", request).await?;
+        // An earlier program may have left some for the server, which would show twice.
+        let request = interaction.set_guild_commands(guild, &[]);
+        error::list("removing the server's old commands", request).await.map(drop)
     }
 }
 
