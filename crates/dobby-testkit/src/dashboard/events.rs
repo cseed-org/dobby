@@ -26,7 +26,7 @@ impl World {
         };
         let (from, to) = (day("from")?, day("to")?);
         let search = call.query("q").unwrap_or_default().to_lowercase();
-        let zone = if call.officer.is_some() { self.zone.clone() } else { club_zone() };
+        let zone = if when != "?" { self.zone.clone() } else { club_zone() };
         let dated = |event: Value| Some((event_start(&event)?, event));
         let mut events: Vec<(Timestamp, Value)> =
             self.list("event").into_iter().filter_map(dated).collect();
@@ -86,7 +86,7 @@ impl World {
             change["tentativeTo"] = Value::Null;
         } else if change.get("startsAt").is_some() {
             change["endsAt"] = Value::Null;
-        } else if !all["startsAt"].is_null()
+        } else if officer.is_empty()
             && (change["tentativeFrom"].is_string() || change["tentativeTo"].is_string())
         {
             return Err(invalid());
