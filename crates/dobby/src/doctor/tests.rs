@@ -245,7 +245,7 @@ async fn a_wrong_clock_is_named_with_how_wrong_it_is() {
         (-25, None),
         (45, Some("45 seconds fast")),
         (-630, Some("10 minutes slow")),
-        (7500, Some("125 minutes fast")),
+        (7500, Some("2 hours fast")),
         (3 * 86_400 + 60, Some("3 days fast")),
     ] {
         let (_folder, services, config) = healthy().await;
