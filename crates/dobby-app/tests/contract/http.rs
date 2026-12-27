@@ -157,3 +157,14 @@ async fn a_look_shows_a_refusal_and_reads_only_so_much() {
         assert_eq!(error.kind(), ErrorKind::Unavailable);
     }
 }
+
+#[tokio::test]
+async fn a_request_sent_without_the_helpers_does_not_panic() {
+    let server = MockServer::start().await;
+    let moved = ResponseTemplate::new(303).insert_header("location", "/result");
+    Mock::given(path("/start")).respond_with(moved).mount(&server).await;
+    Mock::given(path("/result")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+    let http = Http::following_results(LIMIT).unwrap();
+    let response = http.request(Method::POST, &(server.uri() + "/start")).send().await;
+    assert_eq!(response.unwrap().status(), 200);
+}
