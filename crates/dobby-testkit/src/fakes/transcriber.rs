@@ -16,12 +16,18 @@ pub struct TranscriberState {
     /// What the next finished recording says.
     pub segments: Vec<Segment>,
     pub samples_heard: usize,
+    /// What is finished already while the recording goes on.
+    pub finished: Vec<Segment>,
+    pub starts: usize,
 }
 
 #[async_trait]
 impl Transcriber for FakeTranscriber {
     async fn start(&self) -> Result<Box<dyn TranscriptionSession>> {
-        self.0.call(|_| Ok(Box::new(FakeSession(self.clone())) as Box<dyn TranscriptionSession>))
+        self.0.call(|state| {
+            state.starts += 1;
+            Ok(Box::new(FakeSession(self.clone())) as Box<dyn TranscriptionSession>)
+        })
     }
 }
 
@@ -34,6 +40,10 @@ impl TranscriptionSession for FakeSession {
             state.samples_heard += samples.len();
             Ok(())
         })
+    }
+
+    async fn heard(&mut self) -> Result<Vec<Segment>> {
+        Ok(self.0.edit(|state| std::mem::take(&mut state.finished)))
     }
 
     async fn finish(self: Box<Self>) -> Result<Vec<Segment>> {

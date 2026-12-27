@@ -1,0 +1,494 @@
+// The recorder. Sound that Dobby hasn't confirmed is only in this page's memory, never in the browser's
+// storage.
+"use strict";
+
+const RATE = 16000;
+const PIECE = 5 * RATE;
+/** Half an hour of sound that waits for the connection: about 60 MB. */
+const MOST_WAITING = 360;
+/** More than this between two batches, and something was missed. */
+const MISSED_MS = 2000;
+const TOO_QUIET = 0.004;
+const TOO_LOUD = 0.98;
+
+const id = (name) => document.getElementById(name);
+const page = id("recorder").dataset;
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+let context, stream, source, node, screenLock;
+/** "before", "recording", "paused", "stopping" or "over". */
+let state = "before";
+let key = "";
+/** When the recording began, by this computer's clock. */
+let began = 0;
+let longest = 0;
+
+/** The piece that is being filled. */
+let parts = [];
+let filled = 0;
+let startsAt = 0;
+/** Where the last sound ended, and why there is none after it. */
+let soundEnd = null;
+let gap = "away";
+
+/** Pieces that Dobby hasn't confirmed, in order. */
+let waiting = [];
+let nextNumber = 0;
+let sending = false;
+let lastAnswer = 0;
+let trouble = false;
+let wake = () => {};
+
+function say(element, text) {
+  // Told again, a screen reader would repeat it.
+  if (element.textContent !== text) element.textContent = text;
+  element.hidden = !text;
+}
+
+function show(name) {
+  for (const part of ["before", "during", "after"]) id(part).hidden = part !== name;
+}
+
+// ---------- Microphone ----------
+
+async function listen() {
+  const chosen = id("microphone").value;
+  const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: true };
+  if (chosen) audio.deviceId = { exact: chosen };
+  const heard = await navigator.mediaDevices.getUserMedia({ audio });
+  stream?.getTracks().forEach((track) => track.stop());
+  stream = heard;
+  const [track] = stream.getAudioTracks();
+  track.addEventListener("ended", () => hearAgain());
+  if (!context) {
+    context = new AudioContext();
+    await context.audioWorklet.addModule("/recorder-microphone.js");
+    context.addEventListener("statechange", () => hearAgain());
+    node = new AudioWorkletNode(context, "microphone", {
+      channelCount: 1,
+      channelCountMode: "explicit",
+      outputChannelCount: [1],
+    });
+    node.port.onmessage = ({ data }) => hear(data);
+    // It gives only silence, but without an output some browsers don't run it.
+    node.connect(context.destination);
+  }
+  source?.disconnect();
+  source = context.createMediaStreamSource(stream);
+  source.connect(node);
+  await context.resume();
+  await listMicrophones(track);
+}
+
+async function listMicrophones(track) {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const now = track.getSettings().deviceId;
+  const options = devices.filter((device) => device.kind === "audioinput").map((device, at) => {
+    const name = device.label || `Microphone ${at + 1}`;
+    return new Option(name, device.deviceId, false, device.deviceId === now);
+  });
+  id("microphone").replaceChildren(...options);
+  id("choice").hidden = options.length < 2;
+}
+
+function microphoneProblem(error) {
+  if (error.name === "NotAllowedError") {
+    return "The browser may not use the microphone. Allow it in the browser's settings for this page, then try again.";
+  }
+  if (error.name === "NotFoundError" || error.name === "OverconstrainedError") {
+    return "There is no such microphone. Connect one, then try again.";
+  }
+  return "The microphone doesn't work. Another app may be using it. Close that app, then try again.";
+}
+
+async function testMicrophone() {
+  try {
+    await listen();
+    say(id("microphone-problem"), "");
+    id("level-test").hidden = false;
+    id("test").hidden = true;
+  } catch (error) {
+    say(id("microphone-problem"), microphoneProblem(error));
+    id("level-test").hidden = true;
+    id("test").hidden = false;
+  }
+  mayStart();
+}
+
+/** After a call, a locked screen or an unplugged microphone. */
+let trying = false;
+async function hearAgain() {
+  const isDeaf = () => context.state !== "running" || stream.getAudioTracks()[0].readyState === "ended";
+  if (trying || !["recording", "paused"].includes(state) || !isDeaf()) return;
+  trying = true;
+  try {
+    if (stream.getAudioTracks()[0].readyState === "ended") await listen();
+    // Without a tap, a phone may never answer.
+    await Promise.race([context.resume(), wait(1500)]);
+  } catch {
+    // The button is there.
+  }
+  trying = false;
+  id("deaf").hidden = !isDeaf();
+}
+
+// ---------- Sound ----------
+
+const quiet = { since: Date.now(), loud: [] };
+
+function hear({ samples, level, peak, until }) {
+  if (stream.getAudioTracks()[0].muted) return;
+  const meter = state === "before" ? id("test-level") : id("level");
+  // As ears do: half as loud is not half of the line.
+  meter.value = Math.max(0, Math.min(1, 1 + Math.log10(Math.max(level, 1e-6)) / 2.5));
+  warn(level, peak, until);
+  if (state === "recording") keep(samples, until - began);
+}
+
+function warn(level, peak, now) {
+  if (level > TOO_QUIET) quiet.since = now;
+  quiet.loud.push(peak >= TOO_LOUD);
+  if (quiet.loud.length > 50) quiet.loud.shift();
+  const loud = quiet.loud.filter(Boolean).length > 10;
+  const seconds = state === "before" ? 4 : 20;
+  let text = "";
+  if (loud) text = "Too loud. Move the microphone a little away.";
+  else if (now - quiet.since > seconds * 1000) text = "Dobby hears almost nothing. Is this the right microphone, and is it close enough?";
+  else if (state === "before") text = "Dobby hears you.";
+  say(state === "before" ? id("test-says") : id("level-says"), text);
+}
+
+function keep(samples, end) {
+  const length = (samples.length * 1000) / RATE;
+  if (soundEnd !== null && end - length - soundEnd > MISSED_MS) {
+    finishPiece();
+    soundEnd = null;
+  }
+  // Between two gaps the samples are the clock.
+  if (soundEnd === null) startsAt = Math.max(0, end - length);
+  else if (filled === 0) startsAt = soundEnd;
+  soundEnd = (soundEnd ?? startsAt) + length;
+  parts.push(samples);
+  filled += samples.length;
+  if (filled >= PIECE) finishPiece();
+}
+
+function finishPiece() {
+  if (filled === 0) return;
+  if (waiting.length >= MOST_WAITING) {
+    // What comes next says that something is missing before it.
+    parts = [];
+    filled = 0;
+    gap = "lost";
+    lostSound = true;
+    return showWaiting();
+  }
+  const sound = new Int16Array(filled);
+  let at = 0;
+  for (const part of parts) {
+    sound.set(part, at);
+    at += part.length;
+  }
+  waiting.push({ number: nextNumber++, at: Math.round(startsAt), gap, sound });
+  parts = [];
+  filled = 0;
+  gap = "away";
+  send();
+}
+let lostSound = false;
+
+// ---------- Sending ----------
+
+async function ask(method, path, body) {
+  const answer = await fetch(path, {
+    method,
+    body,
+    headers: { "X-Dobby-Key": key },
+    signal: AbortSignal.timeout(40000),
+  });
+  const said = await answer.json().catch(() => ({}));
+  if (answer.ok) lastAnswer = Date.now();
+  return { status: answer.status, ...said };
+}
+
+async function send() {
+  if (sending) return;
+  sending = true;
+  let tries = 0;
+  while (waiting.length > 0 && state !== "over") {
+    const [first] = waiting;
+    let answer;
+    try {
+      const { number, at, gap: why, sound } = first;
+      answer = await ask("PUT", `/recorder/pieces/${number}?at=${at}&gap=${why}`, sound);
+    } catch {
+      answer = { status: 0 };
+    }
+    if (answer.ended || answer.status === 410 || answer.status === 403) {
+      over(answer);
+      break;
+    }
+    if (answer.status === 200) {
+      waiting = waiting.filter((piece) => piece.number >= answer.next);
+      tries = 0;
+      trouble = false;
+    } else {
+      tries++;
+      trouble = tries > 1;
+      if (answer.status === 400 && tries >= 3) {
+        // Dobby will never take it. The rest moves up.
+        waiting.shift();
+        for (const piece of waiting) piece.number--;
+        nextNumber--;
+        if (waiting.length > 0) waiting[0].gap = "lost";
+        else gap = "lost";
+        lostSound = true;
+        tries = 0;
+      }
+      showWaiting();
+      await Promise.race([wait(Math.min(15000, 1000 * 2 ** tries)), new Promise((done) => (wake = done))]);
+    }
+    showWaiting();
+  }
+  sending = false;
+}
+
+function showWaiting() {
+  const seconds = waiting.length * 5;
+  let text = "";
+  if (trouble) {
+    const time = seconds < 120 ? `${seconds} seconds` : `${Math.floor(seconds / 60)} minutes`;
+    text = `No connection to Dobby. The last ${time} wait on this device. Keep this tab open: they are sent when the connection is back.`;
+  }
+  if (lostSound && waiting.length >= MOST_WAITING) {
+    text = "No connection to Dobby for half an hour. New sound is lost until it is back. The sound before that waits here.";
+  }
+  say(id("connection"), text);
+  if (state === "stopping") {
+    say(id("sending"), waiting.length > 0 ? `Sending the last ${seconds} seconds of sound.` : "Everything has arrived.");
+    id("give-up").hidden = !trouble;
+  }
+}
+
+// ---------- Course ----------
+
+function mayStart() {
+  id("start").disabled = !(id("agreed").checked && stream && !id("level-test").hidden);
+}
+
+async function start() {
+  id("start").disabled = true;
+  say(id("start-problem"), "Dobby is getting ready. This can take a minute.");
+  let answer;
+  try {
+    const form = new URLSearchParams({ key: page.key, meeting: page.meeting, agreed: "yes" });
+    answer = await ask("POST", "/recorder/start", form);
+  } catch {
+    answer = { status: 0 };
+  }
+  if (answer.status !== 200) {
+    say(id("start-problem"), answer.says || "Dobby doesn't answer. Check the connection, then try again.");
+    return mayStart();
+  }
+  say(id("start-problem"), "");
+  key = answer.key;
+  nextNumber = answer.next;
+  began = Date.now() - answer.elapsedMs;
+  longest = answer.longestMs;
+  quiet.since = Date.now();
+  state = "recording";
+  show("during");
+  id("during-title").focus();
+  keepScreenOn();
+  tick();
+  setInterval(tick, 1000);
+}
+
+async function keepScreenOn() {
+  if (document.visibilityState !== "visible" || !["recording", "paused"].includes(state)) return;
+  try {
+    screenLock = await navigator.wakeLock.request("screen");
+    say(id("screen"), "");
+  } catch {
+    say(id("screen"), "This browser can't keep the screen on. Turn off the automatic lock in the device's settings.");
+  }
+}
+
+function clock(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const two = (value) => String(value).padStart(2, "0");
+  return `${Math.floor(seconds / 3600)}:${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
+}
+
+function tick() {
+  if (!["recording", "paused"].includes(state)) return;
+  const passed = Date.now() - began;
+  id("time").textContent = clock(passed);
+  const left = longest - passed;
+  const minutes = Math.ceil(left / 60000);
+  say(id("time-left"), minutes <= 10 ? `Three hours are the longest. The recording ends in ${minutes === 1 ? "a minute" : `${minutes} minutes`}.` : "");
+  if (left <= 0) return stop();
+  hearAgain();
+  if (Date.now() - Math.max(lastAnswer, asked) > 45000) stillThere();
+}
+
+/** During a pause Dobby would think that nobody is there. */
+let asked = 0;
+async function stillThere() {
+  asked = Date.now();
+  if (sending) return;
+  try {
+    const answer = await ask("POST", "/recorder/still-there");
+    if (answer.ended || answer.status === 410) over(answer);
+  } catch {
+    // The next one may arrive.
+  }
+}
+
+function pause() {
+  if (state === "recording") {
+    finishPiece();
+    state = "paused";
+    soundEnd = null;
+    gap = "paused";
+  } else {
+    state = "recording";
+    quiet.since = Date.now();
+  }
+  const isPaused = state === "paused";
+  id("during-title").textContent = isPaused ? "Paused" : "Recording";
+  id("during").classList.toggle("paused", isPaused);
+  id("pause").textContent = isPaused ? "Go on" : "Pause";
+  say(id("say-it"), isPaused ? "Nothing is recorded until you press Go on. The pause is marked in the notes." : id("say-it").dataset.says);
+}
+
+function letGo() {
+  stream?.getTracks().forEach((track) => track.stop());
+  context?.close();
+  screenLock?.release().catch(() => {});
+}
+
+async function stop() {
+  if (!["recording", "paused"].includes(state)) return;
+  finishPiece();
+  state = "stopping";
+  letGo();
+  show("after");
+  id("after-title").focus();
+  showWaiting();
+  while (state === "stopping" && (sending || waiting.length > 0)) {
+    send();
+    await wait(300);
+  }
+  if (state === "stopping") await end(`?pieces=${nextNumber}`);
+}
+
+async function end(query) {
+  for (let tries = 0; ; tries++) {
+    try {
+      const answer = await ask("POST", `/recorder/stop${query}`);
+      if (answer.status === 200 || answer.status === 410) break;
+    } catch {
+      // Again. Without it, Dobby ends the recording by itself after 15 minutes.
+    }
+    say(id("sending"), "No connection to Dobby. Trying again.");
+    await wait(Math.min(15000, 1000 * 2 ** tries));
+  }
+  await follow();
+}
+
+/** Dobby takes no more sound. */
+function over(answer) {
+  if (state === "over") return;
+  const wasStopping = state === "stopping";
+  state = "over";
+  waiting = [];
+  letGo();
+  show("after");
+  if (answer.ended) {
+    if (!wasStopping) say(id("why"), "Dobby ended this recording. What had arrived is kept. The reason may be that you were away for 15 minutes, or that the meeting isn't yours to record any more.");
+    return follow();
+  }
+  id("after-title").textContent = "This tab doesn't record any more";
+  say(id("sending"), answer.says || "This recording goes on in another tab, or was deleted.");
+  id("after-title").focus();
+}
+
+async function follow() {
+  state = "over";
+  waiting = [];
+  id("give-up").hidden = true;
+  say(id("sending"), "Dobby is turning the last of the sound into text.");
+  for (;;) {
+    let answer = { status: 0 };
+    try {
+      answer = await ask("POST", "/recorder/progress");
+    } catch {
+      // Again.
+    }
+    if (answer.status === 410) {
+      return say(id("sending"), "The meeting was deleted in the dashboard, and so was everything that Dobby heard.");
+    }
+    if (answer.gaps) showGaps(answer.gaps);
+    if (answer.state === "heard") {
+      say(id("sending"), "The sound is text now and is deleted. Dobby writes the notes. Your draft will be in the dashboard in a few minutes, and only you see it. You can close this tab.");
+      id("to-draft").hidden = false;
+      return;
+    }
+    if (answer.state === "failed") {
+      say(id("sending"), "Dobby couldn't turn the sound into text, and it is gone. Nothing of this meeting is kept. You can write the notes by hand in the dashboard.");
+      id("to-draft").hidden = false;
+      return;
+    }
+    await wait(3000);
+  }
+}
+
+function showGaps(gaps) {
+  const why = {
+    paused: "paused",
+    away: "nothing was heard: the tab was closed, the screen was locked or another app was open",
+    lost: "sound was lost, and some words can be missing",
+  };
+  const lines = gaps.map((gap) => {
+    const line = document.createElement("li");
+    const to = gap.toMs - gap.fromMs >= 1000 ? ` to ${clock(gap.toMs)}` : "";
+    line.textContent = `${clock(gap.fromMs)}${to}: ${why[gap.why]}`;
+    return line;
+  });
+  id("gaps").replaceChildren(...lines);
+  id("missing").hidden = lines.length === 0;
+}
+
+// ---------- The page ----------
+
+if (navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) {
+  id("test").disabled = false;
+  id("test").addEventListener("click", testMicrophone);
+  id("microphone").addEventListener("change", testMicrophone);
+  id("agreed").addEventListener("change", mayStart);
+  id("start").addEventListener("click", start);
+  id("pause").addEventListener("click", pause);
+  id("stop").addEventListener("click", stop);
+  id("hear-again").addEventListener("click", hearAgain);
+  id("give-up").addEventListener("click", () => {
+    state = "over";
+    waiting = [];
+    wake();
+    end("");
+  });
+  addEventListener("online", () => wake());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    keepScreenOn();
+    hearAgain();
+  });
+  addEventListener("beforeunload", (event) => {
+    if (["recording", "paused", "stopping"].includes(state)) event.preventDefault();
+  });
+  // A browser keeps ticks when a page is loaded again. Everyone has to be asked again.
+  id("agreed").checked = false;
+  mayStart();
+} else {
+  say(id("microphone-problem"), "This browser can't record. Open this page in a current Chrome, Edge, Firefox or Safari.");
+}

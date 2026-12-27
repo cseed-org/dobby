@@ -145,7 +145,16 @@ stored in UTC. Schedules also keep their time zone and local time, so 9:00 stays
 
 ## Meetings
 
-1. The recorder is its own HTTPS page, opened from Dobby's page. It sends audio in short numbered pieces.
+1. The recorder is its own HTTPS page, `/recorder?meeting=<id>`, opened from the dashboard's Meeting Notes tab. It is the only
+   page of Dobby's with scripts, exactly two of them. It makes 16 kHz mono 16-bit samples itself, so Dobby never reads a
+   browser's audio format, and sends them in numbered pieces of five seconds. Each one stays in the page's memory until Dobby
+   has confirmed it. Dobby counts them once and in order.
+   - The club has one recording at a time. It ends when the officer stops it, after three hours, after 15 minutes without a
+     sign of the browser, or when the dashboard says that they may not record it. Dobby asks that every minute; no answer
+     doesn't end it.
+   - Being signed in lasts an hour, a recording longer. So a recording has its own cookie and key, which are good only for its
+     sound. Going on in another tab gives new ones, and the old ones stop working.
+   - Pauses, a closed tab and lost sound are kept as gaps, for the notes.
 2. The audio stays in locked memory while `dobby-transcribe` turns it into text.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.

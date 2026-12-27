@@ -32,10 +32,11 @@ pub const PLACE: &str = "/audit";
 const ENTRIES: u32 = 50;
 
 /// As kept in the log, and as people read it.
-const AREAS: [(&str, &str); 4] = [
+const AREAS: [(&str, &str); 5] = [
     ("setting", "Settings"),
     ("memory", "Channels that Dobby remembers"),
     ("task", "Tasks"),
+    ("recording", "Recordings of meetings"),
     ("action", "Everything with a card"),
 ];
 

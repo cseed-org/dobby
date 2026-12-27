@@ -14,6 +14,12 @@ pub trait TranscriptionSession: Send {
     /// The next audio: 16 kHz mono signed 16-bit samples, at most 30 seconds.
     async fn push(&mut self, samples: &[i16]) -> Result<()>;
 
-    /// Ends the recording and returns everything said, in order.
+    /// What was said and is finished since this was asked last, in order. What it returned, `finish`
+    /// leaves out. Without it, everything comes at the end, and a restart of Dobby loses it all.
+    async fn heard(&mut self) -> Result<Vec<Segment>> {
+        Ok(Vec::new())
+    }
+
+    /// Ends the recording and returns the rest of what was said, in order.
     async fn finish(self: Box<Self>) -> Result<Vec<Segment>>;
 }

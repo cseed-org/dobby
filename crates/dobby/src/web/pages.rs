@@ -8,7 +8,7 @@ use dobby_app::{
 use dobby_core::{
     access::AccessLevel,
     ids::{ChannelId, RoleId},
-    ports::connectors::ConnectionStatus,
+    ports::{connectors::ConnectionStatus, meeting_notes::NotesDraft},
     schedule::Weekday,
 };
 use dobby_store::{DigestEnd, LastDigest};
@@ -496,4 +496,114 @@ pub fn confirm_forget(
         p { a href="/settings#memory" { "Keep them" } }
     };
     frame("Turn memory off?", Some((visitor, "/settings")), &content)
+}
+
+const ANNOUNCEMENT: &str =
+    "We are recording this meeting, so that Dobby can write the notes. Is everyone OK with that?";
+
+/// The recorder. Its script fills it with life; every text that people need before that is here.
+pub fn recorder(key: &str, meeting: &str, draft: &NotesDraft, url: &str, goes_on: bool) -> Markup {
+    let content = html! {
+        noscript { p class="notice" { "The recorder needs JavaScript." } }
+        div id="recorder" data-key=(key) data-meeting=(meeting) {
+            section {
+                h2 { (draft.title.expose()) }
+                @if let Some(event) = &draft.event { p { "Event: " (event.expose()) } }
+                @if !draft.attendees.is_empty() {
+                    p { "There: " (draft.attendees.iter().map(|name| name.expose()).collect::<Vec<_>>().join(", ")) }
+                }
+                p class="quiet" { "Something wrong? Change it in the dashboard, also later." }
+            }
+            (before_recording(goes_on))
+            (during_recording())
+            (after_recording(url))
+        }
+        script src="/recorder.js" defer {}
+    };
+    frame("Record a meeting", None, &content)
+}
+
+fn before_recording(goes_on: bool) -> Markup {
+    html! {
+        div id="before" {
+            @if goes_on {
+                p class="notice" {
+                    "This recording is still open. Go on here if its tab was closed. What was said in between is \
+                     missing, and the notes will say so."
+                }
+            }
+            section {
+                h2 { "1. Microphone" }
+                p {
+                    "Put the phone or computer in the middle of the table, with its microphone free. Plug it in: the \
+                     screen has to stay on."
+                }
+                button id="test" class="plain" disabled { "Test the microphone" }
+                p id="microphone-problem" class="notice" role="alert" hidden {}
+                div id="level-test" hidden {
+                    div id="choice" hidden { label { "Microphone" select id="microphone" {} } }
+                    label { "Say something" meter id="test-level" min="0" max="1" {} }
+                    p id="test-says" role="status" {}
+                }
+            }
+            section {
+                h2 { "2. Everyone's agreement" }
+                p {
+                    "Dobby turns the sound into text on its own machine and never stores the sound. On the way there, it \
+                     can pass through Cloudflare. The text goes to the club's language model for the notes, and is \
+                     deleted after that, at the latest after a day."
+                }
+                label class="tick" { input type="checkbox" id="agreed"; "Everyone here agreed to be recorded" }
+                p class="quiet" { "Dobby notes that you confirmed this, and when." }
+            }
+            p id="start-problem" role="status" {}
+            button id="start" disabled {
+                @if goes_on { "Go on recording" } @else { "Start recording" }
+            }
+        }
+    }
+}
+
+fn during_recording() -> Markup {
+    let say_it = format!(
+        "Say it now, so that it is recorded: “{ANNOUNCEMENT}” Say it again when someone comes later."
+    );
+    html! {
+        div id="during" hidden {
+            section {
+                h2 id="during-title" tabindex="-1" { "Recording" }
+                p id="time" role="timer" aria-label="Recorded for" { "0:00:00" }
+                label { "What Dobby hears" meter id="level" min="0" max="1" {} }
+                p id="level-says" class="notice" role="status" hidden {}
+                p id="connection" class="notice" role="status" hidden {}
+                p id="time-left" class="notice" role="status" hidden {}
+                div id="deaf" class="notice" role="alert" hidden {
+                    p { "Dobby hears nothing now: a call, the lock screen or another app took the microphone." }
+                    button id="hear-again" { "Listen again" }
+                }
+                div class="buttons" {
+                    button id="pause" class="plain" { "Pause" }
+                    button id="stop" { "Stop" }
+                }
+            }
+            p id="say-it" class="notice done" role="status" data-says=(say_it) { (say_it) }
+            p { "Keep this screen open. When the phone is locked or another app is open, Dobby hears nothing." }
+            p id="screen" class="notice" role="status" hidden {}
+        }
+    }
+}
+
+fn after_recording(url: &str) -> Markup {
+    html! {
+        div id="after" hidden {
+            section {
+                h2 id="after-title" tabindex="-1" { "The recording has ended" }
+                p id="why" role="status" hidden {}
+                p id="sending" role="status" {}
+                button id="give-up" class="plain" hidden { "End without the rest" }
+                div id="missing" hidden { h3 { "What is missing" } ul id="gaps" {} }
+                p id="to-draft" hidden { a href=(url) { "Open the draft in the dashboard" } }
+            }
+        }
+    }
 }

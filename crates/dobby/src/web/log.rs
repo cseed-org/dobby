@@ -67,6 +67,12 @@ pub fn what(entry: &AuditEntry, names: &Names) -> String {
         "task.decline" => format!("Declined task {id}"),
         "task.done" => format!("Finished task {id}"),
         "task.remove" => format!("Deleted task {id}"),
+        "recording.start" => format!("Started recording {id} and confirmed that everyone agreed"),
+        "recording.go_on" => {
+            format!("Went on with recording {id} and confirmed that everyone agreed")
+        }
+        "recording.stop" => format!("Ended recording {id}"),
+        "recording.drop" => format!("Deleted recording {id}, because nothing waited for its notes"),
         other => format!("{other} {}", entry.subject),
     }
 }

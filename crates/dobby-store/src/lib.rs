@@ -18,6 +18,7 @@ mod jobs;
 pub mod meetings;
 mod messages;
 mod migrations;
+pub mod recordings;
 mod restore;
 mod search;
 mod settings;
@@ -169,6 +170,10 @@ impl Store {
 
     pub fn meetings(&self) -> meetings::Meetings<'_> {
         meetings::Meetings(self)
+    }
+
+    pub fn recordings(&self) -> recordings::Recordings<'_> {
+        recordings::Recordings(self)
     }
 
     pub fn audit(&self) -> Audit<'_> {

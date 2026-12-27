@@ -2,6 +2,7 @@ mod audit;
 mod disk;
 mod notices;
 mod notion;
+mod recorder;
 mod saving;
 mod welcome;
 
@@ -110,8 +111,11 @@ impl Browser {
         let response = self.router.clone().oneshot(request).await.unwrap();
         for cookie in response.headers().get_all(header::SET_COOKIE) {
             let cookie = cookie.to_str().unwrap();
-            assert!(cookie.contains("Secure; HttpOnly; SameSite=None; Partitioned"), "{cookie}");
             let (name, rest) = cookie.split_once('=').unwrap();
+            let is_recording = name == "__Host-dobby-recording";
+            let where_sent =
+                if is_recording { "SameSite=Strict" } else { "SameSite=None; Partitioned" };
+            assert!(cookie.contains(&format!("Secure; HttpOnly; {where_sent}")), "{cookie}");
             self.cookies.retain(|(known, _)| known != name);
             if !cookie.ends_with("Max-Age=0") {
                 self.cookies.push((name.into(), rest.split(';').next().unwrap().into()));

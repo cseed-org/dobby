@@ -8,7 +8,7 @@ use dobby_core::{
     ids::{ChannelId, MessageId, UserId},
     output::Message,
     ports::{
-        Connectors, Dashboard, Discord, Model, Transcriber,
+        Connectors, Dashboard, Discord, MeetingNotes, Model, Transcriber,
         connectors::{ConnectionStatus, ConnectorCall, Service},
         dashboard::{
             Approved, DesignStage, DesignType, EventChange, EventQuery, EventTime, Field, Invitee,
@@ -16,6 +16,7 @@ use dobby_core::{
             PurchaseStatus, PurchaseType, Reader, Receipt, Urgency,
         },
         discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage, ThreadInfo},
+        meeting_notes::NotesProgress,
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
     redaction::RedactedText,
@@ -332,5 +333,43 @@ async fn requests(port: &dyn Dashboard, there: &OnDashboard) {
 pub async fn transcriber(port: &dyn Transcriber) {
     let mut session = port.start().await.unwrap();
     session.push(&[0; 16_000]).await.unwrap();
+    assert_eq!(session.heard().await.unwrap(), []);
     assert_eq!(session.finish().await.unwrap(), []);
+}
+
+/// `meeting` waits to be recorded by `officer`, and `done` has its notes. `other` is an active officer who
+/// started neither, and `left` isn't an officer any more.
+pub async fn meeting_notes(
+    port: &dyn MeetingNotes,
+    (officer, other, left): (UserId, UserId, UserId),
+    meeting: &str,
+    done: &str,
+) {
+    let noted = port.meeting(officer, meeting).await.unwrap().unwrap();
+    assert!(noted.to_record().is_some() && noted.url.starts_with("https://"), "{noted:?}");
+    assert!(port.meeting(officer, done).await.unwrap().unwrap().to_record().is_none());
+    assert_eq!(port.meeting(officer, "unknown").await.unwrap(), None);
+    assert_eq!(port.meeting(other, meeting).await.unwrap(), None, "someone else's");
+    let refused = port.meeting(left, meeting).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::NotAllowed);
+
+    let failed = NotesProgress::Failed("Dobby could not turn the sound into text.");
+    let steps = [
+        ("contract-1", NotesProgress::Recording),
+        ("contract-1", NotesProgress::Recording),
+        ("contract-2", failed),
+        ("contract-3", NotesProgress::Processing),
+    ];
+    for (key, progress) in steps {
+        port.set_progress(officer, meeting, progress, key).await.unwrap();
+    }
+    for (who, meeting, kind) in [
+        (officer, done, ErrorKind::Conflict),
+        (officer, "unknown", ErrorKind::NotFound),
+        (other, meeting, ErrorKind::NotFound),
+        (left, meeting, ErrorKind::NotAllowed),
+    ] {
+        let refused = port.set_progress(who, meeting, NotesProgress::Recording, "contract-4").await;
+        assert_eq!(refused.unwrap_err().kind(), kind);
+    }
 }

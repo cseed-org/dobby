@@ -3,6 +3,7 @@
 
 mod connectors;
 mod dashboard;
+mod meeting_notes;
 mod model;
 mod redactor;
 mod transcriber;
@@ -23,6 +24,7 @@ pub fn app(config: &Config, store: Store) -> Result<Arc<App>> {
         dashboard: dashboard::connect(config)?,
         connectors: connectors::connect(config)?,
         transcriber: transcriber::connect(config)?,
+        meeting_notes: meeting_notes::connect(config)?,
     };
     Ok(Arc::new(App::new(services, Registry::new(&features::all())?)))
 }

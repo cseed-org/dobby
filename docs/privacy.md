@@ -16,8 +16,9 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 - It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
 - It answers you only from channels you can see at that moment. If you ask in a channel, everyone there can read the
   answer, so it uses only what all of them can see.
-- Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. Dobby never writes it to
-  disk or sends it to the model. **The transcript's text does go to the model.**
+- Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. If Dobby's page has its
+  address through a Cloudflare Tunnel, the audio passes through Cloudflare on the way. Dobby never writes it to disk or sends
+  it to the model. **The transcript's text does go to the model.**
 - What you delete in Discord is hidden in Dobby at once, then removed from its summaries and search. An older backup
   never holds the message, but can hold a summary that used it.
 
@@ -42,11 +43,12 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | An action that waits for approval, with its exact content, such as a post's text, an event's guests, or the address that gets a file | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits to be passed on, how often that failed, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
-| Meeting audio | In memory only, until the notes are made |
-| Meeting transcript | Until the notes are made, or 24 hours if that fails |
+| Meeting audio | In memory only, until it is text. What Dobby hasn't received yet is in the memory of the recorder's browser tab, never in the browser's storage |
+| Meeting transcript, with the times when nothing was recorded | Until the notes are made, or 24 hours if that fails. If the meeting is deleted or shared in the dashboard before that, Dobby deletes it within about a minute while the recording goes on. Never in a backup |
+| Who recorded a meeting | Their Discord ID, the dashboard's ID of the meeting, the times, and a fingerprint (hash) of the cookie that may send its sound. As long as the transcript. Never in a backup |
 | Meeting notes | In the officer dashboard |
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
-| Log of actions | Who did what and when, never the content. For something that waited for approval: who asked, approved or rejected, and its kind, such as "Shared a file in Drive", without the file's name or who got it. **This stays**, also after the content is deleted. For a change on Dobby's page also the old and the new value: a channel, the roles' access, the digest's day and time, or the time zone |
+| Log of actions | Who did what and when, never the content. For something that waited for approval: who asked, approved or rejected, and its kind, such as "Shared a file in Drive", without the file's name or who got it. **This stays**, also after the content is deleted. For a change on Dobby's page also the old and the new value: a channel, the roles' access, the digest's day and time, or the time zone. For a recording: who confirmed that everyone agreed, and when, without the meeting's title |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
 | Who is signed in to Dobby's page | Their Discord ID, until when they count as an admin, a fingerprint (hash) of their cookie, a random key for the page's forms, and the ID of the sign-in code. It counts for one hour, and is deleted when they sign out or at the next sign-in after that. Never in a backup |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services and of requests for summaries, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
