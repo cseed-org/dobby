@@ -24,6 +24,7 @@ pub mod topics;
 
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
 pub use audit::{Audit, AuditEntry};
+pub use backup::RESTORED_AT;
 pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
 pub use connector_health::{ConnectorHealth, HealthHour};
@@ -107,6 +108,14 @@ impl Store {
 
     pub fn changes(&self) -> Changes<'_> {
         Changes(self)
+    }
+
+    pub fn tasks(&self) -> tasks::Tasks<'_> {
+        tasks::Tasks(self)
+    }
+
+    pub fn meetings(&self) -> meetings::Meetings<'_> {
+        meetings::Meetings(self)
     }
 
     pub fn audit(&self) -> Audit<'_> {
