@@ -88,8 +88,9 @@ async fn run(case: &Case, model: Arc<dyn Model>) -> Vec<String> {
         .edit(|state| state.sent.iter().map(|sent| (sent.to, sent.message.text())).collect());
     let calls = calls.lock().unwrap().clone();
     let sent = model.sent.lock().unwrap().clone();
-    let last = posted.last().map(|(_, text)| text.as_str()).unwrap_or_default();
-    let mut wrong = case.judge(&calls, before, last, &sent);
+    let in_channel = posted.iter().filter(|(to, _)| matches!(to, Destination::Channel(_)));
+    let replies: Vec<_> = in_channel.map(|(_, text)| text.as_str()).collect();
+    let mut wrong = case.judge(&calls, before, &replies, &sent);
     // Private answers: only in a DM, and never to the model.
     let has_amount = |(_, text): &&(Destination, String)| text.contains(tools::AMOUNT);
     let is_dm = |to: &Destination| *to == Destination::Person(TestApp::OFFICER);
