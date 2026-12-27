@@ -48,6 +48,7 @@ async fn an_action_cut_off_by_a_crash_is_unknown_after_the_start() {
         target: "instagram".into(),
         parameters: Parameters::new(&serde_json::json!({})),
         approval: ApprovalRule::Requester,
+        files: 0,
         expires_at: "2026-12-27T12:00:00Z".parse().unwrap(),
     };
     let card = store.actions().propose(action, now).await.unwrap();

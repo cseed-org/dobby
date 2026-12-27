@@ -55,6 +55,8 @@ pub struct App {
     /// How many [`Hiding`](crate::events::Hiding) exist.
     pub(crate) hiding: Arc<AtomicUsize>,
     pub(crate) answering: Arc<Answering>,
+    /// Held while a card is sent, so that the parts of two cards never mix.
+    pub(crate) sending_card: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -76,6 +78,7 @@ impl App {
             turn: Arc::default(),
             hiding: Arc::default(),
             answering: Arc::default(),
+            sending_card: Arc::default(),
         }
     }
 

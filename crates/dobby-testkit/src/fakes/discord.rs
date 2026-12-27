@@ -36,12 +36,27 @@ pub struct DiscordState {
     /// With their channel, and since when they are archived. Those that Dobby archives are archived
     /// later than any other.
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
+    /// Where Dobby lacks the permission to read the history. As Discord itself answers, a page is then
+    /// empty, and only asking for one message is refused. The real client refuses the page too, but
+    /// nobody should delete anything on the strength of that.
+    pub no_history: BTreeSet<ChannelId>,
+    /// Pages come empty, though each message is still there when asked for alone.
+    pub empty_pages: bool,
+    /// Pages have only their last message, though the others are still there too.
+    pub pages_with_gaps: bool,
+    /// Discord doesn't find these when their messages are asked for, whatever it lists.
+    pub not_found: BTreeSet<ChannelId>,
+    /// Dobby lacks the permission to read what people write: every text comes empty.
+    pub no_texts: bool,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
     /// Makes the next read of one message fail.
     pub fail_next_read: Option<ErrorKind>,
     /// After this many more sends, one arrives and never answers: Dobby stops while it is sending.
     pub hang_after: Option<usize>,
+    /// Makes the next send meet the test here twice, when its first part has arrived: then, and before the
+    /// others follow.
+    pub hold_next_send: Option<Arc<Barrier>>,
     /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
     /// and before the answer arrives.
     pub hold_next_read: Option<Arc<Barrier>>,
@@ -104,6 +119,9 @@ impl DiscordState {
         });
         let mut all: Vec<_> = self.posted.iter().cloned().chain(own).collect();
         all.retain(|message| message.at.channel == channel);
+        if self.no_texts {
+            all.iter_mut().for_each(|message| message.content = "".into());
+        }
         all.sort_by_key(|message| message.at.message);
         all
     }
@@ -115,9 +133,25 @@ impl DiscordState {
     }
 }
 
+/// One message that Dobby sent.
+fn arrive(
+    state: &mut DiscordState,
+    to: Destination,
+    channel: ChannelId,
+    message: Message,
+) -> MessageRef {
+    let at = MessageRef { channel, message: MessageId::new(FIRST_SENT + state.sent.len() as u64) };
+    for file in message.files() {
+        state.files.insert(address(at, file), file.bytes().to_vec());
+    }
+    state.sent.push(SentMessage { to, at, message, edits: 0 });
+    at
+}
+
 #[async_trait]
 impl Discord for FakeDiscord {
     async fn send(&self, to: Destination, message: &Message) -> Result<MessageRef> {
+        let mut parts = message.split().into_iter();
         let sent = self.0.call(|state| {
             if let Some(kind) = state.fail_next_send.take() {
                 return Err(Error::new(kind, "a fake that was told to fail"));
@@ -130,22 +164,23 @@ impl Discord for FakeDiscord {
                 Destination::Person(person) => ChannelId::new(person.get()),
                 Destination::Channel(channel) => channel,
             };
-            let mut last = MessageRef { channel, message: MessageId::new(0) };
-            for message in message.split() {
-                last.message = MessageId::new(FIRST_SENT + state.sent.len() as u64);
-                for file in message.files() {
-                    state.files.insert(address(last, file), file.bytes().to_vec());
-                }
-                state.sent.push(SentMessage { to, at: last, message, edits: 0 });
-            }
+            let nothing = MessageRef { channel, message: MessageId::new(0) };
+            let last = parts.next().map_or(nothing, |part| arrive(state, to, channel, part));
             let hangs = state.hang_after == Some(0);
             state.hang_after = state.hang_after.and_then(|left| left.checked_sub(1));
-            Ok((last, hangs))
+            Ok((last, hangs, state.hold_next_send.take()))
         });
-        match sent? {
-            (_, true) => std::future::pending().await,
-            (last, false) => Ok(last),
+        let (mut last, hangs, hold) = sent?;
+        if let Some(hold) = hold {
+            hold.wait().await;
+            hold.wait().await;
         }
+        for part in parts {
+            // Each part is a request of its own, so other messages can arrive in between.
+            tokio::task::yield_now().await;
+            last = self.edit(|state| arrive(state, to, last.channel, part));
+        }
+        if hangs { std::future::pending().await } else { Ok(last) }
     }
 
     async fn edit(&self, at: MessageRef, message: &Message) -> Result<()> {
@@ -228,7 +263,8 @@ impl Discord for FakeDiscord {
             if let Some(kind) = state.fail_next_read.take() {
                 return Err(Error::new(kind, "a fake that was told to fail"));
             }
-            if state.unreadable.contains(&at.channel) {
+            let is_refused = [&state.unreadable, &state.no_history];
+            if is_refused.iter().any(|channels| channels.contains(&at.channel)) {
                 return Err(Error::new(ErrorKind::NotAllowed, "reading a message"));
             }
             let found = state.history(at.channel).into_iter().find(|message| message.at == at);
@@ -250,7 +286,13 @@ impl Discord for FakeDiscord {
             if state.unreadable.contains(&channel) {
                 return Err(Error::new(ErrorKind::NotAllowed, "reading a channel's messages"));
             }
+            if state.not_found.contains(&channel) {
+                return Err(Error::new(ErrorKind::NotFound, "reading messages"));
+            }
             let mut found = state.history(channel);
+            if state.empty_pages || state.no_history.contains(&channel) {
+                found.clear();
+            }
             match range {
                 MessageRange::Latest => {}
                 MessageRange::Before(id) => found.retain(|message| message.at.message < id),
@@ -259,7 +301,8 @@ impl Discord for FakeDiscord {
                     found.truncate(100);
                 }
             }
-            Ok(found.split_off(found.len().saturating_sub(100)))
+            let most = if state.pages_with_gaps { 1 } else { 100 };
+            Ok(found.split_off(found.len().saturating_sub(most)))
         })
     }
 
