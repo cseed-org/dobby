@@ -25,6 +25,7 @@
     "crates/dobby-app/src/features/tasks/propose.rs": 95,
     "crates/dobby-app/src/memory/ask.rs": 95,
     "crates/dobby-app/src/memory/audience.rs": 95,
+    "crates/dobby-app/src/memory/budget.rs": 95,
     "crates/dobby-app/src/memory/catch_up.rs": 95,
     "crates/dobby-app/src/memory/compare.rs": 95,
     "crates/dobby-app/src/memory/sources.rs": 95,

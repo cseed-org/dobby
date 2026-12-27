@@ -41,6 +41,7 @@ dobby-testkit.workspace = true
 futures-util.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 twilight-interactions.workspace = true
 wiremock.workspace = true

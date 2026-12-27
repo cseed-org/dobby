@@ -299,9 +299,9 @@ async fn after_90_days_only_what_cites_a_deleted_message_goes() {
     messages.save(stored, at(10)).await.unwrap();
     topic(&store, CHANNEL, &texts, &[1, 2]).await;
     let old = at(3) + MESSAGES_KEPT;
-    assert_eq!(messages.expire(at(2) + MESSAGES_KEPT).await.unwrap(), 2);
+    assert_eq!(messages.expire(at(2) + MESSAGES_KEPT).await.unwrap().removed, 2);
     assert_eq!(words(&store).await, ["three"]);
-    assert_eq!(messages.expire(old).await.unwrap(), 1);
+    assert_eq!(messages.expire(old).await.unwrap().removed, 1);
     assert_eq!(all(&store, TOPICS).await, ["Secret: all of it"], "the summary stays");
     messages.save(vec![message(3, "three")], old).await.unwrap();
     assert!(words(&store).await.is_empty(), "an old page brings nothing back");
@@ -346,7 +346,7 @@ async fn what_was_removed_is_in_no_file() {
             "expire" => {
                 // Summaries stay, so take their quotes out by hand: they never have any.
                 store.write("", |db| db.execute("DELETE FROM topics", [])).await.unwrap();
-                assert_eq!(messages.expire(at(9) + MESSAGES_KEPT).await.unwrap(), 2);
+                assert_eq!(messages.expire(at(9) + MESSAGES_KEPT).await.unwrap().removed, 2);
             }
             "delete channel" => messages.delete_channel(CHANNEL, at(11)).await.unwrap(),
             _ => store.channels().forget([CHANNEL].into(), ADMIN, at(11)).await.unwrap(),
@@ -555,4 +555,73 @@ async fn only_recent_places_are_listed_and_empty_topics_end_with_their_messages(
     messages.expire(at(1) + MESSAGES_KEPT).await.unwrap();
     assert!(all(&store, empty).await.is_empty());
     assert_eq!(all(&store, TOPICS).await.len(), 1);
+}
+
+#[tokio::test]
+async fn shortly_before_90_days_only_what_cites_a_changed_message_goes() {
+    let week = SignedDuration::from_hours(7 * 24);
+    let late = at(1) + MESSAGES_KEPT - week;
+    for (now, stays) in [(late - SignedDuration::from_secs(1), false), (late, true)] {
+        for change in ["delete", "edit"] {
+            let (store, _folder) = remembering().await;
+            let messages = store.messages();
+            let texts = [(1, "one"), (2, "two"), (3, "three"), (4, "four")];
+            let stored = texts.iter().map(|(id, text)| message(*id, text)).collect();
+            messages.save(stored, at(10)).await.unwrap();
+            topic(&store, CHANNEL, &texts, &[1, 2]).await;
+            match change {
+                "delete" => messages.delete(CHANNEL, vec![MessageId::new(2)], now).await.unwrap(),
+                _ => messages.edit(edited(2, "zwei", 11), now).await.unwrap(),
+            }
+            let left = (all(&store, TOPICS).await, all(&store, DECISIONS).await);
+            if !stays {
+                assert_eq!(left, (vec![], vec![]), "all is built again");
+                continue;
+            }
+            assert_eq!(left.0, ["Earlier conversation: claim 1"]);
+            assert_eq!(left.1, ["decision 1"]);
+            let waiting = messages.unsummarized(CHANNEL, now, 9).await.unwrap();
+            let waiting: Vec<_> = waiting.iter().map(|message| message.at.message.get()).collect();
+            let expected: &[u64] = if change == "edit" { &[2] } else { &[] };
+            assert_eq!(waiting, expected, "what stays is not found twice");
+
+            // Without its last claim, a decision still stays, and is not found twice either.
+            store
+                .write("removing a claim", |db| db.execute("DELETE FROM claims", []))
+                .await
+                .unwrap();
+            for id in [3, 4] {
+                messages.delete(CHANNEL, vec![MessageId::new(id)], now).await.unwrap();
+            }
+            assert!(all(&store, TOPICS).await.is_empty());
+            assert_eq!(all(&store, DECISIONS).await, ["decision 1"]);
+            assert_eq!(messages.unsummarized(CHANNEL, now, 9).await.unwrap().len(), expected.len());
+            let expired = messages.expire(at(9) + MESSAGES_KEPT).await.unwrap();
+            assert_eq!(
+                expired.unread as usize,
+                expected.len(),
+                "only the edited one was in no summary"
+            );
+            assert_eq!(all(&store, DECISIONS).await, ["decision 1"], "after 90 days too");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_decision_that_stayed_is_not_found_twice_once_the_oldest_message_goes() {
+    let (store, _folder) = remembering().await;
+    let messages = store.messages();
+    let texts = [(1, "one"), (2, "two"), (3, "three")];
+    let stored = texts.iter().map(|(id, text)| message(*id, text)).collect();
+    messages.save(stored, at(10)).await.unwrap();
+    topic(&store, CHANNEL, &texts, &[2, 3]).await;
+    store.write("removing a claim", |db| db.execute("DELETE FROM claims", [])).await.unwrap();
+    // Only the first message is so old that its topic is not built again.
+    let now = at(1) + MESSAGES_KEPT - SignedDuration::from_hours(7 * 24);
+    for id in [2, 1] {
+        messages.delete(CHANNEL, vec![MessageId::new(id)], now).await.unwrap();
+        assert_eq!(all(&store, DECISIONS).await, ["decision 3"]);
+        assert!(!words(&store).await.is_empty());
+        assert!(messages.unsummarized(CHANNEL, now, 9).await.unwrap().is_empty());
+    }
 }

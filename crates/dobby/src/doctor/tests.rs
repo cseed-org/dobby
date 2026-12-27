@@ -189,13 +189,10 @@ async fn nothing_is_sent_to_an_address_that_run_refuses() {
 
 #[test]
 fn a_disk_that_fills_up_is_named_before_it_is_full() {
-    let megabytes = |count: u64| Some(count * 1024 * 1024);
-    assert!(matches!(space(megabytes(99)), Finding::Broken(_)));
-    assert!(matches!(space(megabytes(100)), Finding::Warning(_)));
-    assert_eq!(space(megabytes(2048)), Finding::Good("2 GB left".into()));
-    assert!(matches!(space(None), Finding::Warning(_)));
-    #[cfg(unix)]
-    assert!(free(Path::new("/")).is_some() && free(Path::new("/no/such/folder")).is_none());
+    assert!(matches!(space(Space::AlmostNone(99)), Finding::Broken(_)));
+    assert!(matches!(space(Space::Low(100)), Finding::Warning(_)));
+    assert_eq!(space(Space::Enough(2048)), Finding::Good("2 GB left".into()));
+    assert!(matches!(space(Space::Unknown), Finding::Warning(_)));
 }
 
 #[test]

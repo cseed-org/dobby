@@ -19,6 +19,7 @@ const FILES: &[(&str, &str)] = &[
     ("0009_replaced_decisions.sql", include_str!("../migrations/0009_replaced_decisions.sql")),
     ("0010_sign_in.sql", include_str!("../migrations/0010_sign_in.sql")),
     ("0011_what_actions_were.sql", include_str!("../migrations/0011_what_actions_were.sql")),
+    ("0012_summary_limits.sql", include_str!("../migrations/0012_summary_limits.sql")),
 ];
 
 fn all() -> Migrations<'static> {
@@ -152,6 +153,41 @@ mod tests {
                 .unwrap();
             assert_eq!(on, 1, "{index}");
         }
+    }
+
+    #[test]
+    fn a_database_from_before_the_summary_limits_keeps_its_messages_and_their_search() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA trusted_schema = OFF;").unwrap();
+        let before = FILES.iter().take_while(|(name, _)| *name != "0012_summary_limits.sql");
+        let before: Vec<_> = before.map(|(_, sql)| M::up(sql).foreign_key_check()).collect();
+        assert_eq!(before.len(), 11);
+        apply_all(&mut db, &Migrations::new(before)).unwrap();
+        db.execute_batch(
+            "INSERT INTO messages (id, channel_id, author_id, author_name, content, content_hash,
+                 sent_at, expires_at)
+             VALUES (1, 2, 3, 'Sam', 'the mixer moved', x'00', 0, 1);",
+        )
+        .unwrap();
+        apply(&mut db).unwrap();
+        let found = |word: &str| -> Vec<Option<i64>> {
+            db.prepare(
+                "SELECT m.rebuilt_at FROM messages_fts JOIN readable_messages AS m
+                     ON m.id = messages_fts.rowid WHERE messages_fts MATCH ?1",
+            )
+            .unwrap()
+            .query_map([word], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        assert_eq!(found("mixer"), [None], "it was never summarized again");
+        let changes = db.total_changes();
+        db.execute("UPDATE messages SET rebuilt_at = 5", []).unwrap();
+        assert_eq!(db.total_changes() - changes, 1, "the search index has no part in it");
+        assert_eq!(found("mixer"), [Some(5)]);
+        db.execute("UPDATE messages SET content = 'the picnic moved'", []).unwrap();
+        assert_eq!((found("mixer").len(), found("picnic").len()), (0, 1));
     }
 
     #[test]
