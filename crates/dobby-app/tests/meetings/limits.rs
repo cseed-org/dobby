@@ -55,13 +55,16 @@ impl<F: Fn() -> Duration + Send + Sync> Model for Slow<F> {
     }
 }
 
-fn with_model(test: &TestApp, before: impl Fn() -> Duration + Send + Sync + 'static) -> Arc<App> {
+pub fn with_model(
+    test: &TestApp,
+    before: impl Fn() -> Duration + Send + Sync + 'static,
+) -> Arc<App> {
     let model = Arc::new(Slow { model: Arc::clone(&test.model), before });
     let services = Services { model, ..test.app.services.clone() };
     Arc::new(App::new(services, Registry::new(&meetings::features()).unwrap()))
 }
 
-async fn write_after(app: &Arc<App>, test: &TestApp, minutes: i64) {
+pub async fn write_after(app: &Arc<App>, test: &TestApp, minutes: i64) {
     test.clock.advance(SignedDuration::from_mins(minutes));
     let model = JobRunner::new(Runner::Model, Duration::ZERO).unwrap();
     while model.tick(app).await.unwrap() {}

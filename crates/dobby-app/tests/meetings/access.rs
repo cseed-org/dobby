@@ -2,6 +2,7 @@
 
 use super::{
     HERE,
+    limits::{with_model, write_after},
     notes::{
         LAWN, dms, draft, end, found, held, in_channel, is_waiting, item, later, requests, world,
         write, written,
@@ -56,6 +57,43 @@ async fn whoever_can_no_longer_read_the_place_gets_no_notes() {
         later(&test, 60).await;
         assert_eq!(in_channel(&test), 3, "once");
     }
+}
+
+/// The check before the first request said yes.
+#[tokio::test]
+async fn access_that_ends_while_the_model_writes_counts_too() {
+    for lose in LOSSES {
+        let test = world().await;
+        held(&test, None, &[("Raj", LAWN)]).await;
+        end(&test).await;
+        let discord = Arc::clone(&test.discord);
+        let app = with_model(&test, move || {
+            discord.edit(lose);
+            Duration::ZERO
+        });
+        found(&test, &[item("decision", "decided", "It is on the lawn", None, 1, LAWN)]);
+        written(&test, "", &[(1, "The mixer is on the lawn")]);
+        write_after(&app, &test, 0).await;
+        assert!(!requests(&test).is_empty(), "it had begun");
+        assert!(!is_waiting(&test).await && unsent(&test).await.is_none());
+        let here = draft(&test);
+        assert_eq!((here.result, here.note.recording), (None, Some(Recording::Failed)));
+        has_ended(&test);
+    }
+}
+
+#[tokio::test]
+async fn it_ends_also_if_the_channel_can_not_be_told() {
+    let test = world().await;
+    held(&test, None, &[("Raj", LAWN)]).await;
+    end(&test).await;
+    test.discord.edit(|state| {
+        state.access.clear();
+        state.fail_next_send = Some(ErrorKind::Unavailable);
+    });
+    write(&test).await;
+    assert!(!is_waiting(&test).await && requests(&test).is_empty());
+    assert_eq!((in_channel(&test), dms(&test).len()), (2, 0));
 }
 
 #[tokio::test]
