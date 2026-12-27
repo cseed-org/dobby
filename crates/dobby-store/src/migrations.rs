@@ -20,6 +20,7 @@ const FILES: &[(&str, &str)] = &[
     ("0010_sign_in.sql", include_str!("../migrations/0010_sign_in.sql")),
     ("0011_what_actions_were.sql", include_str!("../migrations/0011_what_actions_were.sql")),
     ("0012_summary_limits.sql", include_str!("../migrations/0012_summary_limits.sql")),
+    ("0013_waiting_dms.sql", include_str!("../migrations/0013_waiting_dms.sql")),
 ];
 
 fn all() -> Migrations<'static> {

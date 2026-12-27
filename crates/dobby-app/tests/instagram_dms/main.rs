@@ -32,6 +32,8 @@ use twilight_model::application::interaction::application_command::{
     CommandDataOption, CommandOptionValue,
 };
 
+mod limit;
+
 const RELAY: ChannelId = ChannelId::new(900);
 const HELLO: &str = "Can we collab? See https://example.org";
 
@@ -84,6 +86,12 @@ impl World {
         self.test.connectors.edit(|state| state.answers = answers.into());
         self.test.clock.advance(SignedDuration::from_mins(2));
         while self.runner.tick(&self.test.app).await.unwrap() {}
+    }
+
+    /// The poll that is this late is skipped, and the next one is on time.
+    async fn an_hour_later(&self) {
+        self.test.clock.advance(SignedDuration::from_hours(1));
+        self.poll(vec![]).await;
     }
 
     /// The usual poll: one conversation, whose messages come newest first.
@@ -447,29 +455,6 @@ async fn what_outsiders_write_is_not_kept_and_not_given_to_the_model() {
     let holds = |text: &str| bytes.windows(text.len()).any(|part| part == text.as_bytes());
     assert!(holds("id-maya"), "the copy has the relay's table");
     assert!(!holds("collab") && !holds("Instagram DM: @"));
-}
-
-#[tokio::test]
-async fn what_a_run_did_not_reach_is_passed_on_by_the_next_one() {
-    let world = world().await;
-    let entry = |n: u32| conversation(&format!("c{n}"), &format!("12:00:{n:02}"));
-    let page = |from: u32, to: u32| (from..=to).rev().map(entry).collect::<Vec<_>>();
-    let messages = |n: u32| {
-        let time = format!("12:00:{n:02}");
-        list(vec![dm(&format!("m{n}"), &time, &format!("p{n}"), &format!("Hello {n}."))])
-    };
-    let mut first = list(page(6, 25));
-    first["paging"] = json!({"next": "more", "cursors": {"after": "two"}});
-    // Instagram stops answering after ten of the 25.
-    let mut answers = vec![first, list(page(1, 5)), account()];
-    answers.extend((1..=10).map(messages));
-    world.poll(answers).await;
-    let mut answers = vec![list(page(6, 25)), account()];
-    answers.extend((11..=25).map(messages));
-    world.poll(answers).await;
-    for n in 1..=25 {
-        assert_eq!(world.shown(&format!("Hello {n}.")), 1, "{n}");
-    }
 }
 
 #[tokio::test]
