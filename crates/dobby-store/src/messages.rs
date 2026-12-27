@@ -4,7 +4,10 @@
 //! History pages and retried edits can be older than what Dobby heard since. Every message goes
 //! through [`put`], which refuses what was deleted and keeps the newer version.
 
+mod find;
 mod removal;
+
+pub use find::{StoredMessage, Unsummarized};
 
 use crate::{Store, audit, from_db, to_db, to_ms};
 use dobby_core::{

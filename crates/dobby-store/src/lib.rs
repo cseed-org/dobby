@@ -8,26 +8,32 @@ mod audit;
 mod backup;
 mod changes;
 mod connection;
-pub mod decisions;
+mod decisions;
 mod jobs;
 pub mod meetings;
 mod messages;
 mod migrations;
+mod search;
 mod settings;
 pub mod tasks;
 #[cfg(test)]
 mod testing;
-pub mod topics;
+mod topics;
 
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
 pub use audit::{Audit, AuditEntry};
 pub use changes::{Changes, MessageChange, PendingChange};
+pub use decisions::{Decision, DecisionStatus, Decisions};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
-pub use messages::{Fingerprint, KnownMessage, MESSAGES_KEPT, Messages};
+pub use messages::{
+    Fingerprint, KnownMessage, MESSAGES_KEPT, Messages, StoredMessage, Unsummarized,
+};
+pub use search::SearchWords;
 pub use settings::{Setting, Settings};
+pub use topics::{Claim, NewClaim, NewDecision, NewTopic, Topic, Topics};
 
 use connection::Worker;
-use dobby_core::{Error, Result};
+use dobby_core::{Error, Result, ids::MessageId, visibility::VisibleChannels};
 use jiff::Timestamp;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::{path::Path, sync::Arc};
@@ -78,6 +84,14 @@ impl Store {
 
     pub fn messages(&self) -> Messages<'_> {
         Messages(self)
+    }
+
+    pub fn topics(&self) -> Topics<'_> {
+        Topics(self)
+    }
+
+    pub fn decisions(&self) -> Decisions<'_> {
+        Decisions(self)
     }
 
     pub fn audit(&self) -> Audit<'_> {
@@ -186,6 +200,17 @@ pub(crate) const fn to_db(id: u64) -> i64 {
 
 pub(crate) const fn from_db(id: i64) -> u64 {
     id.cast_unsigned()
+}
+
+/// The channels as a parameter, for `json_each`.
+fn visible_json(channels: &VisibleChannels) -> String {
+    let ids: Vec<i64> = channels.iter().map(|id| to_db(id.get())).collect();
+    serde_json::json!(ids).to_string()
+}
+
+fn ids_json(messages: &[MessageId]) -> String {
+    let ids: Vec<i64> = messages.iter().map(|id| to_db(id.get())).collect();
+    serde_json::json!(ids).to_string()
 }
 
 /// 128 random bits.

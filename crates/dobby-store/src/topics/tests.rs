@@ -1,0 +1,99 @@
+use super::*;
+use crate::testing::{at, posted, seeing, with_messages};
+
+fn read(messages: &[(u64, &str)]) -> Vec<(MessageId, Fingerprint)> {
+    let of = |(id, text): &(u64, &str)| {
+        (MessageId::new(*id), Fingerprint::of(MessageId::new(*id), text))
+    };
+    messages.iter().map(of).collect()
+}
+
+fn topic(title: &str, claim: &str, source: u64) -> NewTopic {
+    let sources = vec![MessageId::new(source)];
+    NewTopic {
+        title: title.into(),
+        claims: vec![NewClaim { text: claim.into(), sources: sources.clone() }],
+        decisions: vec![NewDecision {
+            subject: title.into(),
+            value: claim.into(),
+            status: DecisionStatus::Decided,
+            sources,
+        }],
+    }
+}
+
+const THREAD: ChannelId = ChannelId::new(21);
+
+#[tokio::test]
+async fn a_summary_is_found_only_by_those_who_can_see_its_channel() {
+    let (store, _folder) = with_messages(vec![posted(5, 21, "a"), posted(6, 21, "b")]).await;
+    let messages = [(5, "a"), (6, "b")];
+    let new = vec![topic("Mixer", "It moved to Friday", 6)];
+    let added = store.topics().add(THREAD, read(&messages), new, at(9)).await.unwrap();
+    assert_eq!(added.unwrap().len(), 1);
+    let words = SearchWords::new("When is the mixer?").unwrap();
+    let found = store.topics().search(&seeing(&[21]), &words, 5).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].place, ChannelPlace { id: THREAD, parent: Some(ChannelId::new(2)) });
+    assert_eq!((found[0].title.expose(), found[0].last_message_at), ("Mixer", at(6)));
+    assert_eq!(found[0].claims[0].sources, [MessageId::new(6)]);
+    assert_eq!(store.topics().since(&seeing(&[21]), at(6), 5).await.unwrap(), found);
+    assert!(store.topics().since(&seeing(&[21]), at(7), 5).await.unwrap().is_empty());
+    let ids = vec![found[0].id];
+    assert_eq!(store.topics().still_readable(&seeing(&[21]), ids.clone()).await.unwrap(), ids);
+
+    // Seeing the channel is not enough for a private thread in it.
+    for others in [seeing(&[2, 3]), seeing(&[])] {
+        assert!(store.topics().search(&others, &words, 5).await.unwrap().is_empty());
+        assert!(store.topics().since(&others, at(0), 5).await.unwrap().is_empty());
+        assert!(store.topics().still_readable(&others, ids.clone()).await.unwrap().is_empty());
+    }
+    let gone = vec![MessageId::new(5)];
+    store.messages().delete(THREAD, gone, at(10)).await.unwrap();
+    assert!(store.topics().still_readable(&seeing(&[21]), ids).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nothing_is_stored_when_a_message_changed_while_the_model_wrote() {
+    let (store, _folder) = with_messages(vec![posted(5, 2, "a"), posted(6, 2, "b")]).await;
+    let channel = ChannelId::new(2);
+    let add = async |messages: &[(u64, &str)]| {
+        let new = vec![topic("Mixer", "It moved", 6)];
+        store.topics().add(channel, read(messages), new, at(9)).await.unwrap()
+    };
+    assert_eq!(add(&[(5, "edited"), (6, "b")]).await, None);
+    assert_eq!(add(&[(6, "b"), (7, "deleted")]).await, None);
+    assert_eq!(add(&[]).await, None);
+    let elsewhere = store.topics().add(ChannelId::new(3), read(&[(5, "a")]), vec![], at(9));
+    assert_eq!(elsewhere.await.unwrap(), None);
+    assert_eq!(store.messages().unsummarized(channel, 9).await.unwrap().len(), 2);
+    assert!(add(&[(5, "a"), (6, "b")]).await.is_some());
+    assert_eq!(add(&[(5, "a"), (6, "b")]).await, None, "once is enough");
+}
+
+#[tokio::test]
+async fn a_statement_without_a_given_source_is_refused() {
+    let (store, _folder) = with_messages(vec![posted(5, 2, "a")]).await;
+    let unproven = NewClaim { text: "b".into(), sources: vec![] };
+    for bad in [
+        topic("a", "b", 6),
+        NewTopic { claims: vec![unproven], ..topic("a", "b", 5) },
+        NewTopic { claims: vec![], ..topic("a", "b", 5) },
+    ] {
+        let added =
+            store.topics().add(ChannelId::new(2), read(&[(5, "a")]), vec![bad], at(9)).await;
+        assert_eq!(added.unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+    assert!(store.topics().since(&seeing(&[2]), at(0), 5).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn small_talk_is_noted_and_shown_nowhere() {
+    let (store, _folder) = with_messages(vec![posted(5, 2, "lol")]).await;
+    let channel = ChannelId::new(2);
+    assert_eq!(store.messages().to_summarize(at(5), at(0)).await.unwrap(), [channel]);
+    let added = store.topics().add(channel, read(&[(5, "lol")]), vec![], at(9)).await.unwrap();
+    assert_eq!(added, Some(vec![]));
+    assert!(store.topics().since(&seeing(&[2]), at(0), 5).await.unwrap().is_empty());
+    assert!(store.messages().to_summarize(at(9), at(9)).await.unwrap().is_empty());
+}
