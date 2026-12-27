@@ -35,14 +35,17 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Log of actions | Who did what and when, never the content |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. No messages and no search index of them. They stay until an admin deletes them |
 
-**To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
+**In a channel that isn't remembered**, Dobby answers from memory only with your question itself. It doesn't keep the
+question, and memory reads nothing else there.
 
 ## What is sent to the model
 
 Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
 
 - your question or request, and the messages or summaries needed to answer it;
-- messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
+- messages from remembered channels with their authors' names and times, when Dobby summarizes them, and the messages of a
+  `/meeting`;
+- decisions of one channel, when Dobby checks whether a new one replaces an earlier one;
 - DMs from people outside the club, if the Instagram relay is on;
 - text from Notion or Drive, when your request needs it;
 - the text of a meeting transcript, when Dobby writes the notes.
@@ -70,7 +73,11 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 - Before searching, Dobby checks which channels you can view and read the history of now. It leaves out the rest, including
   private threads you aren't in.
 - Summaries are made per channel. They are combined only for one answer, after that check.
-- `/catchup` replies only to you. DMs are only about your own reminders, requests and onboarding.
+- `/catchup` and `/ask` reply only to you, from what you can see. When you ask Dobby in a channel, it uses only what
+  everyone who can read that channel can also see.
+- Dobby checks again right before it answers. If a source was deleted or hidden from you meanwhile, it shows nothing of it.
+- Something you can't see gets the same reply as something that doesn't exist.
+- DMs are only about your own reminders, requests and onboarding.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
