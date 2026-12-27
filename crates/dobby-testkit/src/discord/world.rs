@@ -10,10 +10,19 @@ pub const SEND: u64 = 1 << 11;
 pub const HISTORY: u64 = 1 << 16;
 const ADMINISTRATOR: u64 = 1 << 3;
 const MANAGE_THREADS: u64 = 1 << 34;
+pub const MAKE_PUBLIC_THREADS: u64 = 1 << 35;
+pub const MAKE_PRIVATE_THREADS: u64 = 1 << 36;
 pub const SEND_IN_THREADS: u64 = 1 << 38;
 /// View, send, embed, attach, read history, commands, and making and using threads.
-const ORDINARY: u64 =
-    VIEW | SEND | HISTORY | 1 << 14 | 1 << 15 | 1 << 31 | 1 << 35 | 1 << 36 | SEND_IN_THREADS;
+const ORDINARY: u64 = VIEW
+    | SEND
+    | HISTORY
+    | 1 << 14
+    | 1 << 15
+    | 1 << 31
+    | MAKE_PUBLIC_THREADS
+    | MAKE_PRIVATE_THREADS
+    | SEND_IN_THREADS;
 
 pub const GUILD: u64 = 1_100_000_000_000_000_009;
 pub const DOBBY: u64 = 1_100_000_000_000_000_001;
@@ -255,12 +264,6 @@ impl World {
         id
     }
 
-    /// Whether Dobby could send this person a DM.
-    pub fn accepts_dms(&self, person: u64) -> bool {
-        let person = self.person(person);
-        person.in_server && !person.closed_dms
-    }
-
     /// Adds a message with a new ID, and tells whoever is connected.
     pub fn post(&mut self, mut message: Posted) -> u64 {
         message.id = self.new_id();
@@ -391,7 +394,16 @@ pub fn check_body(body: &Value) -> Result<(), Refusal> {
     check_components(rows)
 }
 
-fn check_components(rows: &[Value]) -> Result<(), Refusal> {
+/// Everything that people can use has an ID, except buttons that only open a link or a purchase.
+fn needs_id(part: &Value) -> bool {
+    match part["type"].as_u64() {
+        Some(2) => part["style"] != 5 && part["style"] != 6,
+        Some(kind) => matches!(kind, 3..=8 | 19),
+        None => false,
+    }
+}
+
+pub fn check_components(rows: &[Value]) -> Result<(), Refusal> {
     let mut ids = BTreeSet::new();
     let too_long = |value: &Value, limit| {
         value.as_str().is_some_and(|text| text.is_empty() || text.chars().count() > limit)
@@ -400,6 +412,7 @@ fn check_components(rows: &[Value]) -> Result<(), Refusal> {
         let is_button = part["type"] == 2;
         let wrong = (part["type"] == 1
             && part["components"].as_array().is_none_or(|row| row.is_empty() || row.len() > 5))
+            || (needs_id(part) && !part["custom_id"].is_string())
             || too_long(&part["custom_id"], 100)
             || (is_button && too_long(&part["label"], 80))
             || part["custom_id"].as_str().is_some_and(|id| !ids.insert(id.to_owned()));

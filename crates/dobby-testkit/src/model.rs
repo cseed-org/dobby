@@ -1,7 +1,7 @@
 //! A simulated model endpoint: OpenAI's chat completions, as the club's server on Modal answers
 //! them, for the real program and the real client.
 
-use crate::server::{Server, lost, wait_for};
+use crate::server::{Server, contains, lost, wait_for};
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -100,13 +100,13 @@ impl SimulatedModel {
         lock(&self.script).rules.push(Rule { text: text.into(), answer });
     }
 
-    /// The body of every request so far: all that left the machine.
+    /// The body of every request so far, also of those it refused: all that left the machine.
     pub fn requests(&self) -> Vec<Value> {
         lock(&self.script).requests.clone()
     }
 
     pub fn wait_for_request(&self, text: &str) -> Value {
-        let find = || self.requests().into_iter().find(|body| body.to_string().contains(text));
+        let find = || self.requests().into_iter().find(|body| contains(body, text));
         wait_for(find).unwrap_or_else(|| panic!("no request with {text:?} came"))
     }
 
@@ -125,8 +125,14 @@ async fn respond(
 ) -> Response {
     let mut script = lock(&shared);
     let authorization = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
+    if !body.is_empty() {
+        let sent = serde_json::from_slice(&body);
+        let as_text = |_| Value::String(String::from_utf8_lossy(&body).into_owned());
+        script.requests.push(sent.unwrap_or_else(as_text));
+    }
     let expected = format!("Bearer {}", SimulatedModel::KEY);
     if authorization != Some(expected.as_str()) {
+        script.unexpected.push(format!("{method} {}: a wrong key", uri.path()));
         return error(401);
     }
     let answer = match (method.as_str(), uri.path()) {
@@ -140,10 +146,9 @@ async fn respond(
         }
         ("POST", "/v1/chat/completions") => match check(&body) {
             Ok(request) => {
-                let text = request["messages"].to_string();
-                script.requests.push(request);
                 let next = script.next.pop_front();
-                let rule = script.rules.iter().find(|rule| text.contains(&rule.text));
+                let rule =
+                    script.rules.iter().find(|rule| contains(&request["messages"], &rule.text));
                 next.or_else(|| rule.map(|rule| rule.answer.clone())).or(Some(Answer::Status(503)))
             }
             Err(problem) => {
@@ -195,6 +200,7 @@ fn check(body: &[u8]) -> Result<Value, &'static str> {
     if request["stream"] == true {
         return Err("streaming is not simulated");
     }
+    check_tools(&request)?;
     let mut open_calls: Vec<&Value> = Vec::new();
     for message in messages {
         match message["role"].as_str() {
@@ -203,7 +209,11 @@ fn check(body: &[u8]) -> Result<Value, &'static str> {
             }
             Some("system" | "user") => {}
             Some("assistant") => {
-                let calls = message["tool_calls"].as_array();
+                let calls = message["tool_calls"].as_array().filter(|calls| !calls.is_empty());
+                let is_silent = message["content"].as_str().is_none_or(str::is_empty);
+                if calls.is_none() && is_silent {
+                    return Err("an assistant message has neither content nor tool calls");
+                }
                 open_calls.extend(calls.into_iter().flatten().map(|call| &call["id"]));
             }
             Some("tool") => {
@@ -214,6 +224,47 @@ fn check(body: &[u8]) -> Result<Value, &'static str> {
         }
     }
     if open_calls.is_empty() { Ok(request) } else { Err("a tool call has no result") }
+}
+
+/// OpenAI's rules for the names and schemas of tools and of structured answers.
+fn check_tools(request: &Value) -> Result<(), &'static str> {
+    let tools = request["tools"].as_array().into_iter().flatten();
+    let tools = tools.map(|tool| (&tool["function"], "parameters"));
+    let format = &request["response_format"]["json_schema"];
+    let format = format.is_object().then_some((format, "schema"));
+    for (described, schema) in tools.chain(format) {
+        let name = described["name"].as_str().unwrap_or_default();
+        let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+        if !(1..=64).contains(&name.len()) || !name.bytes().all(is_plain) {
+            return Err("a tool or schema has an invalid name");
+        }
+        if described["strict"] == true {
+            check_strict(&described[schema])?;
+        }
+    }
+    Ok(())
+}
+
+/// With `strict`, no object may have other fields, and none may be left out.
+fn check_strict(schema: &Value) -> Result<(), &'static str> {
+    let kind = &schema["type"];
+    let is_object =
+        kind == "object" || kind.as_array().is_some_and(|it| it.contains(&"object".into()));
+    let fields = schema["properties"].as_object();
+    if is_object || fields.is_some() {
+        if schema["additionalProperties"] != false {
+            return Err("a strict schema allows additional properties");
+        }
+        let required = schema["required"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut names = fields.into_iter().flat_map(|fields| fields.keys());
+        if !names.all(|name| required.iter().any(|known| known == name)) {
+            return Err("a strict schema has a field that is not required");
+        }
+    }
+    let inner = ["properties", "$defs", "definitions"].into_iter();
+    let inner = inner.filter_map(|name| schema[name].as_object()).flat_map(|all| all.values());
+    let choices = schema["anyOf"].as_array().into_iter().flatten();
+    inner.chain(choices).chain(schema.get("items")).try_for_each(check_strict)
 }
 
 fn completion(message: &Value, reason: &str) -> Response {

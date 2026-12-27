@@ -72,12 +72,76 @@ async fn it_refuses_what_a_real_server_would() {
         json!([{"role": "user", "content": null}]),
         json!([{"role": "tool", "tool_call_id": "a", "content": "b"}]),
         json!([{"role": "assistant", "content": null, "tool_calls": [call]}]),
+        json!([{"role": "assistant", "content": ""}]),
     ] {
         assert_eq!(ask(&model, messages.clone()).await.status(), 400, "{messages}");
     }
-    assert_eq!(model.unexpected().len(), 5);
+    assert_eq!(model.unexpected().len(), 6);
+    assert_eq!(model.requests().len(), 6, "what was refused has left the machine too");
     let url = format!("{}/models", model.base_url());
     let models = Client::new().get(&url).bearer_auth(SimulatedModel::KEY).send().await.unwrap();
     assert_eq!(models.json::<Value>().await.unwrap()["data"][0]["id"], SimulatedModel::NAME);
     assert_eq!(Client::new().get(url).bearer_auth("wrong").send().await.unwrap().status(), 401);
+
+    let url = format!("{}/chat/completions", model.base_url());
+    let wrong = Client::new().post(url).bearer_auth("wrong").json(&json!({"text": "private"}));
+    assert_eq!(wrong.send().await.unwrap().status(), 401);
+    model.wait_for_request("private");
+    assert_eq!(model.unexpected().len(), 8);
+}
+
+#[tokio::test]
+async fn it_finds_text_with_quotes_and_line_breaks() {
+    let model = SimulatedModel::start();
+    let text = "she said \"yes\"\nand left";
+    model.answer_when(text, Answer::Text("found".into()));
+    let messages = json!([{"role": "user", "content": format!("Sam: {text}.")}]);
+    assert_eq!(choice(ask(&model, messages).await).await["message"]["content"], "found");
+    model.wait_for_request(text);
+}
+
+#[tokio::test]
+async fn it_checks_the_names_and_strict_schemas_of_tools_and_answers() {
+    let model = SimulatedModel::start();
+    model.answer_when("hello", Answer::Text("hi".into()));
+    let url = format!("{}/chat/completions", model.base_url());
+    let status = async |field: &str, value: Value| {
+        let mut body = json!({"model": SimulatedModel::NAME, "messages": hello()});
+        body[field] = value;
+        let request = Client::new().post(&url).bearer_auth(SimulatedModel::KEY).json(&body);
+        request.send().await.unwrap().status().as_u16()
+    };
+    let text = json!({"type": "string"});
+    let good = json!({"type": "object", "properties": {"a": text}, "required": ["a"],
+        "additionalProperties": false});
+    let open = json!({"type": "object", "properties": {"a": text}, "required": ["a"]});
+    let optional = json!({"type": "object", "properties": {"a": text}, "required": [],
+        "additionalProperties": false});
+    let inside = json!({"type": "object", "properties": {"a": {"type": "array", "items": open}},
+        "required": ["a"], "additionalProperties": false});
+    for (name, strict, schema, expected) in [
+        ("create_event", true, &good, 200),
+        ("create event", true, &good, 400),
+        ("", true, &good, 400),
+        ("x", true, &open, 400),
+        ("x", true, &optional, 400),
+        ("x", true, &inside, 400),
+        ("x", false, &optional, 200),
+    ] {
+        let tool = json!({"name": name, "strict": strict, "parameters": schema});
+        let tools = json!([{"type": "function", "function": tool}]);
+        assert_eq!(status("tools", tools).await, expected, "{name} {schema}");
+        let answer = json!({"name": name, "strict": strict, "schema": schema});
+        let format = json!({"type": "json_schema", "json_schema": answer});
+        assert_eq!(status("response_format", format).await, expected, "{name} {schema}");
+    }
+    assert_eq!(
+        status(
+            "tools",
+            json!([{"type": "function", "function": {
+        "name": "x".repeat(65), "parameters": good}}])
+        )
+        .await,
+        400
+    );
 }
