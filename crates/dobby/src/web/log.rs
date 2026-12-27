@@ -69,6 +69,8 @@ fn setting(entry: &AuditEntry, names: &Names) -> String {
         "late_event_channel" => "Channel for late events",
         "approvals_channel" => "Channel for approvals",
         "instagram.dm_relay" => "Channel for Instagram messages",
+        "onboarding_checklist" => "Steps for new officers",
+        "onboarding_links" => "Links for new officers",
         "memory.guild" => "Server with the channels Dobby remembers",
         other => other,
     };
