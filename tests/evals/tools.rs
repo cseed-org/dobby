@@ -3,7 +3,7 @@
 use crate::case::{Noted, What};
 use async_trait::async_trait;
 use dobby_app::{
-    App, Feature,
+    App, Feature, memory,
     tool::{ApprovedCall, Effect, Proposal, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
@@ -75,7 +75,18 @@ impl Feature for StandIns {
             "items": {"type": "string"},
             "description": "Whom to invite, exactly as the person named them. Never add anyone",
         });
+        // Memory's own definition, so that the cases test the words the model really gets.
+        let mut tools = memory::features().into_iter().flat_map(|feature| feature.tools());
+        let ask = tools.find(|tool| tool.definition.name == memory::ASK_TOOL).unwrap();
+        let ask_server = StandIn {
+            name: memory::ASK_TOOL,
+            answer: "I don't know. I found nothing about that.",
+            calls: self.calls.clone(),
+            fail: self.fail,
+            visibility: Visibility::Public,
+        };
         vec![
+            ToolSpec { effect: Effect::Read(Box::new(ask_server)), ..ask },
             tool(
                 "find_events",
                 "Shows events on the club calendar",

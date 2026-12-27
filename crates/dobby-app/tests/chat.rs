@@ -6,19 +6,21 @@ use dobby_app::{
     App, Feature, Registry, Services,
     agent::{self, PatternRedactor},
     features::confirmations,
+    memory,
     tool::{ApprovedCall, Effect, Proposal, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
     ErrorKind, Result,
     access::AccessLevel,
     action::ApprovalRule,
-    ids::{ChannelId, UserId},
+    ids::{ChannelId, GuildId, UserId},
     output::{Message, Visibility},
     ports::{
-        discord::{Destination, DiscordEvent, MessageRef, PostedMessage},
+        discord::{ChannelInfo, Destination, DiscordEvent, MessageRef, PostedMessage},
         model::{Model, ModelMessage, ModelReply, ModelRequest, ModelToolCall, ToolDefinition},
     },
     redaction::FromModel,
+    visibility::{ChannelAccess, Place},
 };
 use dobby_testkit::{
     TestApp,
@@ -418,6 +420,54 @@ async fn a_change_is_only_proposed() {
     let chat = Chat::new(vec![Box::new(Tools)]).await;
     chat.model_says([picks("change", &["book"]), calls(&["book"])]);
     assert_eq!(chat.ask(1, "book the room").await, ErrorKind::NotBuilt.user_text());
+}
+
+#[tokio::test]
+async fn an_answer_from_memory_uses_only_what_everyone_there_can_see() {
+    const BOARD: ChannelId = ChannelId::new(8);
+    const MEMBER: UserId = UserId::new(3);
+    let chat = Chat::new(memory::features()).await;
+    let can_read =
+        ChannelAccess { view_channel: true, read_message_history: true, place: Place::Channel };
+    chat.test.discord.edit(|state| {
+        for id in [TestApp::CHANNEL, BOARD] {
+            state.channels.push(ChannelInfo { id, name: "channel".into(), category: None });
+            state.access.insert((TestApp::OFFICER, id), can_read);
+        }
+        // Reads along in the channel, but doesn't see the board's.
+        state.access.insert((MEMBER, TestApp::CHANNEL), can_read);
+    });
+    for (id, channel, text) in
+        [(1, TestApp::CHANNEL, "The mixer moves to Friday"), (2, BOARD, "The mixer costs too much")]
+    {
+        memory::turn_on(&chat.app, GuildId::new(9), channel, TestApp::OFFICER).await.unwrap();
+        let message = TestApp::posted(id, text);
+        let at = MessageRef { channel, ..message.at };
+        chat.app.receive(DiscordEvent::Posted(PostedMessage { at, ..message })).await;
+    }
+    let ask = || {
+        let mut call = calls(&[memory::ASK_TOOL]);
+        call.tool_calls[0].arguments = FromModel::received(r#"{"question": "mixer"}"#);
+        [picks("read", &[memory::ASK_TOOL]), call]
+    };
+    let proven = json!({"sentences": [{
+        "text": "It is on Friday.",
+        "sources": [{"source": 1, "quote": "mixer moves to Friday"}],
+    }]});
+
+    chat.model_says(ask());
+    chat.model_says([says(&proven.to_string())]);
+    let answer = chat.ask(3, "when is it?").await;
+    assert!(answer.starts_with("It is on Friday. [1]("), "{answer}");
+    let saw = chat.model_saw();
+    assert!(saw.last().unwrap().contains("moves to Friday"));
+    assert!(saw.iter().all(|text| !text.contains("costs too much")), "{saw:?}");
+
+    // In a DM only the asker reads it, so the board's channel counts too.
+    chat.model_says(ask());
+    chat.model_says([says(r#"{"sentences": []}"#)]);
+    chat.hear(dm(4, "when is it?")).await;
+    assert!(chat.model_saw().last().unwrap().contains("costs too much"));
 }
 
 #[tokio::test]
