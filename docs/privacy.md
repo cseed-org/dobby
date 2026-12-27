@@ -86,6 +86,9 @@ with a rare ending and without a `/`, and anything split over two lines.
 **Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
 
+What is on the club calendar isn't sent either: code writes that answer too, for the asker alone. When a guest's name fits
+several officers, Dobby asks you with their names, and the model doesn't get those.
+
 No part of a receipt is sent to the model, and neither are your answers to the questions of `/request`: code reads them. What
 you wrote before the questions began, such as "I need to buy pizza", was an ordinary message to Dobby.
 

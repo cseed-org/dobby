@@ -10,6 +10,7 @@ mod rules;
 pub(super) mod text;
 
 pub use propose::{MeetingTasks, NotedTask, Outcome, propose_from_notes};
+pub(super) use rules::read_date;
 pub use rules::{NameMatch, match_name};
 
 use crate::{

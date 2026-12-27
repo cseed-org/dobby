@@ -63,7 +63,8 @@ pub(super) fn check_due(date: Date, today: Date) -> Result<()> {
     Ok(())
 }
 
-fn read_date(text: &str, today: Date) -> Option<Date> {
+/// In small letters: `tomorrow`, `fri`, `jan 15`, `2027-01-15`.
+pub(in crate::features) fn read_date(text: &str, today: Date) -> Option<Date> {
     match text {
         "today" => return Some(today),
         "tomorrow" => return today.tomorrow().ok(),

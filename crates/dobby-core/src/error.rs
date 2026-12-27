@@ -1,6 +1,7 @@
 //! One error type. What a person reads and what the log records are both built from fixed text, so
-//! neither can carry a token, a message or a query.
+//! neither can carry a token, a message or a query. Only a question to the person can hold names.
 
+use crate::Sensitive;
 use std::fmt;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -66,6 +67,7 @@ pub struct Error {
     kind: ErrorKind,
     context: &'static str,
     told: Option<&'static str>,
+    question: Option<Sensitive>,
     code: Option<i64>,
     cause: Option<Cause>,
 }
@@ -78,7 +80,7 @@ struct Cause {
 impl Error {
     /// `context` says what Dobby was doing, for the log: "reading the settings".
     pub const fn new(kind: ErrorKind, context: &'static str) -> Self {
-        Self { kind, context, told: None, code: None, cause: None }
+        Self { kind, context, told: None, question: None, code: None, cause: None }
     }
 
     pub const fn internal(context: &'static str) -> Self {
@@ -93,6 +95,15 @@ impl Error {
     #[must_use]
     pub const fn told(mut self, text: &'static str) -> Self {
         self.told = Some(text);
+        self
+    }
+
+    /// What Dobby has to know first, with names or titles of the club in it. Only `Message::error`
+    /// shows it, instead of [`user_text`](Self::user_text), so use it where the answer goes to the
+    /// asker alone, as with a tool.
+    #[must_use]
+    pub fn asking(mut self, question: impl Into<Sensitive>) -> Self {
+        self.question = Some(question.into());
         self
     }
 
@@ -125,7 +136,13 @@ impl Error {
         self.context
     }
 
-    /// The only text of an error that may reach Discord or the site.
+    /// What [`asking`](Self::asking) was given.
+    pub const fn question(&self) -> Option<&Sensitive> {
+        self.question.as_ref()
+    }
+
+    /// The only text of an error that may reach Discord or the site, except for its
+    /// [`question`](Self::question).
     pub fn user_text(&self) -> &'static str {
         self.told.unwrap_or(self.kind.user_text())
     }
@@ -167,6 +184,7 @@ impl From<ErrorKind> for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::Message;
 
     #[test]
     fn neither_people_nor_logs_see_the_cause() {
@@ -180,6 +198,15 @@ mod tests {
         assert!(logged.ends_with("io::error::Error"), "{logged}");
         assert!(std::error::Error::source(&error).is_none());
         assert!(error.cause().is_some());
+    }
+
+    #[test]
+    fn a_question_is_shown_and_never_logged() {
+        let error = Error::from(ErrorKind::InvalidInput).asking("Which Sam: Sam Lee or Sam Park?");
+        assert_eq!(Message::error(&error).text(), "Which Sam: Sam Lee or Sam Park?");
+        for text in [error.user_text().to_owned(), error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains("Sam"), "{text}");
+        }
     }
 
     #[test]

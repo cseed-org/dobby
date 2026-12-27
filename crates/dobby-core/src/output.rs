@@ -88,9 +88,9 @@ impl Message {
         Self::default().then(text)
     }
 
-    /// The safe text of an error.
+    /// The safe text of an error, or its question.
     pub fn error(error: &Error) -> Self {
-        Self::new(error.user_text())
+        Self::new(error.question().map_or(error.user_text(), |question| question.expose()))
     }
 
     /// More text, right after what is there. The same rules as for [`new`](Self::new).

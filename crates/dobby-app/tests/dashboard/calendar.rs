@@ -1,10 +1,22 @@
-use super::{DM, OFFICER, World};
-use dobby_app::Caller;
+use super::{DM, OFFICER, World, all_features};
+use dobby_app::{
+    App, Caller, Registry, Services,
+    agent::{self, PatternRedactor},
+};
 use dobby_core::{
     access::AccessLevel,
-    ports::dashboard::{Meeting, MeetingKind, Moment, Officer, Ref, Revision},
+    ids::{ChannelId, UserId},
+    output::Message,
+    ports::{
+        dashboard::{Meeting, MeetingKind, Moment, Officer, Ref, Revision},
+        discord::{Destination, DiscordEvent, MessageRef, PostedMessage},
+        model::{ModelMessage, ModelReply, ModelToolCall},
+    },
+    redaction::FromModel,
 };
+use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 fn caller() -> Caller {
     Caller {
@@ -22,12 +34,12 @@ async fn ask(world: &World, tool: &str, arguments: Value) -> Result<String, Stri
     let before = world.sent().len();
     match world.test.app.ask_approval(tool, caller(), arguments, vec![]).await {
         Ok(_) => Ok(world.sent()[before..].iter().map(|sent| sent.message.text()).collect()),
-        Err(error) => Err(error.user_text().to_owned()),
+        Err(error) => Err(Message::error(&error).text()),
     }
 }
 
 /// On 12 January at 18:00 for the club.
-fn meeting(id: &str, title: &str) -> Meeting {
+pub fn meeting(id: &str, title: &str) -> Meeting {
     Meeting {
         id: id.into(),
         calendar_key: "internal".into(),
@@ -67,7 +79,7 @@ async fn a_meeting_is_created_as_the_card_says() {
     });
     let card = ask(&world, "create_meeting", arguments).await.unwrap();
     let expected = "Title: Planning\nWhen: Tue, Jan 12, 2027, 6:00 PM to 7:00 PM (UTC-08:00)\n\
-                    Calendar: internal\nLocation: Room 9\nGuests: Sam, Design\n\
+                    Calendar: internal\nLocation: Room 9\nGuests: Sam, Design (team)\n\
                     Guests get an email: yes\nDescription: Bring https://plan.example";
     assert!(card.contains(expected), "{card}");
     assert!(world.test.dashboard.edit(|state| state.meetings.is_empty()));
@@ -105,8 +117,8 @@ async fn unclear_or_impossible_meetings_are_refused() {
         (with("end", json!("2027-01-12T17:00")), "end after it starts"),
         (with("title", json!(" ")), "needs a title"),
         (with("title", json!("é".repeat(201))), "too long"),
-        (with("guests", json!(["Kim"])), "isn't sure who"),
-        (with("guests", json!(["ada@club.example"])), "isn't sure who"),
+        (with("guests", json!(["Kim"])), "Which “Kim” do you mean: Kim or Kim?"),
+        (with("guests", json!(["ada@club.example"])), "found no officer or team"),
         (with("start", json!("tomorrow")), "couldn't read that"),
         (with("recurrence", json!("weekly")), "couldn't read that"),
     ] {
@@ -237,4 +249,125 @@ async fn the_card_says_that_a_description_will_be_removed() {
     assert!(card.contains("Description: will be removed"), "{card}");
     let card = ask(&world, "change_meeting", change("Bring ideas")).await.unwrap();
     assert!(card.contains("in place of any there is: Bring ideas"), "{card}");
+}
+
+/// Two officers called Sam, one called Maya, and one who left.
+async fn club() -> World {
+    let world = World::new().await;
+    world.test.dashboard.edit(|state| {
+        let officer = |id: &str, discord, name: &str| Officer {
+            name: name.into(),
+            teams: vec![Ref { id: "t1".into(), name: "Design".into() }],
+            ..FakeDashboard::officer(id, UserId::new(discord))
+        };
+        state.officers[0].name = "Sam Example".into();
+        state.officers.extend([
+            officer("u2", 502, "Sam Sample"),
+            officer("u3", 503, "Maya Synthetic"),
+            Officer { active: false, ..officer("u4", 504, "Maya Gone") },
+        ]);
+    });
+    world
+}
+
+fn planning(guests: &[&str]) -> Value {
+    json!({"title": "Planning", "start": "2027-01-12T18:00", "guests": guests})
+}
+
+#[tokio::test]
+async fn a_guest_is_found_by_first_name_and_the_card_says_who_it_is() {
+    let world = club().await;
+    let card = ask(&world, "create_meeting", planning(&["maya", "SAM  sample", "@Maya"])).await;
+    let card = card.unwrap();
+    assert!(card.contains("\nGuests: Maya Synthetic, Sam Sample\n"), "{card}");
+    // Nobody is invited twice, and the last name alone is no match.
+    let refused = ask(&world, "create_meeting", planning(&["Synthetic"])).await.unwrap_err();
+    assert!(refused.contains("no officer or team called “Synthetic”"), "{refused}");
+}
+
+#[tokio::test]
+async fn dobby_asks_with_the_names_when_a_guest_is_not_clear() {
+    let world = club().await;
+    let guests = planning(&["sam", "maya", "Zed", "<@504>", "design"]);
+    let question = ask(&world, "create_meeting", guests).await.unwrap_err();
+    assert_eq!(
+        question,
+        "Which “sam” do you mean: Sam Example or Sam Sample?\n\
+         Dobby found no officer or team called “Zed” on the dashboard.\n\
+         Someone you mentioned has no active account on the dashboard.\n\
+         Say the full name, or @mention them. Nothing is on the calendar yet."
+    );
+    // A team can have someone's name.
+    world.test.dashboard.edit(|state| state.officers[1].teams[0].name = "Maya".into());
+    let question = ask(&world, "create_meeting", planning(&["maya"])).await.unwrap_err();
+    assert!(question.contains("Maya Synthetic or Maya (team)?"), "{question}");
+    world.test.dashboard.edit(|state| {
+        let sams = (10..20).map(|id| Officer {
+            name: format!("Sam {id}").into(),
+            ..FakeDashboard::officer(&format!("u{id}"), UserId::new(id))
+        });
+        state.officers.extend(sams.collect::<Vec<_>>());
+    });
+    let question = ask(&world, "create_meeting", planning(&["sam"])).await.unwrap_err();
+    assert!(question.contains("Sam 17 or 2 more?"), "{question}");
+    assert_eq!(world.sent().len(), 0);
+}
+
+/// Asked in a channel: the names go to the DM, and so does the talk about them.
+#[tokio::test]
+async fn the_answer_to_the_question_leads_to_the_card() {
+    let world = club().await;
+    let features: Vec<_> = all_features().into_iter().chain(agent::features()).collect();
+    let redactor = Arc::new(PatternRedactor::new().unwrap());
+    let services = Services { redactor, ..world.test.app.services.clone() };
+    let app = Arc::new(App::new(services, Registry::new(&features).unwrap()));
+    let hear = async |message: PostedMessage| {
+        world.test.discord.edit(|state| state.posted.push(message.clone()));
+        app.receive(DiscordEvent::Posted(message)).await.unwrap().await.unwrap();
+    };
+    let says = |text: &str| ModelReply { text: FromModel::received(text), ..ModelReply::default() };
+    let will_invite = |guest: &str| {
+        let arguments = json!({
+            "title": "Planning", "start": "2027-01-12T18:00", "end": null, "location": null,
+            "description": null, "guests": [guest], "email_guests": null, "calendar": null
+        });
+        let call = ModelToolCall {
+            id: "call-1".into(),
+            name: "create_meeting".into(),
+            arguments: FromModel::received(arguments.to_string()),
+        };
+        world.test.model.edit(|state| {
+            state.replies.push_back(says(r#"{"lane": "change", "tools": ["create_meeting"]}"#));
+            state.replies.push_back(ModelReply { tool_calls: vec![call], ..ModelReply::default() });
+        });
+    };
+    will_invite("sam");
+    let mention = TestApp::posted(1, "<@999> planning on January 12 at 6pm with sam");
+    hear(PostedMessage { mentions_dobby: true, ..mention }).await;
+    let sent = world.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].to, Destination::Person(OFFICER));
+    assert!(sent[0].message.text().contains("Sam Example or Sam Sample?"));
+    assert_eq!(sent[1].message.text(), "I sent you a DM.");
+
+    // They can answer in the DM, or in the thread where they asked.
+    let in_thread = TestApp::posted(10, "i meant sam sample");
+    let at = MessageRef { channel: ChannelId::new(1), ..in_thread.at };
+    let in_thread = PostedMessage { at, parent: Some(TestApp::CHANNEL), ..in_thread };
+    for answer in [World::dm(10, "i meant sam sample"), in_thread] {
+        let before = world.sent().len();
+        will_invite("Sam Sample");
+        hear(answer).await;
+        let request = world.test.model.edit(|state| state.requests.last().cloned().unwrap());
+        let saw = request.messages.iter().map(|message| match message {
+            ModelMessage::System(text) | ModelMessage::User(text) => text.as_str(),
+            _ => "",
+        });
+        let saw = saw.collect::<Vec<_>>().join("\n");
+        assert!(saw.contains("planning on January 12 at 6pm with sam"), "{saw}");
+        assert!(saw.contains("Nothing is done yet") && !saw.contains("Sam Example"), "{saw}");
+        let sent = world.sent().split_off(before);
+        let card = sent.iter().map(|sent| sent.message.text()).collect::<String>();
+        assert!(card.contains("Guests: Sam Sample"), "{card}");
+    }
 }
