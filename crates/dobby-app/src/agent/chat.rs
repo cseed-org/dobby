@@ -50,7 +50,6 @@ const GREETING: &str = "Hello! Dobby is at your service. Ask away, or try /help.
 const THINKING: &str = "Dobby is waking up his thinking-magic. This can take a few minutes…";
 const STILL_BUSY: &str = "One moment, if you please! Dobby is still working on your last question.";
 const SEVERAL: &str = "That is more than one thing at once. Please ask Dobby for them one by one.";
-const SENT_PRIVATELY: &str = "Dobby has sent you the answer in a DM.";
 const CUT_OFF: &str = "… (Dobby ran out of breath there.)";
 /// Stands before every question about a request, because the model may word it as if it had acted.
 const FIRST: &str = "Nothing is done yet. Dobby needs to know first:\n";
@@ -165,7 +164,7 @@ impl Turn<'_> {
         // model made up.
         let pieces = self
             .scope
-            .restore_pieces(answer.as_str(), self.audience)
+            .restore_pieces(&without_our_words(answer.as_str()), self.audience)
             .map_err(|error| no_answer().caused_by(error))?;
         let (mut message, mut whole) = (Message::new(intro), String::new());
         for piece in pieces {
@@ -363,6 +362,10 @@ async fn use_tool(
     let (name, arguments) = match select(app, offered, now, &turn.scope, request, audience).await? {
         Selection::Tool(name, arguments) => (name, arguments),
         Selection::Question(question) => {
+            let question = without_our_words(&question);
+            if question.is_empty() {
+                return Err(no_answer());
+            }
             let message = Message::new(FIRST).then(&question);
             let said = format!("{FIRST}{question}");
             return Ok((message, Some(Answered::Talk(said.into()))));
@@ -374,23 +377,22 @@ async fn use_tool(
     let answered = Some(Answered::Tool(name));
     match app.registry.tool(name).map(|tool| &tool.effect) {
         Some(Effect::Read(tool)) => {
-            let is_private = tool.visibility() == Visibility::Private && caller.guild.is_some();
-            let output = app.read_with_tool(name, caller, arguments).await?;
-            if !is_private {
-                return Ok((output.message, answered));
+            let visibility = tool.visibility();
+            let answer = app.read_with_tool(name, caller, arguments).await?.message;
+            if visibility == Visibility::Public {
+                return Ok((answer, answered));
             }
-            let to = Destination::Person(caller.user);
-            app.services.discord.send(to, &output.message).await.map_err(|error| {
-                // After any other failure it may have arrived.
-                let text = if error.kind() == ErrorKind::Unreachable {
-                    "Dobby couldn't send you a DM. Allow DMs from this server and ask again."
-                } else {
+            let reply = app.answer_in_dm(caller, answer).await.map_err(|error| {
+                if error.kind() == ErrorKind::Unreachable {
+                    return error;
+                }
+                // It may have arrived.
+                error.told(
                     "Something went wrong with the DM that Dobby sent you. If it isn't there, please \
-                     ask again."
-                };
-                error.told(text)
+                     ask again.",
+                )
             })?;
-            Ok((Message::new(SENT_PRIVATELY), answered))
+            Ok((reply, answered))
         }
         Some(Effect::Write(..)) => {
             // Without buttons nobody could approve it.
@@ -454,7 +456,14 @@ async fn talk(
     if reply.cut_off {
         outro.push_str(CUT_OFF);
     }
-    if lane == Lane::Chat && claims_a_change(said.expose()) {
+    let had_card = earlier.iter().any(|(_, answer)| match answer {
+        Answered::Tool(name) => {
+            let tool = turn.app.registry.tool(name);
+            tool.is_some_and(|tool| matches!(tool.effect, Effect::Write(..)))
+        }
+        Answered::Talk(_) => false,
+    });
+    if lane == Lane::Chat && claims_a_change(said.expose(), had_card) {
         outro.push_str(ONLY_TALK);
     }
     message = message.then(&outro);
@@ -463,9 +472,21 @@ async fn talk(
     Ok((message, Some(Answered::Talk(said.into()))))
 }
 
+/// The model sees its earlier answers with what code added, and may copy that. Code adds it again
+/// where it belongs.
+fn without_our_words(answer: &str) -> String {
+    let mut answer = answer.to_owned();
+    for ours in [FIRST, ONLY_TALK] {
+        answer = answer.replace(ours.trim(), "");
+    }
+    answer.trim().to_owned()
+}
+
 /// Whether this sounds as if Dobby had done something. Here he only talks, so it isn't true. A wrong
-/// hit does no harm: what is added is always right.
-fn claims_a_change(text: &str) -> bool {
+/// hit does no harm, because what is added is always right, but it puzzles people under a plain fact.
+/// So it takes a sentence about Dobby or about nobody, or a card in this conversation (`had_card`),
+/// which "it was booked" can be about.
+fn claims_a_change(text: &str, had_card: bool) -> bool {
     const CHANGES: [&str; 31] = [
         "added",
         "approved",
@@ -499,26 +520,36 @@ fn claims_a_change(text: &str) -> bool {
         "taken",
         "updated",
     ];
-    const BY: [&str; 13] = [
-        "dobby", "dobby's", "i", "i've", "he", "been", "is", "are", "now", "has", "have", "was",
-        "were",
-    ];
+    const DOBBY: [&str; 5] = ["dobby", "dobby's", "i", "i've", "i'm"];
+    const BY: [&str; 9] = ["he", "been", "is", "are", "now", "has", "have", "was", "were"];
+    /// Can stand before the change in a sentence without a subject.
+    const NOBODY: [&str; 9] =
+        ["all", "already", "and", "been", "has", "have", "just", "now", "successfully"];
     let is_change = |word: &String| CHANGES.contains(&word.as_str());
-    text.replace('’', "'").to_lowercase().split(['.', ',', '!', '?', '\n', ':', ';']).any(
-        |sentence| {
-            let words: Vec<String> = sentence
-                .split(|letter: char| !letter.is_alphanumeric() && letter != '\'')
-                .filter(|word| !word.is_empty())
-                .map(str::to_owned)
-                .collect();
+    let is_in = |list: &[&str], word: &String| list.contains(&word.as_str());
+    let claims = |part: &str, names_dobby: bool| {
+        let words = words(part);
+        words.iter().enumerate().filter(|(_, word)| is_change(word)).any(|(at, _)| {
             // "Done", "All done", "Officer meeting deleted".
-            let is_short = words.len() <= 5 && words.last().is_some_and(is_change);
-            let by = |at: usize| {
-                words[at.saturating_sub(4)..at].iter().any(|it| BY.contains(&it.as_str()))
-            };
-            is_short || words.iter().enumerate().any(|(at, word)| is_change(word) && by(at))
-        },
-    )
+            let is_short = words.len() <= 5 && at + 1 == words.len();
+            let close = &words[at.saturating_sub(4)..at];
+            let has_helper = close.iter().any(|word| is_in(&BY, word) || is_in(&DOBBY, word));
+            is_short
+                || words[..at].iter().all(|word| is_in(&NOBODY, word))
+                || (has_helper && (names_dobby || had_card))
+        })
+    };
+    text.replace('’', "'").to_lowercase().split(['.', '!', '?', '\n', ':', ';']).any(|sentence| {
+        let names_dobby = words(sentence).iter().any(|word| is_in(&DOBBY, word));
+        sentence.split(',').any(|part| claims(part, names_dobby))
+    })
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|letter: char| !letter.is_alphanumeric() && letter != '\'')
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// What they wrote, without a mention at its start, which called Dobby. Other mentions
@@ -572,18 +603,36 @@ mod tests {
             "Your event is now on the calendar. Officer meeting removed",
             "The page has been created",
             "Dobby has gone ahead and deleted the officer meeting.",
-            "The officer meeting was deleted from the calendar.",
             "All set! The room is yours.",
             "Dobby put it on the calendar for Friday.",
+            "Scheduled the standup for Friday at noon.",
+            "Certainly, the meeting was moved to Friday by Dobby.",
         ] {
-            assert!(claims_a_change(text), "{text}");
+            assert!(claims_a_change(text, false), "{text}");
         }
         for text in [
             "Dobby can't delete events here. Ask him to delete one.",
             "Dobby doesn't know. Try /help.",
             "What should Dobby call it?",
         ] {
-            assert!(!claims_a_change(text), "{text}");
+            assert!(!claims_a_change(text, true), "{text}");
         }
+        // Without a card these are most likely facts about the world.
+        for text in [
+            "The Eiffel Tower was finished in 1889.",
+            "Python was created by Guido van Rossum in 1991.",
+            "The officer meeting was deleted from the calendar.",
+        ] {
+            assert!(!claims_a_change(text, false), "{text}");
+            assert!(claims_a_change(text, true), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_code_adds_is_taken_out_of_the_models_words() {
+        let copied = format!("{FIRST}Which room?{ONLY_TALK}");
+        assert_eq!(without_our_words(&copied), "Which room?");
+        assert_eq!(without_our_words(ONLY_TALK), "");
+        assert_eq!(without_our_words("Which room?"), "Which room?");
     }
 }
