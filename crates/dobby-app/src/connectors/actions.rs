@@ -1,12 +1,14 @@
 //! Every action Dobby may run at a connected service, by name and version. The client refuses
 //! whatever is not here, so neither a model nor a new version at Composio can widen what Dobby does.
-//! Names, versions and arguments were checked on 2026-12-26 at `docs.composio.dev/toolkits` and
+//! Names, versions and arguments were checked on 2026-12-27 at `docs.composio.dev/toolkits` and
 //! `docs.luma.com`; check them again when changing a version.
 
 use dobby_core::ports::connectors::Service;
 
 pub mod notion {
     pub const SEARCH: &str = "NOTION_SEARCH_NOTION_PAGE";
+    /// A page's title and state, also of one that is in no database.
+    pub const PAGE: &str = "NOTION_FETCH_ROW";
     pub const READ_PAGE: &str = "NOTION_GET_PAGE_MARKDOWN";
     pub const CREATE_PAGE: &str = "NOTION_CREATE_NOTION_PAGE";
     pub const ADD_TO_PAGE: &str = "NOTION_APPEND_TEXT_BLOCKS";
@@ -14,6 +16,7 @@ pub mod notion {
 
 pub mod drive {
     pub const FIND: &str = "GOOGLEDRIVE_FIND_FILE";
+    pub const FILE: &str = "GOOGLEDRIVE_GET_FILE_METADATA";
     pub const TRASH: &str = "GOOGLEDRIVE_TRASH_FILE";
     pub const SHARE: &str = "GOOGLEDRIVE_CREATE_PERMISSION";
 }
@@ -22,6 +25,7 @@ pub mod docs {
     pub const READ: &str = "GOOGLEDOCS_GET_DOCUMENT_PLAINTEXT";
     pub const CREATE: &str = "GOOGLEDOCS_CREATE_DOCUMENT";
     pub const ADD_TEXT: &str = "GOOGLEDOCS_INSERT_TEXT_ACTION";
+    pub const REPLACE: &str = "GOOGLEDOCS_REPLACE_ALL_TEXT";
 }
 
 pub mod instagram {
@@ -56,15 +60,18 @@ pub enum Effect {
 
 const ACTIONS: &[(Service, &str, Effect)] = &[
     (Service::Notion, notion::SEARCH, Effect::Reads),
+    (Service::Notion, notion::PAGE, Effect::Reads),
     (Service::Notion, notion::READ_PAGE, Effect::Reads),
     (Service::Notion, notion::CREATE_PAGE, Effect::Changes),
     (Service::Notion, notion::ADD_TO_PAGE, Effect::Changes),
     (Service::GoogleDrive, drive::FIND, Effect::Reads),
+    (Service::GoogleDrive, drive::FILE, Effect::Reads),
     (Service::GoogleDrive, drive::TRASH, Effect::Changes),
     (Service::GoogleDrive, drive::SHARE, Effect::Changes),
     (Service::GoogleDocs, docs::READ, Effect::Reads),
     (Service::GoogleDocs, docs::CREATE, Effect::Changes),
     (Service::GoogleDocs, docs::ADD_TEXT, Effect::Changes),
+    (Service::GoogleDocs, docs::REPLACE, Effect::Changes),
     (Service::Instagram, instagram::ACCOUNT, Effect::Reads),
     (Service::Instagram, instagram::POSTS, Effect::Reads),
     (Service::Instagram, instagram::PREPARE, Effect::Changes),

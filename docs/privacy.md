@@ -138,6 +138,7 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
   channels that Dobby can see, also private ones, the server's roles, and the log of actions with names.
 - **Documents:** any officer can find, and ask about, every document that the club's Notion and Google accounts can open,
   also one that wasn't shared with that officer. Notion and Google tell Dobby only what the club's accounts may see.
+  A link opens no more than that: Dobby takes only the document's ID from it and asks the service with the club's account.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings

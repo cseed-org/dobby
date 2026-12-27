@@ -19,10 +19,13 @@ pub enum Notion {
 }
 
 #[derive(CommandModel, CreateCommand)]
-#[command(name = "search", desc = "Find documents in Notion and Google Drive by title")]
+#[command(
+    name = "search",
+    desc = "Find documents in Notion by title, and in Google Drive also by text"
+)]
 pub struct Search {
-    /// Words from the title
-    #[command(max_length = 200)]
+    /// Words from the title, or a link
+    #[command(max_length = 500)]
     words: String,
 }
 
@@ -34,8 +37,8 @@ pub struct Note {
     title: String,
     /// The page's text
     text: String,
-    /// The exact title of the page to put it under
-    #[command(max_length = 200)]
+    /// The exact title or the link of the page to put it under
+    #[command(max_length = 500)]
     parent: Option<String>,
 }
 
