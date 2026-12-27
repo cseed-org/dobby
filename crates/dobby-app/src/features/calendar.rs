@@ -190,7 +190,7 @@ fn at(local: DateTime, zone: &TimeZone) -> Result<Timestamp> {
 
 /// "Tue, Jan 12, 2027, 6:00 PM to 7:00 PM (UTC-08:00)".
 fn when(start: Timestamp, end: Timestamp, zone: &TimeZone) -> String {
-    let (start, end) = (start.to_zoned(zone.clone()), end.to_zoned(zone.clone()));
+    let (start, end) = (start.to_zoned_datetime(zone.clone()), end.to_zoned_datetime(zone.clone()));
     let end_format =
         if start.date() == end.date() { "%-I:%M %p" } else { "%a, %b %-d, %Y, %-I:%M %p" };
     format!(
@@ -366,7 +366,7 @@ async fn find(
     day: Option<Date>,
     zone: &TimeZone,
 ) -> Result<(Meeting, Timestamp, Option<Timestamp>)> {
-    let today = app.now().to_zoned(zone.clone()).date();
+    let today = app.now().to_zoned_datetime(zone.clone()).date();
     let from = day.unwrap_or(today);
     let length = if day.is_some() { 1 } else { DAYS_AHEAD };
     let out_of_range = |error| Error::new(ErrorKind::InvalidInput, PREPARING).caused_by(error);
