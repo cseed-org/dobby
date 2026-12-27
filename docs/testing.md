@@ -68,7 +68,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Promise | Test |
 | --- | --- |
 | Secrets never show up in output or logs | `secrets.rs` |
-| What people write never shows up in logs | `conversations.rs` |
+| What people write never shows up in logs | `conversations.rs`, `dashboard.rs` |
 | Text from people or the model can't write, ping or link | `untrusted_text.rs`, `conversations.rs`, `render.rs` in `crates/dobby` |
 | A private value never moves to a channel | `untrusted_text.rs` |
 | Backups hold no messages | `backup.rs` in `crates/dobby-store` |
@@ -80,9 +80,9 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | A deleted message leaves summaries and search, and does not come back | `messages/tests.rs` in `crates/dobby-store`, `memory.rs` |
 | Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs`, `conversations.rs` |
 | The model gets a person's own exchanges with Dobby, and nobody else's messages | `conversations.rs` |
-| Finance and member contact records never reach the model | Waits for a test with requests |
+| Finance and member contact records never reach the model | `dashboard.rs` for purchases. Dobby has no feature that looks up contacts: add a test with the first one |
 | Dobby sends no DM by itself from 21:00 to 9:00, and offers a task only once | `tasks.rs` in `tests/e2e` |
-| DMs are only about the person's own reminders, requests and onboarding | `tasks.rs` for tasks. Waits for a test of requests and onboarding |
+| DMs are only about the person's own reminders, requests and onboarding | `tasks.rs`, `dashboard.rs`, and `dashboard.rs` in `tests/e2e` |
 | The digest uses only channels that all its readers can see | `tasks.rs`, `tasks/digest.rs` in `crates/dobby-app/tests` |
 | No audio or transcript is left after success, failure or a crash | Waits for meetings |
 | What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `remembered.rs`, `memory.rs` for answers |
@@ -99,7 +99,7 @@ Not promises to people, but still missing before 1.0:
 | --- | --- |
 | Dobby's page in a real browser: sign-in, settings, who sees what | The page |
 | The digest and the daily reminder in the real program, after a crash and across a clock change | A test |
-| Requests and onboarding in the real program with the simulated dashboard | A test |
+| Design requests, meetings and events in the real program with the simulated dashboard | A test |
 | A picture from the card to the post, in the real program | A test |
 | A form in the real program | A tool that opens one |
 | Long random runs every night | The nightly workflow |

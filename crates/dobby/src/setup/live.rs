@@ -9,10 +9,13 @@ use dobby_app::{
 };
 use dobby_core::{
     Error, ErrorKind, ExposeSecret, Result, SecretString,
-    ids::{ChannelId, GuildId},
+    ids::{ChannelId, GuildId, RoleId},
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use url::Url;
 
 const CHECKING: &str = "checking a connection";
@@ -68,6 +71,15 @@ pub struct Server {
     pub name: String,
     /// What Dobby needs there and wasn't given.
     pub missing: Vec<&'static str>,
+}
+
+/// Who sees every channel without being an officer. With one of them, no channel is for officers only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outsiders {
+    /// The server's owner has no officer role.
+    pub owner: bool,
+    /// Some role with Administrator is not an officer role. Bots' own roles don't count.
+    pub administrators: bool,
 }
 
 /// The Cloudflare Access service token in front of the dashboard.
@@ -166,6 +178,37 @@ impl Live {
             Some((channel["id"].as_str()?.parse().ok()?, readable(&channel["name"])))
         });
         Ok(named.collect())
+    }
+
+    /// By the same rule as `Discord::seen_only_by`, which can't list who has a role.
+    pub async fn outsiders(
+        &self,
+        token: &SecretString,
+        guild: GuildId,
+        officers: &BTreeSet<RoleId>,
+    ) -> Checked<Outsiders> {
+        let is_officers =
+            |id: &Value| id.as_str()?.parse().ok().map(|role| officers.contains(&role));
+        let server = self.discord(token, &format!("guilds/{guild}")).await?;
+        let server = server.body.unwrap_or_default();
+        let (Some(owner), Some(roles)) = (server["owner_id"].as_str(), server["roles"].as_array())
+        else {
+            return Err(strange("Discord"));
+        };
+        let mut found = Outsiders::default();
+        for role in roles {
+            let held = role["permissions"].as_str().and_then(|text| text.parse::<u64>().ok());
+            let (Some(held), Some(is_officers)) = (held, is_officers(&role["id"])) else {
+                return Err(strange("Discord"));
+            };
+            let is_a_bots = role["tags"].get("bot_id").is_some();
+            found.administrators |= held & ADMINISTRATOR != 0 && !is_officers && !is_a_bots;
+        }
+        let owner = self.discord(token, &format!("guilds/{guild}/members/{owner}")).await?;
+        let owner = owner.body.unwrap_or_default();
+        let roles = owner["roles"].as_array().ok_or_else(|| strange("Discord"))?;
+        found.owner = !roles.iter().any(|role| is_officers(role) == Some(true));
+        Ok(found)
     }
 
     async fn discord(&self, token: &SecretString, path: &str) -> Checked<Answer> {

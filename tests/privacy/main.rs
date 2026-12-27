@@ -4,6 +4,8 @@
 #[cfg(unix)]
 mod conversations;
 #[cfg(unix)]
+mod dashboard;
+#[cfg(unix)]
 mod drafts;
 mod memory;
 mod model_requests;

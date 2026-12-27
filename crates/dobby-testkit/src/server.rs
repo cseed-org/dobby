@@ -75,6 +75,27 @@ impl HttpBody for Broken {
     }
 }
 
+/// An answer that never comes, on a connection that stays open.
+pub fn hanging() -> Response<Body> {
+    let mut response = Response::new(Body::new(Hanging));
+    response.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from_static("2"));
+    response
+}
+
+struct Hanging;
+
+impl HttpBody for Hanging {
+    type Data = Bytes;
+    type Error = Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Error>>> {
+        Poll::Pending
+    }
+}
+
 /// Whether the text is in the JSON, as it was written: quotes and line breaks are escaped in the
 /// JSON itself.
 pub fn contains(json: &Value, text: &str) -> bool {

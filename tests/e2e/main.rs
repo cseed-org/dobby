@@ -6,6 +6,7 @@
 mod approvals;
 mod chat;
 mod connection;
+mod dashboard;
 mod discord;
 mod installation;
 mod lifecycle;
