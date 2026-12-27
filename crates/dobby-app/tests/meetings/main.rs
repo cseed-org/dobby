@@ -1,4 +1,5 @@
 //! `/meeting` in a channel: who is told, when it ends, and what is refused.
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use dobby_app::{
     App,
@@ -158,7 +159,7 @@ async fn a_thread_and_its_channel_can_each_have_one() {
 async fn an_unclear_name_starts_nothing() {
     let test = world().await;
     let reply = start(&test, Some("mixer")).await;
-    assert!(reply.contains("\n- Spring mixer\n- Spring mixer \\*two\\*"), "{reply}");
+    assert!(reply.contains("\n- Spring mixer \\*two\\*\n- Spring mixer"), "{reply}");
     assert!(start(&test, Some("Winter ball")).await.contains("no event or project"));
     assert!(start(&test, Some(" ")).await.contains("no event or project"));
     test.dashboard.edit(|state| {
