@@ -1,6 +1,6 @@
 use super::{
     CONTEXT, NOTION_PARENT, argument, invalid,
-    places::{Document, Kind, Owner, Place, link},
+    places::{Document, Kind, Place, link},
 };
 use crate::{
     App,
@@ -185,17 +185,9 @@ impl WriteTool for Add {
 fn named(question: &str, document: &Document) -> Result<Message> {
     let card = Message::new(question).then(" ").cite(document.link()?);
     let card = card.exact(&document.title);
-    Ok(match document.owner {
-        Owner::Club => card,
-        Owner::SharedDrive => card.then(
-            "**Careful:** this file is in a shared drive. Open it and check that it is the club's.\n",
-        ),
-        Owner::SomeoneElse => {
-            card.then("**Careful:** this file belongs to someone else, not to the club's account.\n")
-        }
-        Owner::Unknown => {
-            card.then("**Careful:** Dobby can't tell that this file is the club's. Open it and check.\n")
-        }
+    Ok(match document.owner.warning() {
+        Some(warning) => card.then(warning).then("\n"),
+        None => card,
     })
 }
 

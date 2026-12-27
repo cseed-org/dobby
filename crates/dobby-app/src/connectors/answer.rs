@@ -32,6 +32,12 @@ pub fn list<'a>(answer: &'a Value, names: &[&str]) -> Option<&'a Vec<Value>> {
     names.iter().find_map(|name| answer.get(name)?.as_array())
 }
 
+/// The first of these fields that has a text, which may be empty.
+pub fn content<'a>(answer: &'a Value, names: &[&str]) -> Option<&'a str> {
+    let answer = inner(answer);
+    names.iter().find_map(|name| answer.get(name)?.as_str())
+}
+
 /// Whether the answer says so in this field.
 pub fn is_true(answer: &Value, name: &str) -> bool {
     inner(answer).get(name).is_some_and(|value| *value == true)

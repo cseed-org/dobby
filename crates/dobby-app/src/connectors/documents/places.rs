@@ -205,6 +205,24 @@ impl Place {
     }
 }
 
+impl Owner {
+    /// What people should know before they trust or change it.
+    pub const fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Club => None,
+            Self::SharedDrive => Some(
+                "**Careful:** this file is in a shared drive. Open it and check that it is the club's.",
+            ),
+            Self::SomeoneElse => {
+                Some("**Careful:** this file belongs to someone else, not to the club's account.")
+            }
+            Self::Unknown => Some(
+                "**Careful:** Dobby can't tell that this file is the club's. Open it and check.",
+            ),
+        }
+    }
+}
+
 impl Document {
     pub fn link(&self) -> Result<Link> {
         link(self.place, &self.id)

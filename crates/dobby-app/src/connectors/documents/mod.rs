@@ -6,6 +6,7 @@
 
 mod changes;
 mod places;
+mod read;
 
 use crate::{
     App, Feature,
@@ -55,6 +56,13 @@ impl Feature for Documents {
                 json!({"words": text("Words from the title")}),
                 json!(["words"]),
                 Effect::Read(Box::new(Find)),
+            ),
+            tool(
+                "read_document",
+                "Answers a question from one Notion page or Google Doc",
+                json!({"place": place, "title": title, "question": text("What they want to know")}),
+                json!(["place", "title", "question"]),
+                Effect::Read(Box::new(read::Read)),
             ),
             tool(
                 "create_document",
