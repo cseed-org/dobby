@@ -61,7 +61,7 @@ fn unknown_placeholders_are_refused() {
         "[[email:00000001:1:1]]",
         "[[email:00000001:0]]",
         "[[email:00000001:1",
-        "[[anything]]",
+        "[[email:]]",
     ] {
         assert!(scope.restore(text, ASKER).is_err(), "{text}");
     }
@@ -131,4 +131,41 @@ fn overlapping_findings_hide_all_of_both() {
     let sent = scope.redact(&FINDER, "see a@example.org/x now", &[ASKER]).unwrap();
     assert_eq!(sent.as_str(), "see [[email:00000001:1]] now");
     assert_eq!(scope.restore(sent.as_str(), ASKER).unwrap(), "see a@example.org/x now");
+}
+
+#[test]
+fn other_double_brackets_are_ordinary_text() {
+    let mut scope = RedactionScope::new(1);
+    scope.redact(&FINDER, "a@example.org", &[ASKER]).unwrap();
+    for text in ["[[1, 2], [3, 4]]", "[[anything]]", "[[emails]] [[[", "x[["] {
+        assert_eq!(scope.restore(text, ASKER).unwrap(), text);
+    }
+    let mixed = scope.restore("[[1]] [[email:00000001:1]]", ASKER).unwrap();
+    assert_eq!(mixed, "[[1]] a@example.org");
+}
+
+#[test]
+fn links_come_back_apart_from_the_text() {
+    let mut scope = RedactionScope::new(1);
+    let sent = scope.redact(&FINDER, "see example.org/x, a@example.org", &[ASKER]).unwrap();
+    let pieces = scope.restore_pieces(sent.as_str(), ASKER).unwrap();
+    let expected = [
+        Restored::Text("see ".into()),
+        Restored::Link("example.org/x".into()),
+        Restored::Text(", a@example.org".into()),
+    ];
+    assert!(pieces == expected);
+}
+
+#[test]
+fn a_text_that_is_too_long_is_refused_before_it_is_searched() {
+    struct Untouched;
+    impl Redactor for Untouched {
+        fn find(&self, _: &str) -> Vec<Finding> {
+            unreachable!("it was searched")
+        }
+    }
+    let long = "a".repeat(MAX_REDACTED_BYTES + 1);
+    let refused = RedactionScope::new(1).redact(&Untouched, &long, &[]).err().unwrap();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput);
 }
