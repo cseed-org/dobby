@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod memory;
+mod model_requests;
 #[cfg(unix)]
 mod secrets;
 mod untrusted_text;
