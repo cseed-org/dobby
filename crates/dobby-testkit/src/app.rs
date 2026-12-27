@@ -67,7 +67,7 @@ impl TestApp {
 
     /// The officer, in the test channel, with any level.
     pub fn caller(level: AccessLevel) -> Caller {
-        Caller { user: Self::OFFICER, level, channel: Self::CHANNEL, guild: None }
+        Caller { user: Self::OFFICER, level, channel: Self::CHANNEL, thread: None, guild: None }
     }
 
     /// A message by the officer in the test channel of the server, as Discord sends it.

@@ -90,13 +90,14 @@ impl App {
         let sent = send_card(self, &proposed.action, proposed.card, to, caller).await?;
         let text = match caller.guild {
             Some(_) if to == Destination::Person(caller.user) => "I sent you a DM to confirm it.",
-            Some(_) if sent.channel != caller.channel => "Confirm it on the card I posted.",
+            Some(_) if sent.channel != caller.answered_in() => "Confirm it on the card I posted.",
             _ => "Check the card above. Nothing happens until you approve it.",
         };
         let answer = Message::new(text);
         Ok(match caller.guild {
             Some(guild)
-                if sent.channel != caller.channel && to != Destination::Person(caller.user) =>
+                if sent.channel != caller.answered_in()
+                    && to != Destination::Person(caller.user) =>
             {
                 answer.link(link(guild, sent)?)
             }
@@ -117,7 +118,9 @@ async fn card_place(app: &App, tool: &str, caller: Caller) -> Result<Destination
     };
     let channel = match app.services.store.settings().get(&APPROVALS_CHANNEL).await? {
         Some(channel) => channel,
-        None if caller.guild.is_some() => caller.channel,
+        None if caller.guild.is_some() => {
+            return Ok(Destination::Channel(caller.answered_in()));
+        }
         None => {
             return Err(Error::new(ErrorKind::NotConfigured, context).told(
                 "Someone else has to approve this too. Ask me in a channel that other officers see.",
@@ -150,6 +153,9 @@ async fn send_card(
         let card = content.apart().append(waiting(app, &stored, &action.nonce)?);
         let sent = match to {
             Destination::Person(_) => app.send_dm(caller, &card).await?,
+            Destination::Channel(channel) if channel == caller.answered_in() => {
+                app.answer_in(caller.channel, caller.thread, &card).await?
+            }
             Destination::Channel(_) => app.services.discord.send(to, &card).await?,
         };
         actions.sent(action.id, sent).await?;

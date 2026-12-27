@@ -40,6 +40,9 @@ A router sends each request down one of three lanes, so that no text from outsid
 Before anything goes to the model, emails, phone numbers, Discord IDs and links become placeholders.
 [Privacy](privacy.md#what-is-sent-to-the-model) lists what is sent.
 
+A mention in a channel gets a thread on that message, and everything Dobby says to that request goes there. It is started
+before any feature runs, so no feature has to know about it. If that fails, the answer goes to the channel.
+
 Everything Dobby posts in Discord goes through one place. It switches mentions off, removes links the model wrote and
 inserts only links that code knows.
 

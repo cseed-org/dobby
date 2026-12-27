@@ -548,3 +548,31 @@ async fn an_expired_card_that_was_deleted_still_gets_its_asker_told() {
     let told = test.dms(ASKER);
     assert!(told.len() == 1 && told[0].contains("in time"), "{told:?}");
 }
+
+#[tokio::test]
+async fn a_card_goes_into_the_thread_of_its_request() {
+    let test = Test::new().await;
+    let thread = ChannelId::new(71);
+    let caller = Caller { thread: Some(thread), ..Test::in_server() };
+    let ask = async || {
+        let text = json!({"text": "hello"});
+        let answer = test.test.app.ask_approval("post", caller, text, vec![]).await.unwrap();
+        (answer.text(), test.sent().last().unwrap().to)
+    };
+    let (answer, to) = ask().await;
+    assert!(answer.contains("card above"), "{answer}");
+    assert_eq!(to, Destination::Channel(thread));
+    assert!(test.sent().iter().all(|sent| sent.to == to), "all of the card");
+
+    // It must not get lost if the thread takes no messages.
+    test.test.discord.edit(|state| state.unwritable.insert(thread));
+    let (answer, to) = ask().await;
+    assert!(answer.contains("card I posted"), "{answer}");
+    assert_eq!(to, Destination::Channel(TestApp::CHANNEL));
+    // A channel for approvals comes first, also when it is the one they asked in.
+    test.test.discord.edit(|state| state.unwritable.clear());
+    let settings = test.test.app.services.store.settings();
+    let now = test.test.app.now();
+    settings.set(&confirmations::APPROVALS_CHANNEL, &TestApp::CHANNEL, None, now).await.unwrap();
+    assert_eq!(ask().await.1, Destination::Channel(TestApp::CHANNEL));
+}

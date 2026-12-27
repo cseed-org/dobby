@@ -18,10 +18,10 @@ use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     access::AccessLevel,
-    ids::UserId,
+    ids::{ChannelId, UserId},
     output::{LinkPolicy, Message, Visibility},
     ports::{
-        discord::{Attachment, Destination, MessageRange, MessageRef, PostedMessage},
+        discord::{Attachment, MessageRange, MessageRef, PostedMessage},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
     redaction::{Audience, FromModel, RedactedText, RedactionScope, Restored},
@@ -106,6 +106,8 @@ struct Talk {
 #[derive(Clone)]
 struct Exchange {
     person: UserId,
+    /// Where it was answered and goes on. The question itself can be in the channel above.
+    place: ChannelId,
     question: Asked,
     at: Timestamp,
     answer: Answered,
@@ -218,8 +220,9 @@ impl Conversation for Talk {
         let result = match tokio::time::timeout(PATIENCE, &mut work).await {
             Ok(result) => result,
             Err(_) => {
-                let to = Destination::Channel(caller.channel);
-                if let Err(error) = app.services.discord.send(to, &Message::new(THINKING)).await {
+                let thinking = Message::new(THINKING);
+                let sent = app.answer_in(caller.channel, caller.thread, &thinking).await;
+                if let Err(error) = sent {
                     tracing::warn!(%error, "could not say that the answer takes longer");
                 }
                 work.await
@@ -256,6 +259,7 @@ impl Talk {
         };
         let exchange = |answer| Exchange {
             person: caller.user,
+            place: caller.answered_in(),
             question: Asked::of(message),
             at: app.now(),
             // Of a tool only its name is kept, which holds nobody's words.
@@ -278,8 +282,23 @@ impl Talk {
         if exchanges.is_empty() {
             return (vec![], vec![]);
         }
-        let range = MessageRange::Before(now.message);
-        let posted = match app.services.discord.messages(caller.channel, range).await {
+        // The question that a thread hangs on is in the channel above, so it is read there.
+        let questions = exchanges.iter().flat_map(|it| it.from.iter().chain([&it.question]));
+        let mut above: Vec<_> =
+            questions.map(|asked| asked.at).filter(|at| at.channel != caller.channel).collect();
+        above.dedup();
+        let discord = &app.services.discord;
+        let read = async {
+            let range = MessageRange::Before(now.message);
+            let mut posted = discord.messages(caller.channel, range).await?;
+            for at in above {
+                if posted.iter().all(|message| message.at != at) {
+                    posted.extend(discord.message(at).await?);
+                }
+            }
+            Ok::<_, Error>(posted)
+        };
+        let posted = match read.await {
             Ok(posted) => posted,
             Err(error) => {
                 tracing::warn!(%error, "answering without the earlier conversation");
@@ -308,7 +327,7 @@ impl Talk {
         let mut exchanges = lock(&self.exchanges);
         exchanges.retain(|exchange| now.duration_since(exchange.at) <= REMEMBERED);
         let is_here = |exchange: &&Exchange| {
-            exchange.person == caller.user && exchange.question.at.channel == caller.channel
+            exchange.person == caller.user && exchange.place == caller.answered_in()
         };
         let mut last: Vec<_> =
             exchanges.iter().rev().filter(is_here).take(EXCHANGES).cloned().collect();

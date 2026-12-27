@@ -62,9 +62,19 @@ pub struct App {
 pub struct Caller {
     pub user: UserId,
     pub level: AccessLevel,
+    /// Where they asked, by which everything that depends on the place is judged.
     pub channel: ChannelId,
+    /// The thread that Dobby answers in, if it hangs on their message in `channel`.
+    pub thread: Option<ChannelId>,
     /// `None` in a DM.
     pub guild: Option<GuildId>,
+}
+
+impl Caller {
+    /// Where the answer goes. The same people read it there as in `channel`.
+    pub fn answered_in(&self) -> ChannelId {
+        self.thread.unwrap_or(self.channel)
+    }
 }
 
 impl App {

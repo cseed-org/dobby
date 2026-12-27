@@ -12,9 +12,10 @@ use dobby_core::{
     ErrorKind, Result,
     access::AccessLevel,
     action::ApprovalRule,
+    ids::{ChannelId, UserId},
     output::{Message, Visibility},
     ports::{
-        discord::{Destination, DiscordEvent, PostedMessage},
+        discord::{Destination, DiscordEvent, MessageRef, PostedMessage},
         model::{Model, ModelMessage, ModelReply, ModelRequest, ModelToolCall, ToolDefinition},
     },
     redaction::FromModel,
@@ -115,11 +116,21 @@ impl Chat {
         sent.into_iter().map(|sent| (sent.to, sent.message.text())).collect()
     }
 
-    /// Dobby's one answer, which must be in the channel.
+    /// The first one that Dobby started.
+    fn thread(&self) -> Option<ChannelId> {
+        self.test.discord.edit(|state| state.threads.keys().next().copied())
+    }
+
+    /// Asks in the channel, and from then on in the thread there. Dobby's one answer must be in the
+    /// thread.
     async fn ask(&self, id: u64, text: &str) -> String {
-        let mut sent = self.hear(mention(id, text)).await;
+        let question = match self.thread() {
+            Some(thread) => in_thread(thread, mention(id, text)),
+            None => mention(id, text),
+        };
+        let mut sent = self.hear(question).await;
         let (to, answer) = sent.pop().unwrap();
-        assert_eq!((to, sent.len()), (IN_CHANNEL, 0));
+        assert_eq!((to, sent.len()), (Destination::Channel(self.thread().unwrap()), 0));
         answer
     }
 
@@ -137,10 +148,17 @@ impl Chat {
 }
 
 const IN_CHANNEL: Destination = Destination::Channel(TestApp::CHANNEL);
+/// On the message with the ID 1.
+const IN_THREAD: Destination = Destination::Channel(ChannelId::new(1));
 const IN_DM: Destination = Destination::Person(TestApp::OFFICER);
 
 fn mention(id: u64, text: &str) -> PostedMessage {
     PostedMessage { mentions_dobby: true, ..TestApp::posted(id, &format!("<@999> {text}")) }
+}
+
+fn in_thread(thread: ChannelId, message: PostedMessage) -> PostedMessage {
+    let at = MessageRef { channel: thread, ..message.at };
+    PostedMessage { at, parent: Some(TestApp::CHANNEL), ..message }
 }
 
 fn dm(id: u64, text: &str) -> PostedMessage {
@@ -206,7 +224,7 @@ async fn a_conversation_goes_on_with_only_the_askers_own_messages() {
     chat.model_says(["Noted!", "October 3rd.", "Hm?", "What?"].map(says));
     chat.ask(1, "our demo day is October 3rd").await;
     let other = PostedMessage { author: TestApp::STRANGER, ..TestApp::posted(2, "planted words") };
-    chat.hear(other).await;
+    chat.hear(in_thread(chat.thread().unwrap(), other)).await;
     chat.ask(3, "when is demo day?").await;
     let saw = chat.model_saw().pop().unwrap();
     assert!(saw.contains("Them: our demo day is October 3rd\nDobby: Noted!"), "{saw}");
@@ -267,7 +285,7 @@ async fn a_private_answer_goes_to_a_dm_and_none_goes_to_the_model() {
     chat.model_says([picks("read", &["budget"]), calls(&["budget"])]);
     let sent = chat.hear(mention(1, "how much is left for shirts?")).await;
     assert_eq!((sent[0].0, &*sent[0].1), (IN_DM, "Found $4321 for \"shirts\""));
-    assert_eq!((sent[1].0, &*sent[1].1), (IN_CHANNEL, "I sent you a DM."));
+    assert_eq!((sent[1].0, &*sent[1].1), (IN_THREAD, "I sent you a DM."));
 
     chat.model_says([picks("read", &["events"]), calls(&["events"])]);
     assert!(chat.ask(2, "any events?").await.contains("Found"));
@@ -386,7 +404,7 @@ async fn a_change_is_only_proposed() {
     // The card with its buttons goes to them alone.
     assert_eq!(sent[0], (IN_DM, "Book it?".into()));
     assert!(sent[1].0 == IN_DM && sent[1].1.contains("Shall I?"), "{sent:?}");
-    assert!(sent[2].0 == IN_CHANNEL && sent[2].1.contains("sent you a DM"), "{sent:?}");
+    assert!(sent[2].0 == IN_THREAD && sent[2].1.contains("sent you a DM"), "{sent:?}");
     assert_eq!(sent.len(), 3);
     // Nobody could see a card in a closed DM. Nothing is booked, and they hear why.
     chat.test.discord.edit(|state| state.closed_dms.insert(TestApp::OFFICER));
@@ -557,4 +575,55 @@ async fn a_question_that_is_not_sent_does_not_count() {
     }
     model.0.store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(chat.ask(22, "hello?").await, "Awake.");
+}
+
+#[tokio::test]
+async fn each_mention_has_a_thread_and_a_conversation_of_its_own() {
+    let chat = Chat::new(vec![]).await;
+    chat.model_says(["Noted!", "Hello!", "Who?", "October 3rd."].map(says));
+    chat.ask(1, "our demo day is October 3rd").await;
+    let by_kim = |message| PostedMessage { author: UserId::new(3), ..message };
+    let kims = by_kim(PostedMessage { author_name: "Kim".into(), ..mention(2, "hello") });
+    let sent = chat.hear(kims).await;
+    assert_eq!(sent, [(Destination::Channel(ChannelId::new(2)), "Hello!".into())]);
+    let names = chat.test.discord.edit(|state| state.thread_names.values().cloned().collect());
+    let names: Vec<String> = names;
+    assert_eq!(names, ["Dobby and Sam", "Dobby and Kim"]);
+
+    // Someone else in Sam's thread has their own conversation, and starts no further thread.
+    let thread = chat.thread().unwrap();
+    let sent = chat.hear(by_kim(in_thread(thread, mention(3, "what did they say?")))).await;
+    assert_eq!(sent, [(IN_THREAD, "Who?".into())]);
+    assert!(!chat.model_saw().pop().unwrap().contains("October"));
+    assert_eq!(chat.test.discord.edit(|state| state.threads.len()), 2);
+
+    // The first question is in the channel above, and the thread still knows it.
+    chat.ask(4, "when is demo day?").await;
+    let saw = chat.model_saw().pop().unwrap();
+    assert!(saw.contains("Them: our demo day is October 3rd\nDobby: Noted!"), "{saw}");
+    assert!(!saw.contains("Who?") && !saw.contains("Hello!"), "{saw}");
+    // Without a mention nothing happens there either.
+    let plain = in_thread(thread, TestApp::posted(5, "thanks"));
+    assert!(chat.hear(plain).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_is_not_lost_without_a_thread() {
+    let chat = Chat::new(vec![]).await;
+    chat.model_says(["Noted!", "October 3rd.", "Here."].map(says));
+    let no_thread = || {
+        chat.test.discord.edit(|state| state.fail_next_thread = Some(ErrorKind::NotAllowed));
+    };
+    no_thread();
+    let sent = chat.hear(mention(1, "our demo day is October 3rd")).await;
+    assert_eq!(sent, [(IN_CHANNEL, "Noted!".into())]);
+    // Then the conversation goes on in the channel.
+    no_thread();
+    let sent = chat.hear(mention(2, "when is demo day?")).await;
+    assert_eq!(sent, [(IN_CHANNEL, "October 3rd.".into())]);
+    assert!(chat.model_saw().pop().unwrap().contains("Dobby: Noted!"));
+    // There is a thread, but Dobby may not write in it.
+    chat.test.discord.edit(|state| state.unwritable.insert(ChannelId::new(3)));
+    let sent = chat.hear(mention(3, "where are you?")).await;
+    assert_eq!(sent, [(IN_CHANNEL, "Here.".into())]);
 }

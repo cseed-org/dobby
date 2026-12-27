@@ -41,12 +41,19 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 
 **To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
 
+## Where Dobby answers
+
+When you mention Dobby in a channel, it answers in a public thread on your message. Everyone who sees the channel can read
+that thread, also people who join later, just as they could read an answer in the channel. The thread is called "Dobby and"
+with your display name. It has no words of your question in its name, because the thread and its name stay when you delete
+your message. Discord archives it after a day without messages. In a DM, Dobby answers there.
+
 ## What is sent to the model
 
 Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
 
 - your question or request, and the messages or summaries needed to answer it;
-- when you mention Dobby or write it a DM: that message, and your own last exchanges with it there, at most six from the
+- when you mention Dobby or write it a DM: that message, and your own last exchanges with it in that thread or DM, at most six from the
   last 30 minutes. If you delete or edit one of those messages, it is left out, and so is every answer made from it. Nobody
   else's messages go along. What a tool answered is left out: the model only learns which tool it was;
 - messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
