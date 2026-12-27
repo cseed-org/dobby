@@ -5,6 +5,7 @@ use axum::{
     body::{Body, Bytes, HttpBody},
     http::{HeaderValue, Response, header},
 };
+use serde_json::Value;
 use std::{
     io::{Error, ErrorKind},
     net::TcpListener,
@@ -71,6 +72,19 @@ impl HttpBody for Broken {
         _: &mut Context<'_>,
     ) -> Poll<Option<Result<http_body::Frame<Bytes>, Error>>> {
         Poll::Ready(Some(Err(ErrorKind::ConnectionReset.into())))
+    }
+}
+
+/// Whether the text is in the JSON, as it was written: quotes and line breaks are escaped in the
+/// JSON itself.
+pub fn contains(json: &Value, text: &str) -> bool {
+    match json {
+        Value::String(known) => known.contains(text),
+        Value::Array(parts) => parts.iter().any(|part| contains(part, text)),
+        Value::Object(fields) => {
+            fields.iter().any(|(name, part)| name.contains(text) || contains(part, text))
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => json.to_string().contains(text),
     }
 }
 

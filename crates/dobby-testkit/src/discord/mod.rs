@@ -256,6 +256,12 @@ impl SimulatedDiscord {
         self.set_permission(channel, person, world::SEND, can_write);
     }
 
+    /// Lets one person start threads in a channel, or not.
+    pub fn set_threads(&self, channel: ChannelId, person: UserId, can_start: bool) {
+        let both = world::MAKE_PUBLIC_THREADS | world::MAKE_PRIVATE_THREADS;
+        self.set_permission(channel, person, both, can_start);
+    }
+
     fn set_permission(&self, channel: ChannelId, person: UserId, what: u64, is_allowed: bool) {
         self.change(|world| {
             let known = world.channels.get_mut(&channel.get()).unwrap();
@@ -393,11 +399,12 @@ impl SimulatedDiscord {
 
 /// What people see, and what Dobby did.
 impl SimulatedDiscord {
-    /// What the person sees in a channel, oldest first: nothing if they can't see it, and private
-    /// answers only to them.
+    /// What the person can have seen in a channel, oldest first: nothing if they can't see it, and
+    /// private answers only to them. Without the permission to read history they still see what is
+    /// posted while they look, so that is in here too.
     pub fn seen_by(&self, person: UserId, channel: ChannelId) -> Vec<Seen> {
         self.look(|world| {
-            let can_see = world.can(person.get(), channel.get(), VIEW | HISTORY);
+            let can_see = world.can(person.get(), channel.get(), VIEW);
             let in_channel = world.messages.values().filter(|known| known.channel == channel.get());
             let theirs = in_channel.filter(|known| {
                 can_see && known.private_to.is_none_or(|only| only == person.get())
@@ -468,9 +475,23 @@ impl SimulatedDiscord {
         self.look(|world| world.rules.requests.clone())
     }
 
-    /// What Discord would not have liked. Most tests should end with this empty.
+    /// What only a mistake of Dobby's can cause: an unknown route, a refused body, a second or late
+    /// answer to a command, or not waiting for a rate limit. Also a refusal that
+    /// [`expect_refusal`](Self::expect_refusal) promised and that never came. End each test with a
+    /// check that this is empty. What people can cause isn't in it, such as closed DMs, missing
+    /// permissions and deleted messages.
     pub fn unexpected(&self) -> Vec<String> {
-        self.look(|world| world.rules.unexpected.clone())
+        self.look(|world| {
+            let missing = world.rules.expected.iter();
+            let missing = missing.map(|code| format!("the expected refusal {code} never came"));
+            world.rules.unexpected.iter().cloned().chain(missing).collect()
+        })
+    }
+
+    /// The test provokes one refusal with this code, so [`unexpected`](Self::unexpected) leaves the
+    /// next one out.
+    pub fn expect_refusal(&self, code: u32) {
+        self.change(|world| world.rules.expected.push(code));
     }
 
     /// The intents of each session.

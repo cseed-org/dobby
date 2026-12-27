@@ -4,9 +4,9 @@
 use super::{
     Shared, gateway, interactions, json,
     world::{
-        APPLICATION, Channel, DM, DOBBY, GUILD, HISTORY, MISSING_ACCESS, MISSING_PERMISSIONS,
-        PRIVATE_THREAD, PUBLIC_THREAD, Posted, Refusal, UNKNOWN_CHANNEL, UNKNOWN_MEMBER,
-        UNKNOWN_MESSAGE, VIEW, World, check_body, pings, refuse,
+        APPLICATION, Channel, DM, DOBBY, GUILD, HISTORY, MAKE_PRIVATE_THREADS, MAKE_PUBLIC_THREADS,
+        MISSING_ACCESS, MISSING_PERMISSIONS, PRIVATE_THREAD, PUBLIC_THREAD, Posted, Refusal,
+        UNKNOWN_CHANNEL, UNKNOWN_MEMBER, UNKNOWN_MESSAGE, VIEW, World, check_body, pings, refuse,
     },
 };
 use crate::server::lost;
@@ -16,6 +16,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::Response,
 };
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -59,8 +60,17 @@ pub struct Rules {
     pub requests: Vec<Request>,
     /// What real Discord would not have liked, or this one does not know.
     pub unexpected: Vec<String>,
-    nonces: BTreeMap<String, u64>,
+    /// Codes of refusals that the test provokes.
+    pub expected: Vec<u32>,
+    /// The message that each one made, and when.
+    nonces: BTreeMap<String, (u64, Timestamp)>,
 }
+
+/// Refusals that only a mistake of Dobby's can cause: an invalid or empty body, a second first
+/// answer, and an answer that comes too late.
+const MISTAKES: [u32; 5] = [50035, 50006, 40060, 10062, 50027];
+/// How long Discord remembers a nonce: "the past few minutes".
+const NONCE_TIME: SignedDuration = SignedDuration::from_mins(5);
 
 impl Rule {
     fn matches(&self, request: &Request) -> bool {
@@ -71,6 +81,15 @@ impl Rule {
 impl Rules {
     pub fn fail_next(&mut self, method: &str, path: &str, failure: Failure) {
         self.failures.push(Rule { method: method.into(), path: path.into(), failure });
+    }
+
+    fn note_refusal(&mut self, request: &Request, refusal: &Refusal) {
+        if let Some(at) = self.expected.iter().position(|code| *code == refusal.code) {
+            self.expected.remove(at);
+        } else if MISTAKES.contains(&refusal.code) {
+            let Refusal { code, message, .. } = refusal;
+            self.unexpected.push(format!("{} {}: {code} {message}", request.method, request.path));
+        }
     }
 
     fn failure(&mut self, request: &Request) -> Option<Failure> {
@@ -151,6 +170,7 @@ pub async fn answer(
     let reply = shared.change(|world| {
         let reply = route(world, &request, query, is_dobby);
         reply.unwrap_or_else(|refusal| {
+            world.rules.note_refusal(&request, &refusal);
             (refusal.status, Some(json!({"message": refusal.message, "code": refusal.code})))
         })
     });
@@ -417,27 +437,48 @@ fn history(world: &World, channel: u64, query: &str) -> Value {
 
 fn send(world: &mut World, channel: u64, body: &Value) -> Result<Reply, Refusal> {
     let place = world.channel(channel);
-    if place.kind == DM && !place.members.iter().all(|person| world.accepts_dms(*person)) {
-        return Err(refuse(403, 50007, "Cannot send messages to this user"));
+    if place.kind == DM {
+        for person in place.members.iter().map(|person| world.person(*person)) {
+            if !person.in_server {
+                return Err(refuse(403, 50278, "Cannot send messages to this user"));
+            }
+            if person.closed_dms {
+                return Err(refuse(403, 50007, "Cannot send messages to this user"));
+            }
+        }
     }
     if !world.can_send(DOBBY, channel) {
         return Err(MISSING_PERMISSIONS);
     }
     check_body(body)?;
     let reply_to = body["message_reference"]["message_id"].as_str().and_then(|id| id.parse().ok());
+    if reply_to.is_some() && !world.can(DOBBY, channel, HISTORY) {
+        return Err(refuse(
+            400,
+            160_002,
+            "Cannot reply without permission to read message history",
+        ));
+    }
     let is_there = |id: &u64| world.messages.get(id).is_some_and(|known| known.channel == channel);
     let must_exist = body["message_reference"]["fail_if_not_exists"] != false;
     if reply_to.as_ref().is_some_and(|id| !is_there(id)) && must_exist {
         return Err(refuse(400, 50035, "Invalid Form Body"));
     }
-    let nonce = (body["enforce_nonce"] == true).then(|| body["nonce"].to_string());
-    if let Some(id) = nonce.as_ref().and_then(|nonce| world.rules.nonces.get(nonce)) {
+    let nonce = &body["nonce"];
+    let nonce = nonce.as_str().map_or_else(|| nonce.to_string(), str::to_owned);
+    if !body["nonce"].is_null() && nonce.chars().count() > 25 {
+        return Err(refuse(400, 50035, "Invalid Form Body"));
+    }
+    let nonce = (body["enforce_nonce"] == true).then_some(nonce);
+    let now = world.now;
+    world.rules.nonces.retain(|_, (_, sent)| *sent + NONCE_TIME > now);
+    if let Some((id, _)) = nonce.as_ref().and_then(|nonce| world.rules.nonces.get(nonce)) {
         return Ok(found(json::message(world, &world.messages[id], false)));
     }
     let reply_to = reply_to.filter(is_there);
     let id = world.post(Posted { reply_to, ..written(body, channel) });
     if let Some(nonce) = nonce {
-        world.rules.nonces.insert(nonce, id);
+        world.rules.nonces.insert(nonce, (id, now));
     }
     Ok(found(json::message(world, &world.messages[&id], false)))
 }
@@ -468,6 +509,9 @@ pub fn written(body: &Value, channel: u64) -> Posted {
 /// Changes the fields that the body has, and leaves the others.
 pub fn edit(world: &mut World, id: u64, body: &Value) -> Result<Reply, Refusal> {
     let old = &world.messages[&id];
+    if world.channel(old.channel).archived {
+        return Err(refuse(400, 50083, "Thread is archived"));
+    }
     let new = written(body, old.channel);
     let content = if body.get("content").is_some() { new.content } else { old.content.clone() };
     let components =
@@ -497,6 +541,10 @@ fn start_thread(
     }
     if world.channel(parent).kind != super::world::TEXT {
         return Err(refuse(400, 50024, "Cannot execute action on this channel type"));
+    }
+    let needed = if kind == PUBLIC_THREAD { MAKE_PUBLIC_THREADS } else { MAKE_PRIVATE_THREADS };
+    if !world.can(DOBBY, parent, needed) {
+        return Err(MISSING_PERMISSIONS);
     }
     let id = message.unwrap_or_else(|| world.new_id());
     if world.channels.contains_key(&id) {
