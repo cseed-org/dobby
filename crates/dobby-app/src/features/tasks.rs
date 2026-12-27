@@ -226,7 +226,7 @@ async fn place(app: &App, caller: &Caller) -> Option<ChannelPlace> {
 async fn may_be_told(app: &App, place: ChannelPlace) -> Result<bool> {
     let relay = app.dm_relay().await?;
     if relay.is_some() && [Some(place.id), place.parent].contains(&relay) {
-        return Ok(false);
+        return Ok(true);
     }
     propose::is_whole(app, place).await
 }

@@ -192,7 +192,14 @@ impl Post {
         let visible = if places.is_empty() {
             VisibleChannels::default()
         } else {
-            app.services.discord.visible_to_all_of(channel, &places).await?
+            VisibleChannels::from_access(places.iter().map(|place| {
+                let open = dobby_core::visibility::ChannelAccess {
+                    view_channel: true,
+                    read_message_history: true,
+                    place: dobby_core::visibility::Place::Channel,
+                };
+                (place.id, open)
+            }))
         };
         // Again, because someone may see the channel only since then.
         only_officers = only_officers && only_officers_see(app, job, channel).await?;
