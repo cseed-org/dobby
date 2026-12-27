@@ -1,11 +1,11 @@
 //! Requests to the officer dashboard, and what Dobby does by itself when something changes there.
 
-use crate::purchase;
 use dobby_core::ids::UserId;
 use dobby_testkit::{
     Simulation,
     dashboard::{Failure, SimulatedDashboard},
     discord::Seen,
+    purchase,
 };
 
 #[test]
@@ -70,13 +70,15 @@ fn count(seen: &[Seen], words: &str) -> usize {
 
 #[test]
 fn a_purchase_whose_answer_was_lost_is_sent_once_and_the_person_told() {
-    let (dashboard, mut club, [sam, _]) = purchase::club();
+    let (dashboard, mut club, [sam, _]) = purchase::club(env!("CARGO_BIN_EXE_dobby"));
     let card = purchase::fill_in(&mut club, sam);
     dashboard.fail_when("POST purchase-requests", Failure::Lost);
     let told = "doesn't know whether your request **Zanzibar pizza** arrived";
     club.discord.press(sam, card.at.message, "Approve");
     club.discord.wait_for_message(club.discord.dm(sam), told);
     club.discord.wait_for_message(club.discord.dm(sam), UNSURE);
+    // Until Dobby also noted that Sam knows. A crash before that tells it once more.
+    club.set_time("2026-12-26T20:00:30Z");
 
     club.dobby.kill();
     club.start();
@@ -87,17 +89,17 @@ fn a_purchase_whose_answer_was_lost_is_sent_once_and_the_person_told() {
 
 #[test]
 fn a_purchase_that_a_crash_interrupted_is_sent_once_and_the_person_told() {
-    let (dashboard, mut club, [sam, _]) = purchase::club();
+    let (dashboard, mut club, [sam, _]) = purchase::club(env!("CARGO_BIN_EXE_dobby"));
     let card = purchase::fill_in(&mut club, sam);
     // It is saved, and Dobby still waits for the answer.
     dashboard.fail_when("POST purchase-requests", Failure::Hangs);
     club.discord.press(sam, card.at.message, "Approve");
     dashboard.wait_for_request("POST purchase-requests");
+    let shown = club.discord.seen_by(sam, club.discord.dm(sam));
+    let working = shown.iter().find(|message| message.at == card.at).unwrap();
+    assert!(working.buttons.is_empty(), "nobody can approve it again: {working:?}");
     club.dobby.kill();
     club.start();
-    // The card still has its buttons.
-    let again = club.discord.press(sam, card.at.message, "Approve");
-    assert_eq!(club.discord.answer(again).private_to, Some(sam));
 
     let seen = a_day_later(&dashboard, &mut club, sam, &card);
     // On the card, and in a message of its own, because an edit notifies nobody.

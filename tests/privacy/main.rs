@@ -8,9 +8,6 @@ mod dashboard;
 mod memory;
 mod model_requests;
 #[cfg(unix)]
-#[path = "../purchase.rs"]
-mod purchase;
-#[cfg(unix)]
 mod remembered;
 #[cfg(unix)]
 mod secrets;

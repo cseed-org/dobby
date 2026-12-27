@@ -1,6 +1,6 @@
 //! Money and requests on the officer dashboard stay between the dashboard and the person who asked.
 
-use crate::purchase;
+use dobby_testkit::purchase;
 use serde_json::{Value, json};
 
 /// Some words of the request, its amounts as typed, as shown and in cents, and the comment of whoever
@@ -22,7 +22,7 @@ const PRIVATE: [&str; 11] = [
 
 #[test]
 fn a_purchase_never_reaches_the_model_a_channel_or_the_log() {
-    let (dashboard, mut club, [sam, robin]) = purchase::club();
+    let (dashboard, mut club, [sam, robin]) = purchase::club(env!("CARGO_BIN_EXE_dobby"));
     let (channel, dm) = (club.discord.channel("general"), club.discord.dm(sam));
     let card = purchase::fill_in(&mut club, sam);
     assert_eq!(dashboard.purchases(), [""; 0], "not before Sam said yes");

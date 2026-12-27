@@ -13,6 +13,7 @@ pub mod discord;
 pub mod fakes;
 pub mod model;
 mod process;
+pub mod purchase;
 mod server;
 mod simulation;
 

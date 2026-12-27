@@ -1,18 +1,18 @@
-//! A purchase filled in with the real program and the simulated dashboard. The end-to-end and the
-//! privacy tests both have this module.
+//! A purchase filled in with the real program and the simulated dashboard, for the end-to-end and the
+//! privacy tests.
 
-use dobby_core::ids::UserId;
-use dobby_testkit::{
+use crate::{
     Simulation,
     dashboard::SimulatedDashboard,
     discord::{Post, Seen},
 };
+use dobby_core::ids::UserId;
 use serde_json::json;
 
-/// Dobby, running, with two officers whom the dashboard knows: Sam and Robin.
-pub fn club() -> (SimulatedDashboard, Simulation, [UserId; 2]) {
+/// Dobby, running from `program`, with two officers whom the dashboard knows: Sam and Robin.
+pub fn club(program: &str) -> (SimulatedDashboard, Simulation, [UserId; 2]) {
     let dashboard = SimulatedDashboard::start();
-    let mut club = Simulation::with(env!("CARGO_BIN_EXE_dobby"), &dashboard.settings());
+    let mut club = Simulation::with(program, &dashboard.settings());
     club.dobby.secret("DASHBOARD_TOKEN_FILE", SimulatedDashboard::TOKEN);
     dashboard.set_time(Simulation::START);
     let officers = ["Sam", "Robin"].map(|name| {
