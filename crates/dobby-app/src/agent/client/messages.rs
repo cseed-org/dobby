@@ -158,7 +158,11 @@ fn one_kind_each(parts: &Map<String, Value>, kinds: &[Value], allowed: &[Value])
             _ => false,
         };
         let values: Vec<_> = allowed.iter().filter(is_of_kind).collect();
-        if values.is_empty() { json!({"type": kind}) } else { json!({"type": kind, "enum": values}) }
+        if values.is_empty() {
+            json!({"type": kind})
+        } else {
+            json!({"type": kind, "enum": values})
+        }
     };
     let mut whole = parts.clone();
     whole.remove("type");

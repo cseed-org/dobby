@@ -191,7 +191,11 @@ async fn a_save_that_breaks_off_sends_no_key_to_another_address() {
 
     // The settings can't be written.
     block(&club.file());
-    for lines in [&["2", "synthetic-new", ""][..], &["3", "synthetic-new", ""], &["1", &*moved, "synthetic-new"]] {
+    for lines in [
+        &["2", "synthetic-new", ""][..],
+        &["3", "synthetic-new", ""],
+        &["1", &*moved, "synthetic-new"],
+    ] {
         assert!(club.setup(Some(Step::Model), lines).await.0.is_err());
         assert_eq!(asks(&club, &club.config()).await, as_before, "{lines:?}");
     }

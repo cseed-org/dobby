@@ -45,6 +45,9 @@ const LONGEST_WAIT: SignedDuration = SignedDuration::from_hours(24);
 /// The model's endpoint may need ten minutes to wake up, so the first tries are close together.
 const WAKING: SignedDuration = SignedDuration::from_hours(1);
 const TRY_AGAIN: SignedDuration = SignedDuration::from_mins(5);
+/// So soon after a meeting, a run that took too long goes on after a minute: with nobody asking, the endpoint
+/// would go back to sleep before the next try.
+const COLD_START: SignedDuration = SignedDuration::from_mins(20);
 const GO_ON: SignedDuration = SignedDuration::from_mins(1);
 /// How often the notes of one meeting may fail on their own before Dobby gives up.
 const MAX_FAILURES: u32 = 3;
@@ -432,7 +435,10 @@ impl JobHandler for WriteNotes {
         for meeting in waiting {
             let left = LONGEST_RUN.saturating_sub(started.elapsed());
             let work = tokio::time::timeout(left, self.write_one(app, &meeting, started));
-            let next = match work.await {
+            let next = work.await;
+            let ended_at = meeting.ended_at.unwrap_or(meeting.ends_at);
+            let passed = app.now().duration_since(ended_at);
+            let next = match next {
                 Ok(Ok(next)) => next,
                 // The others get their turn all the same.
                 Ok(Err(error)) => {
@@ -442,11 +448,9 @@ impl JobHandler for WriteNotes {
                 }
                 Err(_) => {
                     tracing::warn!(meeting = %meeting.id, "writing a meeting's notes took too long");
-                    Next::InAnHour
+                    if passed < COLD_START { Next::InAMinute } else { Next::InAnHour }
                 }
             };
-            let ended_at = meeting.ended_at.unwrap_or(meeting.ends_at);
-            let passed = app.now().duration_since(ended_at);
             let left = LONGEST_WAIT - passed;
             let wait = match next {
                 Next::Done => continue,
