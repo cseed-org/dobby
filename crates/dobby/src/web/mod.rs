@@ -383,8 +383,10 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         let is_admin = visitor.session.admin_until.is_some();
         let shortage = if is_admin { (site.space)().shortage() } else { None };
         let settings = site.app.services.store.settings();
-        let known = if is_admin { Known::read(&site.app.services.store).await? } else { Known::default() };
-        let key_trouble = key_trouble(&known, site.app.checks.is_feed_broken(), site.app.now(), &zone);
+        let known =
+            if is_admin { Known::read(&site.app.services.store).await? } else { Known::default() };
+        let key_trouble =
+            key_trouble(&known, site.app.checks.is_feed_broken(), site.app.now(), &zone);
         let policy = settings.get(&ACCESS_POLICY).await?;
         let roles = discord.ok().map(settings::names_of);
         let nobody_may =

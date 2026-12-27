@@ -1,7 +1,11 @@
 //! Tells the dashboard every minute that Dobby runs, and keeps what it answers: what this dashboard
 //! has, the club's time zone, and until when Dobby's key works.
 
-use crate::{App, app::TIME_ZONE, features::digest::{self, DigestPlan}};
+use crate::{
+    App,
+    app::TIME_ZONE,
+    features::digest::{self, DigestPlan},
+};
 use dobby_core::{
     Error, ErrorKind, Result,
     ports::dashboard::{BotAnswer, BotStatus, Told},

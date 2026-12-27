@@ -22,7 +22,9 @@ use dobby_app::{
     connectors::documents::{self, NOTION_PARENT},
     dashboard::status::Known,
     features::{
-        confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::{self, DigestPlan},
+        confirmations::APPROVALS_CHANNEL,
+        countdown::LATE_EVENT_CHANNEL,
+        digest::{self, DigestPlan},
         onboarding::Welcome,
     },
     memory,
