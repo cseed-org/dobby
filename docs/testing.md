@@ -54,7 +54,7 @@ a promise, add a line. When you write its test, break the rule once and check th
 | Messages are deleted after 90 days, without quotes left in summaries | Waits for memory |
 | Answers use only channels that the person can see at that moment | Waits for memory |
 | A deleted message leaves summaries, search and later answers | Waits for memory |
-| No email, phone number, Discord ID or link reaches the model | Waits for the agent |
+| Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs` |
 | Finance and member contact records never reach the model | Waits for the dashboard |
 | DMs are only about the person's own reminders, requests and onboarding | Waits for reminders |
 | The digest uses only channels that all its readers can see | Waits for the digest |
