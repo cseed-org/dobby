@@ -269,7 +269,8 @@ impl Rest {
             .content(&part.content)
             .components(&part.components)
             .allowed_mentions(Some(&part.allowed_mentions))
-            .flags(part.flags);
+            .flags(part.flags)
+            .attachments(&part.files);
         Ok(MessageId::new(one("sending a message", request).await?.id.get()))
     }
 
@@ -402,6 +403,9 @@ impl Discord for Rest {
             .components(Some(&part.components))
             .allowed_mentions(Some(&part.allowed_mentions))
             .flags(part.flags);
+        // Without new files, the old ones stay.
+        let request =
+            if part.files.is_empty() { request } else { request.attachments(&part.files) };
         send(context, request).await
     }
 

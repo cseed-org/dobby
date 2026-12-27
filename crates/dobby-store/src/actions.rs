@@ -1,7 +1,7 @@
 //! Changes waiting for approval, and their single execution. The rules are in
 //! [`dobby_core::action`]; here each step is one transaction.
 
-use crate::{DbContext, Store, audit, from_db, from_ms, to_db, to_ms};
+use crate::{DbContext, Reindex, Store, audit, from_db, from_ms, to_db, to_ms};
 use dobby_core::{
     Error, ErrorKind, Result,
     access::AccessLevel,
@@ -167,7 +167,7 @@ impl Actions<'_> {
     /// database's files too. Who did what stays. Returns how many.
     pub async fn forget_content(self, before: Timestamp) -> Result<usize> {
         self.0
-            .purge("removing old actions' content", move |db| {
+            .purge("removing old actions' content", Reindex::Soon, move |db| {
                 db.execute(
                     "UPDATE pending_actions SET parameters = '{}'
                      WHERE ended_at < ?1 AND parameters <> '{}'",

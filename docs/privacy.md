@@ -28,7 +28,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | A receipt | Never on the machine. Dobby keeps the file's name and size and where it is in your DM, and reads it from Discord when you add it and when you approve the request |
 | Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the last status Dobby told you about, and for requests your Discord ID. No text. Until removed |
 | The email your calendar invitations go to | In the officer dashboard only. Dobby can't read or change it yet |
-| An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it |
+| An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | Messages passed on by the Instagram DM relay, if an admin turns it on; it is off by default | **To fill in** (connections stage) |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
 | Meeting audio | In memory only, until the notes are made |

@@ -14,7 +14,7 @@ fn caller() -> Caller {
 /// Asks for a change. The card is the last message with buttons; an error is its text for people.
 async fn ask(world: &World, tool: &str, arguments: Value) -> Result<String, String> {
     let before = world.sent().len();
-    match world.test.app.ask_approval(tool, caller(), arguments).await {
+    match world.test.app.ask_approval(tool, caller(), arguments, vec![]).await {
         Ok(_) => Ok(world.sent()[before..].iter().map(|sent| sent.message.text()).collect()),
         Err(error) => Err(error.user_text().to_owned()),
     }

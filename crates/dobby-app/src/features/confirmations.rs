@@ -17,7 +17,7 @@ use dobby_core::{
     form::Form,
     ids::{ActionId, ChannelId, GuildId, UserId},
     output::{Button, ButtonId, ButtonStyle, Link, Message},
-    ports::discord::{ChannelPlace, Destination, MessageRef},
+    ports::discord::{Attachment, ChannelPlace, Destination, MessageRef},
     schedule::{MissedRun, Schedule},
 };
 use dobby_store::{ActionRecord, Approval, ClaimedJob, Nonce, ProposedAction, Setting};
@@ -77,15 +77,16 @@ impl App {
     /// in the place where they asked.
     ///
     /// What only the requester confirms goes to their DMs, because it can be private. What a second
-    /// person approves goes where that person sees it.
+    /// person approves goes where that person sees it. `files` are what the person attached.
     pub async fn ask_approval(
         &self,
         tool: &str,
         caller: Caller,
         arguments: Value,
+        files: Vec<Attachment>,
     ) -> Result<Message> {
         let to = card_place(self, tool, caller).await?;
-        let proposed = self.propose(tool, caller, arguments).await?;
+        let proposed = self.propose_with(tool, caller, arguments, files).await?;
         let sent = send_card(self, &proposed.action, proposed.card, to, caller).await?;
         let text = match caller.guild {
             Some(_) if to == Destination::Person(caller.user) => "I sent you a DM to confirm it.",
@@ -278,7 +279,8 @@ impl ButtonHandler for Card {
         let Effect::Write(_, tool) = &spec.effect else { return Err(unknown_card()) };
         let arguments = tool.edited(old.parameters.value()?, &call.answers)?;
         // Refuses a bad change while the old card still works.
-        let new = app.propose(&old.tool, call.caller, arguments).await?;
+        let files = app.files_on_card(&old).await?;
+        let new = app.propose_with(&old.tool, call.caller, arguments, files).await?;
         let (_, nonce) = read(&call.id)?;
         if let Err(error) = withdraw(app, old.id, nonce, old.requester).await {
             // Someone approved the old one meanwhile.

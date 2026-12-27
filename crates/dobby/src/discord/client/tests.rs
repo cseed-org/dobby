@@ -1,5 +1,5 @@
 use super::*;
-use dobby_core::output::{Button, ButtonId, ButtonStyle};
+use dobby_core::output::{Button, ButtonId, ButtonStyle, File};
 use dobby_testkit::fakes::FakeClock;
 use serde_json::{Value, json};
 use wiremock::{
@@ -450,4 +450,25 @@ async fn a_channel_that_became_an_announcement_channel_gets_the_right_threads() 
     assert_eq!(rest.known(CHANNEL).await.unwrap().kind, ChannelType::GuildText);
     rest.create_thread(CHANNEL, "synthetic").await.unwrap();
     assert_eq!(bodies(&server, "POST").await[0]["type"], 10);
+}
+
+#[tokio::test]
+async fn a_file_is_uploaded_with_the_last_part_and_an_edit_keeps_it() {
+    let server = MockServer::start().await;
+    answer(&server, "POST", "channels/7/messages", 200, message(100, "")).await;
+    answer(&server, "PATCH", "channels/7/messages/100", 200, message(100, "")).await;
+    let rest = rest(&server).await;
+    let card = Message::new("The post").apart().append(Message::new("Shall I?"));
+    let card = card.file(File::new("poster.jpg", *b"synthetic bytes"));
+    let sent = rest.send(Destination::Channel(CHANNEL), &card).await.unwrap();
+    rest.edit(sent, &Message::new("Posted.")).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let bodies: Vec<_> =
+        requests.iter().map(|request| String::from_utf8_lossy(&request.body)).collect();
+    assert!(bodies[0].contains("The post") && !bodies[0].contains("synthetic bytes"));
+    for expected in ["Shall I?", "poster.jpg", "synthetic bytes", "allowed_mentions"] {
+        assert!(bodies[1].contains(expected), "{expected}");
+    }
+    // Discord keeps the files that an edit doesn't mention.
+    assert!(bodies[2].contains("Posted.") && !bodies[2].contains("attachments"));
 }

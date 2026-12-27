@@ -355,7 +355,7 @@ async fn finish(
     message: &PostedMessage,
 ) -> Result<Message> {
     let asked = match submit::arguments(draft) {
-        Ok((tool, arguments)) => app.ask_approval(tool, caller, arguments).await,
+        Ok((tool, arguments)) => app.ask_approval(tool, caller, arguments, vec![]).await,
         Err(error) => Err(error),
     };
     let error = match asked {
