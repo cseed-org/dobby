@@ -117,16 +117,49 @@ async fn it_catches_up_after_a_disconnect() {
 
 #[tokio::test]
 async fn it_catches_up_when_hundreds_were_deleted() {
+    // More than the 500 that one page of the comparison looks at.
     let test = world().await;
-    let many: Vec<_> = (1..=1100).map(|number| posted(&test, HOUR, number, "a")).collect();
+    let many: Vec<_> = (1..=600).map(|number| posted(&test, HOUR, number, "a")).collect();
     let store = &test.app.services.store;
     store.messages().save(many.clone(), test.app.now()).await.unwrap();
-    test.discord.edit(|state| state.posted = vec![many[1050].clone()]);
+    test.discord.edit(|state| state.posted = vec![many[550].clone()]);
     test.app.receive(DiscordEvent::Reconnected).await;
     work(&test).await;
     a_minute(&test).await;
-    let left = store.messages().known(CHANNEL, MessageId::new(0), 5000).await.unwrap();
-    assert_eq!(left.iter().map(|known| known.id).collect::<Vec<_>>(), [many[1050].at.message]);
+    // One round of handling them stops after two real seconds, and the next goes on.
+    let mut left = known(&test.app, CHANNEL).await;
+    for _ in 0..30 {
+        if left.len() <= 1 {
+            break;
+        }
+        work(&test).await;
+        left = known(&test.app, CHANNEL).await;
+    }
+    assert_eq!(left.iter().map(|known| known.id).collect::<Vec<_>>(), [many[550].at.message]);
+}
+
+#[tokio::test]
+async fn threads_that_began_while_offline_are_read() {
+    let test = world().await;
+    let old = ChannelId::new(71);
+    let first = in_thread(posted(&test, HOUR, 1, "in a thread"));
+    // Discord does not tell the parent of a message that is read later.
+    let first = PostedMessage { parent: None, ..first };
+    let long_ago = test.clock.now() - MESSAGES_KEPT - HOUR;
+    test.discord.edit(|state| {
+        state.threads.insert(THREAD, (CHANNEL, None));
+        state.threads.insert(old, (CHANNEL, Some(long_ago)));
+        state.posted = vec![first.clone()];
+    });
+    test.app.receive(DiscordEvent::Reconnected).await;
+    work(&test).await;
+    assert_eq!(known(&test.app, THREAD).await.len(), 1);
+    let places = test.app.services.store.messages().places().await.unwrap();
+    assert!(places.contains(&ChannelPlace { id: THREAD, parent: Some(CHANNEL) }));
+    assert!(!places.iter().any(|place| place.id == old), "nothing in it is kept anyway");
+    // It goes with its channel.
+    memory::turn_off(&test.app, CHANNEL, TestApp::OFFICER).await.unwrap();
+    assert!(known(&test.app, THREAD).await.is_empty());
 }
 
 #[tokio::test]

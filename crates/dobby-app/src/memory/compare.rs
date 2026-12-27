@@ -79,7 +79,13 @@ impl JobHandler for Compare {
         let mut step: Step = serde_json::from_value(job.payload.clone())
             .map_err(|error| Error::internal("reading a comparison's job").caused_by(error))?;
         for _ in 0..PAGES {
-            match compare_page(app, &step).await {
+            let next = match compare_page(app, &step).await {
+                Ok(None) if step.parent.is_none() => {
+                    plan_new_threads(app, step.channel, job.occurrence).await.map(|()| None)
+                }
+                next => next,
+            };
+            match next {
                 Ok(Some(after)) => step.after = after,
                 Ok(None) => return Ok(()),
                 Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -93,6 +99,22 @@ impl JobHandler for Compare {
         }
         add(app, step, job.occurrence).await
     }
+}
+
+/// Reads the threads that began while Dobby did not hear it. The known ones are compared anyway.
+async fn plan_new_threads(app: &App, channel: ChannelId, occurrence: Timestamp) -> Result<()> {
+    let messages = app.services.store.messages();
+    if !messages.remembered().await?.contains(&channel) {
+        // Only a meeting's decision is known from here.
+        return Ok(());
+    }
+    let threads = app.services.discord.threads(channel, app.now() - MESSAGES_KEPT).await?;
+    let known = messages.places().await?;
+    let after = first_kept(app.now());
+    for thread in threads.into_iter().filter(|thread| !known.contains(thread)) {
+        add(app, Step { channel: thread.id, parent: Some(channel), after }, occurrence).await?;
+    }
+    Ok(())
 }
 
 /// Compares one page and returns where the next one starts, or `None` at the end.
