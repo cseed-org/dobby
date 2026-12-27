@@ -19,7 +19,16 @@ async fn decide(store: &Store, channel: u64, message: u64, value: &str) -> Decis
     let read = vec![(id, Fingerprint::of(&posted(message, channel, "a")))];
     let added = store
         .topics()
-        .add(Quiet { channel: ChannelId::new(channel), enabled_at: 0 }, read, vec![topic], at(9))
+        .add(
+            Quiet {
+                channel: ChannelId::new(channel),
+                main: ChannelId::new(if channel == 21 { 2 } else { channel }),
+                enabled_at: 0,
+            },
+            read,
+            vec![topic],
+            at(9),
+        )
         .await;
     added.unwrap().unwrap()[0]
 }
@@ -120,7 +129,7 @@ async fn an_outdated_decision_comes_back_only_from_another_message() {
     // Its topic is built again, as after an edit of another message in it.
     let remove = "DELETE FROM topics";
     store.write("removing", |db| db.execute(remove, [])).await.unwrap();
-    let quiet = Quiet { channel, enabled_at: 0 };
+    let quiet = Quiet { channel, main: channel, enabled_at: 0 };
     let add = async |ids: &[u64]| {
         let read = ids
             .iter()

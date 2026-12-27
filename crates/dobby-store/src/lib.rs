@@ -22,6 +22,7 @@ mod restore;
 mod search;
 mod settings;
 mod sign_in;
+mod summary_requests;
 pub mod tasks;
 #[cfg(test)]
 mod testing;
@@ -45,6 +46,7 @@ pub use restore::{Checked, Restore};
 pub use search::SearchWords;
 pub use settings::{Setting, SettingChange, Settings};
 pub use sign_in::{NewSession, Session, SignIn, TokenHash};
+pub use summary_requests::SummaryRequests;
 pub use topics::{Claim, NewClaim, NewDecision, NewTopic, Topic, Topics};
 
 use connection::Worker;
@@ -135,6 +137,10 @@ impl Store {
 
     pub fn messages(&self) -> Messages<'_> {
         Messages(self)
+    }
+
+    pub fn summary_requests(&self) -> SummaryRequests<'_> {
+        SummaryRequests(self)
     }
 
     pub fn topics(&self) -> Topics<'_> {

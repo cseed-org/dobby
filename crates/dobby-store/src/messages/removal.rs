@@ -27,7 +27,7 @@ pub(super) fn delete(
 /// Removes what was made from this message, unless it was made from exactly what `now_says`.
 ///
 /// If all other messages of a topic are still here, the whole topic goes, and they are summarized
-/// again. After 90 days that is impossible: then only what cites this message goes.
+/// again, which is noted on them. After 90 days that is impossible: then only what cites this message goes.
 pub(super) fn take_apart(
     db: &Connection,
     message: MessageId,
@@ -57,6 +57,11 @@ pub(super) fn take_apart(
                      AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.id = s.message_id)",
             )?
             .exists([topic, id])?;
+        db.prepare_cached(
+            "UPDATE messages SET rebuilt_at = 0 WHERE rebuilt_at IS NULL
+                 AND id IN (SELECT message_id FROM topic_messages WHERE topic_id = ?1)",
+        )?
+        .execute([topic])?;
         if !can_build_again {
             reduce(db, topic, id)?;
         }

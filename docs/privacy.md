@@ -28,6 +28,8 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages, channels and threads were deleted | Only their IDs and when, so that nothing late brings them back and a restored summary can be checked. For the whole server |
 | Which messages in remembered channels got a mention of Dobby by an edit | Only their IDs and when, about 90 days, so that nothing late brings the words before the edit back |
+| When a message was last summarized again, after its conversation was edited or partly deleted | Only the time, as long as the message. Never in a backup |
+| How often the model was asked for summaries of each channel | Only the day, the channel's ID and the number, until the first summary of a later day |
 | Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and the time of the last edit, without quotes or a hash. This list has every message the model read for a summary, not only the quoted ones |
 | Which messages held a decision that a later one replaced | Only their IDs and the time of their last edit, so that an outdated decision doesn't come back. Until their channel is turned off or deleted |
 | Tasks: a title of at most 80 characters, who proposed it, whom it was offered to and what they answered, its dates, event and channel | Until its owner deletes it with `/task remove`, or whoever proposed it does while nobody has it. Finished and declined ones: 30 days |
@@ -153,6 +155,8 @@ This describes how Dobby works. It is not legal advice.
 - **Delete:** the message leaves search, and summaries and decisions that used it are hidden at once. They are rebuilt if
   their other messages are still kept. Otherwise, after 90 days, the sentences and decisions that point to it are removed.
   The other sentences of that summary stay, though the model had read the message when it wrote them.
+  Rebuilding takes about an hour, but happens at most once in 24 hours for a conversation, and later if
+  [the day's limit](configuration.md) is reached. The old summary stays hidden all that time.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
 - **Tasks:** one that was found in the message and that nobody accepted yet is deleted, also after an edit,
   and when an admin turns off its channel. An accepted task

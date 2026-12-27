@@ -49,7 +49,7 @@ inserts only links that code knows.
 ## Memory
 
 - Messages are grouped by thread, then replies, then time. They are summarized in batches once a channel goes quiet, or
-  after a maximum wait.
+  after a maximum wait. A day has [a limit](configuration.md), also for how often one conversation is built again.
 - A summary covers one channel and is built from the messages themselves. It is never edited: when a source changes, a new
   one replaces it. Each claim lists the messages it came from, and the summary lists every message the model read for it.
 - A decision is a record. A later one marks it as superseded instead of overwriting it.

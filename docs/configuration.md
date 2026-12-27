@@ -117,6 +117,13 @@ question costs time on the endpoint. A question that never went to the model doe
 again. Questions with `/ask` count too, and other commands still work after that. An answer that isn't there within ten
 minutes is given up.
 
+For summaries, Dobby asks the model at most 300 times a day for the whole club, and at most 150 of them for one channel with
+its threads, so that a busy channel leaves room for the others. The day follows the club's time zone, and a restart doesn't
+start the count again. A conversation takes one request, sometimes up to four, and begins only if there is room for four. The
+messages that have waited longest come first, and the rest waits for the next day: so after you turn on busy channels, the last
+90 days can take several days. After messages of a conversation were edited or deleted, it is summarized again within about an
+hour, but at most once in 24 hours. `/catchup` says when summaries are behind.
+
 ## What each officer may do
 
 Your Discord roles decide what you may do, and Dobby answers you only from channels you can see. For anything in the officer

@@ -72,7 +72,8 @@ async fn a_channel_is_summarized_when_quiet_or_after_the_longest_wait() {
     let messages = vec![posted(10, 2, "a"), posted(50, 2, "b"), posted(20, 3, "c")];
     let (store, _folder) = with_messages(messages).await;
     let due = async |quiet, waiting| {
-        let channels = store.messages().to_summarize(at(quiet), at(waiting)).await.unwrap();
+        let channels =
+            store.messages().to_summarize(at(quiet), at(waiting), at(quiet)).await.unwrap();
         channels.iter().map(|quiet| quiet.channel.get()).collect::<Vec<_>>()
     };
     assert!(due(19, 9).await.is_empty());
@@ -81,6 +82,10 @@ async fn a_channel_is_summarized_when_quiet_or_after_the_longest_wait() {
     let since = store.messages().unsummarized_since(&seeing(&[2]), at(50), at(60)).await.unwrap();
     assert_eq!(since.len(), 1, "another channel's count does not show");
     assert_eq!((since[0].count, since[0].first), (1, MessageId::new(50)));
+    assert_eq!(since[0].first_sent_at, at(50));
     assert_eq!(since[0].place.id, ChannelId::new(2));
-    assert_eq!(ids(&store.messages().unsummarized(ChannelId::new(2), 1).await.unwrap()), [10]);
+    assert_eq!(
+        ids(&store.messages().unsummarized(ChannelId::new(2), at(60), 1).await.unwrap()),
+        [10]
+    );
 }

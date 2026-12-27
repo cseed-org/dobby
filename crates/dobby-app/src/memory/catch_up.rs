@@ -1,6 +1,6 @@
 //! `/catchup`: what happened lately, put together from the stored summaries when someone asks.
 
-use super::{links::Links, sources_for};
+use super::{budget::Budget, links::Links, sources_for};
 use crate::{
     App,
     command::{CommandCall, CommandHandler},
@@ -18,6 +18,8 @@ use twilight_model::id::{Id, marker::ChannelMarker};
 const MAX_TOPICS: usize = 6;
 const MAX_CLAIMS: usize = 3;
 const MAX_DECISIONS: usize = 5;
+/// Without a problem, everything older than this is in a summary.
+const LATE: SignedDuration = SignedDuration::from_hours(8);
 /// Enough to say how many more there are.
 const LOOKED_AT: u32 = 100;
 
@@ -78,6 +80,16 @@ impl CommandHandler for CatchUpCommand {
         message = show_decisions(message, &decisions, &links);
         if !waiting.is_empty() {
             message = message.then("\n\n**Not summarized yet**");
+            // Whatever the reason: the day's limit, a conversation that changed again, or the model.
+            let budget = Budget::today(app).await?;
+            let is_late = waiting.iter().any(|waiting| {
+                app.now().duration_since(waiting.first_sent_at) >= LATE
+                    || !budget.allows(waiting.place.parent.unwrap_or(waiting.place.id))
+            });
+            if is_late {
+                message =
+                    message.then("\nSummaries are behind. The next ones can take a day or longer.");
+            }
             for place in waiting {
                 let (id, count) = (place.place.id, place.count);
                 let plural = if count == 1 { "" } else { "s" };
