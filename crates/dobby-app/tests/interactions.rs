@@ -161,7 +161,10 @@ impl Feature for Forms {
     }
 
     fn commands(&self) -> Vec<CommandSpec> {
-        vec![CommandSpec::new::<Open>(AccessLevel::Officer, Visibility::Public, Forms)]
+        vec![
+            CommandSpec::new::<Open>(AccessLevel::Officer, Visibility::Public, Forms),
+            CommandSpec::new::<Broken>(AccessLevel::Officer, Visibility::Public, BrokenCommand),
+        ]
     }
 
     fn buttons(&self) -> Option<ButtonSpec> {
@@ -172,6 +175,19 @@ impl Feature for Forms {
 #[derive(CommandModel, CreateCommand)]
 #[command(name = "open", desc = "Synthetic")]
 struct Open;
+
+#[derive(CommandModel, CreateCommand)]
+#[command(name = "broken", desc = "Synthetic")]
+struct Broken;
+
+struct BrokenCommand;
+
+#[async_trait]
+impl CommandHandler for BrokenCommand {
+    async fn run(&self, _: &App, _: CommandCall) -> Result<Message> {
+        Err(ErrorKind::Timeout.into())
+    }
+}
 
 fn empty_form() -> Result<Option<Form>> {
     let title = Field::new("title", "Title", FieldKind::Line("".into()));
@@ -192,10 +208,13 @@ impl CommandHandler for Forms {
 #[async_trait]
 impl ButtonHandler for Forms {
     async fn form(&self, _: &App, call: &ButtonCall) -> Result<Option<Form>> {
-        if call.id.action == "plain" { Ok(None) } else { empty_form() }
+        if call.id.action == "open" { empty_form() } else { Ok(None) }
     }
 
-    async fn run(&self, _: &App, _: ButtonCall) -> Result<Answer> {
+    async fn run(&self, _: &App, call: ButtonCall) -> Result<Answer> {
+        if call.id.action == "broken" {
+            return Err(ErrorKind::Conflict.into());
+        }
         Ok(Message::new("pressed").into())
     }
 
@@ -235,6 +254,53 @@ async fn a_form_is_shown_at_once_and_comes_back_to_its_feature() {
     assert!(matches!(run.run(app).await, Answer::Private(_)), "the message stays");
     let plan = app.plan(request(TestApp::STRANGER, sent(Answers::default()))).await;
     assert!(matches!(plan, Plan::Refuse(_)), "access is checked again");
+}
+
+#[tokio::test]
+async fn a_failure_is_told_and_what_dobby_does_not_know_is_refused() {
+    let test = TestApp::new(&[Box::new(Forms)]).await;
+    let app = &test.app;
+    let plan = async |kind| {
+        let (user, channel) = (TestApp::OFFICER, TestApp::CHANNEL);
+        app.plan(Request { user, roles: None, channel, guild: None, kind }).await
+    };
+    let command =
+        |name: &str| RequestKind::Command { name: name.into(), options: vec![], resolved: None };
+    let message = MessageRef { channel: TestApp::CHANNEL, message: MessageId::new(1) };
+    let press = |id: &str| RequestKind::Button { id: id.into(), message };
+
+    // Everyone may see the reply to a command; a failed press is only for the person.
+    let Plan::Reply(_, run) = plan(command("broken")).await else { panic!() };
+    let told = |kind: ErrorKind| Message::error(&kind.into());
+    assert_eq!(run.run(app).await, Answer::Message(told(ErrorKind::Timeout)));
+    let Plan::Update(run) = plan(press("forms:broken:")).await else { panic!() };
+    assert_eq!(run.run(app).await, Answer::Private(told(ErrorKind::Conflict)));
+    let Plan::Update(run) = plan(press("forms:plain:")).await else { panic!() };
+    assert_eq!(run.run(app).await, Answer::Message(Message::new("pressed")));
+
+    for kind in [command("gone"), press("gone:press:"), press("nonsense")] {
+        let Plan::Refuse(message) = plan(kind).await else { panic!() };
+        assert!(message.text().contains("/help"));
+    }
+}
+
+#[test]
+fn a_form_from_a_button_knows_its_message_and_ignores_other_parts() {
+    let message = json!({
+        "id": "200", "channel_id": "7", "author": user(), "content": "", "type": 0,
+        "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+        "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+        "embeds": [], "pinned": false,
+    });
+    let choice = json!({"type": 3, "id": 2, "custom_id": "choice", "values": ["a"]});
+    let data = json!({
+        "custom_id": "forms:new:",
+        "components": [{"type": 10, "id": 5}, {"type": 18, "id": 1, "component": choice}],
+    });
+    let request = form("", json!({"message": message, "data": data}));
+    let RequestKind::Form { answers, message, .. } = request.kind else { panic!() };
+    assert_eq!(message.unwrap().message, MessageId::new(200));
+    assert_eq!(answers, Answers::default());
 }
 
 #[test]
