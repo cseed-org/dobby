@@ -12,7 +12,7 @@ use dobby_core::{
     },
 };
 use dobby_store::{
-    messages::Fingerprint,
+    Fingerprint,
     tasks::{NewTask, TaskEvent, TaskKey},
 };
 use jiff::{Timestamp, ToSpan, civil::Date};

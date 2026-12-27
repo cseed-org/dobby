@@ -14,7 +14,7 @@ use dobby_core::{
         discord::{ChannelPlace, DiscordEvent, MessageRef},
     },
 };
-use dobby_store::{Store, messages::Fingerprint};
+use dobby_store::{Fingerprint, Store};
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
