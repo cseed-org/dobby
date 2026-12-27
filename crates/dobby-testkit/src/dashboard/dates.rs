@@ -139,7 +139,7 @@ impl World {
         let mut items = self.list("meeting");
         items.extend(self.list("event").iter().filter_map(calendar_item));
         items.retain(|item| {
-            let is_in = |(start, end)| Some(start) < midnight(to) && Some(end) > midnight(from);
+            let is_in = |(start, end)| Some(start) < midnight(to) && Some(end) >= midnight(from);
             span(item).is_some_and(is_in)
         });
         Ok(json!({"items": items}))

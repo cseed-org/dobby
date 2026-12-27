@@ -300,7 +300,7 @@ impl World {
         let expected = format!("Bearer {}", SimulatedDashboard::TOKEN);
         if text(headers, "authorization") != Some(expected.as_str()) {
             let problem = Some("the token is wrong".into());
-            return Err(Refusal { status: 401, code: "unauthenticated", problem });
+            return Err(Refusal { status: 401, code: "unauthorized", problem });
         }
         if !self.token_works {
             return Err(refuse(401, "unauthenticated"));
@@ -524,7 +524,7 @@ impl World {
         if !(1..=10_000).contains(&quantity) || price < 0 || extra < 0 {
             return Err(invalid());
         }
-        self.event_exists(&sent, not_found)?;
+        self.event_exists(&sent, invalid)?;
         let total = quantity.checked_mul(price).and_then(|total| total.checked_add(extra));
         let total = total.ok_or_else(invalid)?;
         let is_submitted = sent["submit"] == true;
