@@ -160,7 +160,7 @@ fn table(
                                         .unwrap_or_else(|| actor.to_string())),
                                 }
                             }
-                            td { (log::what(entry, names)) }
+                            td class="long" { (log::what(entry, names)) }
                             td { (log::outcome(entry)) }
                         }
                     }
