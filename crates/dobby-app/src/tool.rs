@@ -62,7 +62,8 @@ pub trait WriteTool: Send + Sync {
     }
 
     /// The arguments for a new [`prepare`](Self::prepare), from the old parameters and what someone
-    /// filled in the [`fields`](Self::fields).
+    /// filled in the [`fields`](Self::fields). The caller's channel is then where the card is, which
+    /// can be a DM: take the channel that the action is about from the old parameters.
     fn edited(&self, _: Value, _: &Answers) -> Result<Value> {
         Err(Error::new(ErrorKind::InvalidInput, "editing an action"))
     }
@@ -103,8 +104,8 @@ pub struct ApprovedCall {
     /// The requester's level now.
     pub level: AccessLevel,
     pub parameters: Hidden<Value>,
-    /// The files on the card, exactly as the approvers saw them, with addresses that work now. Empty if
-    /// the card is gone or can't be read: a tool that needs one then does nothing.
+    /// The files on the card, exactly as the approvers saw them, with addresses that work now. If one is
+    /// missing or can't be read, the tool doesn't run.
     pub files: Vec<Attachment>,
 }
 
