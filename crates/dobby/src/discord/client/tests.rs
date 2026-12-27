@@ -1,5 +1,5 @@
 use super::*;
-use dobby_core::output::{Button, ButtonId, ButtonStyle};
+use dobby_core::output::{Button, ButtonId, ButtonStyle, File};
 use dobby_testkit::fakes::FakeClock;
 use serde_json::{Value, json};
 use wiremock::{
@@ -12,12 +12,16 @@ const CHANNEL: ChannelId = ChannelId::new(7);
 const PERSON: UserId = UserId::new(1);
 
 async fn rest(server: &MockServer) -> Rest {
+    let clock = Arc::new(FakeClock::at("2026-01-02T00:00:00Z".parse().unwrap()));
+    rest_at(server, clock)
+}
+
+fn rest_at(server: &MockServer, clock: Arc<FakeClock>) -> Rest {
     let http = Client::builder()
         .token("synthetic".into())
         .proxy(server.address().to_string(), true)
         .build();
     let origin = Url::parse(&server.uri()).unwrap();
-    let clock = Arc::new(FakeClock::at("2026-01-02T00:00:00Z".parse().unwrap()));
     Rest::new(Arc::new(http), GuildId::new(GUILD), clock, Some(origin)).unwrap()
 }
 
@@ -357,10 +361,27 @@ async fn an_empty_page_is_told_apart_from_a_history_dobby_may_not_read() {
         answer(&server, "GET", &format!("channels/{id}"), 200, channel).await;
         answer(&server, "GET", &format!("channels/{id}/messages"), 200, json!([])).await;
     }
-    let rest = rest(&server).await;
-    assert!(rest.messages(CHANNEL, MessageRange::Latest).await.unwrap().is_empty());
-    let hidden = rest.messages(ChannelId::new(8), MessageRange::Latest).await.unwrap_err();
-    assert_eq!(hidden.kind(), ErrorKind::NotAllowed);
+    let clock = Arc::new(FakeClock::at("2026-01-02T00:00:00Z".parse().unwrap()));
+    let rest = rest_at(&server, clock.clone());
+    let read = async |id| rest.messages(ChannelId::new(id), MessageRange::Latest).await;
+    let asked = async || {
+        let requests = server.received_requests().await.unwrap();
+        requests.iter().filter(|request| request.url.path().ends_with("/members/1")).count()
+    };
+    assert!(read(7).await.unwrap().is_empty() && read(7).await.unwrap().is_empty());
+    assert_eq!(asked().await, 1, "Dobby's own access is kept for a minute");
+    assert_eq!(read(8).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+    assert_eq!(read(8).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+    assert_eq!(asked().await, 3, "a no is asked for again each time");
+    clock.advance(SignedDuration::from_mins(1));
+    assert!(read(7).await.unwrap().is_empty());
+    assert_eq!(asked().await, 4);
+    // A person's access is never kept, not even that of Dobby's own account.
+    let place = [ChannelPlace { id: CHANNEL, parent: None }];
+    for _ in 0..2 {
+        assert!(!rest.visible_channels(PERSON, &place).await.unwrap().is_empty());
+    }
+    assert_eq!(asked().await, 6);
 }
 
 #[tokio::test]
@@ -450,4 +471,84 @@ async fn a_channel_that_became_an_announcement_channel_gets_the_right_threads() 
     assert_eq!(rest.known(CHANNEL).await.unwrap().kind, ChannelType::GuildText);
     rest.create_thread(CHANNEL, "synthetic").await.unwrap();
     assert_eq!(bodies(&server, "POST").await[0]["type"], 10);
+}
+
+#[tokio::test]
+async fn a_file_is_uploaded_with_the_last_part_and_an_edit_keeps_it() {
+    let server = MockServer::start().await;
+    answer(&server, "POST", "channels/7/messages", 200, message(100, "")).await;
+    answer(&server, "PATCH", "channels/7/messages/100", 200, message(100, "")).await;
+    let rest = rest(&server).await;
+    let card = Message::new("The post").apart().append(Message::new("Shall I?"));
+    let card = card.file(File::new("poster.jpg", *b"synthetic bytes"));
+    let sent = rest.send(Destination::Channel(CHANNEL), &card).await.unwrap();
+    rest.edit(sent, &Message::new("Posted.")).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let bodies: Vec<_> =
+        requests.iter().map(|request| String::from_utf8_lossy(&request.body)).collect();
+    assert!(bodies[0].contains("The post") && !bodies[0].contains("synthetic bytes"));
+    for expected in ["Shall I?", "poster.jpg", "synthetic bytes", "allowed_mentions"] {
+        assert!(bodies[1].contains(expected), "{expected}");
+    }
+    // Discord keeps the files that an edit doesn't mention.
+    assert!(bodies[2].contains("Posted.") && !bodies[2].contains("attachments"));
+}
+
+#[tokio::test]
+async fn a_channel_is_for_officers_only_if_everyone_who_sees_it_is_one() {
+    let server = MockServer::start().await;
+    server_with_channels(&server).await;
+    let member = |id, roles: Value, is_bot: bool| {
+        let mut user = user(id);
+        user["bot"] = json!(is_bot);
+        json!({
+            "user": user, "roles": roles, "deaf": false, "mute": false, "flags": 0,
+            "joined_at": "2026-01-01T00:00:00.000000+00:00",
+        })
+    };
+    // Channel 8 is for role 20. The owner, person 8, sees it too and has the role only later.
+    let without_role = ResponseTemplate::new(200).set_body_json(member(8, json!([]), false));
+    Mock::given(path("/api/v10/guilds/9/members/8"))
+        .respond_with(without_role)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let owner = member(8, json!(["20"]), false);
+    answer(&server, "GET", "guilds/9/members/8", 200, owner).await;
+    let rest = rest(&server).await;
+    let officers = [RoleId::new(20)].into();
+    let only = async |id| rest.seen_only_by(ChannelId::new(id), &officers).await.unwrap();
+    assert!(!only(8).await, "the owner is no officer");
+    assert!(only(8).await);
+    // Open to all, a thread of that, a private thread, and one that is gone.
+    for id in [7, 30, 31, 32] {
+        assert!(!only(id).await, "{id}");
+    }
+    let nobody = rest.seen_only_by(ChannelId::new(8), &[].into()).await.unwrap();
+    assert!(!nobody, "without officer roles in the settings, nothing is certain");
+
+    // A bot that a rule lets in is no person; someone else is.
+    for (id, is_bot) in [(60, true), (61, false)] {
+        answer(
+            &server,
+            "GET",
+            &format!("guilds/9/members/{id}"),
+            200,
+            member(id, json!([]), is_bot),
+        )
+        .await;
+        let view = (1_u64 << 10).to_string();
+        let rules = json!([
+            {"id": "9", "type": 0, "allow": "0", "deny": view},
+            {"id": id.to_string(), "type": 1, "allow": view, "deny": "0"},
+        ]);
+        let channels = json!([{"id": "8", "type": 0, "permission_overwrites": rules}]);
+        Mock::given(path("/api/v10/guilds/9/channels"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(channels))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert_eq!(only(8).await, is_bot, "{id}");
+    }
 }

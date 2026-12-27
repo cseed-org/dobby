@@ -36,7 +36,7 @@ the copy on the machine itself, or on another one, write it to a file there that
 A backup leaves out
 messages and their search index: after a restore, Dobby reads recent messages from Discord again. It doesn't hold the
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
-actions that wait or were done, such as posts.
+actions that wait or ended in the last 30 days, such as posts.
 
 To restore one, stop Dobby first. Give the name that `backup` printed. With a wrong name, `restore` lists the ones there are:
 
@@ -72,8 +72,9 @@ sent on the day of the restore.
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
 | Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can read its channel is an officer. Dobby can't check that yet, so events are left out |
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
+| Channel for what a second officer has to approve, such as public posts. Only one that just officers can read works | The channel where someone asked |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
-| Where Dobby says that something for an event is late | Nowhere |
+| Where Dobby says that something for an event is late. Only a channel that just officers can read works | Nowhere |
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 

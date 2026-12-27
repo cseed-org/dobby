@@ -5,11 +5,13 @@ use super::{
 use axum::{body::Body, http::Method};
 use dobby_app::{
     app::{ACCESS_POLICY, TIME_ZONE},
-    features::digest::DigestPlan,
+    features::{
+        confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::DigestPlan,
+    },
 };
 use dobby_core::{
     ids::{ChannelId, RoleId, UserId},
-    ports::discord::{ChannelInfo, RoleInfo},
+    ports::discord::{ChannelAccess, ChannelInfo, Member, Place, RoleInfo},
 };
 use dobby_store::{DigestEnd, LastDigest};
 use dobby_testkit::TestApp;
@@ -46,6 +48,20 @@ impl Browser {
             state.roles = [(9, "@everyone"), (50, "Officers"), (51, "Members")]
                 .map(|(id, name)| RoleInfo { id: RoleId::new(id), name: name.into() })
                 .into();
+            // Officers only see the board's channel; a member sees the general one too.
+            let access = ChannelAccess {
+                view_channel: true,
+                read_message_history: true,
+                place: Place::Channel,
+            };
+            for (person, role, channels) in [(2, 50, &[7, 8][..]), (3, 51, &[7])] {
+                let user = UserId::new(person);
+                let roles = [RoleId::new(role)].into();
+                state.members.insert(user, Member { user, display_name: "Kim".into(), roles });
+                for channel in channels {
+                    state.access.insert((user, ChannelId::new(*channel)), access);
+                }
+            }
         });
         let dashboard = Dashboard::new();
         let mut config = Config::default();
@@ -269,9 +285,10 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     assert!(!page.contains("@everyone"));
 
     for (what, fields) in [
+        ("roles", vec![("role-50", "Leadership"), ("role-51", "Member")]),
         ("relay", vec![("channel", "7")]),
         ("late-events", vec![("channel", "8")]),
-        ("roles", vec![("role-50", "Leadership"), ("role-51", "Member")]),
+        ("approvals", vec![("channel", "8")]),
         ("digest", vec![("channel", "8"), ("day", "Friday"), ("time", "16:30")]),
         ("time-zone", vec![("zone", "Europe/Vienna")]),
         ("memory", vec![("channel", "7")]),
@@ -364,5 +381,28 @@ fn the_last_digest_says_how_it_ended_in_the_clubs_time() {
     ] {
         let text = pages::last_digest(&LastDigest { due, end }, "America/Los_Angeles");
         assert!(text.contains(says), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_channel_that_others_than_officers_read_is_refused_for_what_only_officers_may_see() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    // Before anyone is an officer, no channel is only for officers.
+    let refused = browser.save("approvals", &[("channel", "8")]).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    browser.save("roles", &[("role-50", "Officer"), ("role-51", "Member")]).await;
+    for (what, setting) in [("approvals", &APPROVALS_CHANNEL), ("late-events", &LATE_EVENT_CHANNEL)]
+    {
+        let refused = browser.save(what, &[("channel", "7")]).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+        assert!(refused.text.contains("People who aren"), "{}", refused.text);
+        let store = browser.test.app.services.store.clone();
+        assert_eq!(store.settings().get(setting).await.unwrap(), None);
+
+        assert_eq!(browser.save(what, &[("channel", "8")]).await.status, StatusCode::OK);
+        assert_eq!(store.settings().get(setting).await.unwrap(), Some(ChannelId::new(8)));
+        assert_eq!(browser.save(what, &[("channel", "")]).await.status, StatusCode::OK);
+        assert_eq!(store.settings().get(setting).await.unwrap(), None);
     }
 }

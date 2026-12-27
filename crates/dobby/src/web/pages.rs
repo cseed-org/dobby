@@ -191,9 +191,21 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
         (set("roles", "Who may use Dobby", roles(current)))
         (set("memory", "Channels Dobby remembers", memory(current)))
         (set("digest", "Weekly digest", digest(current)))
-        (set("late-events", "Late events", channel_choice(
-            current, "Say here when something for an event is late", current.late_events, "Nowhere",
-        )))
+        (set("late-events", "Late events", html! {
+            (channel_choice(
+                current, "Say here when something for an event is late", current.late_events, "Nowhere",
+            ))
+            p class="quiet" { "Only a channel that just officers can read works." }
+        }))
+        (set("approvals", "Approvals", html! {
+            (channel_choice(
+                current, "Ask here when a second officer has to approve something", current.approvals,
+                "Where it was asked for",
+            ))
+            p class="quiet" {
+                "Drafts are shown there, so only a channel that just officers can read works."
+            }
+        }))
         (set("relay", "Instagram messages", channel_choice(
             current, "Pass Instagram DMs on to. Everyone who can read the channel sees what people outside the club write", current.relay, "Off",
         )))
