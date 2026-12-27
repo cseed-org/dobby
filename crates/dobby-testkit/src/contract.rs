@@ -65,6 +65,13 @@ pub async fn discord(port: &dyn Discord, channel: ChannelId, closed: UserId, str
     assert_eq!(port.threads(thread, Timestamp::UNIX_EPOCH).await.unwrap(), []);
     port.archive_thread(thread).await.unwrap();
     assert_eq!(port.threads(channel, Timestamp::UNIX_EPOCH).await.unwrap(), known);
+
+    let question = port.send(to, &Message::new("a question")).await.unwrap();
+    let on_it = port.thread_on(question, "Dobby and Sam").await.unwrap();
+    assert_eq!(port.thread_on(question, "Dobby and Sam").await.unwrap(), on_it, "only one");
+    assert_eq!(on_it.get(), question.message.get());
+    port.send(Destination::Channel(on_it), &Message::new("an answer")).await.unwrap();
+    assert!(port.thread_on(gone, "Dobby and Sam").await.is_err());
 }
 
 /// The model first answers "pong", then calls the tool `lookup`, then stops at its limit, and then is

@@ -161,3 +161,20 @@ async fn an_invitation_that_cannot_be_right_is_refused() {
     let refused = test.app.propose("invite_on_luma", member, arguments).await.unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::NotAllowed);
 }
+
+#[tokio::test]
+async fn an_invitation_without_a_note_has_none() {
+    let test = world([events(&["Picnic"]), json!({})]).await;
+    let arguments = json!({"event": "picnic", "emails": ["ada@example.org"], "note": null});
+    let officer = TestApp::caller(AccessLevel::Officer);
+    let proposed = test.app.propose("invite_on_luma", officer, arguments).await.unwrap();
+    assert!(!proposed.card.text().contains("note"), "{}", proposed.card.text());
+    let (action, actions) = (proposed.action, test.app.services.store.actions());
+    let approval = actions
+        .approve(action.id, action.nonce, TestApp::OFFICER, AccessLevel::Officer, test.app.now())
+        .await;
+    let Approval::Claimed(claimed) = approval.unwrap() else { panic!() };
+    assert_eq!(test.app.execute(claimed).await.0, ActionState::Done);
+    let sent = json!({"event_id": "evt-0", "guests": [{"email": "ada@example.org"}]});
+    assert_eq!(calls(&test)[1], (luma::INVITE, sent));
+}

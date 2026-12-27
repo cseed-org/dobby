@@ -28,7 +28,7 @@ use tokio_util::task::TaskTracker;
 pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
 
 /// The club's time zone, for due dates, quiet hours and everything else that is local. Read it with
-/// [`App::time_zone`].
+/// [`App::time_zone`]. Change it only with `DigestPlan::changes_for_zone`, which moves the digest too.
 pub const TIME_ZONE: Setting<String> = Setting::new("time_zone");
 const DEFAULT_TIME_ZONE: &str = "America/Los_Angeles";
 
@@ -67,9 +67,19 @@ pub struct App {
 pub struct Caller {
     pub user: UserId,
     pub level: AccessLevel,
+    /// Where they asked, by which everything that depends on the place is judged.
     pub channel: ChannelId,
+    /// The thread that Dobby answers in, if it hangs on their message in `channel`.
+    pub thread: Option<ChannelId>,
     /// `None` in a DM.
     pub guild: Option<GuildId>,
+}
+
+impl Caller {
+    /// Where the answer goes. The same people read it there as in `channel`.
+    pub fn answered_in(&self) -> ChannelId {
+        self.thread.unwrap_or(self.channel)
+    }
 }
 
 impl App {

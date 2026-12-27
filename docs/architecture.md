@@ -40,6 +40,9 @@ A router sends each request down one of three lanes, so that no text from outsid
 Before anything goes to the model, emails, phone numbers, Discord IDs and links become placeholders.
 [Privacy](privacy.md#what-is-sent-to-the-model) lists what is sent.
 
+A question that goes to the model gets a thread on its message, and from then on everything Dobby says to it goes there. The
+limits for questions so limit the threads too. If a thread can't be started, the answer goes to the channel.
+
 Everything Dobby posts in Discord goes through one place. It switches mentions off, removes links the model wrote and
 inserts only links that code knows.
 
@@ -69,6 +72,42 @@ A confirmation is tied to its approvers, tool, target and exact content. It expi
 
 Its state is pending, executing, done, failed or unknown. Unknown means that Dobby can't tell whether the action happened. A
 public post in that state is never retried.
+
+## Signing in to Dobby's page
+
+Officers don't get a password for Dobby. The officer dashboard, where they are signed in already, vouches for them. This is
+the contract between the two:
+
+1. Someone opens Dobby's page without a session. Dobby makes a random secret, keeps it in a cookie, and sends the browser to
+   `GET <dashboard>/api/dobby/sign-in?state=<state>`. The state is the SHA-256 of the cookie's secret.
+2. The dashboard checks its own session and sends the browser back to `<Dobby>/sign-in?state=<state>` with either `&code=<code>`
+   or `&error=signed_out`, `no_discord` (the account has no Discord ID) or `not_officer`. It takes Dobby's address from its own
+   settings, never from the request.
+3. Dobby checks that the state belongs to the cookie, checks the code, uses it up, and starts its own session of one hour.
+
+**The code** is `<payload>.<signature>`. The payload is this JSON as UTF-8, in base64url:
+
+| Field | Holds |
+| --- | --- |
+| `aud` | Dobby's origin, such as `https://dobby.example.org`, without a slash at the end |
+| `iat`, `exp` | When it was made and when it ends, in whole Unix seconds. At most 60 seconds apart |
+| `jti` | A random ID, different for every code, of 1 to 128 characters |
+| `state` | The state from step 1, unchanged |
+| `discordId` | The officer's Discord ID, as a string |
+| `admin` | `true` if they are a dashboard admin. Only admins may see and change Dobby's settings |
+
+The signature is Ed25519 (RFC 8032), in base64url, over the ASCII text `dobby-sign-in-v1.` followed by the encoded payload.
+
+**The key:** the dashboard keeps the private half. It gives the public half to `setup` as
+`GET /api/agent/dobby/sign-in-key`, with Dobby's token: `{"publicKey": "<key>"}`. The key is the 32 raw bytes of the public
+key in base64url, so exactly 43 characters: not PEM, DER or a JWK. In a JWK of the same key it is the value of `x`.
+`dobby.toml` holds it as `dashboard.sign_in_key`. It only checks codes and can't make one, so it is not a secret. After the
+dashboard changes its key, run `dobby setup dashboard`.
+
+Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
+
+**In a frame:** the dashboard shows Dobby's page in a frame, so its `frame-src` needs Dobby's origin and its own, and
+`/api/dobby/sign-in` may be framed by the dashboard itself. Dobby lets only the dashboard's origin frame it.
 
 ## Jobs
 

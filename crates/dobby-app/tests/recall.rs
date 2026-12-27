@@ -326,7 +326,7 @@ struct Sleepy {
 impl Model for Sleepy {
     async fn complete(&self, request: &ModelRequest) -> Result<ModelReply> {
         let is_awake = |runs: u32| runs.checked_sub(1);
-        if self.runs.fetch_update(Ordering::SeqCst, Ordering::SeqCst, is_awake).is_err() {
+        if self.runs.try_update(Ordering::SeqCst, Ordering::SeqCst, is_awake).is_err() {
             return self.model.complete(request).await;
         }
         // Past the time of the run, but not of its runner. Only here, because the database works in

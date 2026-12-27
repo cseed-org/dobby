@@ -178,6 +178,7 @@ async fn an_answer_in_a_channel_uses_only_what_everyone_there_can_see() {
         user: READER,
         level: AccessLevel::Officer,
         channel: TestApp::CHANNEL,
+        thread: None,
         guild,
     };
     // Now both read the answer, and only one of them can see the board's channel.

@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
 };
 
-const DEFAULT_FILE: &str = "/data/dobby.toml";
+pub const DEFAULT_FILE: &str = "/data/dobby.toml";
 
 pub const DISCORD_TOKEN: &str = "DISCORD_TOKEN_FILE";
 pub const MODEL_API_KEY: &str = "MODEL_API_KEY_FILE";
@@ -106,6 +106,8 @@ pub struct ConnectorsConfig {
 pub struct SimulationConfig {
     /// Holds the time, such as `2026-12-26T12:00:00Z`; Dobby follows it instead of the real one.
     pub clock_file: Option<PathBuf>,
+    /// Makes `dobby run` panic with this text in one of its tasks, to test that no log has it.
+    pub panic: Option<String>,
 }
 
 /// By variable name.
@@ -131,16 +133,21 @@ impl Default for Config {
 impl Config {
     /// Reads `file`, or the default file if it exists, and the secrets the environment points to.
     pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
-        let path = file.unwrap_or(Path::new(DEFAULT_FILE));
-        let mut config = match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text)?,
-            Err(error) if file.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
-                Self::default()
-            }
-            Err(_) => return Err(ConfigError::Unreadable(path.to_owned())),
-        };
+        let mut config = Self::settings(file)?;
         config.secrets = Secrets::read(|name| config.secret_file(name))?;
         Ok(config)
+    }
+
+    /// The same without the secrets.
+    pub fn settings(file: Option<&Path>) -> Result<Self, ConfigError> {
+        let path = file.unwrap_or(Path::new(DEFAULT_FILE));
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text),
+            Err(error) if file.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Self::default())
+            }
+            Err(_) => Err(ConfigError::Unreadable(path.to_owned())),
+        }
     }
 
     fn parse(text: &str) -> Result<Self, ConfigError> {
@@ -163,6 +170,7 @@ impl Config {
     pub fn simulated(&self) -> Vec<&'static str> {
         [
             (self.simulation.clock_file.is_some(), "the time is simulated"),
+            (self.simulation.panic.is_some(), "a bug is simulated"),
             (self.discord.api_url.is_some(), "Discord's API is at another address"),
             (self.discord.gateway_url.is_some(), "Discord's gateway is at another address"),
             (self.connectors.composio_url.is_some(), "Composio is at another address"),

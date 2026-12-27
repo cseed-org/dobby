@@ -1,0 +1,359 @@
+//! `dobby doctor`: tries every part, and says in one line each what is wrong and how to fix it. Never
+//! says to what a setting is set.
+
+pub mod swap;
+
+use crate::{
+    config::{
+        COMPOSIO_API_KEY, Config, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET, DASHBOARD_TOKEN,
+        DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY, SECRET_FILES,
+    },
+    setup::live::{Access, Live, Problem},
+};
+use dobby_core::{Result, SecretString};
+use dobby_store::Store;
+use std::path::Path;
+use swap::Swap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Check {
+    Settings,
+    Files,
+    Database,
+    Disk,
+    Swap,
+    Discord,
+    Model,
+    Dashboard,
+    Page,
+    Composio,
+    Luma,
+}
+
+impl Check {
+    pub const ALL: [Self; 11] = [
+        Self::Settings,
+        Self::Files,
+        Self::Database,
+        Self::Disk,
+        Self::Swap,
+        Self::Discord,
+        Self::Model,
+        Self::Dashboard,
+        Self::Page,
+        Self::Composio,
+        Self::Luma,
+    ];
+
+    pub const fn about(self) -> &'static str {
+        match self {
+            Self::Settings => "dobby.toml can be read, and nothing in it is for tests only",
+            Self::Files => "only Dobby can read its secrets",
+            Self::Database => "the database is whole",
+            Self::Disk => "the disk has space left",
+            Self::Swap => "memory never goes to a disk, where a recording could stay",
+            Self::Discord => "the bot's token, its intents, its server and its permissions",
+            Self::Model => {
+                "the language model can do what Dobby asks of it. This wakes one that is asleep"
+            }
+            Self::Dashboard => "the officer dashboard accepts Dobby and can open its page",
+            Self::Page => "Dobby's page answers at its public address",
+            Self::Composio => "the Composio key, if there is one",
+            Self::Luma => "the Luma key, if there is one",
+        }
+    }
+
+    pub fn name(self) -> String {
+        format!("{self:?}").to_lowercase()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Finding {
+    Good(String),
+    /// Optional, and not set.
+    Unused(&'static str),
+    /// Dobby works, but not all of it.
+    Warning(String),
+    Broken(String),
+}
+
+impl Finding {
+    pub fn line(&self, check: Check) -> String {
+        let (mark, text) = match self {
+            Self::Good(text) => ("ok", &**text),
+            Self::Unused(text) => ("unused", *text),
+            Self::Warning(text) => ("WARNING", &**text),
+            Self::Broken(text) => ("BROKEN", &**text),
+        };
+        format!("{mark:<8} {:<10} {text}", check.name())
+    }
+}
+
+fn broken(what: &str, fix: &str) -> Finding {
+    Finding::Broken(format!("{what}. Fix: {fix}"))
+}
+
+fn warning(what: &str, fix: &str) -> Finding {
+    Finding::Warning(format!("{what}. Fix: {fix}"))
+}
+
+fn from_problem(problem: &Problem) -> Finding {
+    broken(&problem.what, problem.fix)
+}
+
+const NOT_SET_UP: &str = "docker compose run --rm dobby setup";
+
+pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
+    match check {
+        Check::Settings => settings(config),
+        Check::Files => files(config),
+        Check::Database => database(config).await,
+        Check::Disk => space(free(&config.data_dir)),
+        Check::Swap => judge(&swap::look(Path::new("/proc"), Path::new("/sys"))),
+        Check::Discord => discord(config, live).await,
+        Check::Model => model(config, live).await,
+        Check::Dashboard => dashboard(config, live).await,
+        Check::Page => page(config, live).await,
+        Check::Composio => {
+            let Some(key) = config.secrets.get(COMPOSIO_API_KEY) else {
+                return Finding::Unused("no key, so no Notion, Drive, Instagram or LinkedIn");
+            };
+            optional(live.composio(key).await)
+        }
+        Check::Luma => {
+            let Some(key) = config.secrets.get(LUMA_API_KEY) else {
+                return Finding::Unused("no key");
+            };
+            optional(live.luma(key).await)
+        }
+    }
+}
+
+fn optional(checked: std::result::Result<(), Problem>) -> Finding {
+    match checked {
+        Ok(()) => Finding::Good("the key works".into()),
+        Err(problem) => from_problem(&problem),
+    }
+}
+
+fn settings(config: &Config) -> Finding {
+    match &config.simulated()[..] {
+        [] => Finding::Good("dobby.toml can be read".into()),
+        simulated => warning(
+            &format!("for tests only: {}", simulated.join(", ")),
+            "remove these settings from dobby.toml",
+        ),
+    }
+}
+
+fn files(config: &Config) -> Finding {
+    let mut open = Vec::new();
+    for (name, what, _) in SECRET_FILES {
+        let Some(file) = config.secret_file(name).filter(|_| config.secrets.is_set(name)) else {
+            continue;
+        };
+        if is_open_to_others(&file) {
+            open.push(what);
+        }
+    }
+    if !open.is_empty() {
+        return broken(
+            &format!("other users of this machine can read the {}", open.join(", ")),
+            "run setup and give these values again, best new ones",
+        );
+    }
+    let set = SECRET_FILES.iter().filter(|(name, ..)| config.secrets.is_set(name)).count();
+    Finding::Good(format!("{set} secrets, readable by Dobby only"))
+}
+
+#[cfg(unix)]
+fn is_open_to_others(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    // One that can't be asked about was read a moment ago, so it doesn't count as safe.
+    std::fs::metadata(file).map_or(true, |data| data.permissions().mode() & 0o077 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_open_to_others(_: &Path) -> bool {
+    false
+}
+
+async fn database(config: &Config) -> Finding {
+    let file = config.database();
+    if !file.exists() {
+        return Finding::Good("not there yet: Dobby makes it at its first start".into());
+    }
+    // Reads every page, which takes a moment.
+    let checked = tokio::task::spawn_blocking(move || Store::check(&file)).await;
+    match checked {
+        Ok(Ok(_)) => Finding::Good("whole".into()),
+        _ => broken(
+            "the database is damaged, or from a newer Dobby",
+            "update Dobby, or restore a backup: docs/configuration.md#backups",
+        ),
+    }
+}
+
+/// In bytes. `None` when the system doesn't tell.
+#[cfg(unix)]
+fn free(folder: &Path) -> Option<u64> {
+    let disk = rustix::fs::statvfs(folder).ok()?;
+    Some(disk.f_bavail.saturating_mul(disk.f_frsize))
+}
+
+#[cfg(not(unix))]
+fn free(_: &Path) -> Option<u64> {
+    None
+}
+
+fn space(free: Option<u64>) -> Finding {
+    const MEGABYTE: u64 = 1024 * 1024;
+    let fix = "delete what you don't need on this machine, for example with docker image prune";
+    match free.map(|bytes| bytes / MEGABYTE) {
+        None => {
+            warning("Dobby can't tell how much space is left", "check that its data folder exists")
+        }
+        Some(left @ ..100) => broken(&format!("only {left} MB left, so Dobby may lose data"), fix),
+        Some(left @ ..1024) => warning(&format!("only {left} MB left"), fix),
+        Some(left) => Finding::Good(format!("{} GB left", left / 1024)),
+    }
+}
+
+fn judge(swap: &Swap) -> Finding {
+    let fix = "docs/install.md#swap";
+    match swap {
+        Swap::Off => Finding::Good("off".into()),
+        Swap::InMemory => Finding::Good("only compressed memory, never a disk".into()),
+        Swap::OnDisk => {
+            broken("this machine moves memory to a disk, so a recording could end up there", fix)
+        }
+        Swap::Unknown => {
+            broken("Dobby can't tell whether this machine moves memory to a disk", fix)
+        }
+    }
+}
+
+async fn discord(config: &Config, live: &Live) -> Finding {
+    let Some(token) = config.secrets.get(DISCORD_TOKEN) else {
+        return broken("no bot token", NOT_SET_UP);
+    };
+    let bot = match live.bot(token).await {
+        Ok(bot) => bot,
+        Err(problem) => return from_problem(&problem),
+    };
+    if !bot.reads_messages {
+        return broken(
+            "Message Content Intent is off, so Dobby can't read messages",
+            "turn it on under Bot at https://discord.com/developers/applications",
+        );
+    }
+    let servers = match live.servers(token).await {
+        Ok(servers) => servers,
+        Err(problem) => return from_problem(&problem),
+    };
+    let Some(guild) = config.discord.guild_id else {
+        return broken("no server chosen", NOT_SET_UP);
+    };
+    match servers.iter().find(|server| server.id == guild) {
+        None => broken(
+            "the bot is not in its server",
+            "docker compose run --rm dobby setup server, which shows the link to add it",
+        ),
+        Some(server) if !server.missing.is_empty() => broken(
+            &format!("missing permissions in the server: {}", server.missing.join(", ")),
+            "docker compose run --rm dobby setup server, which shows the link to add them",
+        ),
+        Some(_) => Finding::Good("signed in, in its server, with every permission".into()),
+    }
+}
+
+async fn model(config: &Config, live: &Live) -> Finding {
+    let key = config.secrets.get(MODEL_API_KEY);
+    let (Some(address), Some(name), Some(key)) = (&config.model.base_url, &config.model.name, key)
+    else {
+        return broken("not set up", NOT_SET_UP);
+    };
+    let address = address.trim_end_matches('/');
+    match live.models(address, key).await {
+        Ok(models) if models.is_empty() || models.contains(name) => {}
+        Ok(_) => return broken("it answers, but doesn't have the chosen model", NOT_SET_UP),
+        Err(problem) => return from_problem(&problem),
+    }
+    match live.try_model(address, key, name, config.model.thinking).await {
+        Ok(()) => Finding::Good("answers, with tools and in the form Dobby needs".into()),
+        Err(problem) => from_problem(&problem),
+    }
+}
+
+/// `None` without Cloudflare Access.
+fn access(config: &Config) -> Option<Access> {
+    let secret = |name| config.secrets.get(name).cloned();
+    let (id, secret): (Option<SecretString>, _) =
+        (secret(DASHBOARD_ACCESS_ID), secret(DASHBOARD_ACCESS_SECRET));
+    Some(Access { id: id?, secret: secret? })
+}
+
+async fn dashboard(config: &Config, live: &Live) -> Finding {
+    let (Some(address), Some(token)) = (&config.dashboard.url, config.secrets.get(DASHBOARD_TOKEN))
+    else {
+        return broken("not set up", NOT_SET_UP);
+    };
+    let (address, access) = (address.trim_end_matches('/'), access(config));
+    let officers = match live.officers(address, access.as_ref(), token).await {
+        Ok(officers) => officers,
+        Err(problem) => return from_problem(&problem),
+    };
+    let update = "update the dashboard, then run setup and choose Officer dashboard";
+    match live.sign_in_key(address, access.as_ref(), token).await {
+        Ok(Some(key))
+            if config.dashboard.sign_in_key.as_ref() == Some(&key) && !officers.tried_all =>
+        {
+            warning(
+                "it accepts Dobby, but no active officer has a Discord account there, so not every \
+                 permission of the token could be tried",
+                "officers add Discord to their dashboard profile",
+            )
+        }
+        Ok(Some(key)) if config.dashboard.sign_in_key.as_ref() == Some(&key) => {
+            Finding::Good("accepts Dobby and can open its page".into())
+        }
+        Ok(Some(_)) => broken(
+            "it signs officers in with another key than the one Dobby knows",
+            "run setup and choose Officer dashboard",
+        ),
+        Ok(None) => warning("it accepts Dobby, but can't open Dobby's page", update),
+        Err(problem) => from_problem(&problem),
+    }
+}
+
+async fn page(config: &Config, live: &Live) -> Finding {
+    let Some(address) = &config.site.url else {
+        return warning(
+            "no address, so nobody can change settings or record",
+            "run setup and choose Dobby's page",
+        );
+    };
+    match live.page(address.trim_end_matches('/')).await {
+        Ok(()) => Finding::Good("answers at its public address".into()),
+        Err(problem) => from_problem(&problem),
+    }
+}
+
+/// Prints one line per check, and returns whether nothing is broken.
+pub async fn run(checks: &[Check], config: &Config, mut print: impl FnMut(String)) -> Result<bool> {
+    let live = Live::new(config)?;
+    let mut is_healthy = true;
+    for check in checks {
+        if *check == Check::Model && config.model.base_url.is_some() {
+            print("Asking the model. If it is asleep, this takes a few minutes…".into());
+        }
+        let finding = examine(*check, config, &live).await;
+        is_healthy &= !matches!(finding, Finding::Broken(_));
+        print(finding.line(*check));
+    }
+    Ok(is_healthy)
+}
+
+#[cfg(test)]
+mod tests;

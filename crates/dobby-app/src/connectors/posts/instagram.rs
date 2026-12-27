@@ -1,6 +1,9 @@
 //! Publishing takes two steps: a draft that nobody can see, and then the post.
 
-use super::{invalid, no_account, parameter};
+use super::{
+    invalid, no_account, parameter,
+    picture::{self, Picture},
+};
 use crate::{
     App,
     connectors::{actions::instagram, answer},
@@ -14,12 +17,16 @@ use dobby_core::{
 };
 use reqwest::Url;
 use serde_json::{Value, json};
-use std::net::IpAddr;
+use std::{net::IpAddr, time::Duration};
 
+/// Instagram's limit.
+const MAX_CAPTION_CHARS: usize = 2200;
 const MAX_URL_CHARS: usize = 2000;
 const RECENT: usize = 10;
 /// For Instagram to fetch the image or video; the whole action has two minutes.
 const WAIT_SECONDS: u32 = 60;
+/// For finding the link of a new post.
+const LINK_TIME: Duration = Duration::from_secs(10);
 
 struct Account {
     id: String,
@@ -36,6 +43,7 @@ async fn account(app: &App) -> Result<Account> {
 }
 
 struct Media {
+    id: String,
     caption: String,
     is_video: bool,
     /// Where the image or video is. Carousels have none.
@@ -57,6 +65,7 @@ async fn recent(app: &App) -> Result<Vec<Media>> {
     let media = posts.iter().take(RECENT).map(|post| {
         let field = |name| post[name].as_str().map(str::to_owned);
         Media {
+            id: field("id").unwrap_or_default(),
             caption: field("caption").unwrap_or_default(),
             is_video: post["media_type"] == "VIDEO",
             url: field("media_url").filter(|_| post["media_type"] != "CAROUSEL_ALBUM"),
@@ -140,27 +149,56 @@ fn target(parameters: &Value) -> Result<String> {
     Ok(format!("instagram:{}", parameter(parameters, "account")?))
 }
 
-/// Two officers approve a picture only if both see it and nobody can replace it. An address can show
-/// something else later, so this needs the file itself on the card.
-fn no_pictures() -> Error {
-    Error::new(ErrorKind::NotConfigured, "posting a picture")
-        .told("Dobby can't post new pictures yet. Post this one on Instagram yourself.")
+fn question(what: &str, account: &Account) -> Message {
+    let name = &account.name;
+    Message::new(format!("Publish this {what} on Instagram as @{name}? Everyone can see it."))
 }
 
 pub struct Post;
 
 #[async_trait]
 impl WriteTool for Post {
-    async fn prepare(&self, _: &App, _: ToolCall) -> Result<Proposal> {
-        Err(no_pictures())
+    async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
+        let caption = call.arguments.0["caption"].as_str().unwrap_or_default().trim();
+        if caption.chars().count() > MAX_CAPTION_CHARS {
+            return Err(invalid("Instagram allows 2,200 characters in a caption. Shorten it."));
+        }
+        let picture = Picture::attached(app, &call).await?;
+        let account = account(app).await?;
+        let mut card = question("picture", &account);
+        if picture.has_odd_shape() {
+            card = card
+                .then("\nInstagram may refuse its shape: it takes 4:5 (upright) to 1.91:1 (wide).");
+        }
+        card = if caption.is_empty() {
+            card.then("\nIt has no caption.")
+        } else {
+            card.then("\nCaption:").exact(caption)
+        };
+        let parameters =
+            json!({"account": account.id, "picture": picture.parameter(), "caption": caption});
+        Ok(Proposal { parameters: Hidden(parameters), card: card.file(picture.file) })
     }
 
-    fn target(&self, _: &Value) -> Result<String> {
-        Err(no_pictures())
+    fn target(&self, parameters: &Value) -> Result<String> {
+        target(parameters)
     }
 
-    async fn run(&self, _: &App, _: ApprovedCall) -> Result<ToolOutput> {
-        Err(no_pictures())
+    async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput> {
+        let media = json!({
+            "image_url": picture::approved(&call)?,
+            "caption": parameter(&call.parameters.0, "caption")?,
+        });
+        let id = publish(app, &call, media).await?;
+        let mut message = Message::new("Posted on Instagram.");
+        // Only for the link: the post is there. Waiting longer could use up the action's time, and
+        // then Dobby would say that it can't tell.
+        if let Ok(Ok(posts)) = tokio::time::timeout(LINK_TIME, recent(app)).await
+            && let Some(link) = posts.into_iter().find(|post| post.id == id).and_then(|p| p.link)
+        {
+            message = message.link(link);
+        }
+        Ok(ToolOutput { message, for_model: None, external_id: Some(id) })
     }
 }
 
@@ -171,7 +209,14 @@ impl WriteTool for Story {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
         let number = &call.arguments.0["post_number"];
         if number.is_null() {
-            return Err(no_pictures());
+            let picture = Picture::attached(app, &call).await?;
+            let account = account(app).await?;
+            let parameters = json!({"account": account.id, "picture": picture.parameter()});
+            let card = question("story", &account).file(picture.file);
+            return Ok(Proposal { parameters: Hidden(parameters), card });
+        }
+        if !call.files.is_empty() {
+            return Err(invalid("Give either a picture or the number of one of our posts."));
         }
         let place = number.as_u64().and_then(|number| usize::try_from(number).ok());
         let place = place.and_then(|number| number.checked_sub(1));
@@ -187,13 +232,12 @@ impl WriteTool for Story {
         check_media_url(&url)?;
         let account = account(app).await?;
         let caption = if post.caption.is_empty() { "(no caption)" } else { &post.caption };
-        let question =
-            format!("Publish this story on Instagram as @{}? Everyone can see it.", account.name);
-        let card = Message::new(question)
-            .then("\nIt shows the image or video of our post:")
-            .exact(caption)
-            .then("Image or video:")
-            .exact(&url);
+        let mut card =
+            question("story", &account).then("\nIt shows the image or video of our post");
+        if let Some(link) = post.link {
+            card = card.then(" ").cite(link);
+        }
+        let card = card.then(":").exact(caption).then("Image or video:").exact(&url);
         let parameters = json!({"account": account.id, field: url});
         Ok(Proposal { parameters: Hidden(parameters), card })
     }
@@ -203,10 +247,14 @@ impl WriteTool for Story {
     }
 
     async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput> {
+        let parameters = &call.parameters.0;
         let mut media = json!({"media_type": "STORIES"});
-        let field =
-            if call.parameters.0["video_url"].is_string() { "video_url" } else { "image_url" };
-        media[field] = json!(parameter(&call.parameters.0, field)?);
+        if parameters["picture"].is_object() {
+            media["image_url"] = json!(picture::approved(&call)?);
+        } else {
+            let field = if parameters["video_url"].is_string() { "video_url" } else { "image_url" };
+            media[field] = json!(parameter(parameters, field)?);
+        }
         let id = publish(app, &call, media).await?;
         let message = Message::new("Posted the story on Instagram. It stays up for 24 hours.");
         Ok(ToolOutput { message, for_model: None, external_id: Some(id) })

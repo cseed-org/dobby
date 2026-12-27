@@ -1,7 +1,8 @@
 //! From Instagram to Discord. The place in each conversation is saved after every message, so a
-//! failure or a restart repeats at most the message it was at and loses nothing, with two rare
+//! failure or a restart repeats at most the message it was at and loses nothing, with some rare
 //! exceptions: more than 100 conversations with news at once, and a conversation that keeps failing
-//! while more than 20 newer ones succeed.
+//! while more than 20 newer ones succeed. Of more than 20 messages in one conversation between two
+//! runs, the oldest are left out, and the thread says that some may be missing.
 
 use super::RelayTo;
 use crate::{
@@ -17,12 +18,15 @@ use dobby_core::{
 use dobby_store::SeenDm;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 const CONVERSATIONS: usize = 20;
 const MAX_PAGES: usize = 5;
 const MESSAGES: usize = 20;
 /// Instagram's times are in whole seconds: something new can have the time of what was read already.
 const RECENT: SignedDuration = SignedDuration::from_mins(3);
+/// One that hangs may not use up the whole run, or nobody who wrote later is passed on.
+const TIME_LIMIT: Duration = Duration::from_secs(10);
 const CONTEXT: &str = "reading Instagram DMs";
 
 struct Conversation {
@@ -68,7 +72,9 @@ pub(super) async fn pass_on(app: &App, relay: RelayTo) -> Result<()> {
     // where `changed` looks.
     for conversation in conversations.into_iter().rev() {
         // One that fails is tried again next time and does not stop the others.
-        if let Err(error) = pass_on_one(app, relay, &conversation, &ours).await {
+        let work = pass_on_one(app, relay, &conversation, &ours);
+        let work = tokio::time::timeout(TIME_LIMIT, work).await;
+        if let Err(error) = work.unwrap_or(Err(Error::new(ErrorKind::Timeout, CONTEXT))) {
             tracing::warn!(%error, "an Instagram conversation was not passed on");
             result = Err(error);
         }

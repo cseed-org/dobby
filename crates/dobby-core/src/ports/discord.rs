@@ -63,6 +63,11 @@ pub trait Discord: Send + Sync {
     /// Starts a thread that everyone who sees the channel can see.
     async fn create_thread(&self, channel: ChannelId, name: &str) -> Result<ChannelId>;
 
+    /// The thread on this message: the one it has, or a new one with this name that everyone who sees
+    /// the channel can see. Asking again makes no second one. An error if there can be none, such as in
+    /// a thread or without the permission.
+    async fn thread_on(&self, message: MessageRef, name: &str) -> Result<ChannelId>;
+
     async fn archive_thread(&self, thread: ChannelId) -> Result<()>;
 }
 

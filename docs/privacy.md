@@ -33,8 +33,10 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Tasks: a title of at most 80 characters, who proposed it, whom it was offered to and what they answered, its dates, event and channel | Until its owner deletes it with `/task remove`, or whoever proposed it does while nobody has it. Finished and declined ones: 30 days |
 | Who offered a deleted task to whom, without its title | About a day, for the daily limit |
 | Whether you turned Dobby's DMs about tasks off, or your DMs were closed, the day of your last reminder, and when you were last asked to take a task | Until removed |
-| Requests, with their receipts | Until removed |
-| The calendar email you give with `/email` | Until you remove it |
+| A purchase or design request that you are filling in: your answers, and the funds, cost accounts and events you can choose from | Until you send or cancel it, or a day after your last answer. Never in a backup |
+| A receipt | Never on the machine. Dobby keeps the file's name and size and where it is in your DM, and reads it from Discord when you add it and when you approve the request |
+| Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the statuses Dobby told you about, and for requests your Discord ID. No text. Until removed |
+| The email your calendar invitations go to | In the officer dashboard only. Dobby can't read or change it yet |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
@@ -44,10 +46,17 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
 | Log of actions | Who did what and when, never the content |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
-| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. They stay until an admin deletes them |
+| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
 
 **In a channel that isn't remembered**, Dobby answers from memory only with your question itself. It doesn't keep the
 question, and memory reads nothing else there.
+
+## Where Dobby answers
+
+When you ask Dobby a question in a channel, it answers in a public thread on your message. Everyone who sees the channel can read
+that thread, also people who join later, just as they could read an answer in the channel. The thread is called "Dobby and"
+with your display name. It has no words of your question in its name, because the thread and its name stay when you delete
+your message. Discord archives it after a day without messages. In a DM, Dobby answers there.
 
 ## What is sent to the model
 
@@ -55,7 +64,7 @@ Dobby uses a language model on the club's Modal endpoint. Modal is a hosted serv
 
 - your question or request, and the messages, summaries and decisions needed to answer it, with their dates and the
   authors' names;
-- when you mention Dobby or write it a DM: that message, and your own last exchanges with it there, at most six from the
+- when you mention Dobby or write it a DM: that message, and your own last exchanges with it in that thread or DM, at most six from the
   last 30 minutes. If you delete or edit one of those messages, it is left out, and so is every answer made from it. Nobody
   else's messages go along. What a tool answered is left out: the model only learns which tool it was;
 - messages from remembered channels with their authors' names and times, when Dobby summarizes them, and the messages of a
@@ -76,7 +85,8 @@ with a rare ending and without a `/`, and anything split over two lines.
 **Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
 
-**To fill in** (requests stage): whether any part of a request's receipt is sent.
+No part of a receipt is sent to the model, and neither are your answers to the questions of `/request`: code reads them. What
+you wrote before the questions began, such as "I need to buy pizza", was an ordinary message to Dobby.
 
 **To fill in** (before release): what Modal and the model server log or keep.
 
@@ -88,8 +98,11 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   seconds at most.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
-  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
-  go to the model.
+  wait for approval. For a picture, Composio and Instagram get the address of the file on the approved card. Whoever has that
+  address can open the picture for about a day. Dobby first removes what a photo says about itself, such as the place, the
+  device, the time, small previews and comments. How it is turned and its colour profile stay. The file you attached stays in
+  Discord as you sent it. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They
+  never go to the model.
 
 ## Who can see what
 
@@ -111,6 +124,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   its channel is an officer, except where someone wrote one into a task's title.
   It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
   with `/task`, or at a meeting recorded in person is not in it.
+- **Documents:** any officer can find, and ask about, every document that the club's Notion and Google accounts can open,
+  also one that wasn't shared with that officer. Notion and Google tell Dobby only what the club's accounts may see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings
@@ -141,8 +156,8 @@ This describes how Dobby works. It is not legal advice.
 - **Search:** a deleted message, or what you edited out, can't be found any more at once. Single words of it can stay
   inside the search index's file, unreadable through Dobby, until the index is made again: within ten minutes, or at the
   next start.
-- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
-  that backup brings them back and turns the channel on again, so turn it off again right after the restore.
+- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. `restore` lists
+  such channels, and brings them back only if the admin says so. Otherwise it removes what was made from them.
 
 **A private thread that Dobby was removed from:** no answer uses it any more, but its messages can stay in the database for
 up to 90 days, and its summaries and decisions until an admin turns the channel off.
@@ -160,7 +175,7 @@ stay.
 
 1. **Your messages:** delete them in Discord. Dobby follows, as above.
 2. **Reminders:** press **Stop these DMs** in the DM, or use `/task reminders`. Delete a task with `/task remove`.
-3. **Your calendar email:** remove it with `/email`.
+3. **Your calendar email:** change it on the officer dashboard, under Settings → Calendar.
 4. **Anything else**, such as a summary or meeting notes about you, or a task after you left: ask a CSEED officer. Don't use a public GitHub
    issue.
 

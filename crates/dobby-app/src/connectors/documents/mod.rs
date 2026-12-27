@@ -5,15 +5,21 @@
 //! to the chat model.
 
 mod changes;
+mod commands;
 mod places;
+mod read;
 
 use crate::{
-    App, Feature,
+    App, Feature, HelpEntry,
+    command::CommandSpec,
     tool::{Effect, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use async_trait::async_trait;
 use dobby_core::{
-    Error, ErrorKind, Result, access::AccessLevel, action::ApprovalRule, output::Message,
+    Error, ErrorKind, Result,
+    access::AccessLevel,
+    action::ApprovalRule,
+    output::{Message, Visibility},
     ports::model::ToolDefinition,
 };
 use dobby_store::Setting;
@@ -28,6 +34,23 @@ pub struct Documents;
 impl Feature for Documents {
     fn name(&self) -> &'static str {
         "documents"
+    }
+
+    fn help(&self) -> Vec<HelpEntry> {
+        let entry =
+            |usage, description| HelpEntry { usage, description, access: AccessLevel::Officer };
+        vec![
+            entry("/notion search", "Find documents in Notion and Google Drive"),
+            entry("/notion note", "Create a Notion page, after you confirm it"),
+        ]
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![CommandSpec::new::<commands::Notion>(
+            AccessLevel::Officer,
+            Visibility::Private,
+            commands::NotionCommand,
+        )]
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -55,6 +78,13 @@ impl Feature for Documents {
                 json!({"words": text("Words from the title")}),
                 json!(["words"]),
                 Effect::Read(Box::new(Find)),
+            ),
+            tool(
+                "read_document",
+                "Answers a question from one Notion page or Google Doc",
+                json!({"place": place, "title": title, "question": text("What they want to know")}),
+                json!(["place", "title", "question"]),
+                Effect::Read(Box::new(read::Read)),
             ),
             tool(
                 "create_document",

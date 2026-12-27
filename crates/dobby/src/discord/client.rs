@@ -29,8 +29,9 @@ use tokio::sync::OnceCell;
 use twilight_http::Client;
 use twilight_model::{
     channel::{
-        Channel, ChannelType, Message as DiscordMessage, message::MessageType,
-        thread::ThreadsListing,
+        Channel, ChannelType, Message as DiscordMessage,
+        message::MessageType,
+        thread::{AutoArchiveDuration, ThreadsListing},
     },
     guild::Member as DiscordMember,
     id::Id,
@@ -671,6 +672,19 @@ impl Discord for Rest {
         let name: String = name.chars().take(MAX_NAME_CHARS).collect();
         let asked = self.http.create_thread(id(channel.get())?, &name, kind);
         Ok(ChannelId::new(one("starting a thread", asked).await?.id.get()))
+    }
+
+    async fn thread_on(&self, message: MessageRef, name: &str) -> Result<ChannelId> {
+        let name: String = name.chars().take(MAX_NAME_CHARS).collect();
+        let (channel, message) = (id(message.channel.get())?, message.message.get());
+        let request = self.http.create_thread_from_message(channel, id(message)?, &name);
+        let request = request.auto_archive_duration(AutoArchiveDuration::Day);
+        let Err(error) = one("starting a thread on a message", request).await else {
+            return Ok(ChannelId::new(message));
+        };
+        // Such a thread has its message's ID. It may be there already, or the answer got lost.
+        let thread = ChannelId::new(message);
+        self.ask(thread).await.map_or(Err(error), |_| Ok(thread))
     }
 
     async fn archive_thread(&self, thread: ChannelId) -> Result<()> {

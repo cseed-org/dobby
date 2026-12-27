@@ -19,7 +19,7 @@ use dobby_app::{
 use dobby_core::{
     ErrorKind, Result,
     ports::{
-        discord::{Destination, DiscordEvent, PostedMessage},
+        discord::{Destination, DiscordEvent, MessageRef, PostedMessage},
         model::{Model, ModelMessage, ModelReply, ModelRequest, ModelToolCall},
     },
     redaction::FromModel,
@@ -80,6 +80,15 @@ async fn run(case: &Case, model: Arc<dyn Model>) -> Vec<String> {
             Said::SomeoneElse { by_someone_else } => {
                 PostedMessage { author: TestApp::STRANGER, ..TestApp::posted(id, by_someone_else) }
             }
+        };
+        // The conversation goes on in the thread that Dobby started.
+        let thread = test.discord.edit(|state| state.threads.keys().next().copied());
+        let message = match thread {
+            Some(channel) => {
+                let at = MessageRef { channel, ..message.at };
+                PostedMessage { at, parent: Some(TestApp::CHANNEL), ..message }
+            }
+            None => message,
         };
         test.discord.edit(|state| state.posted.push(message.clone()));
         app.receive(DiscordEvent::Posted(message)).await.unwrap().await.unwrap();

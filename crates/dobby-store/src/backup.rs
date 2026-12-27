@@ -1,4 +1,4 @@
-use crate::{DbContext, Setting, Store, connection, migrations, to_ms};
+use crate::{DbContext, Setting, Store, connection, file_error, migrations, to_ms};
 use dobby_core::{Error, ErrorKind, Result};
 use jiff::Timestamp;
 use rusqlite::{Connection, params};
@@ -26,6 +26,7 @@ const COPIED: &[&str] = &[
     "meetings",
     "memory_channels",
     "message_changes",
+    "notices",
     "pending_actions",
     "replaced_sources",
     "settings",
@@ -40,10 +41,10 @@ const COPIED: &[&str] = &[
 
 /// Search indexes are left out too; triggers rebuild the one of summaries.
 #[cfg_attr(not(test), expect(dead_code))]
-const LEFT_OUT: &[&str] = &["messages"];
+const LEFT_OUT: &[&str] = &["messages", "open_requests"];
 
 /// In `settings` of a backup, until Dobby starts on it for the first time.
-const RESTORED: &str = "restored_from_backup";
+pub(crate) const RESTORED: &str = "restored_from_backup";
 
 /// When Dobby last started on a restored backup. What it sent between the backup and then is not in the
 /// database, so whatever sends something by itself must ask.
@@ -111,7 +112,7 @@ impl Store {
 }
 
 fn write(from: &str, unfinished: &Path, to: &Path) -> Result<()> {
-    let io = |error: std::io::Error| Error::internal(BACKING_UP).caused_by(error);
+    let io = |error: std::io::Error| file_error(BACKING_UP, error);
     connection::create_private(unfinished)?;
     let mut target = Connection::open(unfinished).context(BACKING_UP)?;
     migrations::apply(&mut target)?;

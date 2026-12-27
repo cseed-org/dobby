@@ -58,6 +58,9 @@ impl Discord for NotBuilt {
     async fn create_thread(&self, _: ChannelId, _: &str) -> Result<ChannelId> {
         Err(DISCORD)
     }
+    async fn thread_on(&self, _: MessageRef, _: &str) -> Result<ChannelId> {
+        Err(DISCORD)
+    }
     async fn archive_thread(&self, _: ChannelId) -> Result<()> {
         Err(DISCORD)
     }

@@ -5,4 +5,6 @@
 
 mod approvals;
 mod discord;
+mod installation;
 mod lifecycle;
+mod threads;

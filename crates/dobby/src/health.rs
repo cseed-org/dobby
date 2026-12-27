@@ -11,6 +11,8 @@ use std::{
 };
 use tokio::sync::watch;
 
+/// So that `doctor` can tell Dobby from another site at its address.
+pub const ALIVE: &str = r#"{"service":"dobby"}"#;
 const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -36,7 +38,7 @@ struct Health {
 
 pub fn routes(store: Store, stopping: watch::Receiver<bool>) -> Router {
     Router::new()
-        .route(Probe::Live.path(), get(async || StatusCode::OK))
+        .route(Probe::Live.path(), get(async || ALIVE))
         .route(Probe::Ready.path(), get(ready))
         .with_state(Health { store, stopping })
 }
