@@ -167,6 +167,7 @@ impl World {
             user,
             roles: Some(roles.iter().copied().collect()),
             channel,
+            parent: None,
             guild: Some(GuildId::new(9)),
             kind: RequestKind::Command { name: "dm".into(), options: vec![close], resolved: None },
         };
