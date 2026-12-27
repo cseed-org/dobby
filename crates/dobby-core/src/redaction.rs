@@ -9,7 +9,7 @@ use crate::{
     ids::{ChannelId, UserId},
 };
 use serde_json::Value;
-use std::{fmt, ops::Range};
+use std::{collections::HashMap, fmt, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrivateKind {
@@ -120,16 +120,29 @@ struct Entry {
     audiences: Vec<Audience>,
 }
 
+/// A piece of a restored text.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Restored {
+    Text(String),
+    /// A link that was hidden. Messages drop URLs in their text, so show it with `Message::cite`.
+    Link(String),
+}
+
+/// The longest text that can be redacted, in bytes: a meeting of several hours. Cut longer ones up.
+pub const MAX_REDACTED_BYTES: usize = 300_000;
+
 /// The placeholders of one request. Not `Clone`, and dropped with the request.
 pub struct RedactionScope {
     tag: String,
     entries: Vec<Entry>,
+    /// The place of each value in `entries`.
+    known: HashMap<(PrivateKind, String), usize>,
 }
 
 impl RedactionScope {
     /// `tag` is random per request, so a placeholder from another request is not known here.
     pub fn new(tag: u32) -> Self {
-        Self { tag: format!("{tag:08x}"), entries: Vec::new() }
+        Self { tag: format!("{tag:08x}"), entries: Vec::new(), known: HashMap::new() }
     }
 
     /// Replaces what `redactor` finds in `text`. `audiences` are those who can already see the
@@ -140,6 +153,10 @@ impl RedactionScope {
         text: &str,
         audiences: &[Audience],
     ) -> Result<RedactedText> {
+        if text.len() > MAX_REDACTED_BYTES {
+            return Err(Error::new(ErrorKind::InvalidInput, "redacting: the text is too long")
+                .told("That text is too long for Dobby."));
+        }
         let mut findings = redactor.find(text);
         findings.sort_by_key(|finding| (finding.range.start, finding.range.end));
         let mut merged: Vec<Finding> = Vec::new();
@@ -169,29 +186,55 @@ impl RedactionScope {
     }
 
     /// Puts the originals back. Refuses the whole text if it has a placeholder this request did not
-    /// make, or one whose value `audience` could not already see.
+    /// make, or one whose value `audience` could not already see. Other double brackets stay.
     pub fn restore(&self, text: &str, audience: Audience) -> Result<String> {
+        let pieces = self.restore_pieces(text, audience)?;
+        let text = |piece| match piece {
+            Restored::Text(text) | Restored::Link(text) => text,
+        };
+        Ok(pieces.into_iter().map(text).collect())
+    }
+
+    /// The same as [`restore`](Self::restore), with the links apart.
+    pub fn restore_pieces(&self, text: &str, audience: Audience) -> Result<Vec<Restored>> {
         let refuse = || {
             Error::new(ErrorKind::NotAllowed, "restoring redacted text")
                 .told("Dobby can't show that answer here. Try asking in a DM.")
         };
+        let mut pieces = vec![];
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(start) = rest.find("[[") {
             // Of more than two brackets, the last two belong to the placeholder.
             let brackets = rest[start..].chars().take_while(|character| *character == '[').count();
             let (before, token) = rest.split_at(start + brackets - 2);
+            let is_placeholder = |kind: PrivateKind| {
+                let after = token[2..].strip_prefix(kind.as_str());
+                after.is_some_and(|after| after.starts_with(':'))
+            };
+            if !PrivateKind::ALL.into_iter().any(is_placeholder) {
+                out.push_str(before);
+                out.push_str("[[");
+                rest = &token[2..];
+                continue;
+            }
             let end = token.find("]]").ok_or_else(refuse)?;
             let entry = self.lookup(&token[2..end]).ok_or_else(refuse)?;
             if !entry.audiences.contains(&audience) {
                 return Err(refuse());
             }
             out.push_str(before);
-            out.push_str(&entry.original);
+            if entry.kind == PrivateKind::Link {
+                pieces.push(Restored::Text(std::mem::take(&mut out)));
+                pieces.push(Restored::Link(entry.original.clone()));
+            } else {
+                out.push_str(&entry.original);
+            }
             rest = &token[end + 2..];
         }
         out.push_str(rest);
-        Ok(out)
+        pieces.push(Restored::Text(out));
+        Ok(pieces)
     }
 
     /// The arguments of a tool call, with the originals in their strings. They are put into the
@@ -223,11 +266,10 @@ impl RedactionScope {
     }
 
     fn placeholder(&mut self, kind: PrivateKind, original: &str, audiences: &[Audience]) -> String {
-        let known =
-            self.entries.iter().position(|entry| entry.kind == kind && entry.original == original);
-        let index = known.unwrap_or_else(|| {
-            self.entries.push(Entry { kind, original: original.to_owned(), audiences: Vec::new() });
-            self.entries.len() - 1
+        let entries = &mut self.entries;
+        let index = *self.known.entry((kind, original.to_owned())).or_insert_with(|| {
+            entries.push(Entry { kind, original: original.to_owned(), audiences: Vec::new() });
+            entries.len() - 1
         });
         let seen_by = &mut self.entries[index].audiences;
         for audience in audiences {
