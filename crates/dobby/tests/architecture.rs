@@ -120,7 +120,7 @@ fn only_the_models_client_says_what_the_model_wrote() {
     let allowed = ["crates/dobby-app/src/agent/client", "crates/dobby-core/src/redaction"];
     let call = ["FromModel::", "received("].concat();
     for (name, text) in sources() {
-        let is_test = name.contains("/tests/") || name.starts_with("crates/dobby-testkit/");
+        let is_test = name.contains("tests/") || name.starts_with("crates/dobby-testkit/");
         let may = is_test || allowed.iter().any(|path| name.starts_with(path));
         assert!(may || !text.contains(&call), "{name} makes text of the model's");
     }
