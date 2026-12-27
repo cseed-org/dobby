@@ -61,16 +61,42 @@ pub struct WriteNotes(Arc<Mutex<HashMap<MeetingId, Progress>>>);
 #[derive(Clone, Default)]
 struct Progress {
     transcript: Transcript,
-    /// The parts that weren't read yet, and whether each is only half of one. `None` before the first.
+    /// The parts that were read, in order and without a hole between them.
+    read: Vec<Part>,
+    /// Those that weren't yet, and whether each is only half of one. `None` if that has to be worked out.
     todo: Option<VecDeque<(Range<usize>, bool)>>,
-    found: Vec<Item>,
-    /// Parts that hold too much for one answer.
-    gaps: Vec<Gap>,
     /// Once everything was found.
     sections: Option<Vec<Section>>,
     written: Option<Notes>,
     failures: u32,
     changes: u32,
+}
+
+#[derive(Clone)]
+struct Part {
+    pieces: Range<usize>,
+    found: Vec<Item>,
+    /// If it holds too much for one answer.
+    gap: Option<Gap>,
+}
+
+impl Progress {
+    /// Goes on with what is there now. The first parts in which nobody changed anything aren't read again.
+    fn follow(self, transcript: Transcript) -> Self {
+        let Self { transcript: before, mut read, failures, changes, .. } = self;
+        let is_same = |part: &Part| {
+            let now = transcript.pieces.get(part.pieces.clone());
+            now.is_some() && now == before.pieces.get(part.pieces.clone())
+        };
+        let same = read.iter().take_while(|part| is_same(part)).count();
+        read.truncate(same);
+        Self { transcript, read, failures, changes, ..Self::default() }
+    }
+
+    fn not_read(&self) -> VecDeque<(Range<usize>, bool)> {
+        let start = self.read.last().map_or(0, |part| part.pieces.end);
+        self.transcript.chunks(start).into_iter().map(|part| (part, false)).collect()
+    }
 }
 
 /// What comes next for a meeting that isn't done.
@@ -153,12 +179,10 @@ impl WriteNotes {
             return self.leave(app, id).await;
         };
         if progress.transcript != transcript {
-            let Progress { failures, changes, .. } = progress;
-            progress = Progress { transcript, failures, changes, ..Progress::default() };
+            progress = progress.follow(transcript);
             save(&progress);
         }
-        let parts = || progress.transcript.chunks().into_iter().map(|part| (part, false)).collect();
-        let mut todo: VecDeque<_> = progress.todo.clone().unwrap_or_else(parts);
+        let mut todo = progress.todo.clone().unwrap_or_else(|| progress.not_read());
         while let Some((part, is_half)) = todo.front().cloned() {
             if is_late() {
                 return Ok(Next::InAMinute);
@@ -166,7 +190,7 @@ impl WriteNotes {
             let found = notes::find(app, place, &progress.transcript, part.clone()).await;
             todo.pop_front();
             match found {
-                Ok(items) => progress.found.extend(items),
+                Ok(found) => progress.read.push(Part { pieces: part, found, gap: None }),
                 Err(error) if agent::is_cut_off(&error) => {
                     // Less text, fewer statements. What still is too much must not cost the other parts.
                     let halves = progress.transcript.halves(&part).filter(|_| !is_half);
@@ -175,7 +199,10 @@ impl WriteNotes {
                             todo.push_front((second, true));
                             todo.push_front((first, true));
                         }
-                        None => progress.gaps.extend(progress.transcript.gap(&part)),
+                        None => {
+                            let gap = progress.transcript.gap(&part);
+                            progress.read.push(Part { pieces: part, found: vec![], gap });
+                        }
                     }
                 }
                 Err(error) => return Err(error),
@@ -188,7 +215,8 @@ impl WriteNotes {
         let sections = match progress.sections.take() {
             Some(sections) => sections,
             None => {
-                notes::group(progress.found.clone(), about.as_ref(), &topics(app, meeting).await)
+                let found = progress.read.iter().flat_map(|part| &part.found).cloned().collect();
+                notes::group(found, about.as_ref(), &topics(app, meeting).await)
             }
         };
         progress.sections = Some(sections.clone());
@@ -199,7 +227,7 @@ impl WriteNotes {
                 return Ok(Next::InAMinute);
             }
             None => {
-                let gaps = progress.gaps.clone();
+                let gaps = progress.read.iter().filter_map(|part| part.gap).collect();
                 notes::write(app, place, meeting, &progress.transcript, sections, gaps).await?
             }
         };
@@ -210,9 +238,9 @@ impl WriteNotes {
             return self.leave(app, id).await;
         };
         if now != progress.transcript {
-            let changes = progress.changes + 1;
-            let is_often = changes.is_multiple_of(MAX_CHANGES);
-            save(&Progress { changes, failures: progress.failures, ..Progress::default() });
+            progress.changes += 1;
+            let is_often = progress.changes.is_multiple_of(MAX_CHANGES);
+            save(&progress.follow(now));
             return Ok(if is_often { Next::InAnHour } else { Next::InAMinute });
         }
         let message = if written.is_empty() {

@@ -107,9 +107,9 @@ fn a_wording_stays_with_the_event_of_its_source() {
     let mut found = notes(vec![item(Kind::Point, Status::Decided, "The gym is closed")]);
     found.sections.push(section(vec![item(Kind::Decision, Status::Decided, "Meet at 6")]));
     found.sections[1].about = vec![called("fair")];
-    let good = apply(&found, written("Meet at 6.", vec![2], &[(2, "At 6"), (2, "At 6")]));
+    let good = apply(&found, written("Meet at 6.", vec![2], &[(2, "Meeting at 6"), (2, "At 6")]));
     assert_eq!((good.sections.len(), &*good.sections[0].about), (1, &[called("fair")][..]));
-    assert_eq!(shown(&good), "Meet at 6.\n**Decisions**\n- At 6");
+    assert_eq!(shown(&good), "Meet at 6.\n**Decisions**\n- Meeting at 6");
 }
 
 #[test]
@@ -120,6 +120,30 @@ fn a_wording_that_loses_the_name_of_the_event_is_not_used() {
     let said = |text| shown(&apply(&found, written("", vec![], &[(1, text)])));
     assert_eq!(said("Career fair at 6"), "**Decisions**\n- Career fair at 6");
     assert_eq!(said("Starts at 6"), "**Decisions**\n- The career fair starts at 6");
+}
+
+#[test]
+fn a_text_that_needs_another_one_gets_the_name_of_its_event() {
+    let topic = Topic { target: NoteTarget::Event("1".into()), name: "Spring mixer".into() };
+    let text = |text: &str, names: &[&str], about: Option<&Topic>| {
+        let about_names = names.iter().map(|name| called(name)).collect();
+        let item = Item { about: about_names, ..item(Kind::Decision, Status::Decided, text) };
+        group(vec![item], about, &[]).remove(0).items.remove(0).text
+    };
+    for vague in ["It is on the lawn", "On the lawn", "14 companies come", "Now they start at 6"] {
+        assert_eq!(text(vague, &["fair"], None), format!("fair: {vague}"));
+        assert_eq!(text(vague, &[], Some(&topic)), format!("Spring mixer: {vague}"));
+        assert_eq!(text(vague, &[], None), vague, "nobody knows what it is about");
+    }
+    assert_eq!(text("Same for both", &["mixer", "fair"], None), "mixer and fair: Same for both");
+    for clear in ["The Fair starts at 6 and it is free", "Book the room by Friday"] {
+        assert_eq!(text(clear, &["fair"], None), clear);
+    }
+    // A shorter wording doesn't lose the subject either.
+    let found = notes(vec![item(Kind::Decision, Status::Decided, "The room costs 200 dollars")]);
+    let said = |text| shown(&apply(&found, written("", vec![], &[(1, text)])));
+    assert_eq!(said("It costs 200"), "**Decisions**\n- The room costs 200 dollars");
+    assert_eq!(said("Room: 200 dollars"), "**Decisions**\n- Room: 200 dollars");
 }
 
 #[test]
@@ -197,8 +221,8 @@ fn what_the_model_has_no_line_for_is_never_lost_in_silence() {
     for lines in [&[][..], &[(4, "The gym is closed")], &[(9, "None")]] {
         assert_eq!(shown(&apply(&found, written("", vec![], lines))), all);
     }
-    let some = apply(&found, written("", vec![], &[(1, "At 6")]));
-    assert_eq!(shown(&some), "**Decisions**\n- At 6\nAnd 2 more, left out to stay short.");
+    let some = apply(&found, written("", vec![], &[(1, "Meet at 6")]));
+    assert_eq!(shown(&some), "**Decisions**\n- Meet at 6\nAnd 2 more, left out to stay short.");
 
     let mut two = found.clone();
     two.sections.push(section(vec![item(Kind::Decision, Status::Decided, "Invite alumni")]));
@@ -293,4 +317,55 @@ fn a_name_in_the_text_is_that_of_its_writer_or_was_said() {
     }
     assert!(!is_wrong("Raj Patel books it", "raj, can you book it?"));
     assert!(is_wrong("The Boss books it", "someone should book it"));
+}
+
+#[test]
+fn the_event_is_no_name() {
+    let topic = Topic { target: NoteTarget::Event("1".into()), name: "Spring mixer".into() };
+    let text = |text: &str, name: &str, about: Option<&Topic>| {
+        let item =
+            Item { about: vec![called(name)], ..item(Kind::Decision, Status::Decided, text) };
+        group(vec![item], about, &[]).remove(0).items.remove(0).text
+    };
+    for said in ["It is on the lawn", "The event is on the lawn"] {
+        assert_eq!(text(said, "the event", Some(&topic)), format!("Spring mixer: {said}"));
+        assert_eq!(text(said, "the event", None), said, "nobody knows which");
+    }
+    assert_eq!(text("The mixer is free", "the mixer", Some(&topic)), "The mixer is free");
+}
+
+#[test]
+fn names_that_do_not_fit_are_cut_and_never_the_statement() {
+    let names: Vec<String> = ('a'..='j').map(|c| c.to_string().repeat(50)).collect();
+    let said = format!("It is {}", "x".repeat(350));
+    let about = names.iter().map(|name| called(name)).collect();
+    let item = Item { about, ..item(Kind::Decision, Status::Decided, &said) };
+    let text = group(vec![item], None, &[]).remove(0).items.remove(0).text;
+    assert!(text.ends_with(&said) && text.starts_with(&names[0]), "{text}");
+    assert!(text.chars().count() <= MAX_TEXT_CHARS && text.contains(&names[1]), "{text}");
+}
+
+#[test]
+fn a_request_that_would_be_too_long_loses_points_and_then_the_least_certain() {
+    let text = "x".repeat(60);
+    let mut all = notes(vec![
+        item(Kind::Point, Status::Decided, &text),
+        item(Kind::Decision, Status::Unclear, &text),
+        item(Kind::Task, Status::Decided, &text),
+        item(Kind::Change, Status::Proposed, &text),
+        item(Kind::Task, Status::Decided, &text),
+    ]);
+    let left = |most: usize| {
+        let section = all.clone().within(most).sections.remove(0);
+        let kinds: Vec<_> = section.items.iter().map(|item| (item.kind, item.status)).collect();
+        (kinds, section.left_out)
+    };
+    let task = (Kind::Task, Status::Decided);
+    let change = (Kind::Change, Status::Proposed);
+    assert_eq!((left(500).0.len(), left(500).1), (5, 0));
+    assert_eq!(left(499), (vec![(Kind::Decision, Status::Unclear), task, change, task], 0));
+    assert_eq!(left(399), (vec![task, change, task], 1));
+    assert_eq!(left(200), (vec![task, task], 2));
+    all.sections[0].left_out = 1;
+    assert_eq!(all.within(0).sections[0].left_out, 5);
 }
