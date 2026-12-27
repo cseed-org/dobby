@@ -16,6 +16,9 @@ const OFFERS_WITH_BUTTONS: usize = 4;
 const TASKS_WITH_BUTTONS: usize = 5;
 const MAX_LINES: usize = 10;
 
+/// Also for someone whose DMs were closed once: Dobby doesn't try again by itself.
+const REMINDERS_OFF: &str = "Reminders are off. `/task reminders on:True` turns them on.";
+
 /// Someone's words in a line of Dobby's: what looks like formatting, a mention or a link stays text.
 pub(in crate::features) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -26,6 +29,16 @@ pub(in crate::features) fn plain(text: &str) -> String {
         out.push(character);
     }
     out
+}
+
+/// Without line breaks, which could look like a line of Dobby's own, and cut after so many characters.
+pub(in crate::features) fn one_line(text: &str, max_chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max_chars {
+        return line;
+    }
+    let short: String = line.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{short}…")
 }
 
 /// The people in a message, each looked up once.
@@ -208,6 +221,9 @@ pub(super) async fn overview(app: &App, person: UserId, news: Message) -> Result
     if text.is_empty() && news == Message::default() {
         text.push_str("You have no open tasks. `/task new` adds one.");
     }
+    if !tasks.reachable(person).await?.by_dm() {
+        text.push_str(&format!("\n\n{REMINDERS_OFF}"));
+    }
     let mut message = news.then(text);
     for task in list.waiting.iter().take(OFFERS_WITH_BUTTONS) {
         message = answer_buttons(message, task)?;
@@ -221,9 +237,11 @@ pub(super) async fn overview(app: &App, person: UserId, news: Message) -> Result
 pub(super) async fn added(app: &App, task: &Task, today: Date) -> Result<Message> {
     let line = line(task, today);
     if task.waiting().is_none() {
+        let is_reminded = app.services.store.tasks().reachable(task.owner).await?.by_dm();
         let when = match task.due {
-            Some(due) if due > today => "\nDobby reminds you by DM before it is due.",
-            _ => "",
+            _ if !is_reminded => format!("\n{REMINDERS_OFF}"),
+            Some(due) if due > today => "\nDobby reminds you by DM before it is due.".to_owned(),
+            _ => String::new(),
         };
         return Ok(Message::new(format!(
             "Yours: {line}.{when} The weekly digest can list it. `/task list` shows all."
@@ -259,24 +277,30 @@ async fn unheard(app: &App, person: UserId) -> Result<&'static str> {
     Ok(if by_dm { "" } else { "; Dobby can't DM them" })
 }
 
-/// Tasks whose owner is no officer any more. Only an admin can delete them, and nothing else shows
-/// their numbers.
+async fn has_left(app: &App, known: &mut BTreeMap<UserId, bool>, person: UserId) -> bool {
+    match known.entry(person) {
+        Entry::Occupied(known) => *known.get(),
+        Entry::Vacant(new) => {
+            let level = app.access_level(person, None).await;
+            if let Err(error) = &level {
+                tracing::warn!(%error, "whether a task was left behind is not known");
+            }
+            *new.insert(level.is_ok_and(|level| level < ACCESS))
+        }
+    }
+}
+
+/// Tasks of people who are no officers any more. Only an admin can delete them, and nothing else shows
+/// their numbers. One that waits for an answer is still in its proposer's list, unless they left too.
 pub(super) async fn left_behind(app: &App) -> Result<String> {
     let mut left = BTreeMap::new();
     let (mut lines, mut all) = (vec![], 0);
     let (mut names, today) = (Names::or("someone"), today(app).await?);
-    for task in app.services.store.tasks().accepted().await? {
-        let is_left = match left.entry(task.owner) {
-            Entry::Occupied(known) => *known.get(),
-            Entry::Vacant(new) => {
-                let level = app.access_level(task.owner, None).await;
-                if let Err(error) = &level {
-                    tracing::warn!(%error, "whether a task was left behind is not known");
-                }
-                *new.insert(level.is_ok_and(|level| level < ACCESS))
-            }
-        };
-        if !is_left {
+    for task in app.services.store.tasks().open().await? {
+        let is_offered = task.state == TaskState::Offered;
+        if !has_left(app, &mut left, task.owner).await
+            || is_offered && !has_left(app, &mut left, task.by).await
+        {
             continue;
         }
         all += 1;
@@ -291,7 +315,7 @@ pub(super) async fn left_behind(app: &App) -> Result<String> {
     let more = all - lines.len();
     let more = if more > 0 { format!("\nand {more} more") } else { String::new() };
     Ok(format!(
-        "\n\n**Left behind**: their owner is no officer any more. `/task remove` deletes them.{}{more}",
+        "\n\n**Left behind** by people who are no officers any more. `/task remove` deletes them.{}{more}",
         lines.concat()
     ))
 }
@@ -300,8 +324,7 @@ pub(super) async fn reminders_set(app: &App, person: UserId, on: bool) -> Result
     let news = if on {
         "Dobby sends you DMs about your tasks again: at most one reminder a day, and none from 21:00 to 9:00."
     } else {
-        "Dobby sends you no more DMs about tasks. `/task list` still shows them, and \
-         `/task reminders on:True` turns the DMs on again."
+        "Dobby sends you no more DMs about tasks. `/task list` still shows them."
     };
     overview(app, person, Message::new(news)).await
 }
