@@ -1,0 +1,160 @@
+//! What Dobby does with the officer dashboard, on the fakes and a real database.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod calendar;
+mod countdown;
+mod onboarding;
+mod requests;
+
+use dobby_app::{
+    Feature,
+    command::Answer,
+    dashboard,
+    features::{self, confirmations},
+    jobs::{JobRunner, Runner},
+    router::{Plan, Request, RequestKind},
+};
+use dobby_core::{
+    ids::{ChannelId, GuildId, MessageId, UserId},
+    ports::{
+        dashboard::{ChangeKind, Changed},
+        discord::{Attachment, Destination, DiscordEvent, MessageRef, PostedMessage},
+    },
+};
+use dobby_testkit::{
+    TestApp,
+    fakes::{FakeDashboard, SentMessage},
+};
+use jiff::SignedDuration;
+use std::time::Duration;
+use twilight_model::application::interaction::application_command::{
+    CommandDataOption, CommandOptionValue,
+};
+
+const OFFICER: UserId = TestApp::OFFICER;
+/// The fake gives a DM the person's ID.
+const DM: ChannelId = ChannelId::new(OFFICER.get());
+
+struct World {
+    test: TestApp,
+}
+
+impl World {
+    /// The officer has an account on the dashboard too.
+    async fn new() -> Self {
+        let lists: [Vec<Box<dyn Feature>>; 6] = [
+            confirmations::features(),
+            features::requests::features(),
+            features::countdown::features(),
+            features::calendar::features(),
+            features::onboarding::features(),
+            dashboard::features(),
+        ];
+        let test = TestApp::new(&lists.into_iter().flatten().collect::<Vec<_>>()).await;
+        test.dashboard.edit(|state| state.officers.push(FakeDashboard::officer("u1", OFFICER)));
+        Self { test }
+    }
+
+    async fn request(&self, guild: Option<GuildId>, kind: RequestKind) -> Result<String, String> {
+        let roles = Some([TestApp::OFFICER_ROLE].into());
+        let channel = if guild.is_some() { TestApp::CHANNEL } else { DM };
+        let request = Request { user: OFFICER, roles, channel, guild, kind };
+        let run = match self.test.app.plan(request).await {
+            Plan::Reply(_, run) | Plan::Update(run) => run,
+            Plan::Refuse(message) => return Err(message.text()),
+            Plan::Ask(_) => return Err("a form".into()),
+        };
+        match run.run(&self.test.app).await {
+            Answer::Message(message) => Ok(message.text()),
+            Answer::Private(message) => Err(message.text()),
+            Answer::Handled => Ok(String::new()),
+        }
+    }
+
+    /// A command in the server.
+    async fn command(&self, name: &str, option: Option<(&str, &str)>) -> String {
+        let options = option.map(|(name, value)| CommandDataOption {
+            name: name.into(),
+            value: CommandOptionValue::String(value.into()),
+        });
+        let options = options.into_iter().collect();
+        let kind = RequestKind::Command { name: name.into(), options, resolved: None };
+        self.request(Some(GuildId::new(9)), kind).await.unwrap_or_else(|refusal| refusal)
+    }
+
+    fn dm(id: u64, text: &str) -> PostedMessage {
+        PostedMessage {
+            at: MessageRef { channel: DM, message: MessageId::new(id) },
+            guild: None,
+            author_roles: None,
+            ..TestApp::posted(id, text)
+        }
+    }
+
+    /// Writes to Dobby in the DM, and returns what it answered.
+    async fn post(&self, message: PostedMessage) -> String {
+        let before = self.sent().len();
+        self.test.discord.edit(|state| state.posted.push(message.clone()));
+        if let Some(work) = self.test.app.receive(DiscordEvent::Posted(message)).await {
+            work.await.unwrap();
+        }
+        self.sent()[before..].iter().map(|sent| sent.message.text()).collect::<Vec<_>>().join("\n")
+    }
+
+    async fn say(&self, id: u64, text: &str) -> String {
+        self.post(Self::dm(id, text)).await
+    }
+
+    async fn send_file(&self, id: u64, name: &str, bytes: &[u8]) -> String {
+        let url = format!("https://files.example/{id}");
+        self.test.discord.edit(|state| state.files.insert(url.clone(), bytes.to_vec()));
+        let file = Attachment {
+            name: name.into(),
+            url: url.into(),
+            content_type: None,
+            bytes: bytes.len() as u64,
+        };
+        self.post(PostedMessage { attachments: vec![file], ..Self::dm(id, "") }).await
+    }
+
+    fn sent(&self) -> Vec<SentMessage> {
+        self.test.discord.edit(|state| state.sent.clone())
+    }
+
+    fn sent_to(&self, to: Destination) -> Vec<String> {
+        let sent = self.sent().into_iter().filter(|sent| sent.to == to);
+        sent.map(|sent| sent.message.text()).collect()
+    }
+
+    /// Approves the last card, and returns what is there afterwards.
+    async fn approve(&self) -> String {
+        let sent = self.sent();
+        let card = sent.iter().rev().find(|sent| !sent.message.buttons().is_empty()).unwrap();
+        let button = card.message.buttons().iter().find(|button| button.label == "Approve");
+        let kind = RequestKind::Button { id: button.unwrap().id.to_string(), message: card.at };
+        let answer = self.request(None, kind).await.unwrap_or_else(|refusal| refusal);
+        if !answer.is_empty() {
+            return answer;
+        }
+        self.sent().iter().find(|sent| sent.at == card.at).unwrap().message.text()
+    }
+
+    async fn run_jobs(&self) {
+        let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+        while runner.tick(&self.test.app).await.unwrap() {}
+    }
+
+    /// Lets the jobs run after so many minutes.
+    async fn later(&self, minutes: i64) {
+        self.run_jobs().await;
+        self.test.clock.advance(SignedDuration::from_mins(minutes));
+        self.run_jobs().await;
+    }
+
+    /// The dashboard says that something changed, and Dobby hears of it.
+    async fn changed(&self, kind: ChangeKind, id: &str) {
+        let changed = Changed { kind, id: id.into(), officer_id: None };
+        self.test.dashboard.edit(|state| state.changes.push(changed));
+        self.later(6).await;
+    }
+}

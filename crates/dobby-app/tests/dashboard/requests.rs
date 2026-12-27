@@ -1,0 +1,267 @@
+use super::{DM, OFFICER, World};
+use dobby_app::Caller;
+use dobby_core::{
+    ErrorKind,
+    access::AccessLevel,
+    ports::{
+        dashboard::{ChangeKind, DesignStage, PurchaseStatus, Ref, RequestOptions},
+        discord::Destination,
+    },
+};
+use dobby_testkit::{TestApp, fakes::FakeDashboard};
+use serde_json::json;
+
+const PDF: &[u8] = b"%PDF-1.7 synthetic";
+
+async fn world() -> World {
+    let world = World::new().await;
+    let choices = |names: &[&str]| -> Vec<Ref> {
+        names.iter().map(|name| Ref { id: format!("id-{name}"), name: (*name).into() }).collect()
+    };
+    world.test.dashboard.edit(|state| {
+        state.events.push(FakeDashboard::event("e1", "Synthetic mixer"));
+        state.options = Some(RequestOptions {
+            expense_accounts: choices(&["Food", "Supplies"]),
+            funds: choices(&["Operating"]),
+        });
+    });
+    world
+}
+
+/// Answers from message 10 on, up to the question about receipts.
+async fn fill_in_purchase(world: &World) {
+    let told = world.command("request", Some(("kind", "purchase"))).await;
+    assert_eq!(told, "I sent you a DM. Answer the questions there.");
+    let answers =
+        ["1", "Pizza", "Synthetic Pizza", "skip", "3", "12.50", "4", "Food", "1", "1/9", "Dinner"];
+    let mut last = String::new();
+    for (id, answer) in (10..).zip(answers) {
+        last = world.say(id, answer).await;
+        assert!(last.contains(" of 12.**"), "{answer}: {last}");
+    }
+    assert!(last.contains("receipts"));
+}
+
+fn purchases(world: &World) -> Vec<(PurchaseStatus, u32)> {
+    world
+        .test
+        .dashboard
+        .edit(|state| state.purchases.iter().map(|(_, it)| (it.status, it.attachments)).collect())
+}
+
+fn dms(world: &World) -> Vec<String> {
+    world.sent_to(Destination::Person(OFFICER))
+}
+
+#[tokio::test]
+async fn a_purchase_goes_out_with_its_receipt_and_comes_back_with_news() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    assert!(world.send_file(30, "receipt.pdf", PDF).await.contains("1 of 5"));
+    let card = world.say(31, "done").await;
+    let expected = "Title: Pizza\nPaid by: you, and the club pays you back\n\
+                    Shop: Synthetic Pizza\nPrice: 3 × $12.50\nTax and shipping: $4.00\n\
+                    Total: $41.50\nKind of cost: Food\nFund: Operating\nEvent: Synthetic mixer\n\
+                    Needed by: Jan 9, 2027\nReason: Dinner\nFile: receipt.pdf";
+    assert!(card.contains(expected), "{card}");
+    assert_eq!(purchases(&world), []);
+    assert!(world.approve().await.contains("is on its way"));
+    assert_eq!(purchases(&world), [(PurchaseStatus::Submitted, 1)]);
+    let receipt = world.test.dashboard.edit(|state| state.receipts[0].1.clone());
+    assert_eq!((receipt.content_type, &*receipt.bytes), ("application/pdf", PDF));
+
+    // Where the list of changes begins, and then a decision.
+    world.later(6).await;
+    let before = dms(&world).len();
+    let id = world.test.dashboard.edit(|state| {
+        let purchase = &mut state.purchases[0].1;
+        purchase.status = PurchaseStatus::Denied;
+        purchase.comment = Some("Too much\nAsk again".into());
+        purchase.id.clone()
+    });
+    world.changed(ChangeKind::PurchaseRequest, &id).await;
+    let news = dms(&world).split_off(before);
+    assert_eq!(news.len(), 1);
+    assert!(news[0].contains("(Pizza) was not approved."), "{news:?}");
+    assert!(news[0].contains("> Too much\n> Ask again"));
+    world.changed(ChangeKind::PurchaseRequest, &id).await;
+    assert_eq!(dms(&world).len(), before + 1, "each status is told once");
+}
+
+#[tokio::test]
+async fn news_that_did_not_arrive_is_sent_again() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.say(31, "done").await;
+    world.approve().await;
+    world.later(6).await;
+    let before = dms(&world).len();
+    let id = world.test.dashboard.edit(|state| {
+        state.purchases[0].1.status = PurchaseStatus::Approved;
+        state.purchases[0].1.id.clone()
+    });
+    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::RateLimited));
+    world.changed(ChangeKind::PurchaseRequest, &id).await;
+    assert_eq!(dms(&world).len(), before);
+    world.changed(ChangeKind::PurchaseRequest, &id).await;
+    assert_eq!(dms(&world).len(), before + 1);
+}
+
+#[tokio::test]
+async fn a_request_from_elsewhere_is_not_dobbys_business() {
+    let world = world().await;
+    world.later(6).await;
+    world.changed(ChangeKind::PurchaseRequest, "purchase-9").await;
+    let reads = world.test.dashboard.edit(|state| state.reads.clone());
+    assert!(!reads.iter().any(|(what, _)| what.starts_with("purchase")));
+    assert_eq!(world.sent().len(), 0);
+}
+
+#[tokio::test]
+async fn a_design_is_sent_and_followed() {
+    let world = world().await;
+    world.command("request", Some(("kind", "design"))).await;
+    let answers = ["1", "Poster", "Big letters", "skip", "skip", "skip", "2"];
+    for (id, answer) in (10..).zip(answers) {
+        world.say(id, answer).await;
+    }
+    assert!(world.approve().await.contains("The designers have your request!"));
+    world.later(6).await;
+    let id = world.test.dashboard.edit(|state| {
+        state.designs[0].1.stage = DesignStage::Delivered;
+        state.designs[0].1.id.clone()
+    });
+    world.changed(ChangeKind::DesignRequest, &id).await;
+    assert!(dms(&world).last().unwrap().contains("**Poster** is done!"));
+}
+
+#[tokio::test]
+async fn nothing_is_sent_when_a_receipt_is_gone() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.send_file(30, "receipt.pdf", PDF).await;
+    world.say(31, "done").await;
+    world.test.discord.edit(|state| state.posted.retain(|it| it.attachments.is_empty()));
+    let answer = world.approve().await;
+    assert!(answer.contains("nothing was sent") && answer.contains("once more"), "{answer}");
+    assert_eq!(purchases(&world), []);
+}
+
+#[tokio::test]
+async fn a_request_that_was_half_sent_says_so() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.send_file(30, "receipt.pdf", PDF).await;
+    world.say(31, "done").await;
+    world.test.dashboard.edit(|state| state.fail_next_receipt = Some(ErrorKind::InvalidInput));
+    let answer = world.approve().await;
+    assert!(
+        answer.contains("**PR-2027-001** is saved") && answer.contains("submit it"),
+        "{answer}"
+    );
+    assert_eq!(purchases(&world), [(PurchaseStatus::Draft, 0)]);
+}
+
+#[tokio::test]
+async fn only_real_receipts_are_taken() {
+    let world = world().await;
+    world.command("request", Some(("kind", "purchase"))).await;
+    assert!(world.send_file(9, "receipt.pdf", PDF).await.contains("at the end"));
+    world.say(10, "cancel").await;
+    fill_in_purchase(&world).await;
+    assert!(world.send_file(30, "receipt.pdf", b"MZ program").await.contains("only take PDF"));
+    for id in 31..=35 {
+        assert!(world.send_file(id, "receipt.pdf", PDF).await.contains("of 5"));
+    }
+    assert!(world.send_file(36, "receipt.pdf", PDF).await.contains("more than 5"));
+}
+
+#[tokio::test]
+async fn an_older_message_does_not_answer_a_later_question() {
+    let world = world().await;
+    world.command("request", Some(("kind", "purchase"))).await;
+    assert!(world.say(12, "1").await.contains("**2 of 12.**"));
+    let late = world.say(11, "2").await;
+    assert!(late.contains("later message"), "{late}");
+    // The question is still the same one.
+    assert!(world.say(13, "Pizza").await.contains("**3 of 12.**"));
+}
+
+#[tokio::test]
+async fn quick_messages_never_answer_the_same_question_twice() {
+    let world = world().await;
+    world.command("request", Some(("kind", "purchase"))).await;
+    let (first, second) = tokio::join!(world.say(11, "1"), world.say(12, "1"));
+    let said = format!("{first}\n{second}");
+    // Either the second one is the title, or the first one came too late.
+    assert!(said.contains("**3 of 12.**") || said.contains("later message"), "{said}");
+}
+
+#[tokio::test]
+async fn an_open_request_goes_on_or_is_dropped() {
+    let world = world().await;
+    world.command("request", Some(("kind", "purchase"))).await;
+    world.say(10, "1").await;
+    let again = world.command("request", Some(("kind", "design"))).await;
+    assert!(again.contains("isn't finished"), "{again}");
+    assert!(dms(&world).last().unwrap().contains("**2 of 12.**"));
+    assert_eq!(world.say(11, "cancel").await, "Dropped. Nothing was sent.");
+    assert_eq!(world.say(12, "Pizza").await, "", "it is no longer listening");
+
+    world.command("request", Some(("kind", "purchase"))).await;
+    world.later(25 * 60).await;
+    assert_eq!(world.say(13, "1").await, "", "a day later it is forgotten");
+}
+
+#[tokio::test]
+async fn answers_survive_a_card_that_could_not_be_sent() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::Unavailable));
+    let answer = world.say(31, "done").await;
+    assert!(answer.contains("Your answers are still here."), "{answer}");
+    assert!(world.say(32, "done").await.contains("Title: Pizza"));
+}
+
+#[tokio::test]
+async fn only_someone_the_dashboard_knows_can_start() {
+    let world = world().await;
+    world.test.dashboard.edit(|state| state.officers.clear());
+    world.command("request", Some(("kind", "purchase"))).await;
+    assert_eq!(world.sent().len(), 0);
+}
+
+/// The model sees the tool too. It could name any message.
+#[tokio::test]
+async fn nobody_can_send_someone_elses_file() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.send_file(30, "receipt.pdf", PDF).await;
+    world.test.discord.edit(|state| {
+        for message in &mut state.posted {
+            message.author = TestApp::STRANGER;
+        }
+    });
+    let caller = Caller { user: OFFICER, level: AccessLevel::Officer, channel: DM, guild: None };
+    let arguments = json!({
+        "request": {
+            "type": "reimbursement", "title": "Pizza", "vendor": "Shop", "quantity": 1,
+            "unitCostCents": 100, "taxShipCents": 0, "expenseAccountId": "id-Food",
+            "fundId": "id-Operating", "justification": "Dinner", "submit": true
+        },
+        "receipts": [{"channel": "1", "message": "30", "name": "receipt.pdf", "bytes": PDF.len()}]
+    });
+    let refused = world.test.app.ask_approval("submit_purchase_request", caller, arguments).await;
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn the_model_can_only_start_the_questions() {
+    let world = world().await;
+    let caller = TestApp::caller(AccessLevel::Officer);
+    let start = |arguments| world.test.app.read_with_tool("start_request", caller, arguments);
+    assert!(start(json!({"kind": "purchase", "title": "Pizza"})).await.is_err());
+    let answer = start(json!({"kind": "purchase"})).await.unwrap();
+    assert!(answer.for_model.is_none());
+    assert!(dms(&world)[0].contains("Who pays?"));
+}

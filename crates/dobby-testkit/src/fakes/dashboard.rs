@@ -35,6 +35,8 @@ pub struct DashboardState {
     pub designs: Vec<(UserId, Design)>,
     /// The purchase request's ID, and the receipt.
     pub receipts: Vec<(String, Receipt)>,
+    /// Makes the next receipt fail, however many other calls come first.
+    pub fail_next_receipt: Option<ErrorKind>,
     /// What the next call to `changes` with a cursor gives.
     pub changes: Vec<dobby_core::ports::dashboard::Changed>,
     /// Each read, for tests of what is asked for.
@@ -521,6 +523,9 @@ impl Dashboard for FakeDashboard {
 
     async fn attach_receipt(&self, by: Approved<'_>, id: &str, receipt: &Receipt) -> Result<()> {
         self.0.call(|state| {
+            if let Some(kind) = state.fail_next_receipt.take() {
+                return Err(refuse(kind));
+            }
             let file = (receipt.name.expose(), receipt.content_type, &receipt.bytes);
             let what = what("receipt", id, &file);
             if state.repeated(&by, &what)?.is_none() {
