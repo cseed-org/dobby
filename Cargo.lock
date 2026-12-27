@@ -391,6 +391,7 @@ dependencies = [
  "dobby-store",
  "dobby-testkit",
  "jiff",
+ "proptest",
  "reqwest",
  "serde",
  "serde_json",

@@ -24,6 +24,7 @@ twilight-model.workspace = true
 
 [dev-dependencies]
 dobby-testkit.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 wiremock.workspace = true

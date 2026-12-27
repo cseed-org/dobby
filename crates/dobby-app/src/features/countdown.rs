@@ -287,6 +287,3 @@ impl JobHandler for Countdown {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

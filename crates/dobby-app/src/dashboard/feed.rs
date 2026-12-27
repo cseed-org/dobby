@@ -12,6 +12,7 @@ use dobby_core::{
     schedule::{MissedRun, Schedule},
 };
 use dobby_store::ClaimedJob;
+use std::collections::BTreeSet;
 
 const CURSOR: &str = "changes_cursor";
 /// The rest waits for the next run.
@@ -61,11 +62,14 @@ async fn follow(app: &App) -> Result<()> {
         if changes.reset || has(&[ChangeKind::Officer, ChangeKind::Team]) {
             onboarding::welcome(app).await?;
         }
-        if changes.reset {
-            requests::follow_all(app).await?;
-        }
-        for changed in &changes.items {
-            requests::follow(app, changed.kind, &changed.id).await?;
+        for kind in [ChangeKind::PurchaseRequest, ChangeKind::DesignRequest] {
+            let changed = changes.items.iter().filter(|it| it.kind == kind);
+            let ids: BTreeSet<String> = changed.map(|it| it.id.clone()).collect();
+            if changes.reset {
+                requests::follow(app, kind, None).await?;
+            } else if !ids.is_empty() {
+                requests::follow(app, kind, Some(&ids)).await?;
+            }
         }
         notices.claim(CURSOR, CURSOR, &changes.cursor, None, app.now()).await?;
         cursor = Some(changes.cursor);

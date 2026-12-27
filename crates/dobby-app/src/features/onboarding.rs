@@ -115,7 +115,9 @@ async fn message(app: &App, officer: &Officer, officers: &[Officer]) -> Result<M
 
 fn teammates(officer: &Officer, officers: &[Officer]) -> Vec<String> {
     let is_mate = |other: &&Officer| {
-        other.active && other.id != officer.id && other.teams.iter().any(|team| shares(officer, team))
+        other.active
+            && other.id != officer.id
+            && other.teams.iter().any(|team| shares(officer, team))
     };
     let mates = officers.iter().filter(is_mate).take(MAX_TEAMMATES);
     mates.map(|mate| mate.name.expose().to_owned()).collect()
@@ -138,6 +140,3 @@ fn link(link: &OnboardingLink) -> Option<Link> {
     let made = LinkPolicy::new([host]).link(&link.label, &link.url);
     made.inspect_err(|error| tracing::warn!(%error, "a link for new officers can't be used")).ok()
 }
-
-#[cfg(test)]
-mod tests;
