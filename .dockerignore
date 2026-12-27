@@ -1,16 +1,7 @@
-.git
-.github
-.env*
-secrets
-.venv
-.venv-dashboard
-**/__pycache__
-*credentials*.json
-*token*.json
-*.pem
-*.key
-gha-creds-*.json
-.ruff_cache
-.docker-test
-.pytest_cache
-test_regression/artifacts
+# Only what the image build needs.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
+**/target

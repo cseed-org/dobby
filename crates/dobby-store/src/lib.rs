@@ -1,0 +1,240 @@
+//! Dobby's SQLite database: its migrations and all of its SQL.
+//!
+//! One thread writes, in `BEGIN IMMEDIATE` transactions; two read. Callers use the typed methods of
+//! each area, such as [`Store::jobs`]. A new area is a module here with its own handle.
+
+mod actions;
+mod audit;
+mod backup;
+mod changes;
+mod connection;
+pub mod decisions;
+mod jobs;
+pub mod meetings;
+pub mod messages;
+mod migrations;
+mod settings;
+pub mod tasks;
+#[cfg(test)]
+mod testing;
+pub mod topics;
+
+pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
+pub use audit::{Audit, AuditEntry};
+pub use changes::{Changes, MessageChange, PendingChange};
+pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
+pub use settings::{Setting, Settings};
+
+use connection::Worker;
+use dobby_core::{Error, Result};
+use jiff::Timestamp;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::{path::Path, sync::Arc};
+
+/// A handle on the open database. Clones share its threads; they end with the last one.
+#[derive(Clone)]
+pub struct Store(Arc<Threads>);
+
+struct Threads {
+    writer: Worker,
+    readers: [Worker; 2],
+    next_reader: std::sync::atomic::AtomicUsize,
+}
+
+impl Store {
+    /// Opens the file, creating it if needed, and brings its schema up to date. Blocks briefly:
+    /// call it at startup.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut writer = connection::open_writer(path)?;
+        migrations::apply(&mut writer)?;
+        let readers = [connection::open_reader(path)?, connection::open_reader(path)?];
+        let [first, second] = readers;
+        Ok(Self(Arc::new(Threads {
+            writer: Worker::start("store-writer", writer)?,
+            readers: [
+                Worker::start("store-reader-1", first)?,
+                Worker::start("store-reader-2", second)?,
+            ],
+            next_reader: 0.into(),
+        })))
+    }
+
+    pub fn settings(&self) -> Settings<'_> {
+        Settings(self)
+    }
+
+    pub fn jobs(&self) -> Jobs<'_> {
+        Jobs(self)
+    }
+
+    pub fn actions(&self) -> Actions<'_> {
+        Actions(self)
+    }
+
+    pub fn changes(&self) -> Changes<'_> {
+        Changes(self)
+    }
+
+    pub fn audit(&self) -> Audit<'_> {
+        Audit(self)
+    }
+
+    /// Fails when the database no longer answers. For the readiness check.
+    pub async fn ping(&self) -> Result<()> {
+        self.write("checking the database", |_| Ok(())).await?;
+        self.read("checking the database", |db| db.query_row("SELECT 1", [], |_| Ok(()))).await
+    }
+
+    /// Runs `work` in one transaction, committed if it succeeds. It finishes even when the caller
+    /// stops waiting.
+    pub(crate) async fn transact<T: Send + 'static>(
+        &self,
+        context: &'static str,
+        work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.0
+            .writer
+            .run(context, move |db| {
+                let transaction = db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .context(context)?;
+                let value = work(&transaction)?;
+                transaction.commit().context(context)?;
+                Ok(value)
+            })
+            .await
+    }
+
+    /// Like [`transact`](Self::transact), for work whose only errors are the database's.
+    pub(crate) async fn write<T: Send + 'static>(
+        &self,
+        context: &'static str,
+        work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.transact(context, move |db| work(db).context(context)).await
+    }
+
+    /// Like [`write`](Self::write), for work that removes what people wrote. Afterwards no copy of it
+    /// is left in the files: neither in free pages nor in the write-ahead log.
+    // For the memory lane; its tests hold the promise until then.
+    #[allow(dead_code)]
+    pub(crate) async fn purge<T: Send + 'static>(
+        &self,
+        context: &'static str,
+        work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let value = self.write(context, work).await?;
+        self.0
+            .writer
+            .run(context, move |db| {
+                let busy: i64 = db
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                    .context(context)?;
+                if busy == 0 { Ok(()) } else { Err(Error::internal(context)) }
+            })
+            .await?;
+        Ok(value)
+    }
+
+    pub(crate) async fn read<T: Send + 'static>(
+        &self,
+        context: &'static str,
+        work: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let turn = self.0.next_reader.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.readers[turn % self.0.readers.len()]
+            .run(context, move |db| work(db).context(context))
+            .await
+    }
+}
+
+/// Turns a database error into Dobby's own.
+pub(crate) trait DbContext<T> {
+    fn context(self, context: &'static str) -> Result<T>;
+}
+
+impl<T> DbContext<T> for rusqlite::Result<T> {
+    /// Keeps SQLite's result code and drops its text, which can quote values.
+    fn context(self, context: &'static str) -> Result<T> {
+        self.map_err(|error| {
+            let code = error.sqlite_error().map(|error| i64::from(error.extended_code));
+            let known = Error::internal(context).caused_by(error);
+            match code {
+                Some(code) => known.code(code),
+                None => known,
+            }
+        })
+    }
+}
+
+/// A time as stored.
+pub(crate) fn to_ms(time: Timestamp) -> i64 {
+    time.as_millisecond()
+}
+
+pub(crate) fn from_ms(ms: i64) -> rusqlite::Result<Timestamp> {
+    Timestamp::from_millisecond(ms).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, ms))
+}
+
+/// A Discord ID as stored: SQLite's integers are signed.
+pub(crate) const fn to_db(id: u64) -> i64 {
+    id.cast_signed()
+}
+
+pub(crate) const fn from_db(id: i64) -> u64 {
+    id.cast_unsigned()
+}
+
+/// 128 random bits.
+fn random_hex() -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| Error::internal("asking the system for randomness").caused_by(error))?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::store;
+
+    #[tokio::test]
+    async fn purged_words_are_in_no_file() {
+        let (store, folder) = store();
+        let fill = "INSERT INTO messages (id, channel_id, author_id, author_name, content,
+                 content_hash, sent_at, expires_at)
+             WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+             SELECT i, 2, 3, 'Sam', 'zanzibar ' || i || hex(randomblob(40)), x'00', 0, 1 FROM n";
+        let filled = store.write("filling the test database", move |db| db.execute(fill, []));
+        assert_eq!(filled.await.unwrap(), 1500);
+        let found = || {
+            std::fs::read_dir(folder.path()).unwrap().any(|entry| {
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+                bytes.windows(8).any(|part| part == b"zanzibar")
+            })
+        };
+        assert!(found());
+        store.purge("purging", |db| db.execute("DELETE FROM messages", [])).await.unwrap();
+        assert!(!found());
+    }
+
+    #[tokio::test]
+    async fn replacing_a_message_takes_its_old_words_out_of_the_search() {
+        let (store, _folder) = store();
+        for (words, found) in [("mixer", [1, 0]), ("picnic", [0, 1])] {
+            let counts = store.write("replacing a message", move |db| {
+                db.execute(
+                    "INSERT OR REPLACE INTO messages (id, channel_id, author_id, author_name,
+                         content, content_hash, sent_at, expires_at)
+                     VALUES (1, 2, 3, 'Sam', ?1, x'00', 0, 1)",
+                    [words],
+                )?;
+                let count = |word: &str| {
+                    let sql = "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH ?1";
+                    db.query_row(sql, [word], |row| row.get::<_, i64>(0))
+                };
+                Ok([count("mixer")?, count("picnic")?])
+            });
+            assert_eq!(counts.await.unwrap(), found);
+        }
+    }
+}

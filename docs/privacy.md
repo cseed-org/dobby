@@ -9,18 +9,19 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 ## In short
 
 - Dobby remembers only channels that an admin turned on. `/meeting start` also reads the channel it is used in.
-- It deletes its copy of messages after 90 days, backups included. Summaries, decisions and tasks stay.
+- It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
 - It answers you only from channels you can see at that moment.
 - Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. Dobby never writes it to
   disk or sends it to the model. **The transcript's text does go to the model.**
-- What you delete in Discord is hidden in Dobby at once, then removed from its summaries and search. An older backup can
-  hold it until that backup expires.
+- What you delete in Discord is hidden in Dobby at once, then removed from its summaries and search. An older backup
+  never holds the message, but can hold a summary that used it.
 
 ## What is kept, and for how long
 
 | What | Kept |
 | --- | --- |
-| Messages in remembered channels | 90 days, backups included |
+| Messages in remembered channels | 90 days. Never in a backup |
+| Which messages were deleted | Only their IDs, so that a restored summary can be checked |
 | Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
@@ -31,7 +32,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Meeting notes | In the officer dashboard |
 | Log of actions | Who did what and when, never the content |
-| Backups that hold messages | No longer than 90 days after the message was sent. **To fill in** (hardening stage): the exact rotation |
+| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. No messages and no search index of them. They stay until an admin deletes them |
 
 **To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
 
@@ -90,8 +91,9 @@ This describes how Dobby works. It is not legal advice.
 - **Delete:** the message leaves search, and summaries and decisions that used it are hidden at once. They are rebuilt if
   their other messages are still kept. Otherwise the parts that used it are removed.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
-- **Backups:** a deleted message can remain in an older backup until that backup expires, at most 90 days after the message
-  was sent. Restoring a backup applies the deletions again.
+- **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
+  restore, Dobby reads recent messages from Discord again and checks the summaries against the deletions it knows of.
+  This check comes with the memory stage.
 
 **To fill in** (memory stage): how Dobby finds messages that were edited or deleted while it was offline.
 

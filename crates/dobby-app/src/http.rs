@@ -1,0 +1,161 @@
+//! The HTTP client that every lane's client is built on, so that all of them agree on what a failure
+//! means: above all, whether a write certainly did nothing.
+
+use dobby_core::{Error, ErrorKind, Result};
+use reqwest::{Method, Request, RequestBuilder, Response, StatusCode, redirect::Policy};
+use serde::de::DeserializeOwned;
+use std::{cell::Cell, time::Duration};
+
+const CONNECT: Duration = Duration::from_secs(10);
+/// The model's endpoint sends the client on every few minutes until the answer is ready.
+const MAX_REDIRECTS: usize = 20;
+const MAX_JSON_BYTES: u64 = 10 * 1024 * 1024;
+
+tokio::task_local! {
+    /// Whether the service answered this request with a 303, so it took what was sent.
+    static ACCEPTED: Cell<bool>;
+}
+
+/// Checks certificates against the system's roots. Never retries.
+#[derive(Clone, Debug)]
+pub struct Http(reqwest::Client);
+
+impl Http {
+    /// Follows no redirect: each is an error. `time_limit` is for a whole request.
+    pub fn new(time_limit: Duration) -> Result<Self> {
+        Self::build(time_limit, Policy::none())
+    }
+
+    /// For a service that answers a slow request with a 303 to its result, as the model's does.
+    /// `time_limit` includes the redirects.
+    pub fn following_results(time_limit: Duration) -> Result<Self> {
+        // 303 means "fetch the result over there", with GET, so nothing happens twice. Every other
+        // redirect would send the request again or drop its body, so it is an error. The next
+        // address must be on the same site: the request carries a secret.
+        let redirects = Policy::custom(|attempt| {
+            // Noted here as well as in `check`: after this, the next answer may never come.
+            note_accepted(attempt.status());
+            let same_site = attempt
+                .previous()
+                .last()
+                .is_some_and(|from| from.origin() == attempt.url().origin());
+            let is_result = attempt.status() == StatusCode::SEE_OTHER;
+            if is_result && same_site && attempt.previous().len() <= MAX_REDIRECTS {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        });
+        Self::build(time_limit, redirects)
+    }
+
+    fn build(time_limit: Duration, redirects: Policy) -> Result<Self> {
+        reqwest::Client::builder()
+            .connect_timeout(CONNECT)
+            .timeout(time_limit)
+            .redirect(redirects)
+            .user_agent("dobby")
+            .build()
+            .map(Self)
+            .map_err(|error| Error::internal("starting the HTTP client").caused_by(error))
+    }
+
+    /// Add headers and a body, then pass it to [`json`](Self::json) or [`bytes`](Self::bytes).
+    pub fn request(&self, method: Method, url: &str) -> RequestBuilder {
+        self.0.request(method, url)
+    }
+
+    /// Sends it and reads a JSON answer. `context` says what Dobby was doing, for the log.
+    pub async fn json<T: DeserializeOwned>(
+        context: &'static str,
+        request: RequestBuilder,
+    ) -> Result<T> {
+        // Whatever was asked for has happened by now, so this is not a kind without an effect.
+        let read = |bytes: Vec<u8>| {
+            serde_json::from_slice(&bytes)
+                .map_err(|error| Error::new(ErrorKind::Unavailable, context).caused_by(error))
+        };
+        Self::send(context, request, MAX_JSON_BYTES, read).await
+    }
+
+    /// Sends it and reads at most `limit` bytes.
+    pub async fn bytes(
+        context: &'static str,
+        request: RequestBuilder,
+        limit: u64,
+    ) -> Result<Vec<u8>> {
+        Self::send(context, request, limit, Ok).await
+    }
+
+    async fn send<T>(
+        context: &'static str,
+        request: RequestBuilder,
+        limit: u64,
+        read: impl FnOnce(Vec<u8>) -> Result<T>,
+    ) -> Result<T> {
+        let (client, request) = request.build_split();
+        let request = request.map_err(|error| failed(context, error))?;
+        let is_write = !matches!(*request.method(), Method::GET | Method::HEAD);
+        let work = async {
+            let result = fetch(context, &client, request, limit).await.and_then(read);
+            // Once a write was accepted, no later failure means that it didn't happen, and trying
+            // again would do it twice.
+            if is_write && ACCEPTED.with(Cell::get) {
+                result.map_err(|error| error.with_kind(ErrorKind::Unsure))
+            } else {
+                result
+            }
+        };
+        ACCEPTED.scope(Cell::new(false), work).await
+    }
+}
+
+fn note_accepted(status: StatusCode) {
+    if status == StatusCode::SEE_OTHER {
+        ACCEPTED.with(|accepted| accepted.set(true));
+    }
+}
+
+fn failed(context: &'static str, error: reqwest::Error) -> Error {
+    let kind = if error.is_timeout() { ErrorKind::Timeout } else { ErrorKind::Unavailable };
+    Error::new(kind, context).caused_by(error)
+}
+
+async fn fetch(
+    context: &'static str,
+    client: &reqwest::Client,
+    request: Request,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    let failed = |error| failed(context, error);
+    let mut response = client.execute(request).await.map_err(failed)?;
+    check(context, &response)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() as u64 > limit {
+            return Err(Error::internal(context));
+        }
+    }
+    Ok(bytes)
+}
+
+/// A 4xx answer means that the service refused and did nothing. After any other failure a write may
+/// have happened.
+fn check(context: &'static str, response: &Response) -> Result<()> {
+    let status = response.status();
+    note_accepted(status);
+    let kind = match status.as_u16() {
+        200..=299 => return Ok(()),
+        // Dobby's own key or token was refused.
+        401 => ErrorKind::NotConfigured,
+        403 => ErrorKind::NotAllowed,
+        404 | 410 => ErrorKind::NotFound,
+        408 | 504 => ErrorKind::Timeout,
+        409 | 412 => ErrorKind::Conflict,
+        429 => ErrorKind::RateLimited,
+        400..=499 => ErrorKind::InvalidInput,
+        _ => ErrorKind::Unavailable,
+    };
+    Err(Error::new(kind, context).code(status.as_u16().into()))
+}

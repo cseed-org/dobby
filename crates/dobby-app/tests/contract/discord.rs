@@ -1,0 +1,40 @@
+use dobby_core::{
+    ids::{ChannelId, UserId},
+    ports::discord::Member,
+};
+use dobby_testkit::{contract, fakes::FakeDiscord};
+
+const CLOSED: UserId = UserId::new(1);
+const STRANGER: UserId = UserId::new(2);
+
+#[tokio::test]
+async fn the_fake_keeps_the_contract() {
+    let fake = FakeDiscord::default();
+    fake.edit(|state| {
+        state.closed_dms.insert(CLOSED);
+        let member = Member { user: CLOSED, display_name: "Sam".into(), roles: [].into() };
+        state.members.insert(CLOSED, member);
+    });
+    contract::discord(&fake, ChannelId::new(7), CLOSED, STRANGER).await;
+}
+
+#[tokio::test]
+async fn the_fake_finds_what_all_readers_of_a_channel_share() {
+    use dobby_core::{
+        ports::{Discord, discord::ChannelPlace},
+        visibility::{ChannelAccess, Place},
+    };
+    let open =
+        ChannelAccess { view_channel: true, read_message_history: true, place: Place::Channel };
+    let fake = FakeDiscord::default();
+    fake.edit(|state| {
+        for (person, channel) in [(1, 7), (2, 7), (1, 8), (2, 8), (1, 9)] {
+            state.access.insert((UserId::new(person), ChannelId::new(channel)), open);
+        }
+    });
+    let among = [7, 8, 9].map(|id| ChannelPlace { id: ChannelId::new(id), parent: None });
+    let shared = fake.visible_to_all_of(ChannelId::new(7), &among).await.unwrap();
+    assert_eq!(shared.iter().map(ChannelId::get).collect::<Vec<_>>(), [7, 8]);
+    let unknown = fake.visible_to_all_of(ChannelId::new(5), &among).await.unwrap();
+    assert!(unknown.is_empty(), "nobody known reads it, so nothing is shared");
+}

@@ -1,0 +1,81 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/dobby",
+    "crates/dobby-app",
+    "crates/dobby-core",
+    "crates/dobby-store",
+    "crates/dobby-testkit",
+    "crates/dobby-transcribe",
+]
+
+# Versions stay in the crates: only the binary has one (release-please cannot read
+# version.workspace = true). The internal crates stay 0.0.0.
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/cseed-org/dobby"
+publish = false
+
+[workspace.dependencies]
+dobby-app = { path = "crates/dobby-app" }
+dobby-core = { path = "crates/dobby-core" }
+dobby-store = { path = "crates/dobby-store" }
+# For tests only: a test refuses it as a normal dependency.
+dobby-testkit = { path = "crates/dobby-testkit" }
+
+async-trait = "0.1.95"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+clap = { version = "4.6.10", default-features = false, features = ["derive", "help", "std", "usage", "error-context"] }
+getrandom = "0.4.4"
+# The container has no time zone files, so the database is compiled in.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
+proptest = { version = "1.9.0", default-features = false, features = ["std"] }
+# TLS is rustls with the system's root certificates, which the image has.
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+# rusqlite_migration 2.9 needs exactly this rusqlite minor version.
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2.9.0"
+secrecy = "0.10.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+tokio = { version = "1.55.0", default-features = false }
+toml = "0.9.8"
+tracing = { version = "0.1.45", default-features = false, features = ["std", "attributes"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["env-filter", "fmt"] }
+twilight-interactions = "0.18.0"
+twilight-model = "0.18.0"
+url = "2.5.9"
+wiremock = "0.6.5"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+await_holding_lock = "warn"
+dbg_macro = "warn"
+expect_used = "warn"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+too_many_lines = "warn"
+unwrap_used = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"
+
+[profile.release.package."*"]
+debug = false

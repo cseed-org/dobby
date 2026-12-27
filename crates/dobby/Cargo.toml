@@ -1,0 +1,43 @@
+[package]
+name = "dobby"
+description = "Dobby, the CSEED Discord bot"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+clap.workspace = true
+dobby-app.workspace = true
+dobby-core.workspace = true
+dobby-store.workspace = true
+getrandom.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+twilight-model.workspace = true
+
+[dev-dependencies]
+dobby-testkit.workspace = true
+tempfile.workspace = true
+twilight-interactions.workspace = true
+
+# The suites that run the whole program live at the root of the repository.
+[[test]]
+name = "e2e"
+path = "../../tests/e2e/main.rs"
+
+[[test]]
+name = "privacy"
+path = "../../tests/privacy/main.rs"
+
+[lints]
+workspace = true

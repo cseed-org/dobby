@@ -1,0 +1,5 @@
+# The Dockerfile builds with the same version; a test compares them.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
