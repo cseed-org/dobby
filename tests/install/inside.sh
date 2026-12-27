@@ -66,6 +66,9 @@ cp --remove-destination /tmp/os-release /etc/os-release
 sed -i 's/^ID=.*/ID=fedora/; s/^PRETTY_NAME=.*/PRETTY_NAME="Fedora"/' /etc/os-release
 refused "$INSTALL --yes"
 says "this is Fedora"
+sed 's/^ID=.*/ID=raspbian/' /tmp/os-release >/etc/os-release
+refused "$INSTALL --yes"
+says "install the 64-bit Raspberry Pi OS"
 cp /tmp/os-release /etc/os-release
 mkdir /tmp/32bit
 printf '#!/bin/sh\necho armhf\n' >/tmp/32bit/dpkg
@@ -83,9 +86,39 @@ refused "$INSTALL --yes"
 says 'Stopped at "Docker"'
 rm /etc/sudoers.d/broken
 command -v docker && fail "Docker is there"
+# Then the power goes while apt works: one package is whole, and one isn't set up yet.
+cat >/tmp/broken/apt-get <<'APT'
+#!/bin/sh
+case "$*" in *docker-compose-plugin*) ;; *) exec /usr/bin/apt-get "$@" ;; esac
+/usr/bin/apt-get install -y -q docker-ce-cli
+cd /tmp && /usr/bin/apt-get download -q containerd.io && dpkg --unpack containerd.io*.deb
+exit 1
+APT
+chmod +x /tmp/broken/apt-get
+rm /tmp/broken/curl
+echo 'Defaults secure_path="/tmp/broken:/usr/sbin:/usr/bin:/sbin:/bin"' >/etc/sudoers.d/broken
+refused "$INSTALL --yes"
+says 'Stopped at "Docker"'
+rm /etc/sudoers.d/broken
+dpkg-query -W -f '${Status}\n' docker-ce-cli containerd.io >/tmp/said
+says "install ok installed"
+says "install ok unpacked"
+# The same, but someone else began it.
+cp /etc/apt/sources.list.d/docker.list /tmp/docker.list
+sed -i '/^#/d' /etc/apt/sources.list.d/docker.list
+refused "$INSTALL --yes"
+says "not by this script"
+[ "$(dpkg-query -W -f '${Status}' containerd.io)" = "install ok unpacked" ] || fail "it touched someone else's Docker"
+cp /tmp/docker.list /etc/apt/sources.list.d/docker.list
 
 say "then Docker, and broken off while it gets the files"
-refused "DOBBY_REPOSITORY=/work/nowhere.git sh /work/install.sh --yes"
+# Somebody put a Dobby where Robin happens to be.
+mkdir /tmp/planted
+cp /work/install.sh /tmp/planted/dobby
+touch /tmp/planted/compose.yaml
+refused "cd /tmp/planted && DOBBY_REPOSITORY=/work/nowhere.git sh /work/install.sh --yes"
+says "its installation was broken off"
+says "into /home/robin/dobby"
 says 'Stopped at "Files"'
 docker compose version
 [[ " $(id -nG robin) " == *" docker "* ]] || fail "Robin may not use Docker"
@@ -103,12 +136,27 @@ refused "$INSTALL --yes"
 says "in /opt/dobby. It is left alone"
 [ "$(docker inspect --format '{{.State.Running}}' other)" = true ] || fail "the other one was stopped"
 docker rm --force other >/dev/null
+# The Python version, from the folder that this one would take.
+docker run --detach --name other --label com.docker.compose.project=dobby --label com.docker.compose.service=bot \
+  --label com.docker.compose.project.working_dir=/home/robin/dobby "$IMAGE" >/dev/null
+refused "$INSTALL --yes"
+says "in /home/robin/dobby. It is left alone"
+docker rm --force other >/dev/null
+mkdir /tmp/timer
+printf '#!/bin/sh\ncase "$*" in *is-enabled*dobby-update.timer) ;; *) exit 1 ;; esac\n' >/tmp/timer/systemctl
+chmod +x /tmp/timer/systemctl
+refused "PATH=/tmp/timer:\$PATH $INSTALL --yes"
+says "sudo systemctl disable --now dobby-update.timer"
+[ ! -e /home/robin/dobby ] || fail "it went on beside the old timer"
 
 say "with another program on port 8080, up to setup"
 perl -MIO::Socket::INET -e 'my $listener = IO::Socket::INET->new(LocalAddr => "127.0.0.1:8080", Listen => 1) or die; sleep' &
 sleep 1
 export DOBBY_IMAGE="$IMAGE"
 echo "export DOBBY_IMAGE=$IMAGE" >>/home/robin/.profile
+refused "DOBBY_PORT=9000 $INSTALL --yes"
+grep -qx DOBBY_PORT=9000 /home/robin/dobby/.env || fail "the port is forgotten"
+rm /home/robin/dobby/.env
 refused "$INSTALL --yes"
 says 'Stopped at "Setup"'
 [ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "another version"
@@ -145,6 +193,8 @@ if [ "$(wc -l </proc/swaps)" -gt 1 ]; then
     robin "PATH=/tmp/pi:\$PATH $INSTALL --yes"
     says "restart this machine"
     diff /etc/rpi/swap.conf.d/80-dobby.conf <(printf '[Main]\nMechanism=zram\n') || fail "the swap settings"
+    # As a power cut can leave it.
+    : >/etc/rpi/swap.conf.d/80-dobby.conf
   done
 else
   echo "NOT TESTED: this computer has no swap"
@@ -168,53 +218,94 @@ robin 'dobby/dobby status'
 says "Up "
 robin "dobby/dobby restore $backup"
 says Restored
+silent "./dobby start"
 robin 'dobby/dobby restore - <copy.sqlite3'
 robin 'dobby/dobby status'
 says "Up "
+# The terminal goes away while it waits for a backup.
+restoring() { docker ps --all --quiet --filter name=dobby-restore; }
+sleep 100 | su - robin -c 'script -qec "dobby/dobby restore -" /dev/null' >/tmp/said 2>&1 &
+for _ in $(seq 60); do [ -z "$(restoring)" ] || break; sleep 1; done
+[ -n "$(restoring)" ] || fail "no restore began"
+[ -z "$(docker ps --quiet --filter name=dobby-dobby-1)" ] || fail "Dobby runs during a restore"
+pkill -KILL -x script
+for _ in $(seq 60); do [ -z "$(docker ps --quiet --filter name=dobby-dobby-1)" ] || break; sleep 1; done
+[ -n "$(docker ps --quiet --filter name=dobby-dobby-1)" ] || fail "Dobby stays stopped"
+[ -z "$(restoring)" ] || fail "the restore still waits"
 
 say "an update that can't be downloaded changes nothing"
 sed -i '/DOBBY_IMAGE/d' /home/robin/.profile
 unset DOBBY_IMAGE
 # This version was downloaded at some time.
-docker tag "$IMAGE" "ghcr.io/cseed-org/dobby:$VERSION"
+published() {
+  printf 'FROM %s\nLABEL org.opencontainers.image.revision=%s\n' "$IMAGE" "$2" |
+    docker build --quiet --tag "ghcr.io/cseed-org/dobby:$1" - >/dev/null
+}
+published "$VERSION" "$(git -C /srv/dobby.git rev-parse "v$VERSION^{commit}")"
+robin 'dobby/dobby start'
 refused 'dobby/dobby update 99.0.0'
 says "Dobby is still $VERSION"
 [ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "the files are from the new version"
 refused 'dobby/dobby update 0.0.1'
 says "is older"
+git -C /home/robin/dobby remote set-url origin /srv/nowhere.git
+refused 'dobby/dobby update'
+says "GitHub can't be reached"
+git -C /home/robin/dobby remote set-url origin file:///srv/dobby.git
+runs() {
+  [ "$(docker inspect --format '{{.Config.Image}} {{.State.Running}}' dobby-dobby-1)" = "ghcr.io/cseed-org/dobby:$1 true" ] ||
+    fail "$1 doesn't run"
+}
 
 say "an image from other files is not started, and the right one is"
-# In place of the registry: what it would send is here already.
+# In place of the registry: what it would send is here already. With /tmp/cut, the power goes instead.
 mkdir /tmp/registry
 # shellcheck disable=SC2016 # for the script that this writes
-printf '#!/bin/sh\n[ "$1 $2" != "compose pull" ] || exit 0\nexec /usr/bin/docker "$@"\n' >/tmp/registry/docker
+printf '#!/bin/sh\n[ "$1" != pull ] || { [ ! -e /tmp/cut ] || kill -9 "$PPID"; exit 0; }\nexec /usr/bin/docker "$@"\n' >/tmp/registry/docker
 chmod +x /tmp/registry/docker
 # shellcheck disable=SC2016
 echo 'export PATH=/tmp/registry:$PATH' >>/home/robin/.profile
-published() {
-  printf 'FROM %s\nLABEL org.opencontainers.image.revision=%s\n' "$IMAGE" "$1" |
-    docker build --quiet --tag ghcr.io/cseed-org/dobby:99.0.0 - >/dev/null
-}
-published 0000000000000000000000000000000000000000
+published 99.0.0 0000000000000000000000000000000000000000
 refused 'dobby/dobby update 99.0.0'
 says "was not built from the files"
 says "Dobby is still $VERSION"
-published "$(git -C /srv/dobby.git rev-parse 'v99.0.0^{commit}')"
+# The power went between the files and the start. Nothing starts an image that fits no files.
+git -C /home/robin/dobby checkout --quiet v99.0.0
+for command in start doctor 'update 99.0.0'; do
+  refused "dobby/dobby $command"
+  says "was not built from the files"
+  runs "$VERSION"
+done
+git -C /home/robin/dobby checkout --quiet "v$VERSION"
+published 99.0.0 "$(git -C /srv/dobby.git rev-parse 'v99.0.0^{commit}')"
 types 'dobby/dobby update' <<<n
 [ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "it updated without a yes"
+touch /tmp/cut
+refused 'dobby/dobby update 99.0.0'
+rm /tmp/cut
+runs "$VERSION"
 # `doctor` finds what was never set up here.
-types 'dobby/dobby update' <<<y || true
+types 'dobby/dobby update' <<<y && fail "doctor found nothing"
 says "Saved /data/backups/"
+says "it was $VERSION, and its backup is dobby-"
+says "#go-back-a-version"
 [ "$(git -C /home/robin/dobby describe --tags)" = v99.0.0 ] || fail "the files are from the old version"
-[ "$(docker inspect --format '{{.Config.Image}}' dobby-dobby-1)" = ghcr.io/cseed-org/dobby:99.0.0 ] ||
-  fail "the old image runs"
-robin 'dobby/dobby update'
+runs 99.0.0
+refused 'dobby/dobby update'
 says "99.0.0 already"
+# Broken off after the files changed: the old one still runs.
+git -C /home/robin/dobby checkout --quiet "v$VERSION"
+robin 'dobby/dobby start'
+runs "$VERSION"
+git -C /home/robin/dobby checkout --quiet v99.0.0
+refused 'dobby/dobby update'
+runs 99.0.0
 
 say "uninstall asks, and leaves nothing of Dobby and all of the rest"
 docker run --detach --name neighbour --volume neighbour:/data "$IMAGE" >/dev/null
 types 'dobby/dobby uninstall' <<<n
 says "Nothing was deleted"
+says "umask 077"
 docker volume inspect dobby_data >/dev/null
 types 'dobby/dobby uninstall' <<<y
 if docker volume inspect dobby_data >/dev/null 2>&1; then fail "the data is still there"; fi
