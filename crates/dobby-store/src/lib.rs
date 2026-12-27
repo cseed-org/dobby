@@ -9,6 +9,7 @@ mod backup;
 mod changes;
 mod connection;
 pub mod decisions;
+mod digests;
 mod jobs;
 pub mod meetings;
 pub mod messages;
@@ -23,6 +24,7 @@ pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, Propose
 pub use audit::{Audit, AuditEntry};
 pub use backup::RESTORED_AT;
 pub use changes::{Changes, MessageChange, PendingChange};
+pub use digests::Digests;
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use settings::{Setting, Settings};
 
@@ -78,6 +80,10 @@ impl Store {
 
     pub fn tasks(&self) -> tasks::Tasks<'_> {
         tasks::Tasks(self)
+    }
+
+    pub fn digests(&self) -> Digests<'_> {
+        Digests(self)
     }
 
     pub fn meetings(&self) -> meetings::Meetings<'_> {

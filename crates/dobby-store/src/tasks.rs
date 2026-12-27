@@ -1,6 +1,8 @@
 //! Tasks, the offers to take them, and what each person wants to hear. Who may do what to a task is
 //! decided here, in the same transaction as the change.
 
+mod reminders;
+
 use crate::{DbContext, Store, audit, from_db, from_ms, to_db, to_ms};
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
