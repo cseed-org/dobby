@@ -2,6 +2,7 @@ mod backups;
 mod cli;
 mod config;
 mod discord;
+mod disk;
 mod doctor;
 mod health;
 mod lock;

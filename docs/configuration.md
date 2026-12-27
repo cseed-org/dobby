@@ -79,12 +79,13 @@ dashboard.
 | --- | --- |
 | Channels Dobby remembers | None. An admin turns on each one, which includes its threads and the last 90 days. Turning one off removes what Dobby remembers of it |
 | The club's time zone, for due dates, quiet hours and the digest. It has to be the same as the club's time zone in the officer dashboard. Otherwise events at the edge of a week can be missing from the digest | `America/Los_Angeles` |
-| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can see its channel is an officer. Drafts and events without a time are left out. A decision that Dobby finds more than a day late, or whose summary is just being rebuilt, can miss the digest. `/catchup` still shows it |
+| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can see its channel is an officer. Drafts and events without a time are left out. A decision that Dobby finds more than a day late, or whose summary is just being rebuilt, can miss the digest, which then says that decisions can be missing. `/catchup` still shows it |
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
 | Channel for what a second officer has to approve, such as public posts | The channel or thread where someone asked, if nobody but officers can read it. Elsewhere Dobby posts nothing and says why. Best choose one: a second officer easily misses a request inside someone's thread. Only a channel that nobody but officers can read, and where Dobby can write, can be chosen. If others can read it later, Dobby posts no card and says so |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
 | Where Dobby says that something for an event is late | Nowhere. Only a channel that just officers can read, and where Dobby can write, can be chosen. Each late thing is posted once, between 9:00 and 20:00. Dobby checks before each post that only officers can see the channel, and posts nothing if others can or if it can't tell. Drafts are never named |
 | Welcome for new officers: what to do first, and links. The page shows the message as it arrives | A short list, and no links. Sent once by DM to officers who are added to the dashboard after Dobby's first start |
+| Notion page that new notes go under | None, so everyone names a page for each note. Paste the page's link. Dobby saves it only if the club's Notion account can open it |
 | Instagram DM relay | Off. Dobby never remembers its channel, so turn that channel's memory off first |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 
@@ -121,6 +122,19 @@ question costs time on the endpoint. A question that never went to the model doe
 again. Questions with `/ask` count too, and other commands still work after that. So that nobody uses up a connected service for
 all, each person can use 60 commands an hour and 200 a day, `/ask` among them. `/help` always works. An answer that isn't there within ten
 minutes is given up.
+
+For summaries, Dobby asks the model at most 300 times a day for the whole club, and at most 150 of them for one channel with
+its threads, so that a busy channel leaves room for the others. The day follows the club's time zone, and a restart doesn't
+start the count again. A conversation takes one request, sometimes up to four, and begins only if there is room for four. If
+there is more to do than fits, Dobby takes in turns the conversation that has waited longest and the newest one, and the rest
+waits for the next day: so after you turn on busy channels, the last 90 days can take several days, and new conversations are
+still summarized meanwhile.
+
+After messages of a conversation were edited or deleted, it is summarized again within about an hour, but at most once in
+24 hours. At most 100 of the 300 are for conversations that had a summary before, so many edits can make this take longer.
+
+`/catchup` says when summaries are behind, and so does the weekly digest if it has something else to say. The log says, once a
+day, when a limit was reached, and also how many messages reached 90 days before a summary had read them.
 
 ## What each officer may do
 

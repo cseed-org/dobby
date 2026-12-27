@@ -603,9 +603,9 @@ fn claims_a_change(text: &str, had_card: bool) -> bool {
         ["all", "already", "and", "been", "has", "have", "just", "now", "successfully"];
     let is_change = |word: &String| CHANGES.contains(&word.as_str());
     let is_in = |list: &[&str], word: &String| list.contains(&word.as_str());
-    let claims = |part: &str, names_dobby: bool| {
-        let words = words(part);
-        words.iter().enumerate().filter(|(_, word)| is_change(word)).any(|(at, _)| {
+    let claims = |words: &[String], abilities: &[usize], names_dobby: bool| {
+        let changes = words.iter().enumerate().filter(|(_, word)| is_change(word));
+        changes.filter(|(at, _)| !abilities.contains(at)).any(|(at, _)| {
             // "Done", "All done", "Officer meeting deleted".
             let is_short = words.len() <= 5 && at + 1 == words.len();
             let close = &words[at.saturating_sub(4)..at];
@@ -618,8 +618,46 @@ fn claims_a_change(text: &str, had_card: bool) -> bool {
     };
     text.replace('’', "'").to_lowercase().split(['.', '!', '?', '\n', ':', ';']).any(|sentence| {
         let names_dobby = words(sentence).iter().any(|word| is_in(&DOBBY, word));
-        sentence.split(',').any(|part| claims(part, names_dobby))
+        let mut can = false;
+        sentence.split(',').any(|part| {
+            let words = words(part);
+            let abilities = abilities(&words, &mut can);
+            claims(&words, &abilities, names_dobby)
+        })
     })
+}
+
+/// Where "put" and "set" say what Dobby can do, as in "Dobby can find pages, put meetings on the
+/// calendar and set reminders". They look the same when it is done. So further on in such a list they
+/// count only before a plain word: "put it on Friday" is about one thing, and may be a claim. `can` is
+/// whether the list goes on from the part of the sentence before.
+fn abilities(words: &[String], can: &mut bool) -> Vec<usize> {
+    /// After "what he can", as in "Dobby did what he can and put meetings on the calendar".
+    const NO_LIST: [&str; 3] = ["and", "do", "to"];
+    const ENDS_LIST: [&str; 17] = [
+        "dobby", "dobby's", "i", "i've", "i'm", "he", "it", "is", "are", "was", "were", "been",
+        "has", "have", "just", "now", "already",
+    ];
+    const ONE_THING: [&str; 13] = [
+        "a", "an", "the", "it", "this", "that", "these", "those", "them", "your", "our", "my",
+        "one",
+    ];
+    let mut found = vec![];
+    for (at, word) in words.iter().enumerate() {
+        let next = words.get(at + 1).map(String::as_str);
+        match word.as_str() {
+            "can" => *can = next.is_some_and(|next| !NO_LIST.contains(&next)),
+            "put" | "set" if *can => {
+                let is_first = at > 0 && words[at - 1] == "can";
+                if is_first || next.is_some_and(|next| !ONE_THING.contains(&next)) {
+                    found.push(at);
+                }
+            }
+            word if ENDS_LIST.contains(&word) => *can = false,
+            _ => {}
+        }
+    }
+    found
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -688,6 +726,14 @@ mod tests {
             "The meeting has been moved to Friday at noon.",
             "The invitation has now been sent to all members.",
             "Your reminder is now set for Friday at noon.",
+            "Dobby can help! Put meetings on the calendar.",
+            "Dobby did what he can, put meetings on the calendar.",
+            "Dobby did all he can and set reminders for everyone.",
+            "Dobby can see your request, put it on Friday.",
+            "Dobby can find pages and has put meetings on the calendar.",
+            "Dobby can put meetings on the calendar, and he put one there.",
+            "Dobby can put meetings on the calendar. The standup has been added.",
+            "Dobby can help with that, and all set.",
         ] {
             assert!(claims_a_change(text, false), "{text}");
         }
@@ -695,6 +741,9 @@ mod tests {
             "Dobby can't delete events here. Ask him to delete one.",
             "Dobby doesn't know. Try /help.",
             "What should Dobby call it?",
+            "Dobby can put meetings on the calendar.",
+            "Dobby can put it on the calendar, if you confirm it.",
+            "Dobby can find pages, put meetings on the calendar and set reminders.",
         ] {
             assert!(!claims_a_change(text, true), "{text}");
         }

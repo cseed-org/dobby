@@ -1,6 +1,8 @@
 //! Summaries, `/catchup` and answers, on the fakes and a real database.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod limits;
+
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature, Registry, Services, agent,
@@ -473,35 +475,6 @@ async fn a_model_that_is_away_costs_nothing_but_time() {
     test.model.will_say(summary("Mixer", "The mixer is on Friday.", &proof, None));
     summarize(&test).await;
     assert!(command(&test, "catchup", vec![]).await.contains("The mixer is on Friday."));
-}
-
-#[tokio::test]
-async fn a_message_that_is_edited_all_day_gets_one_summary_an_hour() {
-    let test = world().await;
-    let text = "The plan is ready to go";
-    post(&test, GENERAL, 1, text).await;
-    for _ in 0..4 {
-        test.model.will_say(summary("Plan", "It is ready.", &[quote(1, text)], None));
-    }
-    summarize(&test).await;
-    let ten_minutes = SignedDuration::from_mins(10);
-    let edit = async || {
-        test.clock.advance(ten_minutes);
-        let sent_at = test.clock.now() - HOUR * 2;
-        let edited_at = Some(test.clock.now());
-        let message = PostedMessage { sent_at, edited_at, ..TestApp::posted(1, text) };
-        test.app.receive(DiscordEvent::Edited(message)).await;
-        for runner in [Runner::Everyday, Runner::Model] {
-            let runner = JobRunner::new(runner, Duration::ZERO).unwrap();
-            while runner.tick(&test.app).await.unwrap() {}
-        }
-    };
-    for hour in 1..=2 {
-        for _ in 0..6 {
-            edit().await;
-        }
-        assert_eq!(requests(&test), 1 + hour);
-    }
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@
 
 mod ask;
 mod audience;
+mod budget;
 mod catch_up;
 mod channels;
 mod compare;
@@ -31,7 +32,7 @@ use dobby_core::{
     ports::discord::DiscordEvent,
     schedule::{MissedRun, Schedule},
 };
-use dobby_store::ClaimedJob;
+use dobby_store::{ClaimedJob, Expired};
 
 pub fn features() -> Vec<Box<dyn Feature>> {
     vec![Box::new(Memory)]
@@ -142,9 +143,12 @@ struct Expire;
 impl JobHandler for Expire {
     async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
         let messages = app.services.store.messages();
-        let removed = messages.expire(app.now()).await?;
+        let Expired { removed, unread } = messages.expire(app.now()).await?;
         if removed > 0 {
             tracing::info!(removed, "removed messages after 90 days");
+        }
+        if unread > 0 {
+            tracing::warn!(unread, "messages reached 90 days before a summary could read them");
         }
         // After a restore nothing may have asked for this yet.
         compare::plan_unchecked(app).await

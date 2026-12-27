@@ -33,6 +33,8 @@ const SECRET: ChannelId = ChannelId::new(31);
 struct Fixture {
     /// With the note behind it.
     decisions: Vec<(ChannelId, &'static str, &'static str)>,
+    /// Where something was not searched for decisions yet.
+    behind: Vec<ChannelId>,
     /// On the dashboard, the latest first as it gives them.
     events: Vec<Event>,
     /// Someone who is no officer reads the digest's channel and the test channel.
@@ -60,6 +62,11 @@ impl DigestSources for Fixture {
     ) -> Result<Vec<(Sensitive, &'static str)>> {
         let visible = self.decisions.iter().filter(|(channel, ..)| channels.contains(*channel));
         Ok(visible.map(|(_, text, note)| ((*text).into(), *note)).collect())
+    }
+
+    async fn behind(&self, _: &App, made: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
+        assert_eq!(self.made.lock().unwrap().as_ref(), Some(&made), "the time of the decisions");
+        Ok(self.behind.iter().map(|id| ChannelPlace { id: *id, parent: None }).collect())
     }
 }
 
@@ -163,6 +170,25 @@ async fn it_is_short_and_uses_only_what_all_its_readers_can_see() {
     );
     // The club's calendar lists events too, so with it they would be there twice.
     world.test.dashboard.edit(|state| assert_eq!(state.reads, [("events", Reader::Dobby)]));
+}
+
+#[tokio::test]
+async fn it_says_when_decisions_can_be_missing_in_a_channel_its_readers_see() {
+    let decisions = vec![(TestApp::CHANNEL, "Mixer: May 9", "")];
+    let (both, only_secret) = (vec![SECRET, TestApp::CHANNEL], vec![SECRET]);
+    let post = "**Weekly digest**\n\n**Decided**\n- Mixer: May 9";
+    let behind_too = format!("{post}\n\nSummaries are behind, so decisions can be missing.");
+    for (decisions, behind, expected) in [
+        (decisions.clone(), only_secret, vec![post.to_owned()]),
+        (decisions, both.clone(), vec![behind_too]),
+        // Nothing else to say means no post.
+        (vec![], both, vec![]),
+    ] {
+        let (world, _) = world(Fixture { decisions, behind, ..Fixture::default() }).await;
+        world.set("2026-12-28T17:00:00Z");
+        world.work().await;
+        assert_eq!(posts(&world), expected);
+    }
 }
 
 #[tokio::test]

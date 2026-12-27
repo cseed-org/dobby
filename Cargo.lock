@@ -408,6 +408,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "twilight-interactions",
  "twilight-model",
  "wiremock",
