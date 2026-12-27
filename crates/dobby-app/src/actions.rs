@@ -72,10 +72,7 @@ impl App {
         work.await.unwrap_or_else(|error| unsure(Error::internal(EXECUTING).caused_by(error)))
     }
 
-    async fn execute_and_record(
-        self,
-        claimed: ClaimedAction,
-    ) -> (ActionState, Result<ToolOutput>) {
+    async fn execute_and_record(self, claimed: ClaimedAction) -> (ActionState, Result<ToolOutput>) {
         let id = claimed.action().id;
         let result = self.run_approved(&claimed).await;
         let outcome = ActionOutcome::of(&result);

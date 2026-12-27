@@ -1,0 +1,310 @@
+//! The connection with a feature behind it, against the simulated Discord.
+
+use super::*;
+use async_trait::async_trait;
+use dobby_app::{
+    Feature, Registry, Services,
+    app::ACCESS_POLICY,
+    command::{CommandCall, CommandHandler, CommandSpec},
+    feature::EventListener,
+    features::{confirmations, help},
+    tool::{ApprovedCall, Effect, Proposal, ToolCall, ToolOutput, ToolSpec, WriteTool},
+};
+use dobby_core::{
+    access::{AccessLevel, AccessPolicy},
+    action::ApprovalRule,
+    form::{Answers, Field, FieldKind},
+    ids::{ChannelId, UserId},
+    output::{Message, Visibility},
+    ports::{discord::DiscordEvent, model::ToolDefinition},
+};
+use dobby_testkit::{
+    TestApp,
+    discord::{Asked, Failure, SimulatedDiscord},
+};
+use serde_json::{Value, json};
+use std::{sync::Mutex, time::Duration};
+use tokio::task::JoinHandle;
+use twilight_interactions::command::{CommandModel, CreateCommand};
+use twilight_model::channel::Attachment;
+
+/// Commands and a write tool that post a text, and a note of all that was heard and posted.
+#[derive(Clone, Default)]
+struct Posts(Arc<Mutex<Vec<String>>>);
+
+/// Post something.
+#[derive(CommandModel, CreateCommand)]
+#[command(name = "post", desc = "Post something")]
+struct PostCommand {
+    /// What to post
+    text: String,
+}
+
+/// Read a file.
+#[derive(CommandModel, CreateCommand)]
+#[command(name = "read", desc = "Read a file")]
+struct ReadCommand {
+    /// The file
+    file: Attachment,
+}
+
+struct Read;
+
+impl Feature for Posts {
+    fn name(&self) -> &'static str {
+        "posts"
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        let (officer, private) = (AccessLevel::Officer, Visibility::Private);
+        vec![
+            CommandSpec::new::<PostCommand>(officer, private, self.clone()),
+            CommandSpec::new::<ReadCommand>(officer, Visibility::Public, Read),
+        ]
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        let definition =
+            ToolDefinition { name: "post", description: "Posts", parameters: json!({}) };
+        let rule = ApprovalRule::RequesterAndSecond(AccessLevel::Officer);
+        let effect = Effect::Write(rule, Box::new(self.clone()));
+        vec![ToolSpec { definition, access: AccessLevel::Officer, effect }]
+    }
+
+    fn listener(&self) -> Option<Box<dyn EventListener>> {
+        Some(Box::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl CommandHandler for Posts {
+    async fn run(&self, app: &App, call: CommandCall) -> Result<Message> {
+        let caller = call.caller;
+        let text = call.options::<PostCommand>()?.text;
+        app.ask_approval("post", caller, json!({"text": text})).await
+    }
+}
+
+#[async_trait]
+impl CommandHandler for Read {
+    async fn run(&self, app: &App, call: CommandCall) -> Result<Message> {
+        let file = dobby_app::command::attachment(&call.options::<ReadCommand>()?.file);
+        let bytes = app.services.discord.download(&file, 100).await?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        // Long, so that it needs more than one message.
+        Ok(Message::new(format!("{text} {}", "word ".repeat(500))))
+    }
+}
+
+#[async_trait]
+impl WriteTool for Posts {
+    async fn prepare(&self, _: &App, call: ToolCall) -> Result<Proposal> {
+        let text = call.arguments.0["text"].as_str().unwrap_or_default();
+        let card = Message::new("I'd post this:").exact(text);
+        Ok(Proposal { parameters: call.arguments, card })
+    }
+
+    fn target(&self, _: &Value) -> Result<String> {
+        Ok("synthetic".into())
+    }
+
+    fn fields(&self, parameters: &Value) -> Option<Vec<Field>> {
+        let text = parameters["text"].as_str()?;
+        Some(vec![Field::new("text", "Text", FieldKind::Text(text.into()))])
+    }
+
+    fn edited(&self, _: Value, answers: &Answers) -> Result<Value> {
+        Ok(json!({"text": answers.text("text").unwrap_or_default()}))
+    }
+
+    async fn run(&self, _: &App, call: ApprovedCall) -> Result<ToolOutput> {
+        self.note(format!("ran: {}", call.parameters.0["text"].as_str().unwrap()));
+        Ok(Message::new("Posted.").into())
+    }
+}
+
+#[async_trait]
+impl EventListener for Posts {
+    async fn hear(&self, _: &App, event: &DiscordEvent) -> Result<()> {
+        self.note(match event {
+            DiscordEvent::Posted(message) => {
+                format!("posted in {:?}: {}", message.parent, message.content.expose())
+            }
+            DiscordEvent::Edited(message) => format!("edited: {}", message.content.expose()),
+            DiscordEvent::Deleted { messages, .. } => format!("deleted: {}", messages.len()),
+            DiscordEvent::ChannelDeleted { .. } => "channel deleted".into(),
+            DiscordEvent::Reconnected => "compare".into(),
+        });
+        Ok(())
+    }
+}
+
+impl Posts {
+    fn note(&self, what: String) {
+        self.0.lock().unwrap().push(what);
+    }
+
+    /// Waits until this was noted so many times.
+    async fn wait_for(&self, what: &str, times: usize) {
+        for _ in 0..400 {
+            if self.0.lock().unwrap().iter().filter(|noted| *noted == what).count() >= times {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no {what:?} in {:?}", self.0.lock().unwrap());
+    }
+}
+
+struct Running {
+    discord: SimulatedDiscord,
+    posts: Posts,
+    /// Two officers.
+    sam: UserId,
+    kim: UserId,
+    channel: ChannelId,
+    stop: watch::Sender<bool>,
+    gateway: JoinHandle<()>,
+    _test: TestApp,
+}
+
+/// Connected, with its commands registered.
+async fn running() -> Running {
+    let discord = SimulatedDiscord::start();
+    let officer = discord.role("Officer");
+    let (sam, kim) = (discord.person("Sam", &[officer]), discord.person("Kim", &[officer]));
+    let channel = discord.channel("general");
+    let posts = Posts::default();
+    let mut features = confirmations::features();
+    features.extend(help::features());
+    features.push(Box::new(posts.clone()));
+
+    let connect = || {
+        let (token, address) = (SimulatedDiscord::TOKEN.into(), discord.address());
+        let gateway = address.replacen("http", "ws", 1);
+        Connection::to(token, SimulatedDiscord::GUILD, Some(&address), Some(gateway)).unwrap()
+    };
+    let test = TestApp::new(&[]).await;
+    let rest: Arc<dyn Discord> = Arc::new(connect().rest);
+    let services = Services { discord: rest, ..test.app.services.clone() };
+    let policy = AccessPolicy { officer: [officer].into(), ..AccessPolicy::default() };
+    services.store.settings().set(&ACCESS_POLICY, &policy, None, test.app.now()).await.unwrap();
+    let app = Arc::new(App::new(services, Registry::new(&features).unwrap()));
+    let (stop, stopping) = watch::channel(false);
+    let gateway = tokio::spawn(gateway::run(Arc::new(connect()), app, stopping));
+    discord.wait_for_command("post");
+    Running { discord, posts, sam, kim, channel, stop, gateway, _test: test }
+}
+
+impl Running {
+    fn press(&self, person: UserId, card: &str, label: &str) -> Asked {
+        let card = self.discord.wait_for_message(self.channel, card);
+        self.discord.press(person, card.at.message, label)
+    }
+
+    async fn end(self) {
+        self.stop.send_replace(true);
+        self.gateway.await.unwrap();
+        assert_eq!(self.discord.unexpected(), [""; 0]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_officers_approve_a_post_also_after_a_dropped_connection() {
+    let running = running().await;
+    let Running { discord, posts, sam, kim, channel, .. } = &running;
+    let asked = discord.command(*sam, *channel, "post", &json!({"text": "helo @everyone"}));
+    let answer = discord.answer(asked);
+    assert!(answer.private_to == Some(*sam) && answer.text.contains("card above"), "{answer:?}");
+
+    let form = running.press(*sam, "Shall I?", "Edit");
+    let edited = discord.fill_in(form, &json!({"text": "hello @everyone"}));
+    discord.answer(edited);
+    running.press(*sam, "Shall I?", "Approve");
+    discord.wait_for_message(*channel, "second officer has to");
+    discord.drop_connection();
+    let again = running.press(*sam, "second officer has to", "Approve");
+    assert_eq!(discord.answer(again).private_to, Some(*sam), "a refusal is for them alone");
+    running.press(*kim, "second officer has to", "Approve");
+    let done = discord.wait_for_message(*channel, "Posted.");
+    assert!(done.buttons.is_empty());
+    posts.wait_for("ran: hello @everyone", 1).await;
+    let ran = posts.0.lock().unwrap().iter().filter(|noted| noted.starts_with("ran")).count();
+    assert_eq!(ran, 1);
+    assert!(discord.written_by_dobby().iter().all(|message| message.pings.is_empty()));
+    let dm = discord.dm(*sam);
+    discord.wait_for_message(dm, "Done");
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_arrive_in_order_and_a_new_session_compares() {
+    let running = running().await;
+    let Running { discord, posts, sam, channel, .. } = &running;
+    posts.wait_for("compare", 1).await;
+    let message = discord.post(*sam, *channel, "one");
+    discord.edit(message, "two");
+    discord.delete(*channel, &[message]);
+    let thread = discord.thread(*channel, "synthetic");
+    discord.post(*sam, thread, "three");
+    let in_thread = format!("posted in {:?}: three", Some(*channel));
+    posts.wait_for(&in_thread, 1).await;
+    discord.delete_channel(thread);
+    posts.wait_for("channel deleted", 1).await;
+    let heard = posts.0.lock().unwrap().clone();
+    let expected = [
+        "compare",
+        "posted in None: one",
+        "edited: two",
+        "deleted: 1",
+        &in_thread,
+        "channel deleted",
+    ];
+    assert_eq!(heard, expected);
+
+    // A dropped connection goes on where it was.
+    discord.drop_connection();
+    discord.post(*sam, *channel, "four");
+    posts.wait_for("posted in None: four", 1).await;
+    assert_eq!(discord.connections(), (1, 1));
+    // A lost session can't, so everything is compared.
+    discord.go_down();
+    discord.post(*sam, *channel, "missed");
+    discord.come_back();
+    posts.wait_for("compare", 2).await;
+    assert!(!posts.0.lock().unwrap().iter().any(|noted| noted.contains("missed")));
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_public_answer_with_a_file_survives_a_rate_limit() {
+    let running = running().await;
+    let Running { discord, sam, kim, channel, .. } = &running;
+    let file = discord.upload("notes.txt", "text/plain", b"synthetic");
+    discord.fail_next("PATCH", "/webhooks/", Failure::RateLimit { seconds: 0.3 });
+    let asked = discord.command(*sam, *channel, "read", &json!({"file": file}));
+    let first = discord.answer(asked);
+    assert!(first.text.starts_with("synthetic") && first.private_to.is_none(), "{first:?}");
+    for _ in 0..200 {
+        if discord.answers(asked).len() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let seen = discord.seen_by(*kim, *channel);
+    assert_eq!(seen.len(), 2, "both parts, for everyone");
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_cannot_be_answered_does_nothing() {
+    let running = running().await;
+    let Running { discord, posts, sam, channel, .. } = &running;
+    discord.fail_next("POST", "/callback", Failure::Status(500));
+    discord.command(*sam, *channel, "post", &json!({"text": "lost"}));
+    discord.answer(discord.command(*sam, *channel, "help", &json!({})));
+    let seen = discord.written_by_dobby();
+    assert!(!seen.iter().any(|message| message.text.contains("lost")), "{seen:?}");
+    assert!(posts.0.lock().unwrap().iter().all(|noted| !noted.starts_with("ran")));
+    running.end().await;
+}

@@ -94,7 +94,9 @@ impl App {
         };
         let answer = Message::new(text);
         Ok(match caller.guild {
-            Some(guild) if sent.channel != caller.channel && to != Destination::Person(caller.user) => {
+            Some(guild)
+                if sent.channel != caller.channel && to != Destination::Person(caller.user) =>
+            {
                 answer.link(link(guild, sent)?)
             }
             _ => answer,
@@ -290,7 +292,9 @@ impl ButtonHandler for Card {
         match send_card(app, &new.action, new.card, to, call.caller).await {
             Ok(_) => Ok(Message::new("Edited. The new card is below.").into()),
             // Its buttons don't work any more, so it must not keep them.
-            Err(error) => Ok(Message::error(&error).then("\nThis card is closed: ask again.").into()),
+            Err(error) => {
+                Ok(Message::error(&error).then("\nThis card is closed: ask again.").into())
+            }
         }
     }
 }

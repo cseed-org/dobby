@@ -73,7 +73,13 @@ impl App {
     }
 }
 
-/// With simulated time, tells a test in a file up to when all scheduled work is done.
+/// With simulated time, tells a test in a file up to when all scheduled work is done: how many times
+/// it reported, and the time.
+///
+/// For each report the everyday runner looks first, because looking can add jobs for the other: it
+/// plans the schedules and tries missed changes again. The model's runner looks after it. Both look
+/// again for the next report. So once a second new report is there, both saw everything the test did
+/// before it began to wait, such as a new schedule.
 pub struct IdleReport {
     file: PathBuf,
     state: Mutex<IdleState>,
@@ -81,10 +87,11 @@ pub struct IdleReport {
 
 #[derive(Default)]
 struct IdleState {
-    /// Grows with each finished job, which may have added another.
-    finished: u64,
+    /// A look counts only if it began in the current round.
+    round: u64,
+    reports: u64,
+    /// The everyday runner found nothing due at this time, in the round before.
     everyday: Option<Timestamp>,
-    model: Option<Timestamp>,
 }
 
 impl IdleReport {
@@ -96,29 +103,39 @@ impl IdleReport {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// A finished job may have added another, for either runner.
     fn worked(&self) {
-        let mut state = self.state();
-        *state = IdleState { finished: state.finished + 1, ..IdleState::default() };
+        self.state().begin_round(None);
     }
 
-    /// `runner` looked when `finished` jobs had ended, and found nothing due at `now`.
-    fn idle(&self, runner: Runner, finished: u64, now: Timestamp) {
+    /// `runner` began to look in this round, and found nothing due at `now`.
+    fn idle(&self, runner: Runner, round: u64, now: Timestamp) {
         let mut state = self.state();
-        if state.finished != finished {
+        if state.round != round {
             return;
         }
         match runner {
-            Runner::Everyday => state.everyday = Some(now),
-            Runner::Model => state.model = Some(now),
-        }
-        if state.everyday == state.model {
-            // Not `clock.new`: the tests move the clock with that one.
-            let new = self.file.with_extension("idle.new");
-            let written = std::fs::write(&new, now.to_string());
-            if written.and_then(|()| std::fs::rename(new, &self.file)).is_err() {
-                tracing::warn!("the idle report could not be written");
+            // Not again for the same time: that would make the other's look old each time.
+            Runner::Everyday if state.everyday != Some(now) => state.begin_round(Some(now)),
+            Runner::Model if state.everyday == Some(now) => {
+                state.begin_round(None);
+                state.reports += 1;
+                // Not `clock.new`: the tests move the clock with that one.
+                let new = self.file.with_extension("idle.new");
+                let written = std::fs::write(&new, format!("{} {now}", state.reports));
+                if written.and_then(|()| std::fs::rename(new, &self.file)).is_err() {
+                    tracing::warn!("the idle report could not be written");
+                }
             }
+            Runner::Everyday | Runner::Model => {}
         }
+    }
+}
+
+impl IdleState {
+    fn begin_round(&mut self, everyday: Option<Timestamp>) {
+        self.round += 1;
+        self.everyday = everyday;
     }
 }
 
@@ -159,17 +176,19 @@ impl JobRunner {
     /// Runs the job that is due longest, and returns whether there was one. The everyday runner also
     /// plans the schedules and retries what a listener missed.
     pub async fn tick(&self, app: &Arc<App>) -> Result<bool> {
-        let finished = self.report.as_ref().map(|report| report.state().finished);
+        let round = self.report.as_ref().map(|report| report.state().round);
         let now = app.now();
         let jobs = app.services.store.jobs();
+        let mut all_retried = true;
         if self.runner == Runner::Everyday {
             let interrupted = jobs.tidy(now).await?;
             if interrupted > 0 {
                 tracing::warn!(interrupted, "jobs were cut off and may have had an effect");
             }
-            if let Err(error) = app.retry_changes().await {
+            all_retried = app.retry_changes().await.unwrap_or_else(|error| {
                 tracing::error!(%error, "changes in Discord could not be tried again");
-            }
+                false
+            });
             self.plan(app).await?;
         }
         let for_model = app.registry.jobs().filter(|spec| spec.runner == Runner::Model);
@@ -179,8 +198,8 @@ impl JobRunner {
             Runner::Model => JobNames::Only(for_model),
         };
         let Some(job) = jobs.claim(&self.owner, app.now(), LEASE, names).await? else {
-            if let (Some(report), Some(finished)) = (&self.report, finished) {
-                report.idle(self.runner, finished, now);
+            if let (Some(report), Some(round), true) = (&self.report, round, all_retried) {
+                report.idle(self.runner, round, now);
             }
             return Ok(false);
         };
@@ -266,5 +285,25 @@ impl JobRunner {
         } else {
             JobOutcome::Unknown
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_that_began_before_the_other_runner_was_done_does_not_count() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("clock.idle");
+        let report = IdleReport::new(file.clone());
+        let now = Timestamp::UNIX_EPOCH;
+        let begun = report.state().round;
+        report.idle(Runner::Everyday, begun, now);
+        report.idle(Runner::Model, begun, now);
+        assert!(!file.exists(), "it may have missed a job that the other look added");
+        let begun = report.state().round;
+        report.idle(Runner::Model, begun, now);
+        assert!(file.exists());
     }
 }

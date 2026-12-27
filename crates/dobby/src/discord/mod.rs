@@ -8,7 +8,7 @@ mod interactions;
 mod not_built;
 mod render;
 
-use crate::config::{Config, DISCORD_TOKEN};
+use crate::config::{Config, DISCORD_TOKEN, DiscordConfig};
 use client::Rest;
 use dobby_app::App;
 use dobby_core::{
@@ -35,33 +35,36 @@ struct Connection {
 impl Connection {
     /// `None` until both the token and the server are set.
     fn new(config: &Config) -> Result<Option<Self>> {
-        let (Some(token), Some(guild)) =
-            (config.secrets.get(DISCORD_TOKEN), config.discord.guild_id)
-        else {
-            return Ok(None);
-        };
+        let (token, guild) = (config.secrets.get(DISCORD_TOKEN), config.discord.guild_id);
+        let (Some(token), Some(guild)) = (token, guild) else { return Ok(None) };
+        let DiscordConfig { api_url, gateway_url, .. } = &config.discord;
+        Self::to(token.clone(), guild, api_url.as_deref(), gateway_url.clone()).map(Some)
+    }
+
+    /// The addresses are Discord's own unless they are given.
+    fn to(
+        token: SecretString,
+        guild: GuildId,
+        api_url: Option<&str>,
+        gateway_url: Option<String>,
+    ) -> Result<Self> {
         let wrong = |what| Error::new(ErrorKind::InvalidInput, what);
         let mut http = Client::builder().token(token.expose_secret().to_owned());
         let mut origin = None;
-        if let Some(address) = &config.discord.api_url {
+        if let Some(address) = api_url {
             let url = Url::parse(address).map_err(|_| wrong("reading discord.api_url"))?;
             let host = url.host_str().ok_or(wrong("reading discord.api_url"))?;
             let host = url.port().map_or(host.to_owned(), |port| format!("{host}:{port}"));
             http = http.proxy(host, url.scheme() == "http");
             origin = Some(url);
         }
-        if let Some(address) = &config.discord.gateway_url {
+        if let Some(address) = &gateway_url {
             // The library panics on an address it can't read.
             Url::parse(address).map_err(|_| wrong("reading discord.gateway_url"))?;
         }
         let http = Arc::new(http.build());
-        Ok(Some(Self {
-            rest: Rest::new(Arc::clone(&http), guild, origin)?,
-            http,
-            guild,
-            token: token.clone(),
-            gateway_url: config.discord.gateway_url.clone(),
-        }))
+        let rest = Rest::new(Arc::clone(&http), guild, origin)?;
+        Ok(Self { http, rest, guild, token, gateway_url })
     }
 
     fn token(&self) -> String {
@@ -98,3 +101,7 @@ pub async fn run(config: &Config, app: &Arc<App>, stop: watch::Receiver<bool>) -
     gateway::run(Arc::new(connection), Arc::clone(app), stop).await;
     Ok(())
 }
+
+// The simulated Discord needs Unix.
+#[cfg(all(test, unix))]
+mod tests;

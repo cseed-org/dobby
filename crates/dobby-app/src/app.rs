@@ -5,7 +5,10 @@ use dobby_core::{
     clock::Clock,
     ids::{ChannelId, GuildId, RoleId, UserId},
     output::Message,
-    ports::{Connectors, Dashboard, Discord, Model, Transcriber, discord::{Destination, MessageRef}},
+    ports::{
+        Connectors, Dashboard, Discord, Model, Transcriber,
+        discord::{Destination, MessageRef},
+    },
     redaction::Redactor,
 };
 use dobby_store::{Setting, Store};
@@ -103,9 +106,8 @@ impl App {
     pub(crate) async fn send_dm(&self, caller: Caller, message: &Message) -> Result<MessageRef> {
         let sent = self.services.discord.send(Destination::Person(caller.user), message).await;
         sent.map_err(|error| match error.kind() {
-            ErrorKind::Unreachable => error.told(
-                "Dobby couldn't send you a DM. Allow DMs from this server, then ask again.",
-            ),
+            ErrorKind::Unreachable => error
+                .told("Dobby couldn't send you a DM. Allow DMs from this server, then ask again."),
             _ => error,
         })
     }
