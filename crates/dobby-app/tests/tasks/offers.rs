@@ -9,7 +9,7 @@ use dobby_app::{
 };
 use dobby_core::{
     ErrorKind,
-    access::{AccessLevel, AccessPolicy},
+    access::AccessPolicy,
     ids::{ChannelId, MessageId, RoleId, TaskId, UserId},
     ports::{
         dashboard::{Event, EventStatus, Officer},
