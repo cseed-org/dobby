@@ -1,5 +1,5 @@
 use super::*;
-use crate::{MessageChange, testing::store};
+use crate::{MessageChange, meetings::NewMeeting, testing::store};
 use dobby_core::{ids::ChannelId, ports::discord::MessageRef};
 
 const SAM: UserId = UserId::new(1);
@@ -306,7 +306,15 @@ async fn closed_tasks_are_deleted_after_30_days() {
 #[tokio::test]
 async fn a_task_from_a_meeting_is_added_once_and_always_offered() {
     let (store, _folder) = store();
-    let meeting = store.meetings().open(SAM, None, "Weekly".into(), at(0)).await.unwrap();
+    let weekly = NewMeeting {
+        organizer: SAM,
+        place: None,
+        title: "Weekly".into(),
+        target: None,
+        started_at: at(0),
+        ends_at: at(5),
+    };
+    let meeting = store.meetings().open(weekly).await.unwrap().unwrap();
     let noted = || NewTask { meeting: Some(meeting), ..new("Book the room", SAM) };
     let key = add(&store, noted()).await;
     assert_eq!(store.tasks().add(noted(), day(TODAY), at(9)).await.unwrap(), None);
