@@ -89,7 +89,7 @@ async fn it_has_ids_and_settings_names_and_no_words() {
     do_everything(&test).await;
     let log = test.app.services.store.audit().latest(100).await.unwrap();
     let logged: BTreeSet<&str> = log.iter().map(|entry| &*entry.action).collect();
-    // One that is new belongs into `do_everything`.
+    // A new kind has no room for words either: see `audit::insert`.
     let expected = [
         "action.approve",
         "action.cancel",

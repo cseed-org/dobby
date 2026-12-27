@@ -207,6 +207,46 @@ fn a_module_without_the_test_attribute_is_noticed() {
 }
 
 #[test]
+fn the_log_of_actions_gets_no_words_of_people() {
+    // The log keeps the values of these settings, and admins see them: IDs, roles and times. Never add
+    // one that holds what people wrote, such as the welcome for new officers.
+    let expected = [
+        "access_policy",
+        "approvals_channel",
+        "digest_channel",
+        "digest_schedule",
+        "instagram.dm_relay",
+        "late_event_channel",
+        "time_zone",
+    ];
+    let (audit, settings) =
+        ("crates/dobby-store/src/audit.rs", "crates/dobby-store/src/settings.rs");
+    let mut logged = Vec::new();
+    for (name, text) in sources() {
+        if name.contains("tests/") || name.ends_with("/tests.rs") {
+            continue;
+        }
+        // Only there do its texts have to be the program's own. The migrations have a test with one.
+        let may = name == audit || name == "crates/dobby-store/src/migrations.rs";
+        assert!(may || !text.contains("INTO audit_log"), "{name} writes the log itself");
+        if name == settings {
+            // It has tests with settings of their own.
+            continue;
+        }
+        for (at, _) in text.match_indices(".logged()") {
+            let key = text[..at].trim_end().strip_suffix("\")").and_then(|text| {
+                let (before, key) = text.rsplit_once('"')?;
+                before.ends_with("Setting::new(").then(|| key.to_owned())
+            });
+            logged
+                .push(key.unwrap_or_else(|| panic!("{name}: write Setting::new(\"…\").logged()")));
+        }
+    }
+    logged.sort();
+    assert_eq!(logged, expected);
+}
+
+#[test]
 fn only_the_agent_asks_the_model() {
     // A schema goes there without redaction. Other lanes use `agent::extract`, whose schema is a
     // plain function, or tools, which a feature declares before it can read any data.

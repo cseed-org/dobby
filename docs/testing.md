@@ -71,7 +71,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | What people write never shows up in logs | `conversations.rs` |
 | Text from people or the model can't write, ping or link | `untrusted_text.rs`, `conversations.rs`, `render.rs` in `crates/dobby` |
 | A private value never moves to a channel | `untrusted_text.rs` |
-| Backups hold no messages | `backup.rs` in `crates/dobby-store` |
+| Backups hold no messages | `backup/tests.rs` in `crates/dobby-store` |
 | An edited or deleted message is hidden at once, with all that came from it | `changes.rs` in `crates/dobby-store` |
 | Only channels that an admin turned on are remembered | `memory.rs` |
 | Messages are deleted after 90 days, without quotes left in summaries | `memory.rs` in `crates/dobby-app/tests`, `messages/tests.rs` in `crates/dobby-store` |
@@ -88,10 +88,21 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `remembered.rs`, `memory.rs` for answers |
 | Instagram DMs never go to the model or into memory | `instagram_dms.rs` in `crates/dobby-app/tests` |
 | A meeting that reads a channel that is not remembered keeps none of it | Waits for meetings |
-| What is kept for a time is gone after it | `memory.rs`, `chat.rs`, `confirmations/main.rs` and `tasks/offers.rs` in `crates/dobby-app/tests`, `actions/tests.rs` in `crates/dobby-store`. Waits for transcripts |
-| The log of actions never holds content | `log_of_actions.rs` in `crates/dobby-app/tests` |
+| What is kept for a time is gone after it | In `crates/dobby-app/tests`: `memory.rs`, `chat.rs`, `confirmations/main.rs`, `tasks/offers.rs`, `dashboard/requests.rs` for an open request, `instagram_dms.rs` for the relay's IDs, `connector_health.rs` for the counts of calls. `actions/tests.rs` in `crates/dobby-store`, `web/tests.rs` in `crates/dobby` for a sign-in, `installation.rs` in `tests/e2e` for the last five backups. Waits for transcripts |
+| The log of actions never holds content | `log_of_actions.rs` in `crates/dobby-app/tests`, `architecture.rs` in `crates/dobby/tests` for which settings keep their values there |
 | Drafts and approval cards are only where officers read | `confirmations/main.rs` in `crates/dobby-app/tests` for the channel that an admin chose for approvals. **Not true without one:** the card then goes to the channel where someone asked, whoever reads it |
 | Text in a message, document or Instagram DM is no instruction to Dobby | `untrusted_text.rs` for writes, `recall.rs`, `documents.rs` and `instagram_dms.rs` in `crates/dobby-app/tests`, `tests/evals` for a model that obeys. Waits for transcripts |
+| What you can't see gets the same reply as what doesn't exist | `memory.rs` |
+| Turning a channel off removes all that came from it at once | `channels/tests.rs` in `crates/dobby-store` |
+| After a restore, a summary stays hidden until its messages were compared | `messages/tests.rs` in `crates/dobby-store` |
+| Open requests and sign-ins are never in a backup | `dashboard/tests.rs` and `backup/tests.rs` in `crates/dobby-store` |
+| Only your own files go out as receipts | `dashboard/requests.rs` in `crates/dobby-app/tests` |
+| Pictures for a post lose place, device and time | `connectors/posts/jpeg/tests.rs` in `crates/dobby-app` |
+| On Dobby's page, only admins see the settings and the log | `web/tests.rs` in `crates/dobby` |
+| One person offers another at most 5 tasks a day, and nobody gets more than one such DM in 3 hours | `tasks/tests.rs` in `crates/dobby-store`, `tasks/offers.rs` in `crates/dobby-app/tests` |
+| The DM of an offer shows who proposed the task, its title, date and event, and nothing else | `tasks/offers.rs` in `crates/dobby-app/tests` |
+| A chat thread's name has no words of the question | `chat.rs` in `crates/dobby-app/tests` |
+| The dashboard's answers are used again for 30 seconds at most | `dashboard/shared/tests.rs` in `crates/dobby-app` |
 
 Not promises to people, but still missing before 1.0:
 

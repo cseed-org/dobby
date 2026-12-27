@@ -233,6 +233,7 @@ async fn a_session_ends_after_an_hour_or_when_signing_out() {
 
     browser.cookies.clear();
     browser.sign_in(true).await;
+    assert_eq!(SESSION_LIFE.as_hours(), 1, "docs/privacy.md promises it");
     browser.test.clock.advance(SESSION_LIFE);
     browser.state("/").await;
 }

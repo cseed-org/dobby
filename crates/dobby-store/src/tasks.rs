@@ -495,10 +495,10 @@ fn record(
     db: &Connection,
     now: Timestamp,
     by: UserId,
-    action: &str,
+    action: &'static str,
     id: TaskId,
 ) -> rusqlite::Result<()> {
-    audit::insert(db, now, Some(by), action, &format!("task:{id}"), "done")
+    audit::insert(db, now, Some(by), action, ("task", id.get()), "done")
 }
 
 fn offer(db: &Connection, id: TaskId, from: UserId, to: UserId, now: Timestamp) -> Result<()> {
