@@ -123,10 +123,9 @@ impl Discord for FakeDiscord {
     async fn member(&self, person: UserId) -> Result<Option<Member>> {
         self.0.call(|state| {
             if let Some(left) = &mut state.member_lookups_left {
-                *left = left.checked_sub(1).ok_or(Error::new(
-                    ErrorKind::Unavailable,
-                    "a fake that was told to fail",
-                ))?;
+                *left = left
+                    .checked_sub(1)
+                    .ok_or(Error::new(ErrorKind::Unavailable, "a fake that was told to fail"))?;
             }
             Ok(state.members.get(&person).cloned())
         })
