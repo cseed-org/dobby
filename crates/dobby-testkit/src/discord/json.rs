@@ -1,5 +1,6 @@
 //! Discord's JSON, with every field that a strict client needs.
 
+use super::files;
 use super::world::{
     APPLICATION, Channel, DM, DOBBY, File, GUILD, PRIVATE_THREAD, Person, Posted, Role, World,
 };
@@ -94,7 +95,7 @@ pub fn thread_member(world: &World, thread: u64, person: u64) -> Value {
 }
 
 pub fn attachment(world: &World, file: &File) -> Value {
-    let url = format!("{}/attachments/{}/{}", world.address, file.id, file.name);
+    let url = files::address(world, file);
     json!({
         "id": file.id.to_string(), "filename": file.name, "size": file.bytes.len(), "url": url,
         "proxy_url": url, "content_type": file.content_type,
