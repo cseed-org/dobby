@@ -22,7 +22,12 @@ struct NotSetUp;
 
 #[async_trait]
 impl Model for NotSetUp {
-    async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
+    fn ready(&self) -> Result<()> {
         Err(Error::new(ErrorKind::NotConfigured, "asking the model"))
+    }
+
+    async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
+        self.ready()?;
+        Ok(ModelReply::default())
     }
 }

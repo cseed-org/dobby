@@ -56,9 +56,9 @@ was off run, except those that must not happen twice, such as sending a reminder
 | `"on"` | A model whose thinking can't be switched off. Dobby leaves room for it, and answers take longer |
 | `"never"` | A server that refuses the switch as an unknown setting, with a model that doesn't think |
 
-In chat, Dobby answers 20 questions an hour for each person and 300 a day for the whole club, because every question costs
-time on the endpoint. A restart starts the count again. Commands still work after that. An answer that isn't there within ten
-minutes is given up.
+In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every
+question costs time on the endpoint. A question that never went to the model doesn't count, and a restart starts the count
+again. Commands still work after that. An answer that isn't there within ten minutes is given up.
 
 ## What each officer may do
 
