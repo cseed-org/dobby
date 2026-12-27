@@ -1,7 +1,10 @@
 //! The HTML. maud escapes everything that is put in.
 
 use super::{Visitor, settings::Current, welcome};
-use dobby_app::{connectors::health::ServiceHealth, features::digest::DigestPlan};
+use dobby_app::{
+    connectors::{documents::notion_address, health::ServiceHealth},
+    features::digest::DigestPlan,
+};
 use dobby_core::{
     access::AccessLevel,
     ids::{ChannelId, RoleId},
@@ -241,6 +244,7 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
             current, "Pass Instagram DMs on to. Everyone who can read the channel sees what people outside the club write", current.relay, "Off",
         )))
         (set("welcome", "Welcome for new officers", welcome::form(&current.welcome, current.typed.as_ref())))
+        (set("notion", "Notes in Notion", notion(current)))
         (set("time-zone", "Time zone", html! {
             label {
                 "The club's time zone, such as America/Los_Angeles"
@@ -253,6 +257,23 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
         }))
     };
     frame("Settings", Some((visitor, "/settings")), &content)
+}
+
+fn notion(current: &Current) -> Markup {
+    let address = current.notion_page.as_deref().map(notion_address);
+    html! {
+        label {
+            "Link to the page that new notes go under"
+            input name="page" value=[&address] autocomplete="off";
+        }
+        @if let Some(address) = &address {
+            p { a href=(address) target="_blank" rel="noopener" { "Open it in Notion" } }
+        }
+        p class="quiet" {
+            "In Notion, share the page with the club's integration, then choose Copy link. When you save, \
+             Dobby tries to open it. Without a page, everyone has to name one for each note."
+        }
+    }
 }
 
 fn roles(current: &Current) -> Markup {

@@ -16,6 +16,7 @@ use axum::{
 };
 use dobby_app::{
     app::{ACCESS_POLICY, DEFAULT_TIME_ZONE, TIME_ZONE},
+    connectors::documents::{self, NOTION_PARENT},
     features::{
         confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::DigestPlan,
         onboarding::Welcome,
@@ -45,6 +46,8 @@ pub struct Current {
     pub late_events: Option<ChannelId>,
     pub approvals: Option<ChannelId>,
     pub relay: Option<ChannelId>,
+    /// The ID of the Notion page that new pages go under.
+    pub notion_page: Option<String>,
     pub zone: String,
     pub welcome: Welcome,
     /// What someone typed for it that was refused.
@@ -68,6 +71,7 @@ impl Current {
             late_events: settings.get(&LATE_EVENT_CHANNEL).await?,
             approvals: settings.get(&APPROVALS_CHANNEL).await?.flatten(),
             relay: site.app.dm_relay().await?,
+            notion_page: settings.get(&NOTION_PARENT).await?,
             zone: settings.get(&TIME_ZONE).await?.unwrap_or_else(|| DEFAULT_TIME_ZONE.into()),
             welcome: Welcome::read(&services.store).await?,
             typed: None,
@@ -84,6 +88,7 @@ impl Current {
             "approvals" => format!("{:?}", self.approvals),
             "relay" => format!("{:?}", self.relay),
             "welcome" => format!("{:?}", self.welcome),
+            "notion" => format!("{:?}", self.notion_page),
             _ => self.zone.clone(),
         };
         sha256(&[what, " ", &value]).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
@@ -328,6 +333,13 @@ async fn change(
         "welcome" => match Typed::of(fields).welcome().changes() {
             Err(error) if error.kind() == ErrorKind::InvalidInput => Ok(Err(error.user_text())),
             changes => changes.map(Ok),
+        },
+        "notion" => match fields.get("page") {
+            "" => Ok(Ok(vec![SettingChange::clear(&NOTION_PARENT)])),
+            link => match documents::page_from_link(&site.app, link).await {
+                Ok(id) => Ok(Ok(vec![SettingChange::set(&NOTION_PARENT, &id)?])),
+                Err(error) => Ok(Err(error.user_text())),
+            },
         },
         "time-zone" => {
             let zone = fields.get("zone");

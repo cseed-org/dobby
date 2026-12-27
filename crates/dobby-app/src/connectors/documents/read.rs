@@ -100,7 +100,7 @@ impl ReadTool for Read {
 }
 
 /// The document's text, and whether the service gave all of it.
-async fn text(app: &App, place: Place, id: &str) -> Result<(String, bool)> {
+pub async fn text(app: &App, place: Place, id: &str) -> Result<(String, bool)> {
     let (service, action, arguments) = match place {
         Place::Notion => (Service::Notion, notion::READ_PAGE, json!({"page_id": id})),
         Place::Google => (Service::GoogleDocs, docs::READ, json!({"document_id": id})),
