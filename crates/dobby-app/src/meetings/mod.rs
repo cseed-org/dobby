@@ -27,13 +27,13 @@ use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
     access::AccessLevel,
-    ids::MeetingId,
+    ids::{ChannelId, MeetingId},
     output::{Message, Visibility},
     ports::discord::{ChannelPlace, Destination, DiscordEvent, MessageRange, MessageRef},
     schedule::{MissedRun, Schedule},
 };
 use dobby_store::{
-    ClaimedJob,
+    ClaimedJob, NewJob,
     meetings::{Meeting, NewMeeting},
 };
 use jiff::{SignedDuration, Timestamp};
@@ -44,6 +44,7 @@ const ACCESS: AccessLevel = AccessLevel::Officer;
 /// Then a forgotten meeting ends by itself.
 const LONGEST: SignedDuration = SignedDuration::from_hours(3);
 const END: &str = "meeting_end";
+const END_TRIES: u32 = 5;
 
 const ENDED: &str = "**Dobby has stopped noting this meeting.** What you write from now on is not part of it. \
                      The notes go to the officer dashboard, as a draft for whoever started it.";
@@ -79,7 +80,7 @@ impl Feature for Meetings {
             when: When::OnDemand,
             missed: MissedRun::RunOnce,
             // Safe to repeat: a meeting ends once.
-            max_attempts: 5,
+            max_attempts: END_TRIES,
             runner: Runner::Everyday,
             handler: Box::new(EndForgotten),
         };
@@ -169,13 +170,6 @@ async fn start(app: &App, caller: &Caller, about: Option<&str>) -> Result<Messag
              here, or Dobby can't tell which channel this thread belongs to.",
         ));
     }
-    // Better now than at the end, when nothing could be read.
-    let readable = app.services.discord.messages(place.id, MessageRange::Latest).await;
-    readable.map_err(|error| match error.kind() {
-        ErrorKind::NotAllowed => error
-            .told("Dobby can't read this channel. Someone who manages the server can allow it."),
-        _ => error,
-    })?;
     let topic = match about {
         Some(name) => Some(about::find(app, caller.user, name).await?),
         None => None,
@@ -185,13 +179,34 @@ async fn start(app: &App, caller: &Caller, about: Option<&str>) -> Result<Messag
         Some(topic) => (topic.name, Some(topic.target)),
         None => ("Meeting".into(), None),
     };
-    let announcement = announcement(target.is_some().then(|| title.expose()), ends_at);
+    let about = match &target {
+        None => String::new(),
+        Some(target) => {
+            let is_for_officers = app.only_officers_see(caller.channel).await?;
+            if is_for_officers || about::is_public(app, caller.user, target).await {
+                format!(" about **{}**", plain(title.expose()))
+            } else {
+                " about an event".into()
+            }
+        }
+    };
+    let announcement = announcement(&about, ends_at);
     let (organizer, place) = (caller.user, Some(place));
     let new = NewMeeting { organizer, place, title, target, started_at, ends_at };
-    let Some(id) = app.services.store.meetings().open(new).await? else {
+    let end = move |id: MeetingId| {
+        Some(NewJob {
+            name: END,
+            key: format!("{END}:{id}"),
+            occurrence: ends_at,
+            run_at: ends_at,
+            payload: json!({"meeting": id}),
+            max_attempts: END_TRIES,
+        })
+    };
+    let Some(id) = app.services.store.meetings().open_with(new, end).await? else {
         return Err(refuse("A meeting is being noted here already. /meeting stop ends it."));
     };
-    if let Err(error) = announce(app, caller, id, ends_at, &announcement).await {
+    if let Err(error) = announce(app, caller, id, &announcement).await {
         app.services.store.meetings().cancel(id, app.now()).await?;
         return Err(error);
     }
@@ -202,36 +217,60 @@ async fn start(app: &App, caller: &Caller, about: Option<&str>) -> Result<Messag
     )))
 }
 
-/// Says openly that the meeting is noted. Only what is written after this message counts.
-async fn announce(
-    app: &App,
-    caller: &Caller,
-    id: MeetingId,
-    ends_at: Timestamp,
-    announcement: &Message,
-) -> Result<()> {
-    // First, so that no crash leaves a meeting that never ends.
-    app.add_job(END, format!("{END}:{id}"), ends_at, ends_at, json!({"meeting": id})).await?;
+/// Says openly that the meeting is noted. Only what is written after this message counts, and nothing older is
+/// ever read.
+async fn announce(app: &App, caller: &Caller, id: MeetingId, announcement: &Message) -> Result<()> {
     let discord = &app.services.discord;
-    let sent = discord.send(Destination::Channel(caller.channel), announcement).await;
-    let at = sent.map_err(|error| match error.kind() {
-        ErrorKind::NotAllowed => error
-            .told("Dobby can't write in this channel, so it can't tell people about the notes."),
-        _ => error,
-    })?;
-    let noted = app.services.store.meetings().announced(id, at.message).await;
-    if matches!(noted, Ok(true)) {
-        return Ok(());
-    }
+    let at = match discord.send(Destination::Channel(caller.channel), announcement).await {
+        Ok(at) => at,
+        Err(error) => {
+            // It can be there all the same.
+            if !error.kind().had_no_effect() {
+                say_not_started(app, caller.channel).await;
+            }
+            return Err(match error.kind() {
+                ErrorKind::NotAllowed => error.told(
+                    "Dobby can't write in this channel, so it can't tell people about the notes.",
+                ),
+                _ => error,
+            });
+        }
+    };
+    let began = async {
+        // Better now than at the end, when nothing could be read.
+        let page = discord.messages(caller.channel, MessageRange::After(at.message)).await;
+        page.map_err(|error| match error.kind() {
+            ErrorKind::NotAllowed => error.told(
+                "Dobby can't read this channel. Someone who manages the server can allow it.",
+            ),
+            _ => error,
+        })?;
+        let is_noted = app.services.store.meetings().announced(id, at.message).await?;
+        if is_noted {
+            Ok(())
+        } else {
+            Err(refuse("The meeting was ended before it began. Start it again."))
+        }
+    };
+    let began = began.await;
     // The channel must not go on believing it.
-    if let Err(error) = discord.edit(at, &Message::new(NOT_STARTED)).await {
+    if began.is_err()
+        && let Err(error) = discord.edit(at, &Message::new(NOT_STARTED)).await
+    {
         tracing::warn!(%error, "a wrong announcement of a meeting stays");
     }
-    noted.and(Err(refuse("The meeting was ended before it began. Start it again.")))
+    began
 }
 
-fn announcement(about: Option<&str>, ends_at: Timestamp) -> Message {
-    let about = about.map(|name| format!(" about **{}**", plain(name))).unwrap_or_default();
+/// For a channel that may have been told that a meeting is noted.
+async fn say_not_started(app: &App, channel: ChannelId) {
+    let to = Destination::Channel(channel);
+    if let Err(error) = app.services.discord.send(to, &Message::new(NOT_STARTED)).await {
+        tracing::warn!(%error, "a channel may believe that a meeting is noted");
+    }
+}
+
+fn announcement(about: &str, ends_at: Timestamp) -> Message {
     Message::new(format!(
         "**Dobby is noting this meeting{about}.** That is everything written here from now until an \
          officer uses `/meeting stop`, at the latest until <t:{0}:t> (<t:{0}:R>).\nThe text goes to the \
@@ -251,6 +290,7 @@ async fn stop(app: &App, caller: &Caller) -> Result<Message> {
     let open = meetings.open_in(caller.channel).await?.ok_or_else(nothing)?;
     let ended = meetings.end(open.id, app.now()).await?.ok_or_else(nothing)?;
     if ended.first_message.is_none() {
+        say_not_started(app, caller.channel).await;
         return Ok(Message::new(NOT_STARTED));
     }
     say_ended(app, &ended).await;
@@ -284,10 +324,13 @@ impl JobHandler for EndForgotten {
     async fn run(&self, app: &App, job: &ClaimedJob) -> Result<()> {
         let id: MeetingId = serde_json::from_value(job.payload["meeting"].clone())
             .map_err(|error| Error::internal("reading which meeting to end").caused_by(error))?;
-        if let Some(meeting) = app.services.store.meetings().end(id, app.now()).await?
-            && meeting.first_message.is_some()
-        {
-            say_ended(app, &meeting).await;
+        if let Some(meeting) = app.services.store.meetings().end(id, app.now()).await? {
+            match (meeting.first_message, meeting.place) {
+                (Some(_), _) => say_ended(app, &meeting).await,
+                // Dobby stopped between telling the channel and noting that it did.
+                (None, Some(place)) => say_not_started(app, place.id).await,
+                (None, None) => {}
+            }
         }
         // Also for one that was stopped just before Dobby was.
         work::plan(app, app.now()).await

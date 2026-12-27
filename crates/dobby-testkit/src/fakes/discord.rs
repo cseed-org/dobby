@@ -76,6 +76,8 @@ pub struct DiscordState {
     pub next_member_takes: Option<Duration>,
     /// Once this many members were looked up, every further lookup fails.
     pub member_lookups_left: Option<usize>,
+    /// Every page of messages that Dobby asked for.
+    pub pages: Vec<(ChannelId, MessageRange)>,
     /// Channels and threads whose history Dobby may not read.
     pub unreadable: BTreeSet<ChannelId>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
@@ -353,6 +355,7 @@ impl Discord for FakeDiscord {
         range: MessageRange,
     ) -> Result<Vec<PostedMessage>> {
         self.0.call(|state| {
+            state.pages.push((channel, range));
             if state.unreadable.contains(&channel) {
                 return Err(Error::new(ErrorKind::NotAllowed, "reading a channel's messages"));
             }

@@ -97,7 +97,8 @@ impl WriteNotes {
     /// Nothing of the meeting is kept when it is done, however it ended.
     async fn write_one(&self, app: &App, meeting: &Meeting, started: Instant) -> Result<Next> {
         let work = Arc::clone(self.known().entry(meeting.id).or_default());
-        let next = write(app, meeting, &mut work.lock().await, started).await?;
+        let mut own = work.lock().await;
+        let next = write(app, meeting, &mut own, started).await?;
         if matches!(next, Next::Done) {
             self.known().remove(&meeting.id);
         }
