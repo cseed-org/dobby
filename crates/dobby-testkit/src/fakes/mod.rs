@@ -8,7 +8,7 @@ mod model;
 mod transcriber;
 
 pub use connectors::{ConnectorsState, FakeConnectors};
-pub use dashboard::{DashboardState, FakeDashboard};
+pub use dashboard::{DashboardState, FakeDashboard, NoteHere};
 pub use discord::{DiscordState, FakeDiscord, SentMessage};
 pub use model::{FakeModel, ModelState};
 pub use transcriber::{FakeTranscriber, TranscriberState};

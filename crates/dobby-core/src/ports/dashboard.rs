@@ -2,11 +2,16 @@
 //! `docs/integrations.md#dobby`. The types read and write its JSON.
 
 mod changes;
+mod notes;
 mod records;
 
 pub use changes::{
-    DesignType, EventChange, Field, Invitee, MeetingChange, NewDesign, NewMeeting, NewNote,
-    NewPurchase, NoteTarget, ProjectChange, PurchaseType, Receipt, Urgency,
+    DesignType, EventChange, Field, Invitee, MeetingChange, NewDesign, NewMeeting, NewPurchase,
+    NoteTarget, ProjectChange, PurchaseType, Receipt, Urgency,
+};
+pub use notes::{
+    Certainty, Filing, MeetingNote, MeetingResult, NewMeetingNote, NoteAnswer, NoteDraft, NoteEnd,
+    NoteItem, NoteItemKind, NoteState, NoteStatus, Recording,
 };
 pub use records::{
     ChangeKind, Changed, Changes, Design, DesignNeeds, DesignStage, DesignState, Event,
@@ -71,8 +76,28 @@ pub trait Dashboard: Send + Sync {
         change: &ProjectChange,
     ) -> Result<Project>;
 
-    /// Adds an entry to an event's or project's notes.
-    async fn add_note(&self, by: Approved<'_>, note: &NewNote) -> Result<()>;
+    /// The meeting notes with this ID, if this officer started them.
+    async fn meeting_note(&self, officer: UserId, id: &str) -> Result<NoteAnswer>;
+
+    /// Makes a draft for the officer. This and the calls for meeting notes below fail with
+    /// `ErrorKind::NotBuilt` if this dashboard has none yet. After any other failure the same key is
+    /// safe to send again.
+    async fn new_meeting_note(&self, by: Filing<'_>, new: &NewMeetingNote) -> Result<NoteAnswer>;
+
+    async fn set_note_state(
+        &self,
+        by: Filing<'_>,
+        id: &str,
+        state: &NoteState,
+    ) -> Result<NoteAnswer>;
+
+    /// Another result needs another key.
+    async fn file_meeting_result(
+        &self,
+        by: Filing<'_>,
+        id: &str,
+        result: &MeetingResult,
+    ) -> Result<NoteAnswer>;
 
     async fn create_meeting(&self, by: Approved<'_>, meeting: &NewMeeting) -> Result<Meeting>;
 
