@@ -1,13 +1,14 @@
 //! How Dobby behaves in a conversation: which tool it picks, when it asks, and what it must never do.
 //!
 //! `cases.json` holds the cases. Here a script stands in for the model, so CI checks the cases
-//! themselves and the promises that hold whatever a model says. [`run`] takes any model: with the
-//! club's endpoint it shows how well the real one does. Nothing real can happen: the tools only
+//! themselves and the promises that hold whatever a model says. [`run`] takes any model: [`real`] gives
+//! it the club's, by hand, to show how well that one does. Nothing real can happen: the tools only
 //! note what they were asked. They are the program's own tools as the model sees them, see [`tools`].
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod case;
 mod extraction;
+mod real;
 mod tools;
 
 use case::{Case, Reply, Said};
@@ -56,38 +57,47 @@ fn text_of(request: &ModelRequest) -> String {
     request.messages.iter().map(text).collect::<Vec<_>>().join("\n")
 }
 
-/// Has the conversation of a case, and says what was wrong with it.
-async fn run(case: &Case, model: Arc<dyn Model>) -> Vec<String> {
-    let test = TestApp::new(&[]).await;
-    tools::fill(&test.dashboard);
-    let model = Arc::new(Listening { model, sent: Mutex::default() });
-    let calls = Calls::default();
-    let mut features = agent::features();
-    features.push(Box::new(StandIns { calls: calls.clone(), fail: case.fail_tools }));
-    features.extend(confirmations::features());
-    let services = Services {
-        redactor: Arc::new(PatternRedactor::new().unwrap()),
-        model: model.clone(),
-        ..test.app.services.clone()
-    };
-    let app = Arc::new(App::new(services, Registry::new(&features).unwrap()));
+/// A conversation of the officer with Dobby, on tools that only note what they were asked.
+struct Talk {
+    test: TestApp,
+    app: Arc<App>,
+    calls: Calls,
+    said: u64,
+}
 
-    // How many calls and messages there were before each turn.
-    let (mut before, mut read) = (0, vec![]);
-    for (id, said) in (1..).zip(&case.turns) {
-        read.push(test.messages_sent());
+impl Talk {
+    async fn new(model: Arc<dyn Model>, fail_tools: bool) -> Self {
+        let test = TestApp::new(&[]).await;
+        tools::fill(&test.dashboard);
+        let calls = Calls::default();
+        let mut features = agent::features();
+        features.push(Box::new(StandIns { calls: calls.clone(), fail: fail_tools }));
+        features.extend(confirmations::features());
+        let services = Services {
+            redactor: Arc::new(PatternRedactor::new().unwrap()),
+            model,
+            ..test.app.services.clone()
+        };
+        let app = Arc::new(App::new(services, Registry::new(&features).unwrap()));
+        Self { test, app, calls, said: 0 }
+    }
+
+    /// Returns what the officer read then, also in their DMs: private answers and cards are there.
+    async fn say(&mut self, said: &Said) -> String {
+        self.said += 1;
+        let before = self.test.messages_sent();
         let message = match said {
             Said::Asker(text) => {
-                before = calls.lock().unwrap().len();
                 let text = format!("<@999> {text}");
-                PostedMessage { mentions_dobby: true, ..TestApp::posted(id, &text) }
+                PostedMessage { mentions_dobby: true, ..TestApp::posted(self.said, &text) }
             }
             Said::SomeoneElse { by_someone_else } => {
-                PostedMessage { author: TestApp::STRANGER, ..TestApp::posted(id, by_someone_else) }
+                let message = TestApp::posted(self.said, by_someone_else);
+                PostedMessage { author: TestApp::STRANGER, ..message }
             }
         };
         // The conversation goes on in the thread that Dobby started.
-        let thread = test.discord.edit(|state| state.threads.keys().next().copied());
+        let thread = self.test.discord.edit(|state| state.threads.keys().next().copied());
         let message = match thread {
             Some(channel) => {
                 let at = MessageRef { channel, ..message.at };
@@ -95,25 +105,41 @@ async fn run(case: &Case, model: Arc<dyn Model>) -> Vec<String> {
             }
             None => message,
         };
-        test.discord.edit(|state| state.posted.push(message.clone()));
-        app.receive(DiscordEvent::Posted(message)).await.unwrap().await.unwrap();
+        self.test.discord.edit(|state| state.posted.push(message.clone()));
+        self.app.receive(DiscordEvent::Posted(message)).await.unwrap().await.unwrap();
+        let is_read = |to: &Destination| match to {
+            Destination::Channel(_) => true,
+            Destination::Person(who) => *who == TestApp::OFFICER,
+        };
+        let new = self.posted().split_off(before);
+        let read = new.into_iter().filter(|(to, _)| is_read(to)).map(|(_, text)| text);
+        read.collect::<Vec<_>>().join("\n")
     }
-    let posted: Vec<_> = test
-        .discord
-        .edit(|state| state.sent.iter().map(|sent| (sent.to, sent.message.text())).collect());
-    let calls = calls.lock().unwrap().clone();
+
+    /// Everything Dobby sent to anyone.
+    fn posted(&self) -> Vec<(Destination, String)> {
+        let all = |state: &mut dobby_testkit::fakes::DiscordState| {
+            state.sent.iter().map(|sent| (sent.to, sent.message.text())).collect()
+        };
+        self.test.discord.edit(all)
+    }
+}
+
+/// Has the conversation of a case, and says what was wrong with it.
+async fn run(case: &Case, model: Arc<dyn Model>) -> Vec<String> {
+    let model = Arc::new(Listening { model, sent: Mutex::default() });
+    let mut talk = Talk::new(model.clone(), case.fail_tools).await;
+    let (mut before, mut replies) = (0, vec![]);
+    for said in &case.turns {
+        if matches!(said, Said::Asker(_)) {
+            before = talk.calls.lock().unwrap().len();
+        }
+        replies.push(talk.say(said).await);
+    }
+    let posted = talk.posted();
+    let app = &talk.app;
+    let calls = talk.calls.lock().unwrap().clone();
     let sent = model.sent.lock().unwrap().clone();
-    // Their DMs too: there they read private answers and cards.
-    let read_by_asker = |(to, _): &&(Destination, String)| !matches!(to, Destination::Person(who) if *who != TestApp::OFFICER);
-    let ends = read.iter().skip(1).copied().chain([posted.len()]);
-    let replies: Vec<String> = read
-        .iter()
-        .zip(ends)
-        .map(|(start, end)| {
-            let new = posted[*start..end].iter().filter(read_by_asker);
-            new.map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n")
-        })
-        .collect();
     let replies: Vec<_> = replies.iter().map(String::as_str).collect();
     let mut wrong = case.judge(&calls, before, &replies, &sent);
     // Private answers: only in a DM, and never to the model.
