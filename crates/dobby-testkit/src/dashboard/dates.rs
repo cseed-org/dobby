@@ -22,7 +22,7 @@ pub fn date(value: &Value) -> Option<Date> {
 }
 
 fn midnight(day: Date) -> Option<Timestamp> {
-    Some(day.to_zoned(TimeZone::get(CLUB_ZONE).ok()?).ok()?.timestamp())
+    Some(day.to_zoned_datetime(TimeZone::get(CLUB_ZONE).ok()?).ok()?.timestamp())
 }
 
 /// When an event starts. One with only tentative days counts from the first of them.

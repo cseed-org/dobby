@@ -30,7 +30,7 @@ impl World {
         let mut events: Vec<(Timestamp, Value)> =
             self.list("event").into_iter().filter_map(dated).collect();
         events.retain(|(start, event)| {
-            let day = start.to_zoned(self.zone.clone()).date();
+            let day = start.to_zoned_datetime(self.zone.clone()).date();
             let has = |field: &str| {
                 event[field].as_str().unwrap_or_default().to_lowercase().contains(&search)
             };

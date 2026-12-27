@@ -512,7 +512,7 @@ impl World {
         if sent["expenseAccountId"] != "account-1" || sent["fundId"] != "fund-1" {
             return Err(wrong("an account or fund that was not offered"));
         }
-        let today = self.now.to_zoned(self.zone.clone()).date();
+        let today = self.now.to_zoned_datetime(self.zone.clone()).date();
         if day(&sent, "neededBy")?.is_some_and(|day| day < today) {
             return Err(invalid());
         }
