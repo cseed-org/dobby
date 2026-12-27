@@ -304,8 +304,9 @@ fn check(
     let about = item.about.into_iter().filter_map(|name| short(Some(name)).filter(named));
     let about: Vec<String> = about.collect();
     // Somebody can be called April, and an event the March mixer.
-    let names = writers.iter().map(|name| name.expose()).chain(about.iter().map(String::as_str));
+    let names = writers.iter().map(|name| name.expose());
     let days = std::iter::once(&*proof).chain(names).collect::<Vec<_>>().join("\n");
+    let events: Vec<_> = about.iter().map(String::as_str).collect();
     // The model may quote "book the gym" from "don't book the gym".
     let said: Vec<_> =
         item.sources.iter().filter_map(|quote| sentence(sources, pieces, quote)).collect();
@@ -314,7 +315,7 @@ fn check(
         // It may say the opposite. Their own words can't.
         in_their_words(&said, speakers)
     } else if has_numbers_of(&text, &proof)
-        && has_days_of(&text, &days)
+        && has_days_of(&text, &days, &events)
         && !names_another(&text, &proof, &writers, &everyone)
     {
         (text, false)
@@ -516,9 +517,12 @@ pub async fn write(
 /// found, and what it has no line for is counted. Without any line, what was found stands for itself.
 fn apply(found: &Notes, written: Written, people: &[&Sensitive]) -> Notes {
     // Nothing that wasn't found, above all nobody who has to do it.
-    let says_no_more = |text: &str, proof: &str| {
+    let says_no_more = |text: &str, proof: &str, items: &[&Item]| {
+        let about = items.iter().flat_map(|item| &item.about);
+        let names: Vec<_> =
+            about.flat_map(|it| [it.called.as_deref(), it.name()]).flatten().collect();
         has_numbers_of(text, proof)
-            && has_days_of(text, proof)
+            && has_days_of(text, proof, &names)
             && !names_another(text, &normal(proof), &[], people)
     };
     let all = || found.sections.iter().flat_map(|section| &section.items);
@@ -548,7 +552,7 @@ fn apply(found: &Notes, written: Written, people: &[&Sensitive]) -> Notes {
             && names.all(|name| has(&text, name) || !has(&item.text, name))
             && (names_one_of(&text, &item.about) || !is_vague(&text) || is_vague(&item.text))
             && text.chars().count() <= item.text.chars().count().max(MAX_NAME_CHARS)
-            && says_no_more(&text, &item.all())
+            && says_no_more(&text, &item.all(), &[item])
             && is_negated(&text) == is_negated(&item.text);
         let text = if is_good { text } else { item.text.clone() };
         section.items.push(Item { text, ..item.clone() });
@@ -570,7 +574,7 @@ fn apply(found: &Notes, written: Written, people: &[&Sensitive]) -> Notes {
             // It stands on top without a mark, so nothing in it may be open.
             && sources.iter().all(|item| item.status == Status::Decided && !item.is_quoted)
             && count(text) <= MAX_SUMMARY_WORDS
-            && says_no_more(text, &proof)
+            && says_no_more(text, &proof, &sources)
             && is_negated(text) == is_negated(&proof)
     });
     Notes { summary, sections }.without_points()

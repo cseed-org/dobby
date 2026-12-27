@@ -153,23 +153,38 @@ fn a_quote_is_read_with_its_whole_sentence() {
 }
 
 #[test]
-fn what_stands_under_a_heading_is_read_with_it() {
+fn a_heading_counts_for_its_list_and_what_stands_right_under_it() {
     let heading = "We are not doing these this year:";
+    let mixer = "The mixer is on the lawn";
     for (text, quote, whole) in [
+        // A list.
         ("{}\n- book the gym\n- rent the hall", "book the gym", "{} - book the gym"),
         ("{}\n- book the gym\n- rent the hall", "rent the hall", "{} - rent the hall"),
         ("{}\n\n- book the gym", "book the gym", "{} - book the gym"),
-        ("Ok. **{}**\n\nBook the gym. Bye", "book the gym", "**{}** Book the gym."),
+        ("{}\n- the gala\n\n- book the gym", "book the gym", "{} - book the gym"),
+        ("{}\n- the gala is\ntoo big", "too big", "{} - the gala is too big"),
+        // A nested one, and more on one of its items.
         ("{}\n- venues:\n  - book the gym", "book the gym", "{} - venues: - book the gym"),
-        // Another heading, and what stands beside one.
+        ("{}\n- venues:\n  - a bus\n- book the gym", "book the gym", "{} - book the gym"),
+        ("- never:\n  - a bus\n- book the gym", "book the gym", "- book the gym"),
+        ("{}\n- a bus\n\n  Too big\n- book the gym", "book the gym", "{} - book the gym"),
+        // The paragraph right under it.
+        ("Ok. **{}**\n\nBook the gym. Bye", "book the gym", "**{}** Book the gym."),
+        // Any other paragraph.
+        ("{}\n- the gala\n- the retreat\n\n[].", mixer, "[]."),
+        ("{}\n- the gala\n- the retreat\n[].", mixer, "[]."),
+        ("{}\n- the gala\n\nToo bad.\n\n[].", mixer, "[]."),
+        ("{}\n\na DJ\n\n[]", mixer, "[]"),
+        ("{}\n- the gala\n\nToo bad.\n\n- []", mixer, "- []"),
+        // Two lists.
         (
             "{}\n- a bus\n\nThis we do:\n- book the gym",
             "book the gym",
             "This we do: - book the gym",
         ),
-        ("- never:\n  - a bus\n- book the gym", "book the gym", "- book the gym"),
+        ("This we do:\n- a bus\n\n{}\n- book the gym", "book the gym", "{} - book the gym"),
     ] {
-        let [text, whole] = [text, whole].map(|it| it.replace("{}", heading));
+        let [text, whole] = [text, whole].map(|it| it.replace("{}", heading).replace("[]", mixer));
         assert_eq!(sentences(&text, quote), whole, "{text}");
     }
 }
@@ -207,15 +222,31 @@ fn weekdays_and_months_are_compared_like_numbers() {
         ("They sat there", "on Sun"),
         ("May need a bigger room", "we could need a bigger room"),
     ] {
-        assert!(has_days_of(text, proof), "{text} | {proof}");
+        assert!(has_days_of(text, proof, &[]), "{text} | {proof}");
     }
     for (text, proof) in [
         ("It moves to Friday", "it moves to thursday"),
         ("On May 4", "on june 4"),
         ("May 4 is the day", "june 4 is the day"),
         ("Moves to May", "it moves"),
+        ("May works best for the fair", "june works best for the fair"),
         ("In december", "later"),
     ] {
-        assert!(!has_days_of(text, proof), "{text} | {proof}");
+        assert!(!has_days_of(text, proof, &[]), "{text} | {proof}");
+    }
+}
+
+#[test]
+fn a_day_in_the_name_of_an_event_is_not_compared() {
+    let names = ["friday social", "March mixer", "!"];
+    for (text, proof, is_proven) in [
+        ("The Friday social moves to Thursday", "it moves to thursday", true),
+        ("The Friday social's room", "the gym", true),
+        ("The March mixer is in April", "that is in april", true),
+        ("The Friday social moves to Friday", "it moves to thursday", false),
+        ("The Friday social moves to Friday", "the friday social moves to thursday", false),
+        ("The mixer is in March", "the march mixer is in april", false),
+    ] {
+        assert_eq!(has_days_of(text, proof, &names), is_proven, "{text} | {proof}");
     }
 }

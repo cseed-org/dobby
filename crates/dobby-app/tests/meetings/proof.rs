@@ -169,3 +169,37 @@ async fn a_day_in_the_name_of_an_event_is_no_date() {
     assert!(filed.contains("Founder Friday gets pizza") && !filed.contains("April"), "{filed}");
     assert!(filed.contains("1 more could not be proven"), "{filed}");
 }
+
+#[tokio::test]
+async fn what_follows_a_list_is_not_turned_into_its_opposite() {
+    let test = world().await;
+    let list =
+        "We are not doing these this year:\n- the gala\n- the retreat\n\nThe mixer is on the lawn.";
+    let text = "The mixer is on the lawn";
+    held(&test, None, &[("Sam", list)]).await;
+    end(&test).await;
+    found(&test, &[item("decision", "decided", text, None, 1, text)]);
+    written(&test, "", &[(1, text)]);
+    write(&test).await;
+    assert_eq!(filed(&test), ["".to_owned(), format!("[] decision: {text}")]);
+}
+
+#[tokio::test]
+async fn the_name_of_an_event_proves_no_day_for_it() {
+    let test = world().await;
+    let said = [("Sam", "next is the friday social"), ("Raj", "it moves to thursday")];
+    held(&test, None, &said).await;
+    end(&test).await;
+    let moved = |day: &str| {
+        let text = format!("The Friday social moves to {day}");
+        item("change", "decided", &text, Some("friday social"), 2, "it moves to thursday")
+    };
+    found(&test, &[moved("Friday"), moved("Thursday")]);
+    // The shorter wording can't bring it in either.
+    written(&test, "", &[(1, "The Friday social moves to Friday")]);
+    write(&test).await;
+    let filed = filed(&test).join("\n");
+    assert!(filed.contains("The Friday social moves to Thursday"), "{filed}");
+    assert!(!filed.contains("moves to Friday"), "{filed}");
+    assert!(filed.contains("1 more could not be proven"), "{filed}");
+}
