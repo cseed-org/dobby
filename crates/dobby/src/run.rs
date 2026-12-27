@@ -1,4 +1,4 @@
-use crate::{config::Config, discord, health, wiring};
+use crate::{config::Config, discord, health, lock::DataLock, wiring};
 use dobby_app::jobs::{IdleReport, JobRunner, Runner};
 use dobby_core::{Error, Result};
 use dobby_store::Store;
@@ -10,6 +10,8 @@ const LAST_WORK: Duration = Duration::from_secs(20);
 
 /// `docs/privacy.md` says how soon deleted words are gone from the search index.
 const SWEEP_EVERY: Duration = Duration::from_mins(10);
+/// After one that failed, for example because a backup was reading.
+const SWEEP_AGAIN: Duration = Duration::from_mins(1);
 
 /// Runs one future to its end, for commands that are not async.
 pub fn block_on<T>(future: impl Future<Output = T>) -> Result<T> {
@@ -28,10 +30,17 @@ pub fn run(config: &Config) -> Result<()> {
 async fn serve(config: &Config) -> Result<()> {
     // Before anything else, so a signal during startup is not lost.
     let signal = stop_signal()?;
+    let _lock = DataLock::take(&config.data_dir)?;
+    if let Err(error) = Store::remove_unfinished_restore(&config.database()) {
+        tracing::error!(%error, "a restore was stopped halfway, and its copy is still there");
+    }
     let store = Store::open(&config.database())?;
     let app = wiring::app(config, store.clone())?;
     for what in config.simulated() {
         tracing::warn!("{what}: for tests only");
+    }
+    if let Some(text) = config.simulation.panic.clone() {
+        let _ = tokio::spawn(async move { simulate_a_bug(text) }).await;
     }
     let interrupted = store.actions().recover(app.now()).await?;
     if !interrupted.is_empty() {
@@ -66,10 +75,14 @@ async fn serve(config: &Config) -> Result<()> {
     let sweeping = async {
         let mut stopping = stopping.clone();
         while !*stopping.borrow() {
-            if let Err(error) = store.sweep().await {
-                tracing::error!(%error, "deleted words may still be in the search index");
-            }
-            if let Ok(Err(_)) = tokio::time::timeout(SWEEP_EVERY, stopping.changed()).await {
+            let pause = match store.sweep().await {
+                Ok(()) => SWEEP_EVERY,
+                Err(error) => {
+                    tracing::error!(%error, "deleted words may still be in the search index");
+                    SWEEP_AGAIN
+                }
+            };
+            if let Ok(Err(_)) = tokio::time::timeout(pause, stopping.changed()).await {
                 return;
             }
         }
@@ -103,6 +116,12 @@ async fn serve(config: &Config) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Only with `simulation.panic`: a test checks that the panic hook hides the text.
+#[expect(clippy::panic, reason = "it is there to panic")]
+fn simulate_a_bug(text: String) {
+    std::panic::panic_any(text)
 }
 
 #[cfg(unix)]

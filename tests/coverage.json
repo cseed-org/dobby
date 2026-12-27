@@ -36,6 +36,7 @@
     "crates/dobby-store/src/channels.rs": 95,
     "crates/dobby-store/src/messages.rs": 95,
     "crates/dobby-store/src/messages/removal.rs": 95,
+    "crates/dobby-store/src/restore.rs": 95,
     "crates/dobby-store/src/tasks.rs": 95,
     "crates/dobby-store/src/tasks/reminders.rs": 95,
     "crates/dobby-store/src/tasks/removal.rs": 95,

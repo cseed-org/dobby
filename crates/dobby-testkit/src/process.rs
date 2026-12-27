@@ -22,7 +22,7 @@ fn own_address() -> SocketAddr {
     SocketAddr::from((ip, port))
 }
 
-/// What the program reports when nothing is due and it answers nobody.
+/// What the program reports when nothing is due and no answer to a message is under way.
 struct Idle {
     /// How many times it did so.
     reports: u64,
@@ -53,7 +53,7 @@ impl DobbyProcess {
             path("clock"),
         );
         fs::write(folder.path().join("dobby.toml"), text).unwrap();
-        let process =
+        let mut process =
             Self { program: program.into(), folder, environment: Vec::new(), running: None };
         process.set_time("2026-12-26T12:00:00Z");
         process
@@ -73,7 +73,7 @@ impl DobbyProcess {
     /// Moves the program's clock. While it runs, this first waits until it has seen everything that
     /// was stored before the call, such as a new schedule, and afterwards until all scheduled work
     /// that is due at the new time has ended. So a test can also see what did not happen.
-    pub fn set_time(&self, time: &str) {
+    pub fn set_time(&mut self, time: &str) {
         if self.running.is_some() {
             // The next report may rest on a look from before this call; the one after it does not.
             let seen = self.idle_report().map_or(0, |idle| idle.reports);
@@ -88,8 +88,10 @@ impl DobbyProcess {
     }
 
     /// Waits until the program has heard this message or a later one since it started, and has
-    /// answered all it heard. Afterwards, an answer that isn't there never comes.
-    pub fn wait_until_heard(&self, message: MessageId) {
+    /// answered every message it heard. Afterwards, an answer that isn't there doesn't come at this
+    /// time. Work that failed can still be tried again after [`set_time`](Self::set_time).
+    /// It waits for answers to commands, buttons and forms too, but only for those that Dobby has heard.
+    pub fn wait_until_heard(&mut self, message: MessageId) {
         self.wait_until_idle(1, message.get());
     }
 
@@ -106,12 +108,14 @@ impl DobbyProcess {
 
     /// Until the program has made this many reports, and the last is for the time it is now and for
     /// this message or a later one.
-    fn wait_until_idle(&self, reports: u64, heard: u64) {
+    fn wait_until_idle(&mut self, reports: u64, heard: u64) {
         let clock = fs::read_to_string(self.folder.path().join("clock")).unwrap();
         let now: Timestamp = clock.trim().parse().unwrap();
         let started = Instant::now();
         let fits = |idle: Idle| idle.reports >= reports && idle.time == now && idle.heard >= heard;
         while !self.idle_report().is_some_and(fits) {
+            let ended = self.running.as_mut().and_then(|child| child.try_wait().unwrap());
+            assert!(ended.is_none(), "it ended while the test waited for it:\n{}", self.log());
             let what = "it is still working, or never heard of the message";
             assert!(started.elapsed() < PATIENCE, "{what}:\n{}", self.log());
             thread::sleep(Duration::from_millis(5));
@@ -199,5 +203,21 @@ impl Drop for DobbyProcess {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "it ended while the test waited for it")]
+    fn a_program_that_ends_is_not_called_busy() {
+        let program = std::env::current_exe().unwrap();
+        let mut process = DobbyProcess::new(program.to_str().unwrap(), "");
+        // Lists these tests and ends, without a report.
+        let short = Command::new(program).arg("--list").stdout(Stdio::null()).spawn();
+        process.running = Some(short.unwrap());
+        process.wait_until_idle(1, 0);
     }
 }

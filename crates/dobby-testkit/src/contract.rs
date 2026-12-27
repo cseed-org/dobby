@@ -111,9 +111,24 @@ pub async fn connectors(port: &dyn Connectors) {
     }
 }
 
-/// The event `e1`, the event `e2` without a lead and the project `p1` exist, and the officer has nothing yet. `stranger` has no
-/// account on the dashboard.
-pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) {
+/// What is on the dashboard before [`dashboard`] begins, by its ID there. The officer has no requests.
+pub struct OnDashboard {
+    pub officer: UserId,
+    /// Has no account.
+    pub stranger: UserId,
+    /// With a lead, a team, a start and a place. Not from 12 to 20 January 2027, and nothing else is.
+    pub event: String,
+    pub event_without_lead: String,
+    /// The only one.
+    pub project: String,
+    pub team: String,
+}
+
+pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
+    let OnDashboard {
+        officer, stranger, event: id, event_without_lead, project: project_id, ..
+    } = there;
+    let (officer, stranger) = (*officer, *stranger);
     let reader = Reader::Officer(officer);
     let by = |key| Approved::new(officer, key);
     let start = port.changes(None).await.unwrap();
@@ -122,8 +137,8 @@ pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) 
     let officers = port.officers().await.unwrap();
     assert!(officers.iter().any(|known| known.discord_id == Some(officer) && known.active));
 
-    let event = port.event(reader, "e1").await.unwrap().unwrap();
-    assert_eq!(port.event(Reader::Dobby, "e1").await.unwrap().unwrap(), event);
+    let event = port.event(reader, id).await.unwrap().unwrap();
+    assert_eq!(port.event(Reader::Dobby, id).await.unwrap().unwrap(), event);
     assert_eq!(port.event(reader, "no-such-event").await.unwrap(), None);
     let all = EventQuery { when: EventTime::All, ..EventQuery::default() };
     assert!(port.events(reader, &all).await.unwrap().contains(&event));
@@ -137,40 +152,45 @@ pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) 
         ..EventChange::default()
     };
     let seen = &event.updated_at;
-    let changed = port.change_event(by("contract-01"), "e1", seen, &change).await.unwrap();
+    let changed = port.change_event(by("contract-01"), id, seen, &change).await.unwrap();
     assert_eq!(changed.name.expose(), "Synthetic picnic");
     assert_eq!((changed.location.clone(), changed.capacity), (None, Some(40)));
-    let again = port.change_event(by("contract-01"), "e1", seen, &change).await.unwrap();
+    let again = port.change_event(by("contract-01"), id, seen, &change).await.unwrap();
     assert_eq!(again, changed, "a repeated key changes nothing");
-    let overtaken = port.change_event(by("contract-02"), "e1", seen, &change).await.unwrap_err();
+    let overtaken = port.change_event(by("contract-02"), id, seen, &change).await.unwrap_err();
     assert_eq!(overtaken.kind(), ErrorKind::Conflict, "it is no longer as it was seen");
     let other = EventChange { name: Some("Other".into()), ..EventChange::default() };
-    let reused = port.change_event(by("contract-01"), "e1", &changed.updated_at, &other).await;
+    let reused = port.change_event(by("contract-01"), id, &changed.updated_at, &other).await;
     assert_eq!(reused.unwrap_err().kind(), ErrorKind::Conflict, "a key is for one change");
 
-    let reused = port.change_event(by("contract-01"), "e1", &changed.updated_at, &change).await;
+    let reused = port.change_event(by("contract-01"), id, &changed.updated_at, &change).await;
     assert_eq!(reused.unwrap_err().kind(), ErrorKind::Conflict, "what was seen belongs to it");
     let (day, seen) = (Field::To(civil::date(2027, 1, 9)), &changed.updated_at);
     let both = EventChange { tentative_from: day, tentative_to: day, ..EventChange::default() };
     for (key, wrong) in [("contract-05", EventChange::default()), ("contract-06", both)] {
-        let refused = port.change_event(by(key), "e1", seen, &wrong).await.unwrap_err();
+        let refused = port.change_event(by(key), id, seen, &wrong).await.unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::InvalidInput);
     }
-    let unled = port.event(reader, "e2").await.unwrap().unwrap().updated_at;
-    let refused = port.change_event(by("contract-07"), "e2", &unled, &change).await.unwrap_err();
+    let unled = port.event(reader, event_without_lead).await.unwrap().unwrap().updated_at;
+    let refused = port
+        .change_event(by("contract-07"), event_without_lead, &unled, &change)
+        .await
+        .unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::InvalidInput, "it needs a lead first");
 
     let project = port.projects(reader).await.unwrap().remove(0);
     let change = ProjectChange { stage: Some("Shipped".into()), ..ProjectChange::default() };
-    let changed =
-        port.change_project(by("contract-03"), "p1", &project.updated_at, &change).await.unwrap();
+    let changed = port
+        .change_project(by("contract-03"), project_id, &project.updated_at, &change)
+        .await
+        .unwrap();
     assert_eq!(changed.stage, "Shipped");
 
-    meetings(port, officer).await;
-    requests(port, officer).await;
+    meetings(port, there).await;
+    requests(port, there).await;
 
     let refusals = [
-        port.event(Reader::Officer(stranger), "e1").await.unwrap_err(),
+        port.event(Reader::Officer(stranger), id).await.unwrap_err(),
         port.purchases(stranger).await.unwrap_err(),
         port.submit_purchase(Approved::new(stranger, "contract-04"), "x").await.unwrap_err(),
     ];
@@ -179,7 +199,8 @@ pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) 
     }
 }
 
-async fn meetings(port: &dyn Dashboard, officer: UserId) {
+async fn meetings(port: &dyn Dashboard, there: &OnDashboard) {
+    let officer = there.officer;
     let by = |key| Approved::new(officer, key);
     let reader = Reader::Officer(officer);
     let at = |text: &str| Some(Moment::parse(text).unwrap());
@@ -192,7 +213,7 @@ async fn meetings(port: &dyn Dashboard, officer: UserId) {
         ends_at: at("2027-01-12T19:00:00Z"),
         tentative_from: None,
         tentative_to: None,
-        invitees: vec![Invitee::Subteam("t1".into())],
+        invitees: vec![Invitee::Subteam(there.team.clone())],
         send_invites: true,
     };
     let meeting = port.create_meeting(by("contract-10"), &new).await.unwrap();
@@ -217,7 +238,8 @@ async fn meetings(port: &dyn Dashboard, officer: UserId) {
     assert_eq!(port.calendar(reader, from, to).await.unwrap(), []);
 }
 
-async fn requests(port: &dyn Dashboard, officer: UserId) {
+async fn requests(port: &dyn Dashboard, there: &OnDashboard) {
+    let officer = there.officer;
     let by = |key| Approved::new(officer, key);
     let options = port.request_options(officer).await.unwrap();
     let new = NewPurchase {
@@ -230,7 +252,7 @@ async fn requests(port: &dyn Dashboard, officer: UserId) {
         tax_ship_cents: 100,
         expense_account_id: options.expense_accounts[0].id.clone(),
         fund_id: options.funds[0].id.clone(),
-        event_id: Some("e1".into()),
+        event_id: Some(there.event.clone()),
         justification: "For the mixer".into(),
         needed_by: Some(civil::date(2027, 1, 12)),
         submit: false,

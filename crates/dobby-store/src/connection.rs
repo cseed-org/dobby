@@ -1,6 +1,6 @@
 //! Opening the file, and the threads that own a connection each.
 
-use crate::DbContext;
+use crate::{DbContext, file_error};
 use dobby_core::{Error, Result};
 use rusqlite::Connection;
 use std::{
@@ -55,8 +55,7 @@ pub(crate) fn create_private(path: &Path) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path).map(drop).map_err(|error| {
-        Error::internal("creating the database file: check the data folder's owner")
-            .caused_by(error)
+        file_error("creating the database file: check the data folder's owner", error)
     })
 }
 

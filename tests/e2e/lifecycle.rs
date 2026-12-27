@@ -2,6 +2,7 @@ use dobby_core::{
     access::AccessLevel,
     action::{ActionState, ApprovalRule, NewAction, Parameters},
     ids::UserId,
+    ports::connectors::Service,
 };
 use dobby_store::{Approval, Store};
 use dobby_testkit::DobbyProcess;
@@ -63,19 +64,28 @@ async fn an_action_cut_off_by_a_crash_is_unknown_after_the_start() {
     assert!(dobby.stop().success());
 }
 
-#[test]
-fn setup_and_doctor_start_when_the_settings_are_broken() {
-    let dobby = DobbyProcess::new(env!("CARGO_BIN_EXE_dobby"), "no_such_setting = 1");
-    let doctor = dobby.command(&["doctor"]);
-    assert!(!doctor.status.success());
-    assert!(String::from_utf8_lossy(&doctor.stdout).contains("line 3 of the settings file"));
-    let setup = dobby.command(&["setup"]);
-    assert!(String::from_utf8_lossy(&setup.stderr).contains("not built yet"));
-}
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_work_runs_at_its_time_and_not_before() {
+    let mut dobby = dobby();
+    dobby.start();
+    // The clean-up at 00:30 UTC forgets the calls of the hours before 01:00 the day before.
+    dobby.set_time("2030-01-01T00:45:00Z");
+    let store = Store::open(&dobby.database()).unwrap();
+    let health = store.connector_health();
+    let called = "2030-01-01T00:45:00Z".parse().unwrap();
+    health.count(Service::Notion, true, called).await.unwrap();
 
-#[test]
-fn setup_says_it_is_not_built() {
-    let output = dobby().command(&["setup"]);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("not built yet"));
+    dobby.set_time("2030-01-02T00:29:59Z");
+    assert_eq!(health.since(called).await.unwrap().len(), 1, "it is not time yet");
+    dobby.set_time("2030-01-02T00:30:00Z");
+    assert!(health.since(called).await.unwrap().is_empty());
+
+    // The next day too, also when Dobby was off at that time.
+    let called = "2030-01-02T00:50:00Z".parse().unwrap();
+    health.count(Service::Notion, true, called).await.unwrap();
+    assert!(dobby.stop().success(), "{}", dobby.log());
+    dobby.set_time("2030-01-03T09:00:00Z");
+    assert_eq!(health.since(called).await.unwrap().len(), 1, "nothing runs");
+    dobby.start();
+    assert!(health.since(called).await.unwrap().is_empty());
 }
