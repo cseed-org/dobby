@@ -21,7 +21,10 @@ pub struct Extraction {
     /// What the fields mean.
     pub instructions: &'static str,
     /// JSON Schema of an object, with `additionalProperties: false` and every property required.
-    pub schema: Value,
+    ///
+    /// A plain function, so that nothing but code decides what is in it: a schema goes to the model
+    /// without redaction.
+    pub schema: fn() -> Value,
     pub max_tokens: u32,
 }
 
@@ -37,7 +40,7 @@ pub async fn extract<T: DeserializeOwned>(
     shown_to: Audience,
 ) -> Result<T> {
     let rules = [RedactedText::fixed(RULES), RedactedText::fixed(task.instructions)];
-    let output = OutputFormat::Json { name: task.name, schema: task.schema.clone() };
+    let output = OutputFormat::Json { name: task.name, schema: (task.schema)() };
     let rules = RedactedText::join(&rules, "\n\n");
     fields(app, rules, text, output, task.max_tokens, (scope, shown_to)).await
 }

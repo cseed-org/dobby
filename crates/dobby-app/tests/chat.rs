@@ -328,10 +328,15 @@ async fn private_values_come_back_and_invented_ones_do_not() {
     let registry = Registry::new(&agent::features()).unwrap();
     let echo = Chat { test: chat.test, app: Arc::new(App { services, registry }) };
     assert_eq!(echo.ask(1, "write to robin@example.org").await, "write to robin@example.org");
+    // Their own link comes back as a link made by code.
+    let answer = echo.ask(2, "open https://example.org/form now").await;
+    assert_eq!(answer, "open  [1](<https://example.org/form>) now");
 
     let chat = Chat::new(vec![]).await;
     chat.model_says([says("Write to [[email:00000001:1]]")]);
-    assert!(chat.ask(1, "hi").await.contains("can't show that answer"));
+    assert!(chat.ask(1, "hi").await.contains("empty-handed"));
+    chat.model_says([says("A matrix: [[1, 2], [3, 4]]")]);
+    assert_eq!(chat.ask(2, "show a matrix").await, "A matrix: [[1, 2], [3, 4]]");
 }
 
 #[tokio::test(start_paused = true)]

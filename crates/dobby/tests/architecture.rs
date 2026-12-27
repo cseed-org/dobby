@@ -127,6 +127,20 @@ fn only_the_models_client_says_what_the_model_wrote() {
 }
 
 #[test]
+fn only_the_agent_asks_the_model() {
+    // A schema goes there without redaction. Other lanes use `agent::extract`, whose schema is a
+    // plain function, or tools, which a feature declares before it can read any data.
+    let allowed = ["crates/dobby-app/src/agent/", "crates/dobby-core/src/ports/model.rs"];
+    for (name, text) in sources() {
+        let is_test = name.contains("tests/") || name.starts_with("crates/dobby-testkit/");
+        let may = is_test || allowed.iter().any(|path| name.starts_with(path));
+        for part in ["OutputFormat::", "ModelMessage::", ".complete("] {
+            assert!(may || !text.contains(part), "{name} asks the model itself: {part}");
+        }
+    }
+}
+
+#[test]
 fn files_stay_short() {
     for (name, text) in sources() {
         let lines = text.lines().count();

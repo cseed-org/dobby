@@ -18,12 +18,12 @@ use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     access::AccessLevel,
     ids::UserId,
-    output::{Message, Visibility},
+    output::{LinkPolicy, Message, Visibility},
     ports::{
         discord::{Destination, MessageRange, MessageRef, PostedMessage},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
-    redaction::{Audience, RedactedText, RedactionScope},
+    redaction::{Audience, FromModel, RedactedText, RedactionScope, Restored},
 };
 use jiff::{SignedDuration, Timestamp};
 use std::{
@@ -124,6 +124,38 @@ impl Turn<'_> {
         // Whoever reads the answer could read the question: it is in the same place.
         let seen_by = [self.audience, Audience::Person(self.caller.user)];
         self.scope.redact(&*self.app.services.redactor, text, &seen_by)
+    }
+
+    /// The answer as people see it, and its text for the next question. A link in it is one they
+    /// wrote themselves here; the model can't add another.
+    fn show(&self, answer: &FromModel) -> Result<(Message, Sensitive)> {
+        // Everyone here saw what was asked here, so this only fails for a placeholder that the
+        // model made up.
+        let pieces = self
+            .scope
+            .restore_pieces(answer.as_str(), self.audience)
+            .map_err(|error| no_answer().caused_by(error))?;
+        let (mut message, mut whole) = (Message::default(), String::new());
+        for piece in pieces {
+            message = match piece {
+                Restored::Text(text) => {
+                    whole.push_str(&text);
+                    message.then(text)
+                }
+                Restored::Link(url) => {
+                    whole.push_str(&url);
+                    let host = url.split('/').nth(2).unwrap_or_default().to_owned();
+                    match LinkPolicy::new([host]).link("link", &url) {
+                        Ok(link) => message.cite(link),
+                        Err(_) => message.then(url),
+                    }
+                }
+            };
+        }
+        if whole.trim().is_empty() {
+            return Err(no_answer());
+        }
+        Ok((message, whole.into()))
     }
 }
 
@@ -252,7 +284,7 @@ fn used(tool: &'static str) -> RedactedText {
 }
 
 async fn now(turn: &mut Turn<'_>) -> Result<RedactedText> {
-    let time = turn.app.now().to_zoned(turn.app.time_zone().await?);
+    let time = turn.app.now().to_zoned_datetime(turn.app.time_zone().await?);
     turn.redact(&time.strftime("It is %A, %Y-%m-%d, %H:%M (%Z).").to_string())
 }
 
@@ -266,9 +298,8 @@ async fn use_tool(
     let (name, arguments) = match select(app, offered, now, &turn.scope, request, audience).await? {
         Selection::Tool(name, arguments) => (name, arguments),
         Selection::Question(question) => {
-            let question = turn.scope.restore(question.as_str(), audience)?;
-            let said = Answered::Talk(question.as_str().into());
-            return Ok((Message::new(question), Some(said)));
+            let (question, said) = turn.show(&question)?;
+            return Ok((question, Some(Answered::Talk(said))));
         }
         Selection::Several => return Ok((Message::new(SEVERAL), None)),
     };
@@ -343,12 +374,8 @@ async fn talk(
         max_tokens: MAX_ANSWER_TOKENS,
     };
     let reply = ask(turn.app, &request).await?;
-    let text = turn.scope.restore(reply.text.as_str(), turn.audience)?;
-    if text.trim().is_empty() {
-        return Err(no_answer());
-    }
-    let answered = Some(Answered::Talk(text.as_str().into()));
-    let message = Message::new(text);
+    let (message, said) = turn.show(&reply.text)?;
+    let answered = Some(Answered::Talk(said));
     Ok((if reply.cut_off { message.then(CUT_OFF) } else { message }, answered))
 }
 

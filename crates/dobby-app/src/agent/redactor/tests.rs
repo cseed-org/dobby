@@ -46,7 +46,22 @@ fn emails_are_found_however_they_are_written() {
         ("robin＠example．org", "EMAIL"),
         ("ro\u{200B}bin@exam\u{200B}ple.org", "EMAIL"),
         ("robin\\_s@example.org", "EMAIL"),
+        ("robin@example。org", "EMAIL"),
+        ("robin@example․org", "EMAIL"),
+        ("robin@example｡org", "EMAIL"),
+        ("robin﹫example.org", "EMAIL"),
     ]);
+}
+
+#[test]
+fn no_invisible_character_hides_an_email() {
+    let ranges = ['\u{200B}'..='\u{200F}', '\u{202A}'..='\u{202E}', '\u{2060}'..='\u{206F}'];
+    let single = ['\u{00AD}', '\u{034F}', '\u{061C}', '\u{180E}', '\u{20E3}', '\u{FEFF}'];
+    let styles = '\u{FE00}'..='\u{FE0F}';
+    for character in ranges.into_iter().flatten().chain(single).chain(styles) {
+        let text = format!("ro{character}bin@example.org");
+        assert_eq!(hidden(&text), "EMAIL", "{:04X}", u32::from(character));
+    }
 }
 
 #[test]
@@ -68,6 +83,51 @@ fn phone_numbers_are_found_however_they_are_written() {
         ("２０６-５５５-０１２３", "PHONE"),
         ("206\u{200B}5550123", "PHONE"),
         ("my number2065550123now", "my numberPHONEnow"),
+        ("206−555−0123", "PHONE"),
+        ("23800138000", "PHONE"),
+    ]);
+}
+
+#[test]
+fn seven_digits_are_a_phone_number_beside_a_word_for_it() {
+    check(&[
+        ("call me: 5550123", "call me: PHONE"),
+        ("555 0123 is my cell", "PHONE is my cell"),
+        ("Texting 555 0123, 555 0199", "Texting PHONE, PHONE"),
+        ("order 5550123, seats 555 0123", "order 5550123, seats 555 0123"),
+        (
+            "a phone was left in the room that we booked under 5550123",
+            "a phone was left in the room \
+            that we booked under 5550123",
+        ),
+    ]);
+}
+
+#[test]
+fn a_number_does_not_leak_or_vanish_because_of_its_neighbour() {
+    check(&[
+        ("2026-01-05 206-555-0123", "2026-01-05 PHONE"),
+        ("0900 206-555-0123", "0900 PHONE"),
+        ("+1 206 555 0123 425 555 0199", "PHONE"),
+        ("Robin | +1 206 555 0123 | 425 555 0199", "Robin | PHONE"),
+        ("+44 20 7946 0958 020 7946 0959", "PHONE"),
+        ("01/05/2026 020 7946 0958", "01/05/2026 PHONE"),
+        ("$5000 555-0123", "$5000 PHONE"),
+    ]);
+}
+
+#[test]
+fn card_numbers_are_found_by_their_check_digit() {
+    check(&[
+        ("4111 1111 1111 1111", "CARD"),
+        ("card 4111-1111-1111-1111, 12/28", "card CARD, 12/28"),
+        ("3782 822463 10005", "CARD"),
+        ("4111111111111111", "CARD"),
+        // With the code from the back, and after a date.
+        ("4111 1111 1111 1111 123", "CARD 123"),
+        ("2026-01-05 4111 1111 1111 1111", "2026-01-05 CARD"),
+        // One digit is wrong.
+        ("4111 1111 1111 1112", "4111 1111 1111 1112"),
     ]);
 }
 
@@ -99,6 +159,11 @@ fn links_are_found_with_and_without_a_scheme() {
         ("https://example.org/?to=sam@example.org&tel=2065550123", "LINK"),
         ("sam@example.org/x", "EMAIL"),
         ("exam\u{200B}ple.org", "LINK"),
+        ("www.example.museum", "LINK"),
+        ("example.org?token=secretvalue", "LINK"),
+        ("example.org#secretvalue or example.org:443?k=secretvalue", "LINK or LINK"),
+        ("Is it example.org?", "Is it LINK?"),
+        ("zoom.us, linktr.ee, example.de, example.me", "LINK, LINK, LINK, LINK"),
     ]);
 }
 
@@ -110,7 +175,11 @@ fn ordinary_text_stays_as_it_is() {
         "12/26/2026, 08-01-2026, 5:30-7:00 pm, 2025-2026",
         "We spent $1,234.56 of $5000 on 120 shirts.",
         "e.g. the README.md, v1.2.3, and/or a.m./p.m.",
-        "Thanks.Me too... see @robin and #general",
+        "Thanks.So nice... see @robin and #general",
+        "2026-01-05 - 2026-01-09, 2026-01-05 2026-01-09",
+        "01-05-2026 10:30, 08-01-2026 10am, 25.12.2026 0900",
+        "demo @ 5.30, $5 @ 1.50, dinner (at) 5.30",
+        "budget $500-1000, $1,500-2000, € 500-1000, 100-2000 people",
         "120\n350\n4000",
         "Look at the poster. Meet at noon!",
         "日本語 émoji 🎉 1️⃣",
@@ -129,10 +198,11 @@ fn a_long_text_is_read_whole() {
 proptest::proptest! {
     #[test]
     fn a_private_value_never_gets_through(
-        before in "[a-zé .,:(*🎉\u{200B}]{0,8}",
+        before in "[a-zé .,:(*🎉\u{200B}$+0-6|/-]{0,12}|2026-01-05|01-05-2026 10:30|0[1-6]00|\\+44 20 [0-6]{8}",
         name in "[a-z][a-z0-9._+-]{0,10}",
         host in "[a-z0-9]{1,8}\\.[a-z]{2,6}",
-        digits in "[2-9][0-9]{9}",
+        // The last four can't be in `before`.
+        digits in "[2-9][0-9]{5}[7-9]{4}",
         path in "[a-zA-Z0-9]{4,12}",
         after in "[ .,)*!?🎉\u{200B}]{1,4}",
     ) {
