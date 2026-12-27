@@ -54,6 +54,10 @@ pub struct Config {
     pub simulation: SimulationConfig,
     #[serde(skip)]
     pub secrets: Secrets,
+    /// When the files that all this came from were last changed. Compared, never read as a time: the
+    /// clock may have been wrong.
+    #[serde(skip)]
+    pub changed: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -126,6 +130,7 @@ impl Default for Config {
             site: SiteConfig::default(),
             simulation: SimulationConfig::default(),
             secrets: Secrets::default(),
+            changed: String::new(),
         }
     }
 }
@@ -134,8 +139,20 @@ impl Config {
     /// Reads `file`, or the default file if it exists, and the secrets the environment points to.
     pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
         let mut config = Self::settings(file)?;
+        // First, so that a change during the reading counts as one.
+        config.changed = config.last_changes(file.unwrap_or(Path::new(DEFAULT_FILE)));
         config.secrets = Secrets::read(|name| config.secret_file(name))?;
         Ok(config)
+    }
+
+    fn last_changes(&self, file: &Path) -> String {
+        let secrets = SECRET_FILES.iter().filter_map(|(name, ..)| self.secret_file(name));
+        let times = [file.to_owned()].into_iter().chain(secrets).map(|file| {
+            let time = std::fs::metadata(file).and_then(|data| data.modified()).ok();
+            let time = time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+            time.map_or_else(|| "-".to_owned(), |time| time.as_nanos().to_string())
+        });
+        times.collect::<Vec<_>>().join(" ")
     }
 
     /// The same without the secrets.

@@ -56,7 +56,10 @@ fn apply_all(db: &mut Connection, migrations: &Migrations<'_>) -> Result<()> {
         let is_newer = matches!(error, rusqlite_migration::Error::MigrationDefinition(_));
         let known = match (is_full, is_newer) {
             (true, _) => known.told(DISK_FULL),
-            (_, true) => known.told("This data is from a newer Dobby. Use that version again."),
+            (_, true) => known.told(
+                "This data is from a newer Dobby. Use that version again, or a backup from before the \
+                 update: docs/install.md#go-back-a-version",
+            ),
             _ => known,
         };
         known.caused_by(error)
