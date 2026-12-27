@@ -1,0 +1,550 @@
+{
+  "commit": "4b8b77e40a29a6fac0b420508e4926b8337a2e60",
+  "answers": [
+    {
+      "method": "GET",
+      "route": "officers",
+      "status": 200,
+      "body": {
+        "officers": [
+          {
+            "id": "user-leadership",
+            "discordId": "100000000000000005",
+            "name": "Sam Rivera",
+            "teams": [
+              {
+                "id": "team-operations",
+                "name": "Operations"
+              }
+            ],
+            "active": true
+          },
+          {
+            "id": "user-director",
+            "discordId": "100000000000000001",
+            "name": "Jordan Lee",
+            "teams": [
+              {
+                "id": "team-coordination",
+                "name": "Coordination"
+              },
+              {
+                "id": "team-operations",
+                "name": "Operations"
+              }
+            ],
+            "active": true
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "route": "events",
+      "status": 200,
+      "body": {
+        "items": [],
+        "nextCursor": null
+      }
+    },
+    {
+      "method": "GET",
+      "route": "programs",
+      "status": 200,
+      "body": {
+        "programs": []
+      }
+    },
+    {
+      "method": "GET",
+      "route": "calendar",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "event-event-founder-talk",
+            "calendarKey": "events",
+            "title": "Founder Fireside",
+            "startsAt": "2026-12-26T06:32:45.092Z",
+            "endsAt": "2026-12-26T07:32:45.092Z",
+            "allDay": false,
+            "tentativeFrom": null,
+            "tentativeTo": null,
+            "location": "Business Hall 300",
+            "kind": "meeting",
+            "done": false,
+            "sourceKind": "event",
+            "sourceId": "event-founder-talk",
+            "sendInvites": true,
+            "editable": false,
+            "updatedAt": "2026-12-27T06:32:45.098Z"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "route": "events/*",
+      "status": 200,
+      "body": {
+        "event": {
+          "id": "event-founder-talk",
+          "name": "Founder Fireside",
+          "status": "published",
+          "startsAt": "2026-12-26T06:32:45.092Z",
+          "endsAt": "2026-12-26T07:32:45.092Z",
+          "tentativeFrom": null,
+          "tentativeTo": null,
+          "location": "Business Hall 300",
+          "capacity": null,
+          "lumaUrl": null,
+          "lead": {
+            "id": "user-marcus",
+            "name": "Marcus Chen"
+          },
+          "hosts": [
+            {
+              "id": "user-marcus",
+              "name": "Marcus Chen"
+            }
+          ],
+          "hostTeams": [
+            {
+              "id": "team-events",
+              "name": "Events"
+            }
+          ],
+          "design": {
+            "indicator": "needs-design",
+            "open": 0,
+            "dueDate": null
+          },
+          "purchases": {
+            "waiting": 0,
+            "approved": 0,
+            "done": 1,
+            "neededBy": null
+          },
+          "rsvps": {
+            "registered": 51,
+            "checkedIn": 28
+          },
+          "updatedAt": "2026-12-27T06:32:45.095Z"
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "route": "events/*",
+      "status": 200,
+      "body": {
+        "event": {
+          "id": "event-founder-talk",
+          "name": "Founder Fireside",
+          "status": "published",
+          "startsAt": "2026-12-26T06:32:45.092Z",
+          "endsAt": "2026-12-26T07:32:45.092Z",
+          "tentativeFrom": null,
+          "tentativeTo": null,
+          "location": "Room 9",
+          "capacity": null,
+          "lumaUrl": null,
+          "lead": {
+            "id": "user-marcus",
+            "name": "Marcus Chen"
+          },
+          "hosts": [
+            {
+              "id": "user-marcus",
+              "name": "Marcus Chen"
+            }
+          ],
+          "hostTeams": [
+            {
+              "id": "team-events",
+              "name": "Events"
+            }
+          ],
+          "design": {
+            "indicator": "needs-design",
+            "open": 0,
+            "dueDate": null
+          },
+          "purchases": {
+            "waiting": 0,
+            "approved": 0,
+            "done": 1,
+            "neededBy": null
+          },
+          "rsvps": {
+            "registered": 51,
+            "checkedIn": 28
+          },
+          "updatedAt": "2026-12-27T06:32:45.593Z"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "route": "projects",
+      "status": 200,
+      "body": {
+        "projects": [
+          {
+            "id": "bs-afterimage",
+            "name": "Afterimage",
+            "description": "An interactive zine collecting the small stories of a changing campus. Print meets generative art.",
+            "track": "Creative",
+            "stage": "Building",
+            "cohort": "Fall 2026",
+            "updatedAt": "2026-10-30T12:00:00.000Z"
+          },
+          {
+            "id": "bs-common",
+            "name": "Common ground",
+            "description": "A participatory sound installation about the places we share. Exploring the first listening session.",
+            "track": "Creative",
+            "stage": "Ideating",
+            "cohort": "Fall 2026",
+            "updatedAt": "2026-10-30T12:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "method": "PATCH",
+      "route": "projects/*",
+      "status": 200,
+      "body": {
+        "project": {
+          "id": "bs-afterimage",
+          "name": "Afterimage",
+          "description": "An interactive zine collecting the small stories of a changing campus. Print meets generative art.",
+          "track": "Creative",
+          "stage": "Building",
+          "cohort": "Fall 2026",
+          "updatedAt": "2026-12-27T06:32:45.651Z"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "route": "meetings",
+      "status": 200,
+      "body": {
+        "meeting": {
+          "id": "fdffc67f-df65-4521-8457-7652e5a13688",
+          "calendarKey": "internal",
+          "title": "Contract check meeting",
+          "startsAt": "2026-12-10T18:00:00-08:00",
+          "endsAt": "2026-12-10T19:00:00-08:00",
+          "allDay": false,
+          "tentativeFrom": null,
+          "tentativeTo": null,
+          "location": "",
+          "kind": "meeting",
+          "done": false,
+          "sourceKind": "manual",
+          "sourceId": null,
+          "sendInvites": false,
+          "editable": true,
+          "updatedAt": "2026-12-27T06:32:45.662Z"
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "route": "meetings/*",
+      "status": 200,
+      "body": {
+        "meeting": {
+          "id": "fdffc67f-df65-4521-8457-7652e5a13688",
+          "calendarKey": "internal",
+          "title": "Contract check meeting 2",
+          "startsAt": "2026-12-10T18:00:00-08:00",
+          "endsAt": "2026-12-10T19:00:00-08:00",
+          "allDay": false,
+          "tentativeFrom": null,
+          "tentativeTo": null,
+          "location": "",
+          "kind": "meeting",
+          "done": false,
+          "sourceKind": "manual",
+          "sourceId": null,
+          "sendInvites": false,
+          "editable": true,
+          "updatedAt": "2026-12-27T06:32:45.691Z"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "route": "meetings/*",
+      "status": 200,
+      "body": {
+        "ok": true
+      }
+    },
+    {
+      "method": "GET",
+      "route": "request-options",
+      "status": 200,
+      "body": {
+        "expenseAccounts": [
+          {
+            "id": "acct-5100",
+            "name": "Program supplies"
+          },
+          {
+            "id": "acct-5200",
+            "name": "Food & events"
+          }
+        ],
+        "funds": [
+          {
+            "id": "fund-general",
+            "name": "General operating"
+          },
+          {
+            "id": "fund-buildspace",
+            "name": "Buildspace + Launchpad program grant (sample)"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "route": "purchase-requests",
+      "status": 200,
+      "body": {
+        "request": {
+          "id": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+          "number": "2027-0013",
+          "type": "club_purchase",
+          "title": "Contract check kits",
+          "vendor": "Adafruit",
+          "status": "draft",
+          "totalCents": 10000,
+          "eventId": "event-founder-talk",
+          "neededBy": "2027-01-26",
+          "submittedAt": null,
+          "decidedAt": null,
+          "comment": null,
+          "attachments": 0,
+          "updatedAt": "2026-12-27T06:32:45.718Z"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "route": "purchase-requests/*/attachments",
+      "status": 200,
+      "body": {
+        "attachment": {
+          "filename": "receipt.pdf",
+          "id": "6d64823c-287b-4c8a-99c1-91b2a2500585",
+          "kind": "receipt",
+          "requestId": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+          "sizeBytes": 34
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "route": "purchase-requests/*/submit",
+      "status": 200,
+      "body": {
+        "request": {
+          "id": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+          "number": "2027-0013",
+          "type": "club_purchase",
+          "title": "Contract check kits",
+          "vendor": "Adafruit",
+          "status": "submitted",
+          "totalCents": 10000,
+          "eventId": "event-founder-talk",
+          "neededBy": "2027-01-26",
+          "submittedAt": "2026-12-27T06:32:45.739Z",
+          "decidedAt": null,
+          "comment": null,
+          "attachments": 1,
+          "updatedAt": "2026-12-27T06:32:45.739Z"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "route": "purchase-requests/*",
+      "status": 200,
+      "body": {
+        "request": {
+          "id": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+          "number": "2027-0013",
+          "type": "club_purchase",
+          "title": "Contract check kits",
+          "vendor": "Adafruit",
+          "status": "submitted",
+          "totalCents": 10000,
+          "eventId": "event-founder-talk",
+          "neededBy": "2027-01-26",
+          "submittedAt": "2026-12-27T06:32:45.739Z",
+          "decidedAt": null,
+          "comment": null,
+          "attachments": 1,
+          "updatedAt": "2026-12-27T06:32:45.739Z"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "route": "purchase-requests",
+      "status": 200,
+      "body": {
+        "requests": [
+          {
+            "id": "req-0001",
+            "number": "2027-0001",
+            "type": "reimbursement",
+            "title": "Kickoff pizza",
+            "vendor": "Pagliacci",
+            "status": "reimbursed",
+            "totalCents": 40500,
+            "eventId": "event-kickoff",
+            "neededBy": "2026-09-12",
+            "submittedAt": "2026-09-12T19:00:00.000Z",
+            "decidedAt": "2026-09-13T19:00:00.000Z",
+            "comment": "Within the kickoff budget.",
+            "attachments": 0,
+            "updatedAt": "2026-10-30T12:00:00.000Z"
+          },
+          {
+            "id": "158536dd-1057-4670-bbaa-85829b7a8fc5",
+            "number": "2027-0009",
+            "type": "club_purchase",
+            "title": "Contract check kits",
+            "vendor": "Adafruit",
+            "status": "denied",
+            "totalCents": 10000,
+            "eventId": null,
+            "neededBy": "2027-01-26",
+            "submittedAt": "2026-12-27T06:32:45.423Z",
+            "decidedAt": "2026-12-27T06:32:45.427Z",
+            "comment": "Out of budget",
+            "attachments": 0,
+            "updatedAt": "2026-12-27T06:32:45.427Z"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "route": "design-requests",
+      "status": 200,
+      "body": {
+        "request": {
+          "id": "2fbc0efa-e050-4c09-8507-45798b8e0b66",
+          "title": "Contract check poster",
+          "type": "poster",
+          "stage": "new",
+          "urgency": "normal",
+          "dueDate": null,
+          "eventId": "event-founder-talk",
+          "assignee": null,
+          "updatedAt": "2026-12-27T06:32:45.780Z"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "route": "design-requests/*",
+      "status": 200,
+      "body": {
+        "request": {
+          "id": "2fbc0efa-e050-4c09-8507-45798b8e0b66",
+          "title": "Contract check poster",
+          "type": "poster",
+          "stage": "new",
+          "urgency": "normal",
+          "dueDate": null,
+          "eventId": "event-founder-talk",
+          "assignee": null,
+          "updatedAt": "2026-12-27T06:32:45.780Z"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "route": "design-requests",
+      "status": 200,
+      "body": {
+        "requests": [
+          {
+            "id": "design-kickoff-recap",
+            "title": "Fall Kickoff recap slides",
+            "type": "slides",
+            "stage": "in-review",
+            "urgency": "normal",
+            "dueDate": "2026-11-04",
+            "eventId": "event-kickoff",
+            "assignee": {
+              "id": "user-riley",
+              "name": "Riley Park"
+            },
+            "updatedAt": "2026-10-30T12:02:00.000Z"
+          },
+          {
+            "id": "design-mentor-social",
+            "title": "Mentor coffee social",
+            "type": "social",
+            "stage": "accepted",
+            "urgency": "normal",
+            "dueDate": "2026-11-09",
+            "eventId": null,
+            "assignee": {
+              "id": "user-riley",
+              "name": "Riley Park"
+            },
+            "updatedAt": "2026-10-30T12:01:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "route": "changes",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "type": "event",
+            "id": "event-founder-talk",
+            "officerId": null
+          },
+          {
+            "type": "project",
+            "id": "bs-afterimage",
+            "officerId": null
+          },
+          {
+            "type": "meeting",
+            "id": "fdffc67f-df65-4521-8457-7652e5a13688",
+            "officerId": null
+          },
+          {
+            "type": "purchase_request",
+            "id": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+            "officerId": "user-priya"
+          },
+          {
+            "type": "design_request",
+            "id": "2fbc0efa-e050-4c09-8507-45798b8e0b66",
+            "officerId": "user-priya"
+          }
+        ],
+        "cursor": "0dbc13fe-ee11-41e9-9357-971157876929",
+        "more": false,
+        "reset": false
+      }
+    }
+  ]
+}
