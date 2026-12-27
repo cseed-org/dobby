@@ -471,6 +471,56 @@ async fn a_move_that_jumps_over_its_time_posts_it_at_the_next_hour_allowed_and_o
     }
 }
 
+/// At 5:00 on Monday in Los Angeles the club moves to Tokyo, where it is 22:00, so this week's digest
+/// waits for the morning there. Then something else makes the usual one come first.
+#[tokio::test]
+async fn whatever_follows_a_move_there_is_one_digest_that_week_and_one_the_next() {
+    #[derive(Debug)]
+    enum Then {
+        MovesTo(&'static str),
+        LaterThatDay,
+        ZoneWasNotSaved,
+    }
+    for (then, first, next) in [
+        (Then::MovesTo("America/Los_Angeles"), "2026-12-28T17:00:00Z", "2027-01-04T17:00:00Z"),
+        (Then::MovesTo("America/New_York"), "2026-12-28T14:00:00Z", "2027-01-04T14:00:00Z"),
+        (Then::LaterThatDay, "2026-12-28T14:00:00Z", "2027-01-04T14:00:00Z"),
+        (Then::ZoneWasNotSaved, "2026-12-28T17:00:00Z", "2027-01-04T17:00:00Z"),
+    ] {
+        let (world, _) = world(Fixture::default()).await;
+        world.own(SAM, "Book the room", "Dec 30").await;
+        world.set("2026-12-28T13:00:00Z");
+        if matches!(then, Then::ZoneWasNotSaved) {
+            catch_up_in_zone(&world.app, "Asia/Tokyo").await.unwrap();
+            world.work().await;
+        } else {
+            move_to(&world, "Asia/Tokyo").await;
+        }
+        world.set("2026-12-28T13:30:00Z");
+        match then {
+            Then::MovesTo(zone) => move_to(&world, zone).await,
+            Then::LaterThatDay => {
+                let time = time(23, 0, 0, 0);
+                let plan = DigestPlan { channel: DIGEST, day: Weekday::Monday, time };
+                let changes = DigestPlan::changes(Some(plan), "Asia/Tokyo").unwrap();
+                let settings = world.app.services.store.settings();
+                settings.apply(changes, None, world.app.now()).await.unwrap();
+                world.work().await;
+            }
+            Then::ZoneWasNotSaved => {}
+        }
+        assert_eq!(posts(&world).len(), 0, "{then:?}");
+        // The second is 9:00 on Tuesday in Tokyo.
+        for (at, count) in
+            [(first, 1), ("2026-12-29T00:00:00Z", 1), ("2026-12-30T17:00:00Z", 1), (next, 2)]
+        {
+            world.set(at);
+            world.work().await;
+            assert_eq!(posts(&world).len(), count, "{then:?}, {at}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_move_that_jumps_over_nothing_posts_nothing_extra() {
     for (zone, moved, next) in [

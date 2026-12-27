@@ -19,7 +19,7 @@ async fn admins_see_trouble_with_dobbys_key_and_what_to_do() {
         ),
         (
             Known { refusal: Some(Refusal::NotOnlyDobbys), ..Known::default() },
-            Some("The rest works."),
+            Some("The rest isn't affected by this."),
         ),
         // The page is in the club's time zone.
         (
@@ -43,11 +43,32 @@ async fn admins_see_trouble_with_dobbys_key_and_what_to_do() {
 #[test]
 fn cloudflare_access_stops_everything_only_if_more_than_the_status_call_fails() {
     let known = Known { refusal: Some(Refusal::CloudflareAccess), ..Known::default() };
-    let says = |is_feed_broken| {
-        key_trouble(&known, is_feed_broken, Timestamp::UNIX_EPOCH, &TimeZone::UTC).unwrap()
+    let says = |feed_works| {
+        key_trouble(&known, feed_works, Timestamp::UNIX_EPOCH, &TimeZone::UTC).unwrap()
     };
-    assert!(says(false).contains("/api/bot") && !says(false).contains("nothing"));
-    assert!(says(true).contains("nothing that needs the dashboard works"));
+    let only_this = says(Some(true));
+    assert!(only_this.contains("/api/bot") && !only_this.contains("nothing"), "{only_this}");
+    assert!(!only_this.contains("perhaps"), "{only_this}");
+    assert!(says(None).contains("perhaps more than this"));
+    assert!(says(Some(false)).contains("nothing that needs the dashboard works"));
+}
+
+#[test]
+fn a_refusal_does_not_hide_that_the_key_ends() {
+    let now: Timestamp = "2026-12-26T12:00:00Z".parse().unwrap();
+    for refusal in [Refusal::Dashboard, Refusal::NotOnlyDobbys, Refusal::CloudflareAccess] {
+        for (end, says) in [
+            ("2027-01-20T07:00:00Z", Some("key ends on Jan 20, 2027.")),
+            ("2026-12-26T07:00:00Z", Some("key ended on Dec 26, 2026.")),
+            ("2027-02-20T07:00:00Z", None),
+        ] {
+            let key_ends = Some(end.parse().unwrap());
+            let known = Known { refusal: Some(refusal), key_ends, ..Known::default() };
+            let text = key_trouble(&known, None, now, &TimeZone::UTC).unwrap();
+            assert_eq!(text.contains(" on Jan ") || text.contains(" on Dec "), says.is_some());
+            assert!(says.is_none_or(|says| text.ends_with(says)), "{text}");
+        }
+    }
 }
 
 #[tokio::test]

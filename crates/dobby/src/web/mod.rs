@@ -385,8 +385,8 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         let settings = site.app.services.store.settings();
         let known =
             if is_admin { Known::read(&site.app.services.store).await? } else { Known::default() };
-        let key_trouble =
-            key_trouble(&known, site.app.checks.is_feed_broken(), site.app.now(), &zone);
+        let feed_works = site.app.checks.feed_works();
+        let key_trouble = key_trouble(&known, feed_works, site.app.now(), &zone);
         let policy = settings.get(&ACCESS_POLICY).await?;
         let roles = discord.ok().map(settings::names_of);
         let nobody_may =
@@ -408,42 +408,54 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
 /// What an admin has to do about Dobby's key for the dashboard.
 fn key_trouble(
     known: &Known,
-    is_feed_broken: bool,
+    feed_works: Option<bool>,
     now: Timestamp,
     zone: &TimeZone,
 ) -> Option<String> {
     const NEW_KEY: &str = "ask a dashboard admin for a new one, run ./dobby setup dashboard on Dobby's \
                            machine and restart Dobby.";
-    match (known.refusal, known.ends_soon(now)) {
-        (Some(Refusal::Dashboard), _) => Some(format!(
+    let end = known.ends_soon(now);
+    let day = end.map(|end| end.to_zoned_datetime(zone.clone()).strftime("%b %-d, %Y").to_string());
+    let Some(refusal) = known.refusal else {
+        let day = day?;
+        return Some(format!(
+            "Dobby's key for the officer dashboard ends on {day}. Before that, {NEW_KEY}"
+        ));
+    };
+    let trouble = match (refusal, feed_works) {
+        (Refusal::Dashboard, _) => format!(
             "The officer dashboard no longer accepts Dobby's key. It has ended or was revoked, or whoever \
              made it left or may not make one any more. Until there is a new one, nothing that needs the dashboard \
              works. Then Dobby goes on where it stopped. To fix it, {NEW_KEY}"
-        )),
-        (Some(Refusal::NotOnlyDobbys), _) => Some(
-            "Dobby's key for the officer dashboard also has permissions that aren't Dobby's. So the dashboard \
-             can't show whether Dobby runs, and Dobby can't get the club's time zone from it. The rest works. \
-             To fix it, ask a dashboard admin for a key with only the three dobby permissions, run \
-             ./dobby setup dashboard on Dobby's machine and restart Dobby."
-                .into(),
         ),
-        (Some(Refusal::CloudflareAccess), _) if !is_feed_broken => Some(
+        (Refusal::NotOnlyDobbys, _) => {
+            "Dobby's key for the officer dashboard also has permissions that aren't Dobby's. So the dashboard \
+             can't show whether Dobby runs, and Dobby can't get the club's time zone from it. The rest isn't \
+             affected by this. To fix it, ask a dashboard admin for a key with only the three dobby \
+             permissions, run ./dobby setup dashboard on Dobby's machine and restart Dobby."
+                .into()
+        }
+        (Refusal::CloudflareAccess, Some(true)) => {
             "Cloudflare Access doesn't let Dobby tell the officer dashboard that it runs, so the dashboard may \
              show it as offline. To fix it, let Dobby's service token through to /api/bot in Cloudflare too."
-                .into(),
-        ),
-        (Some(Refusal::CloudflareAccess), _) => Some(
+                .into()
+        }
+        (Refusal::CloudflareAccess, None) => {
+            "Cloudflare Access doesn't let Dobby tell the officer dashboard that it runs, and stops perhaps \
+             more than this. To fix it, check Dobby's service token in Cloudflare, and that it is let through \
+             to /api/bot too."
+                .into()
+        }
+        (Refusal::CloudflareAccess, Some(false)) => {
             "Cloudflare Access doesn't let Dobby through to the officer dashboard, so nothing that needs \
              the dashboard works. Check Dobby's service token in Cloudflare. If you make a new one, run \
              ./dobby setup dashboard on Dobby's machine and restart Dobby."
-                .into(),
-        ),
-        (None, Some(end)) => {
-            let day = end.to_zoned_datetime(zone.clone()).strftime("%b %-d, %Y");
-            Some(format!("Dobby's key for the officer dashboard ends on {day}. Before that, {NEW_KEY}"))
+                .into()
         }
-        (None, None) => None,
-    }
+    };
+    let ends = if end.is_some_and(|end| end <= now) { "ended" } else { "ends" };
+    let day = day.map(|day| format!(" Dobby's key {ends} on {day}.")).unwrap_or_default();
+    Some(trouble + &day)
 }
 
 /// The meetings lane puts the recorder here. Its scripts need a `script-src` in [`protect`].

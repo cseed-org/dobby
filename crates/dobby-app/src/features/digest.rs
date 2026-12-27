@@ -155,10 +155,10 @@ impl JobHandler for Post {
         if restored_at.is_some_and(|at| job.occurrence <= at) {
             return Ok(());
         }
-        let previous = store.digests().previous(job.occurrence).await?;
-        if previous.is_some_and(|last| job.occurrence.duration_since(last) < AT_LEAST_BETWEEN) {
+        if store.digests().is_near_another(job.occurrence, AT_LEAST_BETWEEN).await? {
             return Ok(());
         }
+        let previous = store.digests().previous(job.occurrence).await?;
         let Some(message) = self.write(app, job, channel, previous).await? else { return Ok(()) };
         if !store.digests().claim(job.occurrence, app.now()).await? {
             // `Digests::last` tells by this that the earlier try may not have arrived.

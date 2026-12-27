@@ -73,9 +73,9 @@ impl Checks {
         self.state().feed.note(works);
     }
 
-    /// Then more than one route of the dashboard is out of reach.
-    pub fn is_feed_broken(&self) -> bool {
-        self.state().feed.works == Some(false)
+    /// Whether the dashboard's list of changes can be read. `None` until that is known.
+    pub fn feed_works(&self) -> Option<bool> {
+        self.state().feed.works
     }
 
     /// How a question to the model ended. One that is asleep or slow, or that has reached its limit for

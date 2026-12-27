@@ -586,7 +586,7 @@ async fn an_end_of_meeting_notes_is_told_from_a_failure() {
     }
 }
 
-/// They are filed again later under the same key, which "can't tell" would end.
+/// A repeat that is answered with "gone" has to end them, which "can't tell" would hide.
 #[tokio::test]
 async fn meeting_notes_are_repeated_once_too_and_keep_what_the_dashboard_says() {
     let server = MockServer::start().await;
