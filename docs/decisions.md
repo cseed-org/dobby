@@ -60,12 +60,29 @@ How it fits together is in [Architecture](architecture.md).
 - A second click can't post twice. If the result of a public post is unknown, Dobby doesn't try again, because that could
   post twice.
 
-## A second officer approves public posts
+## A second officer approves what leaves the officers
 
-**Chosen:** the requester confirms an Instagram or LinkedIn post, and then a different officer approves it. Everything else
-needs only the requester.
+**Chosen:** the requester confirms, and then a different officer approves:
 
-- A post speaks for the whole club and can't be fully taken back, and one person can be misled by a bad draft.
+- an Instagram or LinkedIn post;
+- sharing a Drive file with an address that isn't an active officer's;
+- moving a file into a folder that someone other than active officers can open;
+- moving a file to the trash.
+
+Everything else needs only the requester, also sharing with an active officer.
+
+- A post speaks for the whole club and can't be fully taken back, and one person can be misled by a bad draft. A file that
+  went outside can't be taken back either, and the trash is emptied after 30 days.
+- The officer dashboard says whether an active officer signs in with an address. Dobby never guesses from a name or a domain. A link
+  for anyone, a group, a domain, and whatever Dobby can't find out count as outside.
+- Code decides this when it prepares the card, and again right before the change. The model has no say.
+- Moving is in the list because the file takes the folder's sharing.
+
+The rule doesn't cover:
+
+- Text that an officer adds to or changes in a Google Doc that others can open. The card shows the text, and only the requester
+  confirms it.
+- One person with two Discord accounts that both have an officer role. Dobby sees two officers.
 
 ## Summaries never summarize summaries
 

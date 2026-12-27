@@ -71,7 +71,7 @@ impl Check {
             Self::Dashboard => "the officer dashboard accepts Dobby and can open its page",
             Self::Page => "Dobby's page answers at its public address",
             Self::Approvals => {
-                "a channel is chosen where a second officer approves posts, and one can be for officers only"
+                "a channel is chosen where a second officer approves posts and more, and one can be for officers only"
             }
             Self::Composio => "the Composio key, if there is one",
             Self::Luma => "the Luma key, if there is one",
@@ -257,7 +257,7 @@ async fn approvals(config: &Config, live: &Live) -> Finding {
     match chosen {
         Ok(Some(Some(_))) => Finding::Good("a channel is chosen".into()),
         Ok(_) => warning(
-            "no channel is chosen, so posts can be asked for only where nobody but officers reads",
+            "no channel is chosen, so what a second officer has to approve, such as posts, can be asked for only where nobody but officers reads",
             "an admin chooses one under Approvals on Dobby's page",
         ),
         Err(_) => {

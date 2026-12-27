@@ -315,6 +315,7 @@ impl World {
         let [read, change, requests] = SCOPES;
         let scope = match path[0] {
             "purchase-requests" | "design-requests" | "request-options" => requests,
+            "officers" => read,
             _ if method == Method::GET => read,
             _ => change,
         };
@@ -323,7 +324,25 @@ impl World {
         }
         let officer = text(headers, "x-dobby-officer").map(|id| self.officer_by_discord(id));
         let call = Call { path, query, officer: officer.transpose()?, headers, body, whole };
-        if method == Method::GET { self.read(&call) } else { self.write(method, &call) }
+        match (method.as_str(), &call.path[..]) {
+            ("POST", ["officers", "check"]) => self.are_active(&call),
+            ("GET", _) => self.read(&call),
+            _ => self.write(method, &call),
+        }
+    }
+
+    /// Not in the dashboard yet: this is what Dobby expects of it.
+    fn are_active(&self, call: &Call<'_>) -> Answer {
+        let sent = call.fields(&["emails"])?;
+        let emails = sent["emails"].as_array().ok_or_else(|| wrong("emails is no list"))?;
+        if emails.is_empty() || emails.len() > 100 || !emails.iter().all(Value::is_string) {
+            return Err(wrong("emails has none, too many, or something else"));
+        }
+        let is_active = |email: &Value| {
+            let email = email.as_str().unwrap_or_default().to_lowercase();
+            self.all("officer").any(|it| it.fields["active"] == true && it.text("email") == email)
+        };
+        Ok(json!({"active": emails.iter().map(is_active).collect::<Vec<_>>()}))
     }
 
     fn officer_by_discord(&self, person: &str) -> Result<String, Refusal> {

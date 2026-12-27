@@ -2,7 +2,7 @@ use super::{Shared, fake};
 use crate::dashboard::club_zone;
 use async_trait::async_trait;
 use dobby_core::{
-    Error, ErrorKind, Result,
+    Error, ErrorKind, Result, Sensitive,
     ids::UserId,
     ports::dashboard::{
         Approved, Changes, Dashboard, Design, DesignNeeds, DesignStage, DesignState, Event,
@@ -24,6 +24,8 @@ fake!(FakeDashboard, DashboardState);
 #[derive(Default)]
 pub struct DashboardState {
     pub officers: Vec<Officer>,
+    /// Email addresses, in lower case, and the ID of the officer whose each is.
+    pub addresses: BTreeMap<String, String>,
     /// In the order `events` gives them.
     pub events: Vec<Event>,
     pub programs: Vec<Program>,
@@ -185,6 +187,16 @@ impl Dashboard for FakeDashboard {
         self.0.call(|state| {
             state.read("officers", Reader::Dobby)?;
             Ok(state.officers.clone())
+        })
+    }
+
+    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>> {
+        self.0.call(|state| {
+            let is_active = |address: &Sensitive| {
+                let id = state.addresses.get(&address.expose().to_lowercase());
+                id.is_some_and(|id| state.officers.iter().any(|it| it.active && it.id == *id))
+            };
+            Ok(addresses.iter().map(is_active).collect())
         })
     }
 
