@@ -1,13 +1,15 @@
 //! Numbered sources for one request to the model, and checking what it claims to have from them.
 
+use crate::{
+    App,
+    agent::{self, Extraction},
+};
 use dobby_core::{
-    Error, ErrorKind, Result,
-    ports::model::{ModelMessage, ModelRequest, OutputFormat},
+    Result,
     redaction::{Audience, RedactedText, RedactionScope, Redactor},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::hash::{BuildHasher, Hasher, RandomState};
 
 /// Shorter quotes prove nothing, unless they are all that the source says.
 const MIN_QUOTE_CHARS: usize = 12;
@@ -21,6 +23,7 @@ pub struct Sources<'a> {
     scope: RedactionScope,
     audience: Audience,
     lines: Vec<RedactedText>,
+    /// As the answer comes back: with the private values that `audience` may see.
     texts: Vec<String>,
 }
 
@@ -33,11 +36,9 @@ pub struct Quote {
 
 impl<'a> Sources<'a> {
     /// `audience` can see every source, and is who will see the answer.
-    pub fn new(redactor: &'a dyn Redactor, audience: Audience) -> Self {
-        // Random per process and instance, which is all a tag needs.
-        let random = RandomState::new().build_hasher().finish();
-        let scope = RedactionScope::new((random >> 32) as u32);
-        Self { redactor, scope, audience, lines: vec![], texts: vec![] }
+    pub fn new(redactor: &'a dyn Redactor, audience: Audience) -> Result<Self> {
+        let scope = agent::redaction_scope()?;
+        Ok(Self { redactor, scope, audience, lines: vec![], texts: vec![] })
     }
 
     fn redact(&mut self, text: &str) -> Result<RedactedText> {
@@ -50,18 +51,23 @@ impl<'a> Sources<'a> {
         let number = self.lines.len() + 1;
         let about = self.redact(&format!("[{number}] {about}:"))?;
         let text = self.redact(text)?;
-        self.texts.push(text.as_str().to_lowercase());
+        self.texts.push(self.scope.restore(text.as_str(), self.audience)?.to_lowercase());
         self.lines.push(RedactedText::join(&[about, text], " "));
         Ok(())
     }
 
-    /// `question` comes before the sources, if there is one.
-    pub fn request(
+    /// Asks the model. `question` comes before the sources, if there is one.
+    pub async fn ask<T: DeserializeOwned>(
         &mut self,
-        prompt: &'static str,
+        app: &App,
+        task: &Extraction,
         question: Option<&str>,
-        output: OutputFormat,
-    ) -> Result<ModelRequest> {
+    ) -> Result<T> {
+        let text = self.text(question)?;
+        agent::extract(app, task, &self.scope, text, self.audience).await
+    }
+
+    fn text(&mut self, question: Option<&str>) -> Result<RedactedText> {
         let mut parts = Vec::new();
         if let Some(question) = question {
             parts.push(RedactedText::fixed("Question:"));
@@ -69,16 +75,11 @@ impl<'a> Sources<'a> {
         }
         parts.push(RedactedText::fixed("Sources:"));
         parts.extend(self.lines.iter().cloned());
-        let messages = vec![
-            ModelMessage::System(RedactedText::fixed(prompt)),
-            ModelMessage::User(RedactedText::join(&parts, "\n")),
-        ];
-        Ok(ModelRequest { messages, output, max_tokens: 2000 })
+        Ok(RedactedText::join(&parts, "\n"))
     }
 
-    /// The statement as its readers may see it and the indexes of its sources, or `None` if any part
-    /// of it does not hold: a source that was not given, a quote that is not in it, no source at
-    /// all, or a private value that was never there.
+    /// The statement and the indexes of its sources, or `None` if any part of it does not hold: a
+    /// source that was not given, a quote that is not in it, or no source at all.
     pub fn check(&self, statement: &str, quotes: &[Quote]) -> Option<(String, Vec<usize>)> {
         let statement = one_line(statement);
         if statement.is_empty() || statement.chars().count() > MAX_STATEMENT_CHARS {
@@ -97,13 +98,7 @@ impl<'a> Sources<'a> {
                 sources.push(index);
             }
         }
-        let statement = self.scope.restore(&statement, self.audience).ok()?;
         (!sources.is_empty()).then_some((statement, sources))
-    }
-
-    /// A few words without a source of their own, such as a title.
-    pub fn restore(&self, text: &str) -> Option<String> {
-        self.scope.restore(&one_line(text), self.audience).ok()
     }
 }
 
@@ -128,16 +123,7 @@ pub fn object(properties: &Value) -> Value {
     })
 }
 
-/// The model's answer, if it is whole and has the asked form.
-pub fn read<T: DeserializeOwned>(reply: &dobby_core::ports::model::ModelReply) -> Result<T> {
-    let bad = || Error::new(ErrorKind::InvalidInput, "reading the model's answer");
-    if reply.cut_off {
-        return Err(bad());
-    }
-    serde_json::from_str(reply.text.as_str()).map_err(|error| bad().caused_by(error))
-}
-
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

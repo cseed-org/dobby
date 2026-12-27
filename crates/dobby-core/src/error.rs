@@ -120,6 +120,11 @@ impl Error {
         self.kind
     }
 
+    /// What Dobby was doing.
+    pub const fn context(&self) -> &'static str {
+        self.context
+    }
+
     /// The only text of an error that may reach Discord or the site.
     pub fn user_text(&self) -> &'static str {
         self.told.unwrap_or(self.kind.user_text())

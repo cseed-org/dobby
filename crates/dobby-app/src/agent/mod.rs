@@ -15,7 +15,7 @@ use dobby_core::{
 };
 
 pub use client::ModelClient;
-pub use extract::{Extraction, extract};
+pub use extract::{Extraction, extract, is_unusable};
 pub use redactor::PatternRedactor;
 
 const ASLEEP: &str = "Dobby's thinking-magic isn't answering just now. Please ask again in a few minutes. \

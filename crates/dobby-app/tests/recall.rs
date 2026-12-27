@@ -310,7 +310,10 @@ async fn without_proof_it_does_not_know() {
         half.to_string(),
         "nonsense".into(),
     ] {
-        test.model.will_say(reply);
+        // Nonsense is asked for once more.
+        for _ in 0..if reply == "nonsense" { 2 } else { 1 } {
+            test.model.will_say(reply.clone());
+        }
         let answer = ask(&test, "When is the mixer?").await;
         assert!(answer.starts_with("I don't know: I found no clear answer. This looks closest:"));
         assert!(answer.contains(&link(GENERAL, 1)) && answer.contains('…'), "{answer}");
