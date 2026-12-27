@@ -7,7 +7,7 @@ use crate::{
     clock,
     config::{
         COMPOSIO_API_KEY, Config, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET, DASHBOARD_TOKEN,
-        DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY, SECRET_FILES,
+        DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY, SECRET_FILES, TUNNEL_TOKEN,
     },
     disk::Space,
     lock::{self, InUse},
@@ -18,7 +18,7 @@ use dobby_app::{
 };
 use dobby_core::{Result, SecretString};
 use dobby_store::Store;
-use std::path::Path;
+use std::{path::Path, time::Duration};
 use swap::Swap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -33,6 +33,7 @@ pub enum Check {
     Discord,
     Model,
     Dashboard,
+    Tunnel,
     Page,
     Approvals,
     Composio,
@@ -40,7 +41,7 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Settings,
         Self::Running,
         Self::Files,
@@ -51,6 +52,7 @@ impl Check {
         Self::Discord,
         Self::Model,
         Self::Dashboard,
+        Self::Tunnel,
         Self::Page,
         Self::Approvals,
         Self::Composio,
@@ -71,6 +73,7 @@ impl Check {
                 "the language model can do what Dobby asks of it. This wakes one that is asleep"
             }
             Self::Dashboard => "the officer dashboard accepts Dobby and can open its page",
+            Self::Tunnel => "the tunnel beside Dobby, if there is one, is connected to Cloudflare",
             Self::Page => "Dobby's page answers at its public address",
             Self::Approvals => {
                 "a channel is chosen where a second officer approves posts and more, and one can be for officers only"
@@ -133,6 +136,7 @@ pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
         Check::Discord => discord(config, live).await,
         Check::Model => model(config, live).await,
         Check::Dashboard => dashboard(config, live).await,
+        Check::Tunnel => tunnel(config, live).await,
         Check::Page => page(config, live).await,
         Check::Approvals => approvals(config, live).await,
         Check::Composio => {
@@ -440,6 +444,27 @@ fn key_end(config: &Config) -> Option<String> {
     Some(end.strftime("%b %-d, %Y").to_string())
 }
 
+async fn tunnel(config: &Config, live: &Live) -> Finding {
+    // It starts together with Dobby, and needs some seconds.
+    const TRIES: usize = 5;
+    const PAUSE: Duration = if cfg!(test) { Duration::ZERO } else { Duration::from_secs(3) };
+    if !config.secrets.is_set(TUNNEL_TOKEN) {
+        return Finding::Unused("none beside Dobby");
+    }
+    let mut found = live.tunnel().await;
+    for _ in 1..TRIES {
+        if found.is_ok() {
+            break;
+        }
+        tokio::time::sleep(PAUSE).await;
+        found = live.tunnel().await;
+    }
+    match found {
+        Ok(()) => Finding::Good("connected to Cloudflare".into()),
+        Err(problem) => from_problem(&problem),
+    }
+}
+
 async fn page(config: &Config, live: &Live) -> Finding {
     let Some(address) = &config.site.url else {
         return warning(
@@ -449,6 +474,11 @@ async fn page(config: &Config, live: &Live) -> Finding {
     };
     match live.page(address.trim_end_matches('/')).await {
         Ok(()) => Finding::Good("answers at its public address".into()),
+        Err(problem) if config.secrets.is_set(TUNNEL_TOKEN) && !problem.refused => broken(
+            &problem.what,
+            "if the tunnel is ok, its published application in Cloudflare needs this address and the \
+             Service URL http://dobby:8080: docs/install.md#give-dobbys-page-an-address",
+        ),
         Err(problem) => from_problem(&problem),
     }
 }

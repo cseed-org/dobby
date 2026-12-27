@@ -410,7 +410,7 @@ fn key_trouble(known: &Known, now: Timestamp, zone: &TimeZone) -> Option<String>
     match (known.refusal, known.ends_soon(now)) {
         (Some(Refusal::Dashboard), _) => Some(format!(
             "The officer dashboard no longer accepts Dobby's key. It has ended or was revoked, or whoever \
-             made it is no longer an admin. Until there is a new one, nothing that needs the dashboard \
+             made it left or may not make one any more. Until there is a new one, nothing that needs the dashboard \
              works. Then Dobby goes on where it stopped. To fix it, {NEW_KEY}"
         )),
         (Some(Refusal::CloudflareAccess), _) => Some(
