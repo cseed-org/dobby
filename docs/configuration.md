@@ -32,7 +32,9 @@ actions that wait or ended in the last 30 days, such as posts.
 
 After a restore, no approval card from before works, so ask again for what was still waiting. Jobs that were due while Dobby
 was off run, except those that must not happen twice, such as sending a reminder: they are skipped. No reminder is
-sent on the day of the restore.
+sent on the day of the restore. Dobby also tells nobody what changed on the dashboard before the restore: it notes who is an
+officer, how requests stand and what is late, and speaks up again at the next change. An officer who was added while Dobby
+was off gets no welcome.
 
 ## On Dobby's page
 

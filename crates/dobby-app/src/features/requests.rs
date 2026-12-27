@@ -6,7 +6,7 @@ mod follow;
 mod read;
 mod submit;
 
-pub(crate) use follow::follow;
+pub(crate) use follow::{Look, follow};
 
 use crate::{
     App, Caller, Feature, HelpEntry,
@@ -238,9 +238,13 @@ impl Conversation for Requests {
         let today = app.now().to_zoned_datetime(app.time_zone().await?).date();
         for _ in 0..TRIES {
             let Some(open) = requests.get(caller.user).await? else {
-                return Ok(Some(Message::new(
-                    "That request is finished already, so Dobby did nothing with this message.",
-                )));
+                let told = if message.attachments.is_empty() {
+                    "That request is finished already, so Dobby did nothing with this message."
+                } else {
+                    "Dobby was done with that request already, so this file isn't in it. To add it, \
+                     skip the card and start again with `/request`."
+                };
+                return Ok(Some(Message::new(told)));
             };
             let mut draft = read_draft(&open)?;
             // Of messages sent quickly, a later one can be handled first. Files may come in any order.

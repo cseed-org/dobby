@@ -1,7 +1,12 @@
 //! Welcoming new officers: one DM, once, when someone new with a linked Discord account is on the
-//! dashboard. Who was there when Dobby started for the first time gets none.
+//! dashboard. Who was there when Dobby started for the first time, or on a restored backup, gets none.
 
-use crate::{App, Feature, dashboard::names};
+use crate::{
+    App, Feature,
+    dashboard::{go_on, names, new_restore, restore_noted, send_again},
+    jobs::{JobHandler, JobSpec, Runner, When},
+};
+use async_trait::async_trait;
 use dobby_core::{
     ErrorKind, Result,
     ids::UserId,
@@ -10,8 +15,9 @@ use dobby_core::{
         dashboard::{Event, EventQuery, Officer, Reader, Ref},
         discord::Destination,
     },
+    schedule::{MissedRun, Schedule},
 };
-use dobby_store::Setting;
+use dobby_store::{ClaimedJob, Setting};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -38,41 +44,85 @@ pub struct OnboardingLink {
 }
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    // Runs when the dashboard says that officers changed, see `dashboard::feed`.
-    vec![]
+    vec![Box::new(Onboarding)]
 }
 
+struct Onboarding;
+
+impl Feature for Onboarding {
+    fn name(&self) -> &'static str {
+        "onboarding"
+    }
+
+    /// `dashboard::feed` looks as soon as officers change there. This finds who joined the server later.
+    fn jobs(&self) -> Vec<JobSpec> {
+        vec![JobSpec {
+            name: "new_officers",
+            when: When::Every(Schedule::Minutes { minutes: 60 }),
+            missed: MissedRun::RunOnce,
+            max_attempts: 1,
+            runner: Runner::Everyday,
+            handler: Box::new(Onboarding),
+        }]
+    }
+}
+
+#[async_trait]
+impl JobHandler for Onboarding {
+    async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
+        match welcome(app).await {
+            Err(error) if error.kind() == ErrorKind::NotConfigured => Ok(()),
+            result => result,
+        }
+    }
+}
+
+/// Safe to repeat.
 pub(crate) async fn welcome(app: &App) -> Result<()> {
+    let restore = new_restore(app, WELCOMED).await?;
     let officers = app.services.dashboard.officers().await?;
     let notices = app.services.store.notices();
     // Also those without Discord: linking it later doesn't make them new.
     let known = officers.iter().map(|officer| officer.id.clone()).collect();
-    if notices.begin(WELCOMED, known, app.now()).await? {
+    let is_first = notices.begin(WELCOMED, known, app.now()).await?;
+    if let Some(restore) = &restore {
+        for officer in &officers {
+            notices.claim(WELCOMED, &officer.id, "", None, app.now()).await?;
+        }
+        restore_noted(app, WELCOMED, restore).await?;
+    }
+    if is_first || restore.is_some() {
         return Ok(());
     }
+    let mut failed = None;
     for officer in &officers {
-        let Some(person) = officer.discord_id.filter(|_| officer.active) else { continue };
-        if notices.get(WELCOMED, &officer.id).await?.is_some() {
-            continue;
-        }
-        // Someone who isn't in the server yet can't get a DM. They are looked at again later.
-        if app.services.discord.member(person).await?.is_none() {
-            continue;
-        }
-        let message = message(app, officer, &officers).await?;
-        if !notices.claim(WELCOMED, &officer.id, "", None, app.now()).await? {
-            continue;
-        }
-        if let Err(error) = send(app, person, &message).await {
-            // Closed DMs stay closed: asking again would not be "once".
-            tracing::warn!(%error, "a new officer could not be welcomed");
-            if error.kind().had_no_effect() && error.kind() != ErrorKind::Unreachable {
-                notices.release(WELCOMED, &officer.id).await?;
-                return Err(error);
-            }
+        if let Err(error) = welcome_one(app, officer, &officers).await {
+            go_on(&mut failed, error);
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
+}
+
+async fn welcome_one(app: &App, officer: &Officer, officers: &[Officer]) -> Result<()> {
+    let notices = app.services.store.notices();
+    let Some(person) = officer.discord_id.filter(|_| officer.active) else { return Ok(()) };
+    if notices.get(WELCOMED, &officer.id).await?.is_some() {
+        return Ok(());
+    }
+    // Someone who isn't in the server yet can't get a DM. They are looked at again later.
+    if app.services.discord.member(person).await?.is_none() {
+        return Ok(());
+    }
+    let message = message(app, officer, officers).await?;
+    if !notices.claim(WELCOMED, &officer.id, "", None, app.now()).await? {
+        return Ok(());
+    }
+    let Err(error) = send(app, person, &message).await else { return Ok(()) };
+    if send_again(error.kind()) {
+        notices.release(WELCOMED, &officer.id).await?;
+    }
+    // Closed DMs stay closed: asking again would not be "once".
+    Err(error)
 }
 
 async fn send(app: &App, person: UserId, message: &Message) -> Result<()> {

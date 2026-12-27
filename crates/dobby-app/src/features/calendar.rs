@@ -408,6 +408,11 @@ async fn find(
     } else {
         meetings.retain(|meeting| !title.is_empty() && name(meeting).contains(&title));
     }
+    // Events and programs are on the calendar too, but only the dashboard can change them.
+    let is_meeting = |meeting: &Meeting| !matches!(&*meeting.source_kind, "event" | "program");
+    if meetings.iter().any(is_meeting) {
+        meetings.retain(is_meeting);
+    }
     let mut meetings = meetings.into_iter();
     let (meeting, other) = (meetings.next(), meetings.next());
     let meeting = meeting.ok_or_else(|| {
@@ -508,8 +513,13 @@ impl WriteTool for Change {
         }
         if let Some(description) = wanted.description {
             check_text(&description, MAX_TEXT)?;
-            let _ = write!(text, "\nNew description, in place of any there is: {description}");
-            change.description = Some(description);
+            if description.trim().is_empty() {
+                text.push_str("\nDescription: will be removed");
+                change.description = Some(String::new());
+            } else {
+                let _ = write!(text, "\nNew description, in place of any there is: {description}");
+                change.description = Some(description);
+            }
         }
         let emails = wanted.email_guests.unwrap_or(meeting.send_invites);
         if change == MeetingChange::default() && emails == meeting.send_invites {

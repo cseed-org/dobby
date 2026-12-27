@@ -3,17 +3,20 @@ use dobby_app::Caller;
 use dobby_core::{
     ErrorKind,
     access::AccessLevel,
+    clock::Clock as _,
+    ids::UserId,
     ports::{
-        dashboard::{ChangeKind, DesignStage, PurchaseStatus, Ref, RequestOptions},
-        discord::Destination,
+        dashboard::{ChangeKind, Changed, DesignStage, PurchaseStatus, Ref, RequestOptions},
+        discord::{Attachment, Destination, DiscordEvent, PostedMessage},
     },
 };
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use serde_json::json;
+use std::time::Duration;
 
 const PDF: &[u8] = b"%PDF-1.7 synthetic";
 
-async fn world() -> World {
+pub async fn world() -> World {
     let world = World::new().await;
     let choices = |names: &[&str]| -> Vec<Ref> {
         names.iter().map(|name| Ref { id: format!("id-{name}"), name: (*name).into() }).collect()
@@ -29,7 +32,7 @@ async fn world() -> World {
 }
 
 /// Answers from message 10 on, up to the question about receipts.
-async fn fill_in_purchase(world: &World) {
+pub async fn fill_in_purchase(world: &World) {
     let told = world.command("request", Some(("kind", "purchase"))).await;
     assert_eq!(told, "I sent you a DM. Answer the questions there.");
     let answers =
@@ -389,4 +392,147 @@ async fn the_model_can_only_start_the_questions() {
     let answer = start(json!({"kind": "purchase"})).await.unwrap();
     assert!(answer.for_model.is_none());
     assert!(dms(&world)[0].contains("Who pays?"));
+}
+
+#[tokio::test]
+async fn the_model_is_not_offered_what_only_the_form_may_send() {
+    let world = world().await;
+    let offered = world.test.app.registry.tool_definitions(AccessLevel::Admin);
+    let names: Vec<_> = offered.iter().map(|tool| tool.name).collect();
+    assert!(names.contains(&"start_request"), "{names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("submit_")), "{names:?}");
+}
+
+/// Sends the request without a receipt, and returns its ID.
+async fn sent_purchase(world: &World) -> String {
+    fill_in_purchase(world).await;
+    world.say(31, "done").await;
+    world.approve().await;
+    world.later(6).await;
+    world.test.dashboard.edit(|state| state.purchases[0].1.id.clone())
+}
+
+#[tokio::test]
+async fn a_status_that_comes_back_is_not_told_again() {
+    let world = world().await;
+    let id = sent_purchase(&world).await;
+    let before = dms(&world).len();
+    // Buying it failed twice.
+    for _ in 0..3 {
+        for status in [PurchaseStatus::Approved, PurchaseStatus::Fulfilling] {
+            world.test.dashboard.edit(|state| state.purchases[0].1.status = status);
+            world.changed(ChangeKind::PurchaseRequest, &id).await;
+        }
+    }
+    let news = dms(&world).split_off(before);
+    assert_eq!(news.len(), 2, "{news:?}");
+    assert!(news[0].contains("was approved!") && news[1].contains("is being bought."));
+}
+
+#[tokio::test]
+async fn one_persons_failed_news_does_not_stop_the_others() {
+    const KIM: UserId = UserId::new(5);
+    const CURSOR: &str = "changes_cursor";
+    for (failure, cursor, again) in
+        [(ErrorKind::NotFound, "cursor-1", 0), (ErrorKind::RateLimited, "old", 1)]
+    {
+        let world = world().await;
+        let id = sent_purchase(&world).await;
+        world.test.dashboard.edit(|state| {
+            state.officers.push(FakeDashboard::officer("u5", KIM));
+            state.purchases[0].1.status = PurchaseStatus::Approved;
+            let mut theirs = state.purchases[0].1.clone();
+            theirs.id = "kims".into();
+            state.purchases.push((KIM, theirs));
+        });
+        let (notices, now) = (world.test.app.services.store.notices(), world.test.clock.now());
+        notices.claim("purchase_request", "kims", "submitted", Some(KIM), now).await.unwrap();
+        notices.claim(CURSOR, CURSOR, "old", None, now).await.unwrap();
+        let before = dms(&world).len();
+        world.test.discord.edit(|state| state.fail_next_send = Some(failure));
+        let theirs =
+            Changed { kind: ChangeKind::PurchaseRequest, id: "kims".into(), officer_id: None };
+        world.test.dashboard.edit(|state| state.changes.push(theirs));
+        world.changed(ChangeKind::PurchaseRequest, &id).await;
+        assert_eq!(dms(&world).len(), before);
+        assert_eq!(world.sent_to(Destination::Person(KIM)).len(), 1, "{failure:?}");
+        assert_eq!(notices.get(CURSOR, CURSOR).await.unwrap().unwrap().value, cursor);
+        world.changed(ChangeKind::PurchaseRequest, &id).await;
+        assert_eq!(dms(&world).len(), before + again, "{failure:?}");
+        assert_eq!(world.sent_to(Destination::Person(KIM)).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_request_is_followed_even_if_dobby_stops_while_sending_it() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    world.send_file(30, "receipt.pdf", PDF).await;
+    world.say(31, "done").await;
+    world.later(6).await;
+    world.test.dashboard.edit(|state| state.receipts_hang = true);
+    let noted = async {
+        let notices = world.test.app.services.store.notices();
+        while notices.all("purchase_request").await.unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let stopped = async {
+        tokio::select! {
+            answer = world.approve() => panic!("{answer}"),
+            () = noted => {}
+        }
+    };
+    let noted = tokio::time::timeout(Duration::from_secs(20), stopped).await;
+    assert!(noted.is_ok(), "it is never noted");
+
+    // They finish it on the dashboard, as they are told.
+    let before = dms(&world).len();
+    let id = world.test.dashboard.edit(|state| {
+        state.purchases[0].1.status = PurchaseStatus::Approved;
+        state.purchases[0].1.id.clone()
+    });
+    world.changed(ChangeKind::PurchaseRequest, &id).await;
+    let news = dms(&world).split_off(before);
+    assert!(news.iter().any(|news| news.contains("was approved!")), "{news:?}");
+}
+
+#[tokio::test]
+async fn a_request_that_may_have_arrived_is_said_not_to_be_followed() {
+    for (kind, title) in [("purchase", "Pizza"), ("design", "Poster")] {
+        for (failure, is_told) in [(ErrorKind::Timeout, true), (ErrorKind::InvalidInput, false)] {
+            let world = world().await;
+            if kind == "purchase" {
+                fill_in_purchase(&world).await;
+                world.say(31, "done").await;
+            } else {
+                world.command("request", Some(("kind", kind))).await;
+                let answers = ["1", "Poster", "Big letters", "skip", "skip", "skip", "2"];
+                for (id, answer) in (10..).zip(answers) {
+                    world.say(id, answer).await;
+                }
+            }
+            world.test.dashboard.fail_next(failure);
+            world.approve().await;
+            let told = format!("whether your request **{title}** arrived");
+            assert_eq!(dms(&world).iter().any(|dm| dm.contains(&told)), is_told, "{failure:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_came_too_late_is_said_not_to_be_in_it() {
+    let world = world().await;
+    fill_in_purchase(&world).await;
+    let file = Attachment {
+        name: "receipt.pdf".into(),
+        url: "https://files.example/30".to_owned().into(),
+        content_type: None,
+        bytes: PDF.len() as u64,
+    };
+    let late = PostedMessage { attachments: vec![file], ..World::dm(30, "") };
+    let work = world.test.app.receive(DiscordEvent::Posted(late)).await.unwrap();
+    assert!(!world.say(31, "done").await.contains("File:"));
+    work.await.unwrap();
+    assert!(dms(&world).last().unwrap().contains("this file isn't in it"));
 }

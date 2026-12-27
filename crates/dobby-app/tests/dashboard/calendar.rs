@@ -204,3 +204,31 @@ async fn email_says_where_to_change_it() {
     let world = World::new().await;
     assert!(world.command("email", None).await.contains("Settings → Calendar"));
 }
+
+#[tokio::test]
+async fn an_event_with_the_same_title_is_not_meant() {
+    let event = |id| Meeting {
+        source_kind: "event".into(),
+        editable: false,
+        ..meeting(id, "Synthetic mixer")
+    };
+    let world = with(vec![event("event-1"), meeting("m1", "Synthetic mixer")]).await;
+    let which = json!({"meeting": "Synthetic mixer"});
+    ask(&world, "delete_meeting", which.clone()).await.unwrap();
+    assert!(world.approve().await.contains("deleted the meeting"));
+    let left = world.test.dashboard.edit(|state| state.meetings.clone());
+    assert!(left.len() == 1 && left[0].id == "event-1");
+    // Only the event is left.
+    let refusal = ask(&world, "delete_meeting", which).await.unwrap_err();
+    assert!(refusal.contains("Change this one on the dashboard"), "{refusal}");
+}
+
+#[tokio::test]
+async fn the_card_says_that_a_description_will_be_removed() {
+    let world = with(vec![meeting("m1", "Planning")]).await;
+    let change = |text| json!({"meeting": "Planning", "description": text});
+    let card = ask(&world, "change_meeting", change(" ")).await.unwrap();
+    assert!(card.contains("Description: will be removed"), "{card}");
+    let card = ask(&world, "change_meeting", change("Bring ideas")).await.unwrap();
+    assert!(card.contains("in place of any there is: Bring ideas"), "{card}");
+}

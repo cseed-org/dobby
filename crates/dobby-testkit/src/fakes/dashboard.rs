@@ -37,6 +37,8 @@ pub struct DashboardState {
     pub receipts: Vec<(String, Receipt)>,
     /// Makes the next receipt fail, however many other calls come first.
     pub fail_next_receipt: Option<ErrorKind>,
+    /// Receipts never get an answer: Dobby stops while it sends one.
+    pub receipts_hang: bool,
     /// What the next call to `changes` with a cursor gives.
     pub changes: Vec<dobby_core::ports::dashboard::Changed>,
     /// Each read, for tests of what is asked for.
@@ -522,6 +524,9 @@ impl Dashboard for FakeDashboard {
     }
 
     async fn attach_receipt(&self, by: Approved<'_>, id: &str, receipt: &Receipt) -> Result<()> {
+        if self.edit(|state| state.receipts_hang) {
+            std::future::pending::<()>().await;
+        }
         self.0.call(|state| {
             if let Some(kind) = state.fail_next_receipt.take() {
                 return Err(refuse(kind));

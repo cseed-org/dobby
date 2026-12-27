@@ -1,6 +1,9 @@
 //! Telling people how the requests go that they made with Dobby. Each new status is told once.
 
-use crate::App;
+use crate::{
+    App,
+    dashboard::{go_on, send_again},
+};
 use dobby_core::{
     ErrorKind, Result,
     ids::UserId,
@@ -15,6 +18,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const PURCHASES: &str = "purchase_request";
 const DESIGNS: &str = "design_request";
+/// Each status of each request that its owner heard about. A request can go back to an earlier one.
+const TOLD: &str = "request_told";
+
+/// Which requests to look at.
+#[derive(Clone, Copy)]
+pub enum Look<'a> {
+    Changed(&'a BTreeSet<String>),
+    /// All that can still change.
+    Open,
+    /// The same after a restore: their status is noted, and nobody is told.
+    InSilence,
+}
 
 /// A request's state, as it is noted, and what its owner hears about it.
 struct State {
@@ -40,9 +55,9 @@ async fn remember(app: &App, kind: &'static str, person: UserId, state: &State) 
     }
 }
 
-/// Looks at the requests with these IDs, or at all, and tells their owners what is new. Requests that
+/// Looks at requests and tells their owners what is new. Requests that
 /// were made elsewhere are not Dobby's business.
-pub async fn follow(app: &App, kind: ChangeKind, ids: Option<&BTreeSet<String>>) -> Result<()> {
+pub async fn follow(app: &App, kind: ChangeKind, look: Look<'_>) -> Result<()> {
     let kind = match kind {
         ChangeKind::PurchaseRequest => PURCHASES,
         ChangeKind::DesignRequest => DESIGNS,
@@ -51,20 +66,24 @@ pub async fn follow(app: &App, kind: ChangeKind, ids: Option<&BTreeSet<String>>)
     let mut wanted: BTreeMap<UserId, Vec<Notice>> = BTreeMap::new();
     for notice in app.services.store.notices().all(kind).await? {
         let is_open = !matches!(&*notice.value, "reimbursed" | "closed" | "cancelled");
-        if ids.map_or(is_open, |ids| ids.contains(&notice.id))
-            && let Some(person) = notice.person
-        {
+        let is_wanted = match look {
+            Look::Changed(ids) => ids.contains(&notice.id),
+            Look::Open | Look::InSilence => is_open,
+        };
+        if is_wanted && let Some(person) = notice.person {
             wanted.entry(person).or_default().push(notice);
         }
     }
+    let mut failed = None;
     for (person, known) in wanted {
-        match follow_person(app, kind, person, &known, ids.is_some()).await {
+        match follow_person(app, kind, person, &known, look).await {
             // They are no officer any more, or their account isn't linked.
             Err(error) if error.kind() == ErrorKind::NotAllowed => {}
-            result => result?,
+            Err(error) => go_on(&mut failed, error),
+            Ok(()) => {}
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 async fn follow_person(
@@ -72,7 +91,7 @@ async fn follow_person(
     kind: &'static str,
     person: UserId,
     known: &[Notice],
-    is_named: bool,
+    look: Look<'_>,
 ) -> Result<()> {
     let dashboard = &app.services.dashboard;
     // One read for all of theirs. It has the newest 50.
@@ -83,7 +102,7 @@ async fn follow_person(
     };
     for notice in known {
         let mut state = states.iter().position(|state| state.id == notice.id);
-        if state.is_none() && is_named {
+        if state.is_none() && !matches!(look, Look::Open) {
             let older = if kind == PURCHASES {
                 dashboard.purchase(person, &notice.id).await?.as_ref().map(purchase_state)
             } else {
@@ -93,7 +112,7 @@ async fn follow_person(
             state = states.iter().position(|state| state.id == notice.id);
         }
         let Some(state) = state.and_then(|at| states.get(at)) else { continue };
-        tell(app, kind, person, notice, state).await?;
+        tell(app, kind, person, notice, state, look).await?;
     }
     Ok(())
 }
@@ -104,17 +123,24 @@ async fn tell(
     person: UserId,
     notice: &Notice,
     state: &State,
+    look: Look<'_>,
 ) -> Result<()> {
     let notices = app.services.store.notices();
     if !notices.claim(kind, &state.id, state.value, Some(person), app.now()).await? {
         return Ok(());
     }
     let Some(text) = &state.told else { return Ok(()) };
+    let told = format!("{kind}:{}:{}", state.id, state.value);
+    let is_new = notices.claim(TOLD, &told, "", Some(person), app.now()).await?;
+    if !is_new || matches!(look, Look::InSilence) {
+        return Ok(());
+    }
     let message = Message::new(text);
     let Err(error) = app.services.discord.send(Destination::Person(person), &message).await else {
         return Ok(());
     };
-    if error.kind().had_no_effect() && error.kind() != ErrorKind::Unreachable {
+    if send_again(error.kind()) {
+        notices.release(TOLD, &told).await?;
         // As if it had not been looked at, so that the next run tells them.
         notices.claim(kind, &state.id, &notice.value, Some(person), app.now()).await?;
         return Err(error);

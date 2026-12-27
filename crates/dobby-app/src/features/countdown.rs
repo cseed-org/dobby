@@ -3,7 +3,7 @@
 use crate::{
     App, Feature, HelpEntry,
     command::{CommandCall, CommandHandler, CommandSpec},
-    dashboard::names,
+    dashboard::{names, new_restore, restore_noted},
     jobs::{JobHandler, JobSpec, Runner, When},
 };
 use async_trait::async_trait;
@@ -259,11 +259,11 @@ async fn may_post(app: &App, channel: ChannelId) -> bool {
 impl JobHandler for Countdown {
     async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
         let store = &app.services.store;
-        let Some(channel) = store.settings().get(&LATE_EVENT_CHANNEL).await? else {
-            return Ok(());
-        };
+        let restore = new_restore(app, LATE).await?;
+        let channel = store.settings().get(&LATE_EVENT_CHANNEL).await?;
         let now = app.now().to_zoned_datetime(app.time_zone().await?);
-        if !HOURS.contains(&now.hour()) {
+        // After a restore it looks at once, wherever and whenever it may post.
+        if restore.is_none() && (channel.is_none() || !HOURS.contains(&now.hour())) {
             return Ok(());
         }
         let events = app.services.dashboard.events(Reader::Dobby, &EventQuery::default()).await;
@@ -273,6 +273,15 @@ impl JobHandler for Countdown {
         };
         let published = |event: &&Event| event.status == EventStatus::Published;
         let events: Vec<_> = events.iter().rev().filter(published).collect();
+        if let Some(restore) = restore {
+            for event in events {
+                for late in late(event, now.date()) {
+                    store.notices().claim(LATE, &late.id(event), "", None, app.now()).await?;
+                }
+            }
+            return restore_noted(app, LATE, &restore).await;
+        }
+        let Some(channel) = channel else { return Ok(()) };
         if events.iter().all(|event| late(event, now.date()).is_empty()) {
             return Ok(());
         }

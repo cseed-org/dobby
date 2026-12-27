@@ -5,6 +5,7 @@ mod calendar;
 mod countdown;
 mod onboarding;
 mod requests;
+mod restore;
 
 use dobby_app::{
     Feature,
@@ -39,6 +40,18 @@ const DM: ChannelId = ChannelId::new(OFFICER.get());
 /// higher ID.
 const LATER: u64 = 2_000_000;
 
+fn all_features() -> Vec<Box<dyn Feature>> {
+    let lists: [Vec<Box<dyn Feature>>; 6] = [
+        confirmations::features(),
+        features::requests::features(),
+        features::countdown::features(),
+        features::calendar::features(),
+        features::onboarding::features(),
+        dashboard::features(),
+    ];
+    lists.into_iter().flatten().collect()
+}
+
 struct World {
     test: TestApp,
 }
@@ -46,15 +59,7 @@ struct World {
 impl World {
     /// The officer has an account on the dashboard too.
     async fn new() -> Self {
-        let lists: [Vec<Box<dyn Feature>>; 6] = [
-            confirmations::features(),
-            features::requests::features(),
-            features::countdown::features(),
-            features::calendar::features(),
-            features::onboarding::features(),
-            dashboard::features(),
-        ];
-        let test = TestApp::new(&lists.into_iter().flatten().collect::<Vec<_>>()).await;
+        let test = TestApp::new(&all_features()).await;
         test.dashboard.edit(|state| state.officers.push(FakeDashboard::officer("u1", OFFICER)));
         Self { test }
     }

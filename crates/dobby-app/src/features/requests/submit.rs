@@ -21,7 +21,7 @@ use dobby_core::{
             DesignType, NewDesign, NewPurchase, Purchase, PurchaseType, Reader, Receipt, Ref,
             Urgency,
         },
-        discord::MessageRef,
+        discord::{Destination, MessageRef},
         model::ToolDefinition,
     },
 };
@@ -40,7 +40,7 @@ pub fn tools() -> Vec<ToolSpec> {
     let tool = |name, handler| ToolSpec {
         definition: ToolDefinition {
             name,
-            description: "Only for Dobby's own form. Never call it: use start_request instead.",
+            description: "Sends what Dobby's own form asked for.",
             parameters: json!({
                 "type": "object",
                 "properties": {},
@@ -112,6 +112,10 @@ struct SubmitPurchase;
 
 #[async_trait]
 impl WriteTool for SubmitPurchase {
+    fn for_model(&self) -> bool {
+        false
+    }
+
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
         let person = call.caller.user;
         let mut parameters: PurchaseParameters = parse(call.arguments.0)?;
@@ -207,7 +211,14 @@ impl WriteTool for SubmitPurchase {
         request.submit = files.is_empty();
         let by = call.for_dashboard();
         let dashboard = &app.services.dashboard;
-        let made = dashboard.create_purchase(by.clone(), &request).await?;
+        let made = match dashboard.create_purchase(by.clone(), &request).await {
+            Ok(made) => made,
+            Err(error) => {
+                return Err(not_followed(app, call.requester, &request.title, error).await);
+            }
+        };
+        // Now, in case Dobby stops before the end: they can finish it on the dashboard.
+        follow::remember_purchase(app, call.requester, &made).await;
         let sent = async {
             for (number, file) in (1..).zip(&files) {
                 let by = by.step(&format!("receipt-{number}"));
@@ -237,6 +248,22 @@ impl WriteTool for SubmitPurchase {
         };
         Ok(ToolOutput { message, for_model: None, external_id: Some(made.id) })
     }
+}
+
+/// When it isn't known whether the request arrived, Dobby has no ID to follow it by, and says so. The
+/// card says the rest.
+async fn not_followed(app: &App, person: UserId, title: &str, error: Error) -> Error {
+    if error.kind().had_no_effect() {
+        return error;
+    }
+    let message = Message::new(format!(
+        "Dobby doesn't know whether your request **{title}** arrived, so it can't send you news about \
+         it. If it is on the dashboard, look there how it goes."
+    ));
+    if let Err(error) = app.services.discord.send(Destination::Person(person), &message).await {
+        tracing::warn!(%error, "someone doesn't know that their request isn't followed");
+    }
+    error
 }
 
 /// The file as Discord has it now, if this person sent it to Dobby.
@@ -280,6 +307,10 @@ struct SubmitDesign;
 
 #[async_trait]
 impl WriteTool for SubmitDesign {
+    fn for_model(&self) -> bool {
+        false
+    }
+
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
         let request: NewDesign = parse(call.arguments.0)?;
         draft::check_design(&request, today(app).await?).map_err(refuse)?;
@@ -337,7 +368,13 @@ impl WriteTool for SubmitDesign {
 
     async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput> {
         let request: NewDesign = parse(call.parameters.0.clone())?;
-        let made = app.services.dashboard.create_design(call.for_dashboard(), &request).await?;
+        let made = app.services.dashboard.create_design(call.for_dashboard(), &request).await;
+        let made = match made {
+            Ok(made) => made,
+            Err(error) => {
+                return Err(not_followed(app, call.requester, &request.title, error).await);
+            }
+        };
         follow::remember_design(app, call.requester, &made).await;
         let message = Message::new(
             "The designers have your request! Dobby will tell you when something happens with it.",

@@ -11,13 +11,13 @@ use dobby_core::{
 };
 use dobby_testkit::fakes::FakeDashboard;
 
-const NEW: UserId = UserId::new(5);
+pub const NEW: UserId = UserId::new(5);
 
 fn events_team() -> Ref {
     Ref { id: "t1".into(), name: "Events".into() }
 }
 
-fn newcomer() -> Officer {
+pub fn newcomer() -> Officer {
     Officer { name: "Ada".into(), teams: vec![events_team()], ..FakeDashboard::officer("u5", NEW) }
 }
 
@@ -32,7 +32,7 @@ async fn with_newcomer(officer: Officer) -> World {
     world
 }
 
-fn join(world: &World) {
+pub fn join(world: &World) {
     let member = Member { user: NEW, display_name: "Ada".into(), roles: [].into() };
     world.test.discord.edit(|state| state.members.insert(NEW, member));
 }
@@ -84,8 +84,10 @@ async fn whoever_links_discord_or_joins_later_is_welcomed_then() {
     world.test.dashboard.edit(|state| state.officers[1] = newcomer());
     world.changed(ChangeKind::Officer, "u5").await;
     assert_eq!(welcomes(&world).len(), 0);
+    // Nothing changes on the dashboard when they join.
     join(&world);
-    world.changed(ChangeKind::Officer, "u5").await;
+    world.later(61).await;
+    world.later(61).await;
     assert_eq!(welcomes(&world).len(), 1);
 }
 
@@ -113,4 +115,22 @@ async fn closed_dms_and_inactive_officers_are_left_alone() {
     let world = with_newcomer(Officer { active: false, ..newcomer() }).await;
     world.changed(ChangeKind::Officer, "u5").await;
     assert_eq!(welcomes(&world).len(), 0);
+}
+
+#[tokio::test]
+async fn one_persons_failed_welcome_does_not_stop_the_others() {
+    let kim = UserId::new(6);
+    let world = with_newcomer(newcomer()).await;
+    world.test.dashboard.edit(|state| state.officers.push(FakeDashboard::officer("u6", kim)));
+    let member = Member { user: kim, display_name: "Kim".into(), roles: [].into() };
+    world.test.discord.edit(|state| {
+        state.members.insert(kim, member);
+        // Their account is gone.
+        state.fail_next_send = Some(ErrorKind::NotFound);
+    });
+    world.changed(ChangeKind::Officer, "u5").await;
+    assert_eq!(welcomes(&world).len(), 0);
+    assert_eq!(world.sent_to(Destination::Person(kim)).len(), 1);
+    world.changed(ChangeKind::Officer, "u5").await;
+    assert_eq!(world.sent().len(), 1, "nobody is tried again");
 }

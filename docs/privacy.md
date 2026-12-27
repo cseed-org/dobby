@@ -28,7 +28,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Whether you turned Dobby's DMs about tasks off, or your DMs were closed, the day of your last reminder, and when you were last asked to take a task | Until removed |
 | A purchase or design request that you are filling in: your answers, and the funds, cost accounts and events you can choose from | Until you send or cancel it, or a day after your last answer. Never in a backup |
 | A receipt | Never on the machine. Dobby keeps the file's name and size and where it is in your DM, and reads it from Discord when you add it and when you approve the request |
-| Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the last status Dobby told you about, and for requests your Discord ID. No text. Until removed |
+| Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the statuses Dobby told you about, and for requests your Discord ID. No text. Until removed |
 | The email your calendar invitations go to | In the officer dashboard only. Dobby can't read or change it yet |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |

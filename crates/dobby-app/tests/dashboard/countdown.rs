@@ -13,7 +13,7 @@ use dobby_core::{
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use jiff::civil::date;
 
-const NEWS: ChannelId = ChannelId::new(70);
+pub const NEWS: ChannelId = ChannelId::new(70);
 
 fn event(id: &str, name: &str) -> Event {
     let mut event = FakeDashboard::event(id, name);
@@ -34,7 +34,7 @@ fn add(world: &World, events: Vec<Event>) {
 }
 
 /// Lets a person see the channel for late events, or not any more.
-fn see(world: &World, person: UserId, can: bool) {
+pub fn see(world: &World, person: UserId, can: bool) {
     let access =
         ChannelAccess { view_channel: can, read_message_history: can, place: Place::Channel };
     world.test.discord.edit(|state| state.access.insert((person, NEWS), access));
