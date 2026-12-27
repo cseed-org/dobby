@@ -4,6 +4,7 @@
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature, Registry,
+    app::ACCESS_POLICY,
     conversation::{
         Conversation, ConversationCall, ConversationHandler, ConversationSpec, OpenConversation,
     },
@@ -17,6 +18,7 @@ use dobby_core::{
     output::Message,
     ports::discord::{DiscordEvent, MessageRef, PostedMessage},
 };
+use dobby_store::Setting;
 use dobby_testkit::TestApp;
 use jiff::SignedDuration;
 use std::{
@@ -95,6 +97,27 @@ async fn exactly_one_feature_answers_a_message() {
     let refusal = ["You don't have access to that."];
     assert_eq!(answers(&test, stranger(mention("hello"))).await, refusal);
     assert_eq!(answers(&test, stranger(posted("form"))).await, [""; 0], "nobody asked Dobby");
+}
+
+#[tokio::test]
+async fn a_writer_hears_that_their_message_was_not_handled_when_access_cannot_be_checked() {
+    let features: [Box<dyn Feature>; 2] =
+        [Box::new(Talker("chat", true)), Box::new(Talker("relay", false))];
+    let test = TestApp::new(&features).await;
+    let posted = |text| PostedMessage { author_roles: None, ..TestApp::posted(1, text) };
+    // Nobody addressed Dobby, but the thread is the relay's.
+    test.discord.fail_next(ErrorKind::Unavailable);
+    let told = answers(&test, posted("my form")).await;
+    assert!(told.len() == 1 && told[0].contains("did nothing with your message"), "{told:?}");
+    assert_eq!(answers(&test, posted("my form")).await, ["relay"], "it works again");
+
+    // The settings can't be read, so the roles that came with the message don't help.
+    let broken: Setting<String> = Setting::new(ACCESS_POLICY.key);
+    let settings = test.app.services.store.settings();
+    settings.set(&broken, &"not a policy".to_owned(), None, test.app.now()).await.unwrap();
+    let told = answers(&test, TestApp::posted(2, "my form")).await;
+    assert!(told.len() == 1 && told[0].contains("did nothing with your message"), "{told:?}");
+    assert_eq!(answers(&test, TestApp::posted(3, "hello all")).await, [""; 0], "not for Dobby");
 }
 
 #[test]
