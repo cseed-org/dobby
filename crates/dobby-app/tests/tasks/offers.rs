@@ -14,7 +14,7 @@ use dobby_core::{
         discord::{ChannelPlace, DiscordEvent, MessageRef},
     },
 };
-use dobby_store::{Fingerprint, Store};
+use dobby_store::{Fingerprint, Store, meetings::NewMeeting};
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
@@ -516,7 +516,16 @@ async fn an_event_is_taken_by_its_title_or_asked_about() {
 async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
     let world = World::new().await;
     let meetings = world.app.services.store.meetings();
-    let meeting = meetings.open(SAM, None, "Weekly".into(), world.app.now()).await.unwrap();
+    let now = world.app.now();
+    let weekly = NewMeeting {
+        organizer: SAM,
+        place: None,
+        title: "Weekly".into(),
+        target: None,
+        started_at: now,
+        ends_at: now,
+    };
+    let meeting = meetings.open(weekly).await.unwrap().unwrap();
     let noted = |title: &str, owner| NotedTask {
         title: title.into(),
         owner,
