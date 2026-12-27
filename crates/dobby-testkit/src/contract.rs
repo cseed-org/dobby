@@ -54,6 +54,9 @@ pub async fn discord(port: &dyn Discord, channel: ChannelId, closed: UserId, str
     assert!(port.visible_channels(closed, &[]).await.unwrap().is_empty());
     assert!(!port.seen_only_by(ChannelId::new(1), &[].into()).await.unwrap(), "no such channel");
 
+    assert!(port.can_write(channel).await.unwrap(), "it just did");
+    assert!(!port.can_write(ChannelId::new(1)).await.unwrap(), "no such channel");
+
     let thread = port.create_thread(channel, "Synthetic thread").await.unwrap();
     assert_ne!(thread, channel);
     port.send(Destination::Channel(thread), &Message::new("hi")).await.unwrap();

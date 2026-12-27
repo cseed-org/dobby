@@ -539,6 +539,12 @@ impl Discord for Rest {
         Ok(true)
     }
 
+    async fn can_write(&self, channel: ChannelId) -> Result<bool> {
+        let me = self.me().await?;
+        let Some((server, dobby)) = self.server_and(me).await? else { return Ok(false) };
+        Ok(server.can_write(&dobby, channel))
+    }
+
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
         let asked = self.http.message(id(at.channel.get())?, id(at.message.get())?);
         let Some(message) = found(one("reading a message", asked).await)? else {

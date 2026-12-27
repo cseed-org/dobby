@@ -119,6 +119,12 @@ impl App {
         self.services.discord.seen_only_by(channel, &policy.officers()).await
     }
 
+    /// Whether Dobby can post in a channel of the server, also files, and read it again later. For a
+    /// page where someone chooses a channel. It may change afterwards.
+    pub async fn can_write_in(&self, channel: ChannelId) -> Result<bool> {
+        self.services.discord.can_write(channel).await
+    }
+
     /// The person's level now. Pass the roles if Discord just sent them, as it does with a command
     /// used in the server; otherwise they are looked up. Someone who left is a guest.
     pub async fn access_level(

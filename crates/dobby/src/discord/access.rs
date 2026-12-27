@@ -82,6 +82,20 @@ impl Server {
         }
     }
 
+    /// Whether someone can send messages and files in a channel, and read them again.
+    pub fn can_write(&self, person: &Person, channel: ChannelId) -> bool {
+        let Some(channel) = self.channels.get(&channel) else { return false };
+        let holds_messages = matches!(
+            channel.kind,
+            ChannelType::GuildText
+                | ChannelType::GuildAnnouncement
+                | ChannelType::GuildVoice
+                | ChannelType::GuildStageVoice
+        );
+        let to_write = needed(channel) | Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES;
+        holds_messages && self.permissions(person, channel).contains(to_write)
+    }
+
     fn everyone(&self) -> Permissions {
         let role = self.roles.get(&RoleId::new(self.id.get()));
         role.copied().unwrap_or(Permissions::empty())
