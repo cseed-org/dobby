@@ -12,7 +12,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
   last 90 days. That includes private threads that Dobby can read. Only people who can read such a thread get answers from it.
   Threads that Dobby itself started, for its answers or for Instagram DMs, are not remembered. Neither are messages that
   mention Dobby.
-  `/meeting start` also reads the channel it is used in.
+  `/meeting start` also reads what is written in the channel it is used in, from then until the meeting ends.
 - It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
 - It answers you only from channels you can see at that moment. If you ask in a channel, everyone there can read the
   answer, so it uses only what all of them can see.
@@ -41,7 +41,8 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | The email your calendar invitations go to | In the officer dashboard only. Dobby can't read or change it yet |
 | An action that waits for approval, with its exact content, such as a post's text, an event's guests, or the address that gets a file | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits to be passed on, how often that failed, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
-| The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
+| What people write in a meeting that `/meeting start` notes | Nothing of it. Dobby reads it in Discord when the meeting has ended |
+| That such a meeting was held | Who started it, where and when, the event or project it is about, and the IDs of Dobby's two messages around it. Until removed |
 | Meeting audio | In memory only, until the notes are made |
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Meeting notes | In the officer dashboard |
@@ -164,6 +165,19 @@ that anyone wrote.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings
+
+In writing, with `/meeting start` in a channel or thread:
+
+- Only officers can start one. Dobby says so openly in that channel, with the latest time it ends and how to end it. If it
+  can't post that message, it notes nothing.
+- Only what is written there between that message and the end counts. In a channel, its threads don't. This also holds for a
+  channel that isn't remembered, and there Dobby reads nothing from before or after.
+- Any officer can end it with `/meeting stop`. Otherwise it ends by itself after three hours.
+- Dobby reads the messages in Discord only when the meeting has ended, as they are then. What you delete before that is never
+  read, and of an edited message only the last text.
+- Dobby takes no notes where Instagram DMs arrive.
+
+In person, with a recording:
 
 - The organizer confirms that everyone agrees to be recorded, then **announces the recording out loud at its start**, so the
   announcement is recorded too. They repeat it when someone arrives late. This follows Washington's recording law

@@ -1,0 +1,71 @@
+//! What a meeting is about: an event or a project on the dashboard. Never guessed.
+
+use crate::{App, features::tasks::plain};
+use dobby_core::{
+    Error, ErrorKind, Result, Sensitive,
+    ids::UserId,
+    ports::dashboard::{EventQuery, EventStatus, EventTime, NoteTarget, Reader},
+};
+use jiff::{ToSpan, civil::Date};
+
+/// How long after an event people still talk about it.
+const DAYS_BACK: i64 = 60;
+const MAX_SUGGESTIONS: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Topic {
+    pub target: NoteTarget,
+    pub name: Sensitive,
+}
+
+/// The events and projects that this officer can choose from: first what comes soonest, then what is over.
+async fn topics(app: &App, officer: UserId) -> Result<Vec<Topic>> {
+    let today: Date = app.time_zone().await?.to_datetime(app.now()).date();
+    let (dashboard, reader) = (&app.services.dashboard, Reader::Officer(officer));
+    // Without dates: a search between two leaves out the events that have none yet.
+    let mut events = dashboard.events(reader, &EventQuery::default()).await?;
+    events.reverse();
+    let from = Some(today.saturating_sub(DAYS_BACK.days()));
+    let past = EventQuery { when: EventTime::Past, from, ..EventQuery::default() };
+    events.extend(dashboard.events(reader, &past).await?);
+    events.retain(|event| event.status != EventStatus::Cancelled);
+    let events = events.into_iter().map(|it| (NoteTarget::Event(it.id), it.name));
+    let projects = dashboard.projects(reader).await?;
+    let projects = projects.into_iter().map(|it| (NoteTarget::Project(it.id), it.name));
+    Ok(events.chain(projects).map(|(target, name)| Topic { target, name }).collect())
+}
+
+/// The one with exactly this name, or an error that asks for another.
+pub async fn find(app: &App, officer: UserId, name: &str) -> Result<Topic> {
+    let refuse = |text: String| {
+        Err(Error::new(ErrorKind::InvalidInput, "looking for what a meeting is about").asking(text))
+    };
+    let wanted = normal(name);
+    let mut topics = topics(app, officer).await?;
+    topics.retain(|topic| !wanted.is_empty() && normal(topic.name.expose()).contains(&wanted));
+    let mut exact = topics.iter().filter(|topic| normal(topic.name.expose()) == wanted);
+    match (exact.next(), exact.next()) {
+        (Some(topic), None) => return Ok(topic.clone()),
+        (Some(_), Some(_)) => {
+            return refuse(
+                "Several events or projects have that name, so nothing was started. Leave it out."
+                    .into(),
+            );
+        }
+        _ => {}
+    }
+    if topics.is_empty() {
+        return refuse(
+            "Dobby found no event or project with that name, so nothing was started. Use its name \
+             on the dashboard, or leave it out."
+                .into(),
+        );
+    }
+    let close = topics.iter().take(MAX_SUGGESTIONS);
+    let close: Vec<_> = close.map(|it| format!("\n- {}", plain(it.name.expose()))).collect();
+    refuse(format!("Which one? Nothing was started. Use its full name:{}", close.concat()))
+}
+
+fn normal(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}

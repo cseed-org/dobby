@@ -145,6 +145,12 @@ stored in UTC. Schedules also keep their time zone and local time, so 9:00 stays
 
 ## Meetings
 
+A meeting in writing is a row with the place, the organizer, and the IDs of Dobby's messages that say that it began and ended.
+What people wrote is not stored: Dobby reads what stands between those messages once the meeting has ended. A job ends one that
+nobody stopped, and a restart changes nothing.
+
+A recorded meeting:
+
 1. The recorder is its own HTTPS page, opened from Dobby's page. It sends audio in short numbered pieces.
 2. The audio stays in locked memory while `dobby-transcribe` turns it into text.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the

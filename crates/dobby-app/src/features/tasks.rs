@@ -12,6 +12,7 @@ pub(super) mod text;
 pub use propose::{MeetingTasks, NotedTask, Outcome, propose_from_notes};
 pub(super) use rules::read_date;
 pub use rules::{NameMatch, match_name};
+pub(crate) use text::plain;
 
 use crate::{
     App, Caller, Feature, HelpEntry,
@@ -223,8 +224,8 @@ async fn place(app: &App, caller: &Caller) -> Option<ChannelPlace> {
 }
 
 /// The Instagram DM relay is about people outside the club, so what comes from it or its threads
-/// stays there.
-async fn may_be_told(app: &App, place: ChannelPlace) -> Result<bool> {
+/// stays there. No also for a place that Dobby can't tell, such as a thread of an unknown channel.
+pub(crate) async fn may_be_told(app: &App, place: ChannelPlace) -> Result<bool> {
     let relay = app.dm_relay().await?;
     if relay.is_some() && [Some(place.id), place.parent].contains(&relay) {
         return Ok(false);
