@@ -104,6 +104,7 @@ impl World {
         match self.app.plan(request).await {
             Plan::Refuse(message) => Answer::Private(message),
             Plan::Reply(_, run) | Plan::Update(run) => run.run(&self.app).await,
+            Plan::Ask(_) => panic!("tasks have no forms"),
         }
     }
 
