@@ -12,7 +12,7 @@ publish.workspace = true
 async-trait.workspace = true
 dobby-app.workspace = true
 dobby-core.workspace = true
-dobby-store.workspace = true
+dobby-store = { workspace = true, features = ["testing"] }
 jiff.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
