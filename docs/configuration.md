@@ -34,7 +34,8 @@ After a restore, no approval card from before works, so ask again for what was s
 was off run, except those that must not happen twice, such as sending a reminder: they are skipped. No reminder is
 sent on the day of the restore. Dobby also tells nobody what changed on the dashboard before the restore: it notes who is an
 officer, how requests stand and what is late, and speaks up again at the next change. An officer who was added while Dobby
-was off gets no welcome.
+was off gets no welcome. A request that was sent after the backup isn't in the restored database, so nobody hears about it any
+more: look on the dashboard.
 
 ## On Dobby's page
 
