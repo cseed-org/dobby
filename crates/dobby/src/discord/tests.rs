@@ -1,4 +1,5 @@
 //! The connection with a feature behind it, against the simulated Discord.
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::*;
 use async_trait::async_trait;

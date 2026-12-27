@@ -111,6 +111,5 @@ pub async fn run(config: &Config, app: &Arc<App>, stop: watch::Receiver<bool>) -
     Ok(())
 }
 
-// The simulated Discord needs Unix.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
