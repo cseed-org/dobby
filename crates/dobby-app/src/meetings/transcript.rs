@@ -45,10 +45,10 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    /// Ranges of pieces that each fit in one request.
-    pub fn chunks(&self) -> Vec<Range<usize>> {
-        let (mut chunks, mut start, mut used) = (Vec::new(), 0, 0);
-        for (index, piece) in self.pieces.iter().enumerate() {
+    /// Ranges of pieces, from this one on, that each fit in one request.
+    pub fn chunks(&self, mut start: usize) -> Vec<Range<usize>> {
+        let (mut chunks, mut used) = (Vec::new(), 0);
+        for (index, piece) in self.pieces.iter().enumerate().skip(start) {
             let size = size(piece);
             if used + size > CHUNK_CHARS && index > start {
                 chunks.push(start..index);
@@ -96,7 +96,7 @@ impl Transcript {
 
     /// Leaves out what is too much for the model, and notes that something is missing.
     fn shorten(mut self) -> Self {
-        if let Some(rest) = self.chunks().get(MAX_CHUNKS) {
+        if let Some(rest) = self.chunks(0).get(MAX_CHUNKS) {
             self.gaps.push(Gap { from: self.pieces[rest.start].at, until: None });
             self.pieces.truncate(rest.start);
         }

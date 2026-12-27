@@ -2,9 +2,9 @@
 //! of the whole meeting. The model decides neither what is proven nor how long the notes are.
 
 use super::{
-    about::{Topic, choose, normal},
+    about::{Topic, choose, normal, says_nothing},
     budget,
-    transcript::{Gap, Piece, Transcript},
+    transcript::{CHUNK_CHARS, Gap, Piece, Transcript},
 };
 use crate::{
     App,
@@ -32,6 +32,8 @@ const MAX_SUMMARY_WORDS: usize = 40;
 /// Notes on more events than this are no notes. What comes up last is put together.
 const MAX_SECTIONS: usize = 8;
 const MAX_NAME_CHARS: usize = 60;
+/// Of a statement with the names in front. The dashboard takes no longer one.
+const MAX_TEXT_CHARS: usize = 500;
 
 /// Not a name when it stands alone at the start of one.
 const NO_NAMES: [&str; 8] = ["the", "a", "an", "our", "my", "dr", "mr", "ms"];
@@ -146,9 +148,10 @@ pub struct About {
 }
 
 impl About {
-    /// As people called it, or else its name on the dashboard: that of what the meeting was announced for.
+    /// As people called it if that says which one, or else its name on the dashboard: that of what the meeting was announced for.
     fn name(&self) -> Option<&str> {
-        self.called.as_deref().or(self.topic.as_ref().map(|topic| topic.name.expose()))
+        let called = self.called.as_deref().filter(|name| !says_nothing(name));
+        called.or(self.topic.as_ref().map(|topic| topic.name.expose()))
     }
 
     /// Whether both are the same one, as far as anyone can tell.
@@ -350,10 +353,27 @@ fn names_one_of(text: &str, about: &[About]) -> bool {
 
 /// The text with what it is about in front, if it doesn't say so and may not be understood alone.
 fn standing_alone(text: String, about: &[About]) -> String {
-    if names_one_of(&text, about) || !is_vague(&text) {
+    let lower = normal(&text);
+    // "The event is on the lawn" is as little as "it".
+    let says_which = |one: &About| {
+        let called = one.called.as_deref().filter(|name| says_nothing(name));
+        !called.is_some_and(|name| has_words(&lower, &normal(name)))
+    };
+    let is_clear = !is_vague(&text) && about.iter().all(says_which);
+    if names_one_of(&text, about) || is_clear {
         return text;
     }
-    let names: Vec<&str> = about.iter().filter_map(About::name).collect();
+    // What doesn't fit is a name, never a part of the statement.
+    let mut room = MAX_TEXT_CHARS.saturating_sub(text.chars().count() + 2);
+    let mut names: Vec<&str> = Vec::new();
+    for name in about.iter().filter_map(About::name) {
+        let size = name.chars().count() + " and ".len();
+        if size > room {
+            break;
+        }
+        room -= size;
+        names.push(name);
+    }
     if names.is_empty() { text } else { format!("{}: {text}", names.join(" and ")) }
 }
 
@@ -492,6 +512,7 @@ pub async fn write(
     if found.sections.is_empty() {
         return Ok(found);
     }
+    let found = found.within(CHUNK_CHARS);
     let mut last = None;
     for task in [&NOTES, &SHORT_NOTES] {
         let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(place.id))?;
@@ -607,6 +628,34 @@ impl Notes {
             section.items.sort_by_key(|item| (item.kind, item.status));
         }
         self.sections.retain(|section| !section.items.is_empty() || section.left_out > 0);
+        self
+    }
+
+    /// What fits in one request: first without points, which nobody sees, then without the least certain, which
+    /// are counted.
+    fn within(mut self, most: usize) -> Self {
+        // With its number, kind and status.
+        let size = |section: &Section, item: &Item| {
+            let names = section.about.iter().filter_map(|one| one.called.as_deref());
+            let names: usize = names.map(|name| name.chars().count() + 5).sum();
+            item.text.chars().count() + names + 40
+        };
+        let all = |notes: &Self| -> usize {
+            let sections = notes.sections.iter();
+            sections.flat_map(|it| it.items.iter().map(|item| size(it, item))).sum()
+        };
+        let mut used = all(&self);
+        while used > most {
+            let items = self.sections.iter().enumerate().flat_map(|(at, section)| {
+                let items = section.items.iter().enumerate();
+                items.map(move |(index, item)| (item.kind == Kind::Point, item.status, at, index))
+            });
+            let Some((is_point, _, at, index)) = items.max() else { break };
+            let section = &mut self.sections[at];
+            let item = section.items.remove(index);
+            section.left_out += usize::from(!is_point);
+            used -= size(section, &item);
+        }
         self
     }
 

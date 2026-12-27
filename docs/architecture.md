@@ -160,7 +160,7 @@ nobody stopped, and a restart changes nothing.
 5. The model writes one summary of the meeting and a shorter wording of each item. Status, owner, date and event stay as they
    were found, and a wording that loses the name of its event or its subject isn't used. Code counts the words for each event,
    asks once for a shorter version above 120, and then drops the least certain and says how many.
-6. Dobby reads the meeting again. If anything changed, it begins anew. Then it shows the notes.
+6. Dobby reads the meeting again. If anything changed, it begins anew with the part in which that is. Then it shows the notes.
 
 Each answer stays in memory until the notes are shown, so a slow model isn't asked for the same twice.
 

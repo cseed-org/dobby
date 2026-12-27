@@ -219,3 +219,63 @@ async fn a_half_with_too_much_in_it_is_missing_and_costs_no_other_part() {
     let text = last(&test);
     assert!(text.contains("too much for Dobby") && !text.contains("nothing was decided"), "{text}");
 }
+
+#[tokio::test]
+async fn sixteen_full_parts_end_in_short_notes() {
+    let test = world().await;
+    // Ten of these fit in one request.
+    let text = "word ".repeat(300);
+    held(&test, None, &vec![("Sam", &*text); 160]).await;
+    end(&test).await;
+    let letter = |number: u8| char::from(b'a' + number);
+    for part in 0..16 {
+        let one = |number: u8| {
+            let kind = if number % 2 == 0 { "decision" } else { "point" };
+            let text = format!("Plan {}{} {}", letter(part), letter(number), "is good ".repeat(12));
+            item(kind, "decided", &text, None, 1, "word word word")
+        };
+        found(&test, &(0..20).map(one).collect::<Vec<_>>());
+    }
+    written(&test, "", &[(1, "Plan aa is good")]);
+    write_after(&with_model(&test, || Duration::ZERO), &test, 0).await;
+    let asked = requests(&test);
+    assert_eq!(asked.len(), 17);
+    let size = asked[16].chars().count();
+    assert!((10_000..17_000).contains(&size), "{size}");
+    assert!(asked[16].contains("decided decision") && !asked[16].contains("decided point"));
+    let text = last(&test);
+    assert!(text.ends_with("- Plan aa is good\nAnd 159 more, left out to stay short."), "{text}");
+}
+
+#[tokio::test]
+async fn an_edit_costs_only_the_parts_from_there_on() {
+    let test = world().await;
+    let talk = "hello ".repeat(2000);
+    held(&test, None, &[("Sam", LAWN), ("Robin", &talk), ("Sam", &talk), ("Robin", ROOM)]).await;
+    end(&test).await;
+    let (discord, asked) = (Arc::clone(&test.discord), AtomicU32::new(0));
+    let app = with_model(&test, move || {
+        // While the notes are written.
+        if asked.fetch_add(1, Ordering::Relaxed) == 2 {
+            discord.edit(|state| {
+                let said = state.posted.iter_mut().find(|it| it.content.expose() == ROOM).unwrap();
+                said.content = "I will book the hall by Friday".into();
+            });
+        }
+        Duration::ZERO
+    });
+    found(&test, &[item("decision", "decided", "The mixer is on the lawn", None, 1, LAWN)]);
+    found(&test, &[item("task", "decided", "Book the room", None, 2, ROOM)]);
+    written(&test, "", &[(1, "The mixer is on the lawn"), (2, "Book the room")]);
+    write_after(&app, &test, 0).await;
+    assert!(is_waiting(&test).await);
+    let hall = "I will book the hall by Friday";
+    found(&test, &[item("task", "decided", "Book the hall", None, 2, hall)]);
+    written(&test, "", &[(1, "The mixer is on the lawn"), (2, "Book the hall")]);
+    write_after(&app, &test, 1).await;
+    let asked = requests(&test);
+    assert_eq!(asked.len(), 5);
+    assert!(!asked[3].contains(LAWN) && asked[3].contains(hall));
+    let text = last(&test);
+    assert!(text.contains("on the lawn") && text.ends_with("- Book the hall"), "{text}");
+}

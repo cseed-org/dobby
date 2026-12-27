@@ -49,6 +49,12 @@ pub async fn is_public(app: &App, officer: UserId, target: &NoteTarget) -> bool 
 /// Words that are in no name, or in any.
 const EMPTY_WORDS: [&str; 8] = ["the", "a", "an", "our", "this", "event", "project", "meeting"];
 
+/// Whether nobody can tell from this which one is meant, as with "the event".
+pub fn says_nothing(name: &str) -> bool {
+    let name = normal(name);
+    words(&name).all(|word| EMPTY_WORDS.contains(&word))
+}
+
 /// The one that people mean with `name`, if only one can be meant: the one with that name, or the only one
 /// whose name has all these words. What the meeting is `about` comes first.
 pub fn choose(name: &str, about: Option<&Topic>, topics: &[Topic]) -> Option<Topic> {
