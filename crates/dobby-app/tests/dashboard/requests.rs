@@ -368,6 +368,7 @@ async fn nobody_can_send_someone_elses_file() {
         level: AccessLevel::Officer,
         channel: DM,
         thread: None,
+        parent: None,
         guild: None,
     };
     let arguments = json!({

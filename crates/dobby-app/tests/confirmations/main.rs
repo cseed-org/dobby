@@ -158,6 +158,7 @@ impl Test {
             user: person,
             roles: Some(level.into_iter().collect()),
             channel: card.at.channel,
+            parent: None,
             guild: Some(GuildId::new(9)),
             kind,
         };
@@ -549,6 +550,7 @@ async fn help_lists_what_the_person_can_use() {
         user: TestApp::STRANGER,
         roles: Some([].into()),
         channel: TestApp::CHANNEL,
+        parent: None,
         guild: Some(GuildId::new(9)),
         kind,
     };

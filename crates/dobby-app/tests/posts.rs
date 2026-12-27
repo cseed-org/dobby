@@ -411,6 +411,7 @@ async fn command(
         user: REQUESTER,
         roles: Some(roles.iter().copied().collect()),
         channel: TestApp::CHANNEL,
+        parent: None,
         guild: Some(GuildId::new(9)),
         kind: RequestKind::Command {
             name: name.into(),
