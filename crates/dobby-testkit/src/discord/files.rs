@@ -120,7 +120,7 @@ pub fn of_message(body: &Value, had: &[u64]) -> Result<Vec<u64>, Refusal> {
     }
     let missing: Vec<_> = new.into_iter().filter(|id| !files.contains(id)).collect();
     files.extend(missing);
-    if files.len() > MAX_FILES * 2 { Err(TOO_MANY) } else { Ok(files) }
+    if files.len() > MAX_FILES { Err(TOO_MANY) } else { Ok(files) }
 }
 
 fn content_type(name: &str) -> &'static str {

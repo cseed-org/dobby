@@ -30,7 +30,7 @@ impl World {
         let mut events: Vec<(Timestamp, Value)> =
             self.list("event").into_iter().filter_map(dated).collect();
         events.retain(|(start, event)| {
-            let day = start.to_zoned(jiff::tz::TimeZone::UTC).date();
+            let day = start.to_zoned_datetime(self.zone.clone()).date();
             let has = |field: &str| {
                 event[field].as_str().unwrap_or_default().to_lowercase().contains(&search)
             };
@@ -61,7 +61,7 @@ impl World {
         let mut change = self.with_hosts(event, sent)?;
         let mut all = event.clone();
         merge(&mut all, &change);
-        if all["lead"] == "?" || all["hostTeams"].as_array().is_none_or(Vec::is_empty) {
+        if all["lead"].is_null() || all["hostTeams"].as_array().is_none_or(Vec::is_empty) {
             return Err(invalid());
         }
         // A start that the change removes still counts here.
@@ -73,7 +73,7 @@ impl World {
         let may_hand_over = lead.is_null()
             || lead == officer
             || self.record(officer).is_some_and(|it| it.fields["settings"] == true);
-        if all["lead"]["id"] != *lead && !may_hand_over && officer.is_empty() {
+        if all["lead"]["id"] != *lead && !may_hand_over {
             return Err(refuse(403, "forbidden"));
         }
         let (from, to) = (date(&all["tentativeFrom"]), date(&all["tentativeTo"]));
@@ -82,7 +82,7 @@ impl World {
         }
         if change["startsAt"].is_string() {
             change["tentativeFrom"] = Value::Null;
-            change["tentativeTo"] = all["tentativeTo"].clone();
+            change["tentativeTo"] = Value::Null;
         } else if change.get("startsAt").is_some() {
             change["endsAt"] = Value::Null;
         } else if !all["startsAt"].is_null()
