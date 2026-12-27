@@ -135,7 +135,8 @@ impl Tasks<'_> {
     }
 
     /// The accepted tasks due by this day that were made in these channels. A task whose message is
-    /// known to be deleted is left out.
+    /// known to be deleted is left out, and after a restore one whose message was not compared with
+    /// Discord yet. Only here, because others read this: its owner keeps the task either way.
     pub async fn due_by(self, until: Date, channels: &VisibleChannels) -> Result<Vec<Task>> {
         let channels: Vec<i64> = channels.iter().map(|id| to_db(id.get())).collect();
         let channels = Value::from(channels).to_string();
@@ -147,8 +148,9 @@ impl Tasks<'_> {
                      AND t.channel_id IN (SELECT value FROM json_each(?2))
                      AND NOT EXISTS (
                          SELECT 1 FROM task_sources AS s
-                         JOIN deleted_messages AS d ON d.message_id = s.message_id
-                         WHERE s.task_id = t.id)",
+                         WHERE s.task_id = t.id AND (
+                             s.message_id IN (SELECT message_id FROM deleted_messages)
+                             OR s.message_id IN (SELECT message_id FROM unchecked_messages)))",
                     params![until.to_string(), channels],
                 )
             })

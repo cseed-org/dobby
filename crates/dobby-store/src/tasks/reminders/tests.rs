@@ -140,3 +140,33 @@ async fn the_digest_gets_only_tasks_from_the_channels_it_may_use() {
     assert_eq!(found.iter().map(|task| task.title.expose()).collect::<Vec<_>>(), ["seen"]);
     assert_eq!(store.tasks().due_by(until, &VisibleChannels::default()).await.unwrap(), []);
 }
+
+#[tokio::test]
+async fn a_restored_task_is_not_in_the_digest_until_its_message_was_compared() {
+    let (store, folder) = store();
+    add(&store, "still there", "2026-12-24", Some(7)).await;
+    add(&store, "deleted since", "2026-12-24", Some(8)).await;
+    let copy = folder.path().join("copy.sqlite3");
+    store.backup(&copy).await.unwrap();
+    let restored = Store::open(&copy).unwrap();
+    restored.finish_restore(at(20)).await.unwrap();
+
+    let access =
+        ChannelAccess { view_channel: true, read_message_history: true, place: Place::Channel };
+    let channels = [7, 8].map(ChannelId::new);
+    let visible = VisibleChannels::from_access(channels.map(|id| (id, access)));
+    let shown = async |store: &Store| {
+        let found = store.tasks().due_by(day("2026-12-31"), &visible).await.unwrap();
+        found.into_iter().map(|task| task.title.into_exposed()).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&store).await.len(), 2, "without a restore nothing waits");
+    assert!(shown(&restored).await.is_empty());
+    assert_eq!(restored.tasks().list(SAM, at(21)).await.unwrap().own.len(), 2, "its owner has it");
+
+    let messages = restored.messages();
+    messages.checked(channels[0], MessageId::new(0), MessageId::new(17)).await.unwrap();
+    messages.delete(channels[1], vec![MessageId::new(18)], at(22)).await.unwrap();
+    assert!(messages.unchecked_places().await.unwrap().is_empty());
+    assert_eq!(shown(&restored).await, ["still there"]);
+    assert_eq!(restored.tasks().list(SAM, at(23)).await.unwrap().own.len(), 2);
+}

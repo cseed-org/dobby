@@ -9,11 +9,19 @@ use std::marker::PhantomData;
 pub struct Setting<T> {
     pub key: &'static str,
     value: PhantomData<fn() -> T>,
+    is_logged: bool,
 }
 
 impl<T> Setting<T> {
     pub const fn new(key: &'static str) -> Self {
-        Self { key, value: PhantomData }
+        Self { key, value: PhantomData, is_logged: false }
+    }
+
+    /// The audit log then keeps its old and new values, and admins see them. Never for a setting that
+    /// can hold a secret or what people wrote.
+    #[must_use]
+    pub const fn logged(self) -> Self {
+        Self { is_logged: true, ..self }
     }
 }
 
@@ -21,18 +29,19 @@ impl<T> Setting<T> {
 pub struct SettingChange {
     key: &'static str,
     value: Option<String>,
+    is_logged: bool,
 }
 
 impl SettingChange {
     pub fn set<T: Serialize>(setting: &Setting<T>, value: &T) -> Result<Self> {
         let value = serde_json::to_string(value)
             .map_err(|error| Error::internal("saving a setting").caused_by(error))?;
-        Ok(Self { key: setting.key, value: Some(value) })
+        Ok(Self { key: setting.key, value: Some(value), is_logged: setting.is_logged })
     }
 
     /// Back to what holds when nobody chose anything.
     pub const fn clear<T>(setting: &Setting<T>) -> Self {
-        Self { key: setting.key, value: None }
+        Self { key: setting.key, value: None, is_logged: setting.is_logged }
     }
 }
 
@@ -78,8 +87,13 @@ impl Settings<'_> {
     ) -> Result<()> {
         self.0
             .write("saving a setting", move |db| {
-                for SettingChange { key, value } in changes {
-                    let changed = match value {
+                for SettingChange { key, value, is_logged } in changes {
+                    let before: Option<String> = db
+                        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                            row.get(0)
+                        })
+                        .optional()?;
+                    let changed = match &value {
                         Some(value) => db.execute(
                             "INSERT INTO settings (key, value, updated_by, updated_at)
                              VALUES (?1, ?2, ?3, ?4)
@@ -91,7 +105,12 @@ impl Settings<'_> {
                         None => db.execute("DELETE FROM settings WHERE key = ?1", [key])?,
                     };
                     if changed > 0 {
-                        audit::insert(db, now, by, "setting.change", key, "done")?;
+                        let values = if is_logged {
+                            (before.as_deref(), value.as_deref())
+                        } else {
+                            (None, None)
+                        };
+                        audit::insert_setting(db, now, by, key, values)?;
                     }
                 }
                 Ok(())
@@ -119,11 +138,28 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert_eq!(log[0].actor, Some(UserId::new(u64::MAX)));
         assert_eq!(log[0].subject, "time_zone");
+        assert_eq!((&log[0].before, &log[0].after), (&None, &None), "nobody said it may be kept");
 
         const WRONG: Setting<u32> = Setting::new("time_zone");
         let error = store.settings().get(&WRONG).await.unwrap_err();
         assert!(!error.to_string().contains("Los_Angeles"));
     }
+
+    #[tokio::test]
+    async fn the_log_keeps_the_values_of_settings_that_allow_it() {
+        const ZONE: Setting<u8> = Setting::new("number").logged();
+        let (store, _folder) = store();
+        for number in [1, 2] {
+            store.settings().set(&ZONE, &number, None, at(5)).await.unwrap();
+        }
+        let clear = vec![SettingChange::clear(&ZONE)];
+        store.settings().apply(clear, None, at(6)).await.unwrap();
+        let log = store.audit().latest(10).await.unwrap();
+        let values: Vec<_> =
+            log.iter().map(|entry| (entry.before.as_deref(), entry.after.as_deref())).collect();
+        assert_eq!(values, [(Some("2"), None), (Some("1"), Some("2")), (None, Some("1"))]);
+    }
+
     #[tokio::test]
     async fn changes_are_saved_together_and_only_real_ones_are_recorded() {
         const FIRST: Setting<String> = Setting::new("first");
