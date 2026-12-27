@@ -71,6 +71,8 @@ pub struct Caller {
     pub channel: ChannelId,
     /// The thread that Dobby answers in, if it hangs on their message in `channel`.
     pub thread: Option<ChannelId>,
+    /// If `channel` is itself a thread, the channel it belongs to, as Discord said.
+    pub parent: Option<ChannelId>,
     /// `None` in a DM.
     pub guild: Option<GuildId>,
 }

@@ -31,6 +31,8 @@ pub struct Request {
     /// `None` in a DM, where Discord does not send them.
     pub roles: Option<BTreeSet<RoleId>>,
     pub channel: ChannelId,
+    /// Of a thread. A channel's category is none.
+    pub parent: Option<ChannelId>,
     pub guild: Option<GuildId>,
     pub kind: RequestKind,
 }
@@ -58,7 +60,10 @@ impl Request {
     /// `None` for interactions Dobby does not use.
     pub fn from_interaction(interaction: Interaction) -> Option<Self> {
         let user = UserId::new(interaction.author_id()?.get());
-        let channel = ChannelId::new(interaction.channel.as_ref()?.id.get());
+        let place = interaction.channel.as_ref()?;
+        let channel = ChannelId::new(place.id.get());
+        let parent = place.parent_id.filter(|_| place.kind.is_thread());
+        let parent = parent.map(|parent| ChannelId::new(parent.get()));
         let roles = interaction
             .member
             .as_ref()
@@ -83,7 +88,7 @@ impl Request {
             _ => return None,
         };
         let guild = interaction.guild_id.map(|guild| GuildId::new(guild.get()));
-        Some(Self { user, roles, channel, guild, kind })
+        Some(Self { user, roles, channel, parent, guild, kind })
     }
 }
 
@@ -149,8 +154,8 @@ impl App {
 
     async fn check(&self, request: Request) -> Result<Plan<'_>> {
         let level = self.access_level(request.user, request.roles.as_ref()).await?;
-        let Request { user, channel, guild, .. } = request;
-        let caller = Caller { user, level, channel, thread: None, guild };
+        let Request { user, channel, parent, guild, .. } = request;
+        let caller = Caller { user, level, channel, thread: None, parent, guild };
         match request.kind {
             RequestKind::Command { name, options, resolved } => {
                 let spec = self.registry.command(&name).ok_or_else(unknown)?;

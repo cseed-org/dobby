@@ -11,11 +11,12 @@ use dobby_app::{
 };
 use dobby_core::{
     clock::Clock,
-    ids::{ChannelId, UserId},
-    ports::discord::{ChannelInfo, ChannelPlace, Destination, Member},
+    ids::{ChannelId, MessageId, UserId},
+    ports::discord::{ChannelInfo, ChannelPlace, Destination, Member, MessageRef, PostedMessage},
     schedule::Weekday,
     visibility::{ChannelAccess, Place},
 };
+use dobby_store::{DecisionStatus, Fingerprint, NewClaim, NewDecision, NewTopic};
 use dobby_testkit::TestApp;
 use jiff::{ToSpan, civil::time};
 use std::time::Duration;
@@ -92,5 +93,74 @@ async fn a_task_reaches_its_owner_and_no_one_else() {
             assert_eq!(sent.to, Destination::Person(organizer));
             assert!(!sent.message.text().contains("quokka"));
         }
+    });
+}
+
+#[tokio::test]
+async fn the_digest_tells_only_decisions_that_all_its_readers_can_see() {
+    let test = TestApp::new(&features::digest::features()).await;
+    let (app, store) = (&test.app, &test.app.services.store);
+    let (public, private) = (ChannelId::new(32), ChannelId::new(33));
+    let access =
+        ChannelAccess { view_channel: true, read_message_history: true, place: Place::Channel };
+    test.discord.edit(|state| {
+        for (person, channel) in [
+            (TestApp::OFFICER, TestApp::CHANNEL),
+            (READER, TestApp::CHANNEL),
+            (TestApp::OFFICER, SECRET),
+        ] {
+            state.access.insert((person, channel), access);
+        }
+        // Both hang on the digest's channel, and only the officer is in the private one.
+        state.threads.insert(public, (TestApp::CHANNEL, None));
+        state.threads.insert(private, (TestApp::CHANNEL, None));
+        for (person, is_member) in [(TestApp::OFFICER, true), (READER, false)] {
+            let place = Place::PrivateThread { is_member, manage_threads: false };
+            state.access.insert((person, private), ChannelAccess { place, ..access });
+        }
+    });
+    let plan =
+        DigestPlan { channel: TestApp::CHANNEL, day: Weekday::Monday, time: time(9, 0, 0, 0) };
+    let changes = DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap();
+    store.settings().apply(changes, None, app.now()).await.unwrap();
+    work(&test).await;
+
+    let remembered = [TestApp::CHANNEL, SECRET].into();
+    store.channels().remember(remembered, TestApp::OFFICER, app.now()).await.unwrap();
+    let of_channel = Some(TestApp::CHANNEL);
+    for (id, channel, parent, subject, status) in [
+        (11, TestApp::CHANNEL, None, "mixer", DecisionStatus::Decided),
+        (12, SECRET, None, "zanzibar", DecisionStatus::Decided),
+        (13, public, of_channel, "banner", DecisionStatus::Proposed),
+        (14, private, of_channel, "quokka", DecisionStatus::Decided),
+    ] {
+        let at = MessageRef { channel, message: MessageId::new(id) };
+        let message = PostedMessage { at, parent, ..TestApp::posted(id, subject) };
+        let read = vec![(at.message, Fingerprint::of(&message))];
+        store.messages().save(vec![message], app.now()).await.unwrap();
+        let sources = vec![at.message];
+        let topic = NewTopic {
+            title: subject.into(),
+            claims: vec![NewClaim { text: subject.into(), sources: sources.clone() }],
+            decisions: vec![NewDecision {
+                subject: subject.into(),
+                value: "May 9".into(),
+                status,
+                sources,
+            }],
+        };
+        let quiet = store.messages().to_summarize(app.now(), app.now()).await.unwrap()[0];
+        assert_eq!(quiet.channel, channel);
+        store.topics().add(quiet, read, vec![topic], app.now()).await.unwrap().unwrap();
+    }
+    test.clock.set("2026-12-28T17:00:00Z".parse().unwrap());
+    work(&test).await;
+    test.discord.edit(|state| {
+        let [post] = &state.sent[..] else { panic!("{} posts", state.sent.len()) };
+        assert_eq!(post.to, Destination::Channel(TestApp::CHANNEL));
+        assert_eq!(
+            post.message.text(),
+            "**Weekly digest**\n\n**Decided**\n- banner: May 9 (proposed)\n- mixer: May 9"
+        );
     });
 }

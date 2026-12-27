@@ -67,7 +67,7 @@ impl World {
     async fn request(&self, guild: Option<GuildId>, kind: RequestKind) -> Result<String, String> {
         let roles = Some([TestApp::OFFICER_ROLE].into());
         let channel = if guild.is_some() { TestApp::CHANNEL } else { DM };
-        let request = Request { user: OFFICER, roles, channel, guild, kind };
+        let request = Request { user: OFFICER, roles, channel, parent: None, guild, kind };
         let run = match self.test.app.plan(request).await {
             Plan::Reply(_, run) | Plan::Update(run) => run,
             Plan::Refuse(message) => return Err(message.text()),
@@ -154,6 +154,7 @@ impl World {
             user: OFFICER,
             roles: Some([TestApp::OFFICER_ROLE].into()),
             channel: DM,
+            parent: None,
             guild: None,
             kind,
         };

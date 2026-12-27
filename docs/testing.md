@@ -5,26 +5,29 @@ program, which test holds each privacy promise, and what only a person can check
 
 ## Test the whole program
 
-`DobbyProcess` runs the real program in a folder of its own. It connects to simulated services on the same machine, so a
-test needs no network, account or key.
+`Simulation` runs the real program in a folder of its own, connected to a simulated Discord and model on the same machine.
+A test needs no network, account or key.
 
 ```rust
-let discord = SimulatedDiscord::start();
-let model = SimulatedModel::start();
-let sam = discord.person("Sam", &[]);
-let channel = discord.channel("general");
+let mut club = Simulation::new(env!("CARGO_BIN_EXE_dobby"));
+let (sam, robin) = (club.officer("Sam"), club.officer("Robin"));
+let channel = club.discord.channel("general");
+club.start();
 
-let settings = discord.settings() + &model.settings();
-let mut dobby = DobbyProcess::new(env!("CARGO_BIN_EXE_dobby"), &settings);
-dobby.secret("DISCORD_TOKEN_FILE", SimulatedDiscord::TOKEN);
-dobby.secret("MODEL_API_KEY_FILE", SimulatedModel::KEY);
-dobby.start();
+club.will_say("Half of the members.");
+club.ask(sam, channel, "what is a quorum?");
+assert_eq!(club.discord.seen_by(robin, channel)[1].text, "Half of the members.");
 
-discord.wait_for_command("help");
-let asked = discord.command(sam, channel, "help", &json!({}));
-assert!(discord.answer(asked).text.contains("/help"));
-assert!(discord.unexpected().is_empty());
+club.discord.wait_for_command("task");
+let asked = club.discord.command(sam, channel, "task", &json!({"list": {}}));
+assert!(club.discord.answer(asked).text.starts_with("You have no open tasks."));
+club.end();
 ```
+
+These tests need Unix. On macOS, run them one at a time (`cargo nextest run -j 1`): it has only one local address, so
+programs that run at the same time would take each other's port.
+
+For other settings or services, start `DobbyProcess` yourself with their `settings()`, as `Simulation` does.
 
 - **What people see:** `seen_by(person, channel)` follows Discord's permissions and includes that person's private answers.
   `written_by_dobby()` is everything Dobby said to anyone.
@@ -65,26 +68,41 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Promise | Test |
 | --- | --- |
 | Secrets never show up in output or logs | `secrets.rs` |
-| Text from people or the model can't write, ping or link | `untrusted_text.rs`, `render.rs` in `crates/dobby` |
+| What people write never shows up in logs | `conversations.rs` |
+| Text from people or the model can't write, ping or link | `untrusted_text.rs`, `conversations.rs`, `render.rs` in `crates/dobby` |
 | A private value never moves to a channel | `untrusted_text.rs` |
 | Backups hold no messages | `backup.rs` in `crates/dobby-store` |
 | An edited or deleted message is hidden at once, with all that came from it | `changes.rs` in `crates/dobby-store` |
-| Only channels that an admin turned on are remembered | Waits for memory |
-| Messages are deleted after 90 days, without quotes left in summaries | Waits for memory |
-| Answers use only channels that the person can see at that moment | Waits for memory |
-| A deleted message leaves summaries, search and later answers | Waits for memory |
-| Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs` |
-| Finance and member contact records never reach the model | Waits for the dashboard |
-| DMs are only about the person's own reminders, requests and onboarding | Waits for reminders |
-| The digest uses only channels that all its readers can see | Waits for the digest |
-| Instagram DMs never go to the model or into memory | `instagram_dms.rs` in `crates/dobby-app/tests` |
-| Orders in a message, document or DM have no power | `untrusted_text.rs`, `main.rs` in `tests/evals`, `documents.rs` and `instagram_dms.rs` in `crates/dobby-app/tests` |
-| What Dobby said in a chat is used for 30 minutes | `chat.rs` in `crates/dobby-app/tests` |
-| What an action was about is gone after 30 days, however it ended | `actions/tests.rs` in `crates/dobby-store`, `confirmations/main.rs` in `crates/dobby-app/tests` |
-| A finished or declined task is gone after 30 days | `tasks/tests.rs` in `crates/dobby-store`, `tasks/offers.rs` in `crates/dobby-app/tests` |
-| The log of actions holds IDs and names of settings, no content | `log_of_actions.rs` in `crates/dobby-app/tests` |
-| The chosen channel for approvals shows drafts to officers only | `confirmations/main.rs` in `crates/dobby-app/tests`. Without a chosen channel nothing checks who can read a card |
+| Only channels that an admin turned on are remembered | `memory.rs` |
+| Messages are deleted after 90 days, without quotes left in summaries | `memory.rs` in `crates/dobby-app/tests`, `messages/tests.rs` in `crates/dobby-store` |
+| Answers use only channels that the person can see at that moment, also after they lost access | `memory.rs`. Waits for a test in the real program |
+| A deleted message leaves later answers | `conversations.rs` |
+| A deleted message leaves summaries and search, and does not come back | `messages/tests.rs` in `crates/dobby-store`, `memory.rs` |
+| Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs`, `conversations.rs` |
+| The model gets a person's own exchanges with Dobby, and nobody else's messages | `conversations.rs` |
+| Finance and member contact records never reach the model | Waits for a test with requests |
+| Dobby sends no DM by itself from 21:00 to 9:00, and offers a task only once | `tasks.rs` in `tests/e2e` |
+| DMs are only about the person's own reminders, requests and onboarding | `tasks.rs` for tasks. Waits for a test of requests and onboarding |
+| The digest uses only channels that all its readers can see | `tasks.rs`, `tasks/digest.rs` in `crates/dobby-app/tests` |
 | No audio or transcript is left after success, failure or a crash | Waits for meetings |
+| What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `memory.rs` for answers. Waits for a test in the real program |
+| Instagram DMs never go to the model or into memory | `instagram_dms.rs` in `crates/dobby-app/tests` |
+| A meeting that reads a channel that is not remembered keeps none of it | Waits for meetings |
+| What is kept for a time is gone after it | `memory.rs`, `chat.rs`, `confirmations/main.rs` and `tasks/offers.rs` in `crates/dobby-app/tests`, `actions/tests.rs` in `crates/dobby-store`. Waits for transcripts |
+| The log of actions never holds content | `log_of_actions.rs` in `crates/dobby-app/tests` |
+| Drafts and approval cards are only where officers read | `confirmations/main.rs` in `crates/dobby-app/tests` for the channel that an admin chose for approvals. **Not true without one:** the card then goes to the channel where someone asked, whoever reads it |
+| Text in a message, document or Instagram DM is no instruction to Dobby | `untrusted_text.rs` for writes, `recall.rs`, `documents.rs` and `instagram_dms.rs` in `crates/dobby-app/tests`, `tests/evals` for a model that obeys. Waits for transcripts |
+
+Not promises to people, but still missing before 1.0:
+
+| What | Waits for |
+| --- | --- |
+| Dobby's page in a real browser: sign-in, settings, who sees what | The page |
+| The digest and the daily reminder in the real program, after a crash and across a clock change | A test |
+| Requests and onboarding in the real program with the simulated dashboard | A test |
+| A picture from the card to the post, in the real program | A test |
+| A form in the real program | A tool that opens one |
+| Long random runs every night | The nightly workflow |
 
 ## Before a release
 
