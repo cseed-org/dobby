@@ -5,8 +5,9 @@ mod chat_completions;
 mod messages;
 mod responses;
 mod trouble;
+mod waking;
 
-use crate::http::{Http, private_address};
+use crate::http::{Http, Reply, private_address};
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, ExposeSecret, Result, SecretString,
@@ -22,6 +23,7 @@ use std::{
 use tokio::time::Instant;
 
 pub use trouble::Trouble;
+pub use waking::Waking;
 
 const CONTEXT: &str = "asking the model";
 /// After this many failures in a row, nobody waits for the model for a while.
@@ -108,11 +110,13 @@ pub struct ModelClient {
     key: SecretString,
     thinking: Thinking,
     pause: Pause,
+    waking: Waking,
 }
 
 impl ModelClient {
-    /// Enough for an endpoint that starts from cold. Modal answers slow requests with a redirect
-    /// every 150 seconds, which counts towards it.
+    /// Enough for an endpoint that starts from cold. On Modal, a Web Function answers slow requests
+    /// with a redirect every 150 seconds, and a Server with a 503 until it is ready. Both count
+    /// towards it.
     pub const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
 
     /// `base_url` ends before `/chat/completions`, or what the provider has instead. The key travels
@@ -132,7 +136,8 @@ impl ModelClient {
             Provider::OpenAi | Provider::Anthropic => Http::new(time_limit)?,
         };
         let (name, pause) = (name.to_owned(), Pause::default());
-        Ok(Self { http, provider, url, name, key, thinking, pause })
+        let waking = Waking::new(Waking::AGAIN, time_limit);
+        Ok(Self { http, provider, url, name, key, thinking, pause, waking })
     }
 
     /// For `doctor`: whether the model thinks aloud, or gets cut off while it does, although the
@@ -167,14 +172,24 @@ impl ModelClient {
                 .iter()
                 .fold(post, |post, (name, value)| post.header(*name, value.expose_secret()))
         };
-        let waiting = Waiting(Some(&self.pause));
+        let waiting = Waiting(Some(self));
         let answer = match self.provider {
-            Provider::Compatible => Http::bytes(CONTEXT, send(), MAX_ANSWER_BYTES).await,
+            Provider::Compatible => {
+                let ask = |left| Http::reply(CONTEXT, send().timeout(left), MAX_ANSWER_BYTES);
+                self.waking.ask(ask).await.and_then(answered)
+            }
             Provider::OpenAi | Provider::Anthropic => patiently(send).await,
         };
         waiting.end(answer.as_ref().err().map(Error::kind));
         answer.map_err(as_a_question)
     }
+}
+
+fn answered(reply: Reply) -> Result<Vec<u8>> {
+    let Some(kind) = reply.kind() else { return Ok(reply.body) };
+    // The endpoint took the question and lost it, whatever it says about the result.
+    let kind = if reply.accepted { ErrorKind::Unavailable } else { kind };
+    Err(Error::new(kind, CONTEXT).code(reply.status.as_u16().into()))
 }
 
 /// Asks again after a short wait if the provider was too busy to take the question. That is safe: a
@@ -279,21 +294,26 @@ impl Pause {
 
 /// A request without an answer yet. Whoever asked may stop waiting before the client's own limit and
 /// drop it. That counts as a timeout: otherwise an endpoint that hangs would never be left alone.
-struct Waiting<'a>(Option<&'a Pause>);
+/// Nothing counts while the endpoint is waking up, until its time for that is over.
+struct Waiting<'a>(Option<&'a ModelClient>);
 
 impl Waiting<'_> {
     fn end(mut self, failure: Option<ErrorKind>) {
-        if let Some(pause) = self.0.take() {
-            pause.note(failure);
+        self.note(failure);
+    }
+
+    fn note(&mut self, failure: Option<ErrorKind>) {
+        if let Some(client) = self.0.take()
+            && (failure.is_none() || !client.waking.goes_on())
+        {
+            client.pause.note(failure);
         }
     }
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        if let Some(pause) = self.0.take() {
-            pause.note(Some(ErrorKind::Timeout));
-        }
+        self.note(Some(ErrorKind::Timeout));
     }
 }
 

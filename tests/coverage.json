@@ -8,6 +8,7 @@
     "crates/dobby-app/src/agent/client/messages.rs": 95,
     "crates/dobby-app/src/agent/client/responses.rs": 95,
     "crates/dobby-app/src/agent/client/trouble.rs": 95,
+    "crates/dobby-app/src/agent/client/waking.rs": 95,
     "crates/dobby-app/src/agent/extract.rs": 95,
     "crates/dobby-app/src/agent/lanes.rs": 95,
     "crates/dobby-app/src/agent/limits.rs": 95,

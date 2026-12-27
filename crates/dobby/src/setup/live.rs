@@ -6,9 +6,9 @@ mod model;
 use crate::{config::Config, web::sign_in::Checker};
 use axum::http::Method;
 use dobby_app::{
-    agent::ModelClient,
+    agent::{ModelClient, Waking},
     clock::SystemClock,
-    http::{Http, is_this_machine, private_address},
+    http::{Http, Reply, is_this_machine, private_address},
 };
 use dobby_core::{
     ErrorKind, ExposeSecret, Result, SecretString,
@@ -16,6 +16,7 @@ use dobby_core::{
     ids::{ChannelId, GuildId, RoleId},
 };
 use jiff::{SignedDuration, Timestamp};
+use reqwest::RequestBuilder;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -118,6 +119,7 @@ pub struct Officers {
 pub struct Live {
     http: Http,
     model: Http,
+    waking: Waking,
     discord: String,
     composio: String,
     luma: String,
@@ -149,6 +151,7 @@ impl Live {
         Ok(Self {
             http: Http::new(TIME_LIMIT)?,
             model: Http::following_results(ModelClient::TIME_LIMIT)?,
+            waking: Waking::new(Waking::AGAIN, ModelClient::TIME_LIMIT),
             discord: or(&config.discord.api_url, "https://discord.com"),
             composio: or(&config.connectors.composio_url, "https://backend.composio.dev"),
             luma: or(&config.connectors.luma_url, "https://public-api.luma.com"),
@@ -428,6 +431,17 @@ async fn ask(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Checked<Answer> {
+    let request = private_request(http, service, method, url, headers)?;
+    answer(service, Http::reply(CHECKING, request, MAX_BYTES).await)
+}
+
+fn private_request(
+    http: &Http,
+    service: &str,
+    method: Method,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Checked<RequestBuilder> {
     // Whoever typed the address into dobby.toml gets the same answer as from `dobby run`.
     if private_address(CHECKING, url).is_err() {
         return Err(refused(
@@ -439,7 +453,11 @@ async fn ask(
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    let answer = Http::reply(CHECKING, request, MAX_BYTES).await.map_err(|error| {
+    Ok(request)
+}
+
+fn answer(service: &str, reply: dobby_core::Result<Reply>) -> Checked<Answer> {
+    let answer = reply.map_err(|error| {
         if service == MODEL && error.kind() == ErrorKind::Timeout {
             return asleep();
         }

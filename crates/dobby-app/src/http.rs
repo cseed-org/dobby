@@ -129,7 +129,8 @@ impl Http {
             let date = response.headers().get(DATE).and_then(|date| date.to_str().ok());
             let date = date.and_then(|date| rfc2822::parse(date).ok()).map(|date| date.timestamp());
             let body = body(context, response, limit).await?;
-            Ok(Reply { status, retry_after, date, body })
+            let accepted = ACCEPTED.with(Cell::get);
+            Ok(Reply { status, accepted, retry_after, date, body })
         };
         ACCEPTED.scope(Cell::new(false), work).await
     }
@@ -160,6 +161,8 @@ impl Http {
 /// `Debug` hides the body.
 pub struct Reply {
     pub status: StatusCode,
+    /// Whether the service first took the request with a 303, so that this is about its result.
+    pub accepted: bool,
     /// How long the service asks to wait, if it says so in seconds.
     pub retry_after: Option<Duration>,
     /// What time it was for the service, to the second.

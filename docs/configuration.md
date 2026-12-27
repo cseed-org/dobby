@@ -122,6 +122,11 @@ server of your own:
 With OpenAI and Anthropic, `"off"` asks the model to think only a little (`effort: low`). `"on"` and `"never"` leave it to the model,
 and `setup` chooses `"never"` for one that doesn't know that setting. There is always room to think.
 
+A server of your own may sleep while nobody asks. Dobby gives it ten minutes to wake up. A Web Function on Modal keeps the question
+until then. A Modal [Server](https://modal.com/docs/guide/servers) or [Endpoint](https://modal.com/docs/guide/endpoints) answers
+503 meanwhile, so Dobby asks again every five seconds. For these two, the key is a proxy token of Modal's, with both parts in one
+line and a dot between them: `wk-….ws-…`.
+
 A server of your own must be able to call tools and to answer in a given JSON form (`response_format` with a JSON schema). vLLM calls tools
 only if it is started with both of these options:
 

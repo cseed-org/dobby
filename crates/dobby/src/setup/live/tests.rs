@@ -173,6 +173,28 @@ async fn a_provider_with_many_models_offers_the_few_that_suit() {
     }
 }
 
+/// As a Server or an Endpoint on Modal, which has no queue.
+#[tokio::test]
+async fn a_server_that_is_asleep_is_asked_until_it_is_awake() {
+    let key = SecretString::from("wk-synthetic.ws-synthetic");
+    let limit = Duration::from_secs(60);
+    for (times, again, wakes) in [(12, Duration::from_millis(5), true), (99, limit, false)] {
+        let (mock, mut live) = server("/v1/models", 200, json!({"data": [{"id": "own"}]})).await;
+        live.waking = Waking::new(again, limit);
+        let asleep = Mock::given(path("/v1/models")).respond_with(ResponseTemplate::new(503));
+        asleep.up_to_n_times(times).with_priority(1).mount(&mock).await;
+        let address = format!("{}/v1", mock.uri());
+        let found = live.models(own(&address, &key)).await;
+        let asked = mock.received_requests().await.unwrap();
+        if wakes {
+            assert_eq!((found.unwrap().all, asked.len()), (vec!["own".to_owned()], 13));
+        } else {
+            assert_eq!((found.unwrap_err(), asked.len()), (super::asleep(), 1));
+        }
+        assert_eq!(asked[0].headers["authorization"], "Bearer wk-synthetic.ws-synthetic");
+    }
+}
+
 #[tokio::test]
 async fn what_a_provider_says_is_told_in_plain_words() {
     let key = secret();
@@ -337,7 +359,7 @@ async fn a_model_that_lacks_something_is_told_what() {
         (200, "gives no answer"),
         (400, "plain question"),
         (401, "or the key"),
-        (503, "gives no answer"),
+        (500, "gives no answer"),
     ] {
         let mock = MockServer::start().await;
         let refusal = json!({"choices": [], "error": {"message": "synthetic-secret"}});

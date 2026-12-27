@@ -1,10 +1,14 @@
 //! The language model's part: which models there are, and whether one does what Dobby asks of it.
 
 use super::{
-    Answer, Checked, Live, MODEL, NEW_KEY, Problem, asleep, failing, get, readable, refused,
-    strange, unsure,
+    Answer, CHECKING, Checked, Live, MAX_BYTES, MODEL, NEW_KEY, Problem, answer, asleep, failing,
+    get, private_request, readable, refused, strange, unsure,
 };
-use dobby_app::agent::{self, ModelCheck, ModelClient, Provider, Thinking, Trouble};
+use axum::http::Method;
+use dobby_app::{
+    agent::{self, ModelCheck, ModelClient, Provider, Thinking, Trouble},
+    http::Http,
+};
 use dobby_core::{Error, ErrorKind, ExposeSecret, SecretString};
 use serde_json::Value;
 
@@ -51,13 +55,14 @@ impl Live {
         let headers = provider.headers(key);
         let headers: Vec<_> =
             headers.iter().map(|(name, value)| (*name, value.expose_secret())).collect();
-        // Only a server of one's own can be asleep.
-        let (http, service, all) = match provider {
-            Provider::Compatible => (&self.model, MODEL, ""),
-            Provider::OpenAi => (&self.http, name(provider), ""),
-            Provider::Anthropic => (&self.http, name(provider), "?limit=1000"),
+        let (service, url) = (name(provider), format!("{address}/models"));
+        let answer = match provider {
+            Provider::Compatible => self.own_models(&url, &headers).await?,
+            Provider::OpenAi => get(&self.http, service, &url, &headers).await?,
+            Provider::Anthropic => {
+                get(&self.http, service, &format!("{url}?limit=1000"), &headers).await?
+            }
         };
-        let answer = get(http, service, &format!("{address}/models{all}"), &headers).await?;
         let Answer { status: 200, .. } = answer else {
             return Err(match (provider, answer.status) {
                 (Provider::Compatible, 401 | 403) => {
@@ -82,6 +87,23 @@ impl Live {
             Provider::Anthropic => first(models, fits_anthropic, |model| model["line"] == "sonnet"),
         };
         Ok(Models { all, offered })
+    }
+
+    /// Only a server of one's own can be asleep.
+    async fn own_models(&self, url: &str, headers: &[(&str, &str)]) -> Checked<Answer> {
+        let request = || private_request(&self.model, MODEL, Method::GET, url, headers);
+        request()?;
+        let ask = |left| {
+            let request = request();
+            async move {
+                let request = request.map_err(|_| Error::internal(CHECKING))?;
+                Http::reply(CHECKING, request.timeout(left), MAX_BYTES).await
+            }
+        };
+        match answer(MODEL, self.waking.ask(ask).await)? {
+            Answer { status: 503, .. } => Err(asleep()),
+            answer => Ok(answer),
+        }
     }
 
     /// Whether the model does all that Dobby asks of it, tried with Dobby's own client.

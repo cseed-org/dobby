@@ -92,3 +92,18 @@ async fn a_model_that_lacks_something_is_named_and_another_can_be_chosen() {
         assert_eq!(club.config().model.name.as_deref(), Some("gpt-9-astra"));
     }
 }
+
+/// The two parts of a proxy token of Modal's, in one line.
+#[tokio::test]
+async fn a_key_for_a_server_on_modal_fits() {
+    let club = Club::new().await;
+    let uri = club.services.uri();
+    let lines = ["1", &*uri, "wk-synthetic.ws-synthetic"];
+    club.setup(Some(Step::Model), &lines).await.0.unwrap();
+    assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("wk-synthetic.ws-synthetic"));
+    let asked = club.services.received_requests().await.unwrap();
+    let is_right = |request: &wiremock::Request| {
+        request.headers["authorization"] == "Bearer wk-synthetic.ws-synthetic"
+    };
+    assert!(!asked.is_empty() && asked.iter().all(is_right));
+}
