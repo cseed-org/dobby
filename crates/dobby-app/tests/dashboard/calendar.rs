@@ -7,7 +7,7 @@ use dobby_core::{
 use serde_json::{Value, json};
 
 fn caller() -> Caller {
-    Caller { user: OFFICER, level: AccessLevel::Officer, channel: DM, guild: None }
+    Caller { user: OFFICER, level: AccessLevel::Officer, channel: DM, thread: None, guild: None }
 }
 
 /// Asks for a change. The card is the last message with buttons; an error is its text for people.

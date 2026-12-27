@@ -233,7 +233,7 @@ const TRIES: usize = 10;
 #[async_trait]
 impl Conversation for Requests {
     async fn run(&self, app: &App, call: ConversationCall) -> Result<Option<Message>> {
-        let ConversationCall { caller, message } = call;
+        let ConversationCall { caller, message, .. } = call;
         let requests = app.services.store.open_requests();
         let today = app.now().to_zoned_datetime(app.time_zone().await?).date();
         for _ in 0..TRIES {

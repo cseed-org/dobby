@@ -1,14 +1,19 @@
-use super::{DM, LATER, OFFICER, World};
-use dobby_app::Caller;
+use super::{DM, LATER, OFFICER, World, all_features};
+use dobby_app::{
+    App, Caller, Registry, Services,
+    agent::{self, PatternRedactor},
+};
 use dobby_core::{
     ErrorKind,
     access::AccessLevel,
     clock::Clock as _,
-    ids::UserId,
+    ids::{ChannelId, UserId},
     ports::{
         dashboard::{ChangeKind, Changed, DesignStage, PurchaseStatus, Ref, RequestOptions},
-        discord::Destination,
+        discord::{Destination, DiscordEvent, MessageRef, PostedMessage},
+        model::{ModelReply, ModelToolCall},
     },
+    redaction::FromModel,
 };
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use serde_json::json;
@@ -358,7 +363,13 @@ async fn nobody_can_send_someone_elses_file() {
     let world = world().await;
     fill_in_purchase(&world).await;
     world.send_file(30, "receipt.pdf", PDF).await;
-    let caller = Caller { user: OFFICER, level: AccessLevel::Officer, channel: DM, guild: None };
+    let caller = Caller {
+        user: OFFICER,
+        level: AccessLevel::Officer,
+        channel: DM,
+        thread: None,
+        guild: None,
+    };
     let arguments = json!({
         "request": {
             "type": "reimbursement", "title": "Pizza", "vendor": "Shop", "quantity": 1,
@@ -537,4 +548,53 @@ async fn a_file_that_came_too_late_is_said_not_to_be_in_it() {
     let (told, card) = tokio::join!(world.send_file(30, "receipt.pdf", PDF), done);
     assert!(card.contains("Title: Pizza") && !card.contains("File:"), "{card}");
     assert!(told.contains("this file isn't in it"), "{told}");
+}
+
+#[tokio::test]
+async fn the_command_in_a_channel_leaves_nothing_there() {
+    let world = world().await;
+    let told = world.command("request", Some(("kind", "purchase"))).await;
+    assert_eq!(told, "I sent you a DM. Answer the questions there.");
+    assert_eq!(world.sent_to(Destination::Channel(TestApp::CHANNEL)).len(), 0);
+    assert!(world.test.discord.edit(|state| state.threads.is_empty()));
+}
+
+/// Dobby starts a thread for each question to the model, before it knows what the question is about.
+#[tokio::test]
+async fn a_mention_gets_only_the_pointer_to_the_dm() {
+    let world = world().await;
+    let features: Vec<_> = all_features().into_iter().chain(agent::features()).collect();
+    let redactor = Arc::new(PatternRedactor::new().unwrap());
+    let services = Services { redactor, ..world.test.app.services.clone() };
+    let app = Arc::new(App::new(services, Registry::new(&features).unwrap()));
+    let says = |text: &str| ModelReply { text: FromModel::received(text), ..ModelReply::default() };
+    let call = ModelToolCall {
+        id: "call-1".into(),
+        name: "start_request".into(),
+        arguments: FromModel::received(r#"{"kind": "purchase"}"#),
+    };
+    world.test.model.edit(|state| {
+        state.replies.push_back(says(r#"{"lane": "read", "tools": ["start_request"]}"#));
+        state.replies.push_back(ModelReply { tool_calls: vec![call], ..ModelReply::default() });
+    });
+    let hear = async |message: PostedMessage| {
+        world.test.discord.edit(|state| state.posted.push(message.clone()));
+        if let Some(work) = app.receive(DiscordEvent::Posted(message)).await {
+            work.await.unwrap();
+        }
+    };
+    let mention = TestApp::posted(1, "<@999> I need to buy pizza");
+    hear(PostedMessage { mentions_dobby: true, ..mention }).await;
+    let thread = ChannelId::new(1);
+    let pointer = "Let's do that in our DM. The first question is there.";
+    assert_eq!(world.sent_to(Destination::Channel(thread)), [pointer]);
+    assert_eq!(world.sent_to(Destination::Channel(TestApp::CHANNEL)).len(), 0);
+    assert!(dms(&world)[0].contains("**1 of 12.**"));
+
+    // What is written in the thread answers no question.
+    let answer = TestApp::posted(2, "1");
+    let at = MessageRef { channel: thread, ..answer.at };
+    hear(PostedMessage { at, parent: Some(TestApp::CHANNEL), ..answer }).await;
+    assert_eq!(world.sent().len(), 2);
+    assert!(world.say(10, "1").await.contains("**2 of 12.**"));
 }
