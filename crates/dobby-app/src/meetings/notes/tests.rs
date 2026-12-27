@@ -151,7 +151,8 @@ fn what_belongs_to_two_events_counts_for_each() {
     let short = all.shorten();
     assert_eq!(short.longest(), None);
     let left: Vec<_> = short.sections.iter().map(|it| (it.items.len(), it.left_out)).collect();
-    assert_eq!(left, [(6, 0), (5, 1), (3, 0)]);
+    // Each has 11 words with its certainty, so 11 of them are still one word too many.
+    assert_eq!(left, [(6, 0), (4, 2), (3, 0)]);
 }
 
 #[test]

@@ -31,6 +31,7 @@
     "crates/dobby-app/src/features/tasks/propose.rs": 95,
     "crates/dobby-app/src/meetings/about.rs": 95,
     "crates/dobby-app/src/meetings/budget.rs": 95,
+    "crates/dobby-app/src/meetings/deliver.rs": 95,
     "crates/dobby-app/src/meetings/mod.rs": 95,
     "crates/dobby-app/src/meetings/notes.rs": 95,
     "crates/dobby-app/src/meetings/transcript.rs": 95,
