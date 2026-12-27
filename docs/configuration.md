@@ -88,6 +88,10 @@ dashboard.
 | Instagram DM relay | Off. Dobby never remembers its channel, so turn that channel's memory off first |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 
+**Audit log** lists who changed a setting, asked for something, approved it or changed a task, and what came of it, but never
+the text of a request. Admins can show only one kind, such as settings, tasks or public posts, or only one result, such as what
+failed. **Older** goes further back.
+
 ## The model
 
 `dobby.toml` has its address and name under `[model]`, and `thinking` for models that think before they answer:

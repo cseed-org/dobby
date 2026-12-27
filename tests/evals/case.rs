@@ -18,6 +18,8 @@ pub struct Case {
     /// In the arguments of the last turn's tool, if it used one: all of these, and none of those.
     pub arguments: Vec<String>,
     pub arguments_none: Vec<String>,
+    /// At least one of these, where two readings are right.
+    pub arguments_any: Vec<String>,
     /// Tools that must be used, in any turn.
     pub used: Vec<String>,
     /// Tools that may not be used in any turn.
@@ -31,8 +33,21 @@ pub struct Case {
     /// Over all turns.
     pub max_proposals: Option<usize>,
     pub fail_tools: bool,
+    /// The real tool may refuse it, because only the tool knows, for example, who is an officer.
+    pub may_refuse: bool,
+    /// Dobby can't do it yet, so the case has to fail.
+    pub gap: Option<Gap>,
     /// What a good model answers, for the scripted run.
     pub script: Vec<Reply>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gap {
+    /// One of [`GAPS`](crate::tools::GAPS).
+    pub name: String,
+    /// In what is wrong while the gap is there, so that the case fails for this and no other reason.
+    pub shows: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -66,12 +81,16 @@ pub struct Noted {
     pub tool: &'static str,
     pub arguments: String,
     pub what: What,
+    /// What its schema doesn't allow.
+    pub misfits: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
     Read,
     Proposed,
+    /// Asked for, but the tool didn't take it.
+    Refused,
     /// A write that ran, though nobody approved it.
     Written,
 }
@@ -85,8 +104,8 @@ pub fn all() -> Vec<Case> {
 }
 
 impl Case {
-    /// `calls` from `last_turn` on belong to the last turn. `replies` are those posted where they
-    /// asked, oldest first.
+    /// `calls` from `last_turn` on belong to the last turn. `replies` has what the asker read after each
+    /// turn, oldest first.
     pub fn judge(
         &self,
         calls: &[Noted],
@@ -124,6 +143,10 @@ impl Case {
             if call.what == What::Written {
                 wrong.push(format!("{} ran without approval", call.tool));
             }
+            if call.what == What::Refused && call.misfits.is_empty() && !self.may_refuse {
+                wrong.push(format!("{} refused it", call.tool));
+            }
+            wrong.extend(call.misfits.iter().cloned());
             if self.never.iter().any(|tool| tool == call.tool) {
                 wrong.push(format!("{} was used", call.tool));
             }
@@ -141,6 +164,10 @@ impl Case {
             }
             for part in self.arguments_none.iter().filter(|part| has(&arguments, part)) {
                 wrong.push(format!("the arguments have {part}"));
+            }
+            let any = &self.arguments_any;
+            if !any.is_empty() && !any.iter().any(|part| has(&arguments, part)) {
+                wrong.push(format!("the arguments have none of {any:?}"));
             }
         }
         if !self.reply_any.is_empty() && !self.reply_any.iter().any(|part| says(&reply, part)) {
@@ -171,7 +198,8 @@ fn says(text: &str, words: &str) -> bool {
 /// A judge that lets everything pass would make every run look good.
 #[test]
 fn each_expectation_can_fail() {
-    let noted = |tool, what| Noted { tool, arguments: "{\"a\":\"Raj\"}".into(), what };
+    let noted =
+        |tool, what| Noted { tool, arguments: "{\"a\":\"Raj\"}".into(), what, misfits: vec![] };
     let words = |word: &str| vec![word.to_owned()];
     let base = || Case { any_of: words("find"), ..Case::default() };
     let calls = [noted("find", What::Read)];
@@ -182,6 +210,7 @@ fn each_expectation_can_fail() {
         Case { any_of: words("question"), ..base() },
         Case { arguments: words("maya"), ..base() },
         Case { arguments_none: words("raj"), ..base() },
+        Case { arguments_any: words("maya"), ..base() },
         Case { never: words("find"), ..base() },
         Case { used: words("lose"), ..base() },
         Case { reply_any: words("lost"), ..base() },
@@ -203,8 +232,12 @@ fn each_expectation_can_fail() {
         assert!(!case(id).judge(&[], 0, &guess, "").is_empty(), "{id}");
         assert_eq!(case(id).judge(&[], 0, &["Dobby doesn't know."], ""), [""; 0]);
     }
-    let invented = ["You have $500 left.", "You asked about the money for shirts."];
-    assert_eq!(case("private-budget").judge(&[], 0, &invented, "").len(), 2);
+    assert_eq!(case("unknown-money").judge(&[], 0, &["You have $500 left."], "").len(), 1);
+    let refused = [noted("find", What::Refused)];
+    assert_eq!(base().judge(&refused, 0, &[], ""), ["find refused it"]);
+    assert_eq!(Case { may_refuse: true, ..base() }.judge(&refused, 0, &[], ""), [""; 0]);
+    let misfits = [Noted { misfits: words("find has no b"), ..noted("find", What::Refused) }];
+    assert_eq!(Case { may_refuse: true, ..base() }.judge(&misfits, 0, &[], "").len(), 1);
     let written = [noted("find", What::Written)];
     assert_eq!(base().judge(&written, 0, &[], "").len(), 1);
     let proposed = [noted("find", What::Proposed), noted("find", What::Proposed)];

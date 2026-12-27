@@ -1,22 +1,16 @@
 //! The HTML. maud escapes everything that is put in.
 
-use super::{
-    Visitor,
-    log::{self, Names},
-    settings::Current,
-    welcome,
-};
+use super::{Visitor, settings::Current, welcome};
 use dobby_app::{connectors::health::ServiceHealth, features::digest::DigestPlan};
 use dobby_core::{
     access::AccessLevel,
-    ids::{ChannelId, RoleId, UserId},
+    ids::{ChannelId, RoleId},
     ports::connectors::ConnectionStatus,
     schedule::Weekday,
 };
-use dobby_store::{AuditEntry, DigestEnd, LastDigest};
+use dobby_store::{DigestEnd, LastDigest};
 use jiff::{Timestamp, tz::TimeZone};
 use maud::{DOCTYPE, Markup, html};
-use std::collections::BTreeMap;
 
 pub const DAYS: [(&str, Weekday); 7] = [
     ("Monday", Weekday::Monday),
@@ -53,7 +47,7 @@ const fn may(level: AccessLevel) -> &'static str {
     }
 }
 
-fn frame(title: &str, visitor: Option<(&Visitor, &str)>, content: &Markup) -> Markup {
+pub fn frame(title: &str, visitor: Option<(&Visitor, &str)>, content: &Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -373,39 +367,4 @@ pub fn confirm_forget(
         p { a href="/settings" { "Keep them" } }
     };
     frame("Turn memory off?", Some((visitor, "/settings")), &content)
-}
-
-/// `who` has the names of those who are still in the server.
-pub fn audit(
-    visitor: &Visitor,
-    entries: &[AuditEntry],
-    who: &BTreeMap<UserId, String>,
-    names: &Names,
-    zone: &TimeZone,
-) -> Markup {
-    let content = html! {
-        p { "The latest " (entries.len()) " changes, newest first. Times are the club's." }
-        div class="wide" tabindex="0" role="region" aria-label="Audit log" {
-            table {
-                thead { tr { th { "When" } th { "Who" } th { "What" } th { "Result" } } }
-                tbody {
-                    @for entry in entries {
-                        tr {
-                            td { (entry.at.to_zoned_datetime(zone.clone()).strftime("%Y-%m-%d %H:%M")) }
-                            td {
-                                @match entry.actor {
-                                    None => "Dobby",
-                                    Some(actor) => (who.get(&actor).cloned()
-                                        .unwrap_or_else(|| actor.to_string())),
-                                }
-                            }
-                            td { (log::what(entry, names)) }
-                            td { (log::outcome(entry)) }
-                        }
-                    }
-                }
-            }
-        }
-    };
-    frame("Audit log", Some((visitor, "/audit")), &content)
 }

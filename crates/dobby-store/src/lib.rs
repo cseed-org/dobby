@@ -29,7 +29,7 @@ mod testing;
 mod topics;
 
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
-pub use audit::{Audit, AuditEntry};
+pub use audit::{Audit, AuditEntry, AuditFilter, AuditPage};
 pub use backup::RESTORED_AT;
 pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
