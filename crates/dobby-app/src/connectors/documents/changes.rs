@@ -20,14 +20,14 @@ const MAX_TEXT_CHARS: usize = 20_000;
 const NOTION_TEXT_CHARS: usize = 2000;
 const NOTION_PARAGRAPHS: usize = 100;
 
-fn title(arguments: &Value) -> Result<&str> {
+pub fn title(arguments: &Value) -> Result<&str> {
     argument(arguments, "title")
         .filter(|title| title.chars().count() <= MAX_TITLE_CHARS)
         .ok_or(invalid("Give a title of at most 200 characters."))
 }
 
 /// How they named a document that exists.
-fn name(arguments: &Value) -> Result<&str> {
+pub fn name(arguments: &Value) -> Result<&str> {
     argument(arguments, "title").ok_or(invalid("Say which document."))
 }
 
@@ -212,7 +212,7 @@ pub fn named(question: &str, document: &Document) -> Result<Message> {
 }
 
 /// The one file in Drive with this title or link. Not a folder: the card would not show what is in it.
-async fn file(app: &App, name: &str) -> Result<Document> {
+pub async fn file(app: &App, name: &str) -> Result<Document> {
     let document = document(app, Place::Google, name).await?;
     if document.place != Place::Google {
         return Err(invalid("That is a page in Notion. Dobby does this only in Google Drive."));

@@ -7,6 +7,7 @@
 mod changes;
 mod commands;
 mod edit;
+mod folders;
 mod links;
 mod places;
 mod read;
@@ -52,8 +53,8 @@ impl Feature for Documents {
             entry("/notion note", "Create a Notion page, after you confirm it"),
             entry(
                 "@Dobby, or a DM",
-                "Ask about a Notion page or Google Doc, add text, or change text in a Google Doc. Give \
-                 its title or link",
+                "Ask about a Notion page or Google Doc, add text, or change text in a Google Doc. Create \
+                 folders and move files in Drive. Give the title or link",
             ),
         ]
     }
@@ -131,6 +132,29 @@ impl Feature for Documents {
                 }),
                 json!(["title", "old", "new"]),
                 confirmed(edit::Change),
+            ),
+            tool(
+                "create_folder",
+                "Drafts a new folder in Google Drive",
+                json!({
+                    "title": text("The folder's name"),
+                    "parent": {
+                        "type": ["string", "null"],
+                        "description": "The exact name or link of the folder to put it in, if they said one",
+                    },
+                }),
+                json!(["title", "parent"]),
+                confirmed(folders::CreateFolder),
+            ),
+            tool(
+                "move_file",
+                "Drafts moving a file in Google Drive into another folder",
+                json!({
+                    "title": text("The exact title of the file, or its link"),
+                    "folder": text("The exact name of the folder to move it to, or its link"),
+                }),
+                json!(["title", "folder"]),
+                confirmed(folders::Move),
             ),
             tool(
                 "share_document",
