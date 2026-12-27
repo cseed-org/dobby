@@ -212,10 +212,10 @@ fn a_running_dobby_removes_deleted_words_from_its_files() {
 
 #[test]
 fn the_last_five_backups_are_kept_and_named_when_one_is_not_found() {
-    let dobby = dobby("");
+    let mut dobby = dobby("");
     set_zone(&dobby, "Europe/Vienna");
     let folder = dobby.folder().join("backups");
-    let backup = |hour: u32| {
+    let mut backup = |hour: u32| {
         dobby.set_time(&format!("2026-12-26T{hour}:00:00Z"));
         assert!(dobby.command(&["backup"]).status.success());
     };
@@ -277,7 +277,7 @@ fn a_restore_that_was_stopped_leaves_nothing_after_the_next_start() {
 
 #[test]
 fn with_a_clock_that_went_back_the_new_backup_stays() {
-    let dobby = dobby("");
+    let mut dobby = dobby("");
     set_zone(&dobby, "Europe/Vienna");
     let folder = dobby.folder().join("backups");
     let backup = dobby.command(&["backup", "-"]).stdout;
@@ -298,7 +298,7 @@ fn with_a_clock_that_went_back_the_new_backup_stays() {
 
 #[test]
 fn a_backup_that_another_command_is_writing_is_left_alone() {
-    let dobby = dobby("");
+    let mut dobby = dobby("");
     set_zone(&dobby, "Europe/Vienna");
     let folder = dobby.folder().join("backups");
     std::fs::create_dir_all(&folder).unwrap();
