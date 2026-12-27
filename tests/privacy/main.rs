@@ -3,4 +3,5 @@
 
 #[cfg(unix)]
 mod secrets;
+mod tasks;
 mod untrusted_text;

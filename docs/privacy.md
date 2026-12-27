@@ -75,6 +75,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 - Officers can propose a task to another officer. The DM shows who proposed it and the task's title, date and event, nothing
   else they wrote. One person can offer another at most 10 tasks a day.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see.
+  It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
+  with `/task`, or at a meeting recorded in person is not in it.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings

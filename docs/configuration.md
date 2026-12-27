@@ -30,7 +30,8 @@ secrets or `dobby.toml` either. Keep it private all the same: it has summaries, 
 actions that wait or were done, such as posts.
 
 After a restore, no approval card from before works, so ask again for what was still waiting. Jobs that were due while Dobby
-was off run, except those that must not happen twice, such as sending a reminder: they are skipped.
+was off run, except those that must not happen twice, such as sending a reminder: they are skipped. No reminder is
+sent on the day of the restore.
 
 ## On Dobby's page
 
@@ -38,8 +39,8 @@ was off run, except those that must not happen twice, such as sending a reminder
 | --- | --- |
 | Channels Dobby remembers | None. An admin turns on each one |
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
-| Weekly digest: channel and time | **To fill in**. It uses only channels that everyone who can see the digest's channel can also see |
-| Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
+| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. It lists upcoming events from the dashboard, so choose a channel for officers |
+| Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 
