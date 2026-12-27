@@ -344,12 +344,17 @@ async fn a_deletion_waits_for_a_retry_that_already_read_the_message() {
 #[tokio::test]
 async fn a_read_that_never_ends_does_not_hold_up_everything() {
     let memory = Memory::default();
-    let (test, _, _hold) = missed_edit(&memory).await;
+    let (test, _, hold) = missed_edit(&memory).await;
     let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
-    // From here on, time passes as soon as everything waits.
-    tokio::time::pause();
-    let ticked = tokio::time::timeout(Duration::from_secs(60), runner.tick(&test.app)).await;
-    ticked.unwrap().unwrap();
+    let wait = async {
+        hold.wait().await;
+        // Only the read is under way, so its time passes at once.
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        tokio::time::resume();
+    };
+    let both = async { tokio::join!(runner.tick(&test.app), wait).0 };
+    tokio::time::timeout(Duration::from_secs(30), both).await.unwrap().unwrap();
     test.app.receive(DiscordEvent::Posted(TestApp::posted(2, "next"))).await;
     assert_eq!(memory.0.lock().unwrap().0, ["posted"]);
 }
