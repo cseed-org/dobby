@@ -28,6 +28,8 @@ impl Club {
         let servers = json!([{"id": "9", "name": "Club", "permissions": ALL_PERMISSIONS}]);
         club.answer("/api/v10/users/@me/guilds", 200, servers).await;
         club.answer("/v1/models", 200, json!({"data": [{"id": "only-model"}]})).await;
+        let called = json!({"choices": [{"message": {"tool_calls": [{"id": "1"}]}}]});
+        club.answer("/v1/chat/completions", 200, called).await;
         let officers = json!({"officers": [{"active": true}]});
         club.answer("/api/agent/dobby/officers", 200, officers).await;
         club.answer("/api/agent/dobby/sign-in-key", 200, json!({"publicKey": key()})).await;
@@ -230,4 +232,15 @@ async fn broken_files_are_moved_only_when_the_person_agrees() {
     std::fs::write(club.folder.path().join("secrets/luma-api-key"), "").unwrap();
     club.setup(Some(Step::Page), &["http://dobby.example.org", ""]).await.0.unwrap();
     assert_eq!(club.secret(LUMA_API_KEY), None);
+}
+
+#[tokio::test]
+async fn a_model_server_without_tools_is_named_and_the_key_is_kept() {
+    let club = Club::new().await;
+    club.first("/v1/chat/completions", 400, json!({})).await;
+    let uri = club.services.uri();
+    let (ended, said) = club.setup(Some(Step::Model), &[&uri, "synthetic-model"]).await;
+    ended.unwrap();
+    assert!(said.contains("--enable-auto-tool-choice"), "{said}");
+    assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("synthetic-model"));
 }

@@ -18,6 +18,8 @@ use files::SettingEdit;
 use live::{Access, Checked, Live, Problem};
 use std::path::{Path, PathBuf};
 
+const NO_TOOL_USED: &str = "The model answered without using the tool it was asked to use. Dobby may \
+     not be able to look things up: try another model or tool parser.";
 const NO_OFFICER_TO_TRY: &str = "No active officer has their Discord account in the dashboard yet, so \
      Dobby could only try reading. Run doctor once someone has added theirs.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -312,6 +314,12 @@ impl Setup<'_, '_> {
                 }
                 Err(_) => continue,
             };
+            match self.live.tools(&address, &key, &name).await {
+                Ok(true) => {}
+                Ok(false) => self.console.say(NO_TOOL_USED)?,
+                // Nothing that was typed here is wrong, so it is kept.
+                Err(problem) => self.tell(&problem)?,
+            }
             let settings =
                 [("model", "base_url", Some(&*address)), ("model", "name", Some(&*name))];
             self.save(&[(MODEL_API_KEY, &key)], &settings)?;
