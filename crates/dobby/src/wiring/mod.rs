@@ -24,7 +24,7 @@ pub fn app(config: &Config, store: Store) -> Result<Arc<App>> {
         connectors: connectors::connect(config)?,
         transcriber: transcriber::connect(config)?,
     };
-    Ok(Arc::new(App { services, registry: Registry::new(&features::all())? }))
+    Ok(Arc::new(App::new(services, Registry::new(&features::all())?)))
 }
 
 #[cfg(test)]

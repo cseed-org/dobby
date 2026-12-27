@@ -8,6 +8,7 @@ mod audit;
 mod backup;
 mod changes;
 mod connection;
+mod connector_health;
 pub mod decisions;
 mod jobs;
 pub mod meetings;
@@ -22,6 +23,7 @@ pub mod topics;
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
 pub use audit::{Audit, AuditEntry};
 pub use changes::{Changes, MessageChange, PendingChange};
+pub use connector_health::{ConnectorHealth, HealthHour};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use settings::{Setting, Settings};
 
@@ -39,6 +41,8 @@ struct Threads {
     writer: Worker,
     readers: [Worker; 2],
     next_reader: std::sync::atomic::AtomicUsize,
+    #[cfg(feature = "testing")]
+    failures: std::sync::atomic::AtomicU32,
 }
 
 impl Store {
@@ -56,6 +60,8 @@ impl Store {
                 Worker::start("store-reader-2", second)?,
             ],
             next_reader: 0.into(),
+            #[cfg(feature = "testing")]
+            failures: 0.into(),
         })))
     }
 
@@ -79,10 +85,26 @@ impl Store {
         Audit(self)
     }
 
+    pub fn connector_health(&self) -> ConnectorHealth<'_> {
+        ConnectorHealth(self)
+    }
+
     /// Fails when the database no longer answers. For the readiness check.
     pub async fn ping(&self) -> Result<()> {
         self.write("checking the database", |_| Ok(())).await?;
         self.read("checking the database", |db| db.query_row("SELECT 1", [], |_| Ok(()))).await
+    }
+
+    /// Makes the next writes fail, as on a full disk.
+    #[cfg(feature = "testing")]
+    pub fn fail_writes(&self, times: u32) {
+        self.0.failures.store(times, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "testing")]
+    fn fails(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0.failures.try_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok()
     }
 
     /// Runs `work` in one transaction, committed if it succeeds. It finishes even when the caller
@@ -92,6 +114,10 @@ impl Store {
         context: &'static str,
         work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        #[cfg(feature = "testing")]
+        if self.fails() {
+            return Err(Error::internal(context));
+        }
         self.0
             .writer
             .run(context, move |db| {

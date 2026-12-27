@@ -28,8 +28,9 @@ pub struct DiscordState {
     pub posted: Vec<PostedMessage>,
     /// By address.
     pub files: BTreeMap<String, Vec<u8>>,
-    /// Threads Dobby made, with the channel and whether they are archived.
-    pub threads: BTreeMap<ChannelId, (ChannelId, bool)>,
+    /// With their channel, and since when they are archived. Those that Dobby archives are archived
+    /// later than any other.
+    pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
@@ -191,6 +192,15 @@ impl Discord for FakeDiscord {
         self.0.call(|state| Ok(state.channels.clone()))
     }
 
+    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ChannelPlace>> {
+        self.0.call(|state| {
+            let here = state.threads.iter().filter(|(_, (parent, archived))| {
+                *parent == channel && archived.is_none_or(|at| at >= since)
+            });
+            Ok(here.map(|(id, _)| ChannelPlace { id: *id, parent: Some(channel) }).collect())
+        })
+    }
+
     async fn roles(&self) -> Result<Vec<RoleInfo>> {
         self.0.call(|state| Ok(state.roles.clone()))
     }
@@ -198,7 +208,7 @@ impl Discord for FakeDiscord {
     async fn create_thread(&self, channel: ChannelId, _: &str) -> Result<ChannelId> {
         self.0.call(|state| {
             let id = ChannelId::new(FIRST_SENT + state.threads.len() as u64);
-            state.threads.insert(id, (channel, false));
+            state.threads.insert(id, (channel, None));
             Ok(id)
         })
     }
@@ -206,7 +216,8 @@ impl Discord for FakeDiscord {
     async fn archive_thread(&self, thread: ChannelId) -> Result<()> {
         self.0.call(|state| {
             let known = state.threads.get_mut(&thread);
-            known.ok_or(Error::new(ErrorKind::NotFound, "archiving a thread"))?.1 = true;
+            known.ok_or(Error::new(ErrorKind::NotFound, "archiving a thread"))?.1 =
+                Some(Timestamp::MAX);
             Ok(())
         })
     }
