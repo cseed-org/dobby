@@ -28,7 +28,9 @@ dobby-testkit = { path = "crates/dobby-testkit" }
 async-trait = "0.1.95"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4.6.10", default-features = false, features = ["derive", "help", "std", "usage", "error-context"] }
+futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
+http-body = "1.0.1"
 # The container has no time zone files, so the database is compiled in.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
 proptest = { version = "1.9.0", default-features = false, features = ["std"] }
@@ -45,6 +47,8 @@ tokio = { version = "1.55.0", default-features = false }
 toml = "0.9.8"
 tracing = { version = "0.1.45", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["env-filter", "fmt"] }
+twilight-gateway = { version = "0.18.0", default-features = false }
+twilight-http = { version = "0.18.0", default-features = false }
 twilight-interactions = "0.18.0"
 twilight-model = "0.18.0"
 url = "2.5.9"
