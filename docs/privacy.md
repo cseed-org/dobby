@@ -168,7 +168,8 @@ up to 90 days, and its summaries and decisions until an admin turns the channel 
 Discord and handles what changed as above. Until that is done, which takes minutes, or about an hour on a busy
 server, an answer can still use a message you deleted meanwhile. If Discord is away for longer, or Dobby can't see a channel for a while, it follows within a
 day after that has passed. Older messages, which only a summary points to, are compared once a week. After a restore,
-summaries and decisions stay hidden until their messages were compared.
+summaries and decisions stay hidden until their messages were compared, and tasks found in messages stay out of the weekly
+digest until then.
 
 **When an admin turns a channel off**, Dobby removes its messages, summaries and decisions at once. Decisions from a meeting
 stay.
