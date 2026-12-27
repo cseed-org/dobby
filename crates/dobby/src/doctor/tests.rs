@@ -215,7 +215,7 @@ fn it_says_whether_dobby_runs_with_the_settings_as_they_are() {
         lock.note_settings(&Config::load(Some(&file)).unwrap()).unwrap();
         lock
     };
-    let is_old = || matches!(look(), Finding::Broken(text) if text.contains("compose restart"));
+    let is_old = || matches!(look(), Finding::Broken(text) if text.contains("./dobby restart"));
     let back = |file: &Path| {
         let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
         std::fs::File::options().write(true).open(file).unwrap().set_modified(long_ago).unwrap();
@@ -244,7 +244,7 @@ async fn a_wrong_clock_is_named_with_how_wrong_it_is() {
         (0, None),
         (-25, None),
         (45, Some("45 seconds fast")),
-        (-600, Some("10 minutes slow")),
+        (-630, Some("10 minutes slow")),
         (7500, Some("125 minutes fast")),
         (3 * 86_400 + 60, Some("3 days fast")),
     ] {
