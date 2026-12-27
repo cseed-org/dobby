@@ -34,6 +34,8 @@ pub struct DiscordState {
     /// Where Dobby lacks the permission to read the history. As in Discord, a page is then empty, and
     /// only asking for one message is refused.
     pub no_history: BTreeSet<ChannelId>,
+    /// Pages come empty, though each message is still there when asked for alone.
+    pub empty_pages: bool,
     /// Dobby lacks the permission to read what people write: every text comes empty.
     pub no_texts: bool,
     /// Makes the next send fail, however many other calls come first.
@@ -185,7 +187,7 @@ impl Discord for FakeDiscord {
     ) -> Result<Vec<PostedMessage>> {
         self.0.call(|state| {
             let mut found = state.history(channel);
-            if state.no_history.contains(&channel) {
+            if state.empty_pages || state.no_history.contains(&channel) {
                 found.clear();
             }
             match range {

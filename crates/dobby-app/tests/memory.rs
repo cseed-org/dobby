@@ -214,14 +214,15 @@ async fn a_history_that_cannot_be_read_is_not_taken_for_deleted() {
     let message = posted(&test, HOUR, 1, "a");
     test.discord.edit(|state| state.posted = vec![message.clone()]);
     app.receive(DiscordEvent::Posted(message.clone())).await;
-    let forbid = |history: bool, texts: bool| {
+    let wrong = |what: &str| {
         test.discord.edit(|state| {
-            state.no_history = history.then_some(CHANNEL).into_iter().collect();
-            state.no_texts = texts;
+            state.no_history = (what == "no history").then_some(CHANNEL).into_iter().collect();
+            state.empty_pages = what == "empty pages";
+            state.no_texts = what == "no texts";
         });
     };
-    for (history, texts) in [(true, false), (false, true)] {
-        forbid(history, texts);
+    for what in ["no history", "empty pages", "no texts"] {
+        wrong(what);
         app.receive(DiscordEvent::Reconnected).await;
         work(&test).await;
         for _ in 0..3 {
@@ -229,15 +230,33 @@ async fn a_history_that_cannot_be_read_is_not_taken_for_deleted() {
             work(&test).await;
         }
         let kept = known(app, CHANNEL).await;
-        assert!(kept.len() == 1 && kept[0].has_words, "without history: {history}");
+        assert!(kept.len() == 1 && kept[0].has_words, "{what}");
     }
     // With the permissions back, a deletion counts. No event tells of them, but a day is enough.
-    forbid(false, false);
+    wrong("nothing");
     test.discord.edit(|state| state.posted.clear());
     test.clock.advance(SignedDuration::from_hours(24));
     work(&test).await;
     a_minute(&test).await;
     assert!(known(app, CHANNEL).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_channel_turned_off_before_its_comparison_is_not_read_again() {
+    let test = world().await;
+    let app = &test.app;
+    let old = posted(&test, HOUR, 1, "a");
+    let reply = in_thread(posted(&test, HOUR, 2, "b"));
+    test.discord.edit(|state| {
+        state.threads.insert(THREAD, (CHANNEL, Some(test.clock.now())));
+        state.posted = vec![old, reply];
+    });
+    app.receive(DiscordEvent::Reconnected).await;
+    memory::turn_off(app, CHANNEL, TestApp::OFFICER).await.unwrap();
+    work(&test).await;
+    for place in [CHANNEL, THREAD] {
+        assert!(known(app, place).await.is_empty());
+    }
 }
 
 #[tokio::test]
