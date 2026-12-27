@@ -1,8 +1,10 @@
 //! The Composio and Luma clients, and the features that use them.
 
 pub mod actions;
+mod answer;
 pub mod client;
 pub mod health;
+mod posts;
 
 use crate::{App, Feature};
 use dobby_core::{
@@ -12,7 +14,7 @@ use dobby_core::{
 use serde_json::Value;
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    vec![]
+    vec![Box::new(posts::Posts)]
 }
 
 impl App {
