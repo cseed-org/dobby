@@ -197,6 +197,20 @@ async fn a_change_that_composio_refused_may_still_have_been_made() {
     }
 }
 
+#[test]
+fn a_key_never_goes_to_an_address_that_others_can_read() {
+    let key = SecretString::from("synthetic");
+    for (address, is_private) in [
+        ("https://connector.example.org", true),
+        ("http://127.0.0.1:1", true),
+        ("http://connector.example.org", false),
+        ("connector.example.org", false),
+    ] {
+        assert_eq!(Composio::new(&key, Some(address)).is_ok(), is_private, "{address}");
+        assert_eq!(Luma::new(&key, Some(address)).is_ok(), is_private, "{address}");
+    }
+}
+
 #[tokio::test]
 async fn a_key_composio_refuses_has_to_be_replaced() {
     for status in [401, 403] {

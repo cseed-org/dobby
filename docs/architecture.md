@@ -43,8 +43,9 @@ Before anything goes to the model, emails, phone numbers, Discord IDs and links 
 A question that goes to the model gets a thread on its message, and from then on everything Dobby says to it goes there. The
 limits for questions so limit the threads too. If a thread can't be started, the answer goes to the channel.
 
-Everything Dobby posts in Discord goes through one place. It switches mentions off, removes links the model wrote and
-inserts only links that code knows.
+Everything Dobby posts in Discord goes through one place. It switches mentions off and inserts only links that
+code knows. Addresses that people or the model wrote are removed, also escaped or disguised ones, and a label in their text
+never becomes a link.
 
 ## Memory
 

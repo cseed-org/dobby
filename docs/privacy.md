@@ -145,6 +145,7 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
 - If you don't want to be recorded, say so before it starts.
 - Speech becomes text on Dobby's own machine. There, the audio stays in memory that can't be moved to disk.
 - Dobby doesn't work out who is speaking. The organizer picks who attended, so tasks reach the right person.
+- If Dobby crashes, no copy of its memory is written to disk.
 - After the notes are made, the audio and transcript are deleted. The notes remain.
 - Dobby doesn't record Discord voice channels.
 

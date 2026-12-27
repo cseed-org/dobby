@@ -74,7 +74,24 @@ enum Command {
     },
 }
 
+/// If a process crashes, the system may write its memory to a disk, with keys and what people wrote.
+/// The limit in `compose.yaml` isn't enough: it doesn't count where a program collects the dumps.
+#[cfg(target_os = "linux")]
+fn leave_no_dump() -> std::io::Result<()> {
+    use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+    Ok(set_dumpable_behavior(DumpableBehavior::NotDumpable)?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn leave_no_dump() -> std::io::Result<()> {
+    Ok(())
+}
+
 pub fn main() -> ExitCode {
+    // Before anything reads a secret.
+    if let Err(error) = leave_no_dump() {
+        return fail(&format!("can't keep its memory out of crash dumps: {error}"));
+    }
     let cli = Cli::parse();
     // Each command reads the settings itself: `setup` and `doctor` have to work when they are broken.
     let load = || Config::load(cli.config.as_deref());

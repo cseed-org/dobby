@@ -25,7 +25,12 @@ fn the_key_is_only_sent_where_nobody_can_listen() {
         let limit = Duration::from_secs(1);
         ModelClient::new(url, "m", "synthetic".into(), Thinking::Off, limit)
     };
-    for url in ["https://model.example.org/v1", "http://127.0.0.1:1/v1/", "http://localhost/v1"] {
+    for url in [
+        "https://model.example.org/v1",
+        "http://127.0.0.1:1/v1/",
+        "http://localhost/v1",
+        "http://[::1]/v1",
+    ] {
         assert!(client(url).unwrap().url.path().ends_with("/v1/chat/completions"), "{url}");
     }
     for url in ["http://model.example.org/v1", "http://127.0.0.1.example.org", "model", "ftp://x"] {
