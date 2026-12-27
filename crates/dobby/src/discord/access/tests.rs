@@ -209,6 +209,28 @@ fn whoever_could_see_a_channel_is_named_or_it_is_open_to_anyone() {
 }
 
 #[test]
+fn writing_takes_every_permission_and_a_channel_that_holds_messages() {
+    let every = READ | Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES;
+    let can = |held: Permissions, kind, rules: &[Rule]| {
+        let server = Server::new(&guild(&[(SERVER, held)]), vec![channel(7, kind, rules)]);
+        server.can_write(&person(PERSON, &[]), ChannelId::new(7))
+    };
+    assert!(can(every, ChannelType::GuildText, &[]));
+    for missing in [
+        VIEW,
+        Permissions::READ_MESSAGE_HISTORY,
+        Permissions::SEND_MESSAGES,
+        Permissions::ATTACH_FILES,
+    ] {
+        assert!(!can(every - missing, ChannelType::GuildText, &[]), "{missing:?}");
+        assert!(!can(every, ChannelType::GuildText, &[(true, PERSON, NONE, missing)]));
+    }
+    assert!(!can(every, ChannelType::GuildCategory, &[]));
+    let server = Server::new(&guild(&[(SERVER, every)]), vec![]);
+    assert!(!server.can_write(&person(PERSON, &[]), ChannelId::new(7)), "no such channel");
+}
+
+#[test]
 fn a_time_out_leaves_only_seeing_and_reading() {
     let all = READ | Permissions::MANAGE_THREADS | Permissions::CONNECT;
     let guild = guild(&[(SERVER, all), (22, Permissions::ADMINISTRATOR)]);
