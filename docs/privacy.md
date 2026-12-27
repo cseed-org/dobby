@@ -10,6 +10,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 
 - Dobby remembers only channels that an admin turned on, with their threads. It then also reads what was posted there in the
   last 90 days. That includes private threads that Dobby can read. Only people who can read such a thread get answers from it.
+  Threads that Dobby itself started, for its answers or for Instagram DMs, are not remembered.
   `/meeting start` also reads the channel it is used in.
 - It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
 - It answers you only from channels you can see at that moment. If you ask in a channel, everyone there can read the

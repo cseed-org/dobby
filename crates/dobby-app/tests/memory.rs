@@ -242,6 +242,26 @@ async fn a_history_that_cannot_be_read_is_not_taken_for_deleted() {
 }
 
 #[tokio::test]
+async fn a_thread_that_dobby_started_is_neither_remembered_nor_read() {
+    let test = world().await;
+    let app = &test.app;
+    let thread = app.services.discord.create_thread(CHANNEL, "An answer").await.unwrap();
+    let message = in_thread(posted(&test, HOUR, 1, "and who brings the chairs?"));
+    let at = MessageRef { channel: thread, ..message.at };
+    let message = PostedMessage { at, in_dobbys_thread: true, ..message };
+    test.discord.edit(|state| state.posted = vec![message.clone()]);
+    app.receive(DiscordEvent::Posted(message.clone())).await;
+    app.receive(DiscordEvent::Edited(message)).await;
+    app.receive(DiscordEvent::Reconnected).await;
+    let reading = JobRunner::new(Runner::Reading, Duration::ZERO).unwrap();
+    assert!(reading.tick(app).await.unwrap(), "the channel");
+    assert!(!reading.tick(app).await.unwrap(), "and not the thread");
+    assert!(known(app, thread).await.is_empty());
+    let places = app.services.store.messages().places().await.unwrap();
+    assert!(!places.iter().any(|place| place.id == thread));
+}
+
+#[tokio::test]
 async fn a_page_with_gaps_is_not_taken_for_deleted() {
     let test = world().await;
     let app = &test.app;

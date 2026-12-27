@@ -149,14 +149,14 @@ async fn is_listed(app: &App, step: &Step) -> Result<bool> {
         // The list of channels never has threads.
         Some(parent) if has(parent) => {
             let threads = discord.threads(parent, Timestamp::UNIX_EPOCH).await?;
-            threads.iter().any(|thread| thread.id == step.channel)
+            threads.iter().any(|thread| thread.place.id == step.channel)
         }
         _ => has(step.channel),
     })
 }
 
 /// Reads the threads that began, or went on after more than 90 days, while Dobby did not hear it. The
-/// others are compared anyway.
+/// others are compared anyway. Those that Dobby started are not remembered.
 async fn plan_threads(app: &App, channel: ChannelId) -> Result<()> {
     let messages = app.services.store.messages();
     if !app.services.store.channels().remembered().await?.contains_key(&channel) {
@@ -165,9 +165,10 @@ async fn plan_threads(app: &App, channel: ChannelId) -> Result<()> {
     }
     let since = app.now() - MESSAGES_KEPT;
     let known = messages.places_since(since).await?;
-    let mut threads = app.services.discord.threads(channel, since).await?;
-    threads.retain(|thread| !known.contains(thread));
-    plan(app, threads, Reach::Kept).await
+    let threads = app.services.discord.threads(channel, since).await?;
+    let of_people = threads.iter().filter(|thread| !thread.is_dobbys).map(|thread| thread.place);
+    let new = of_people.filter(|place| !known.contains(place)).collect();
+    plan(app, new, Reach::Kept).await
 }
 
 /// Refuses a page that only looks as if something was deleted or emptied.

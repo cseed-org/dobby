@@ -60,6 +60,7 @@ mod tests {
             author_roles: None,
             author_is_bot: false,
             is_system: false,
+            in_dobbys_thread: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: Timestamp::UNIX_EPOCH,

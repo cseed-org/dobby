@@ -11,7 +11,7 @@ use dobby_core::{
         Connectors, Dashboard, Discord, Model, Transcriber,
         connectors::{ConnectionStatus, ConnectorCall, Service},
         dashboard::{FieldChange, NewEvent, NewNote, NewRequest, NoteTarget, RequestKind},
-        discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage},
+        discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage, ThreadInfo},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
     redaction::RedactedText,
@@ -52,7 +52,10 @@ pub async fn discord(port: &dyn Discord, channel: ChannelId, closed: UserId, str
     let thread = port.create_thread(channel, "Synthetic thread").await.unwrap();
     assert_ne!(thread, channel);
     port.send(Destination::Channel(thread), &Message::new("hi")).await.unwrap();
-    let known = [ChannelPlace { id: thread, parent: Some(channel) }];
+    let place = ChannelPlace { id: thread, parent: Some(channel) };
+    let known = [ThreadInfo { place, is_dobbys: true }];
+    let latest = port.messages(thread, MessageRange::Latest).await.unwrap();
+    assert!(latest.iter().all(|message| message.in_dobbys_thread) && latest.len() == 1);
     assert_eq!(port.threads(channel, Timestamp::MAX).await.unwrap(), known, "it is open");
     assert_eq!(port.threads(thread, Timestamp::UNIX_EPOCH).await.unwrap(), []);
     port.archive_thread(thread).await.unwrap();

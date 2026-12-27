@@ -299,7 +299,8 @@ fn put(db: &Connection, message: &PostedMessage, now: Timestamp) -> rusqlite::Re
         .query_row(params![id, channel, parent], |row| row.get(0))?;
     let content = message.content.expose();
     let fingerprint = Fingerprint::of(message);
-    if !may || message.author_is_bot || message.is_system {
+    let is_left_out = message.author_is_bot || message.is_system || message.in_dobbys_thread;
+    if !may || is_left_out {
         // A meeting's decision can rest on a message of any channel.
         removal::take_apart(db, message.at.message, Some(&fingerprint))?;
         return Ok(false);

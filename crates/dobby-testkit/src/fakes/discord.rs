@@ -6,7 +6,7 @@ use dobby_core::{
     output::Message,
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
-        MessageRef, PostedMessage, RoleInfo,
+        MessageRef, PostedMessage, RoleInfo, ThreadInfo,
     },
     visibility::{ChannelAccess, VisibleChannels},
 };
@@ -36,6 +36,8 @@ pub struct DiscordState {
     /// With their channel, and since when they are archived. Those that Dobby archives are archived
     /// later than any other.
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
+    /// Those of them that Dobby started.
+    pub dobbys_threads: BTreeSet<ChannelId>,
     /// Where Dobby lacks the permission to read the history. As Discord itself answers, a page is then
     /// empty, and only asking for one message is refused. The real client refuses the page too, but
     /// nobody should delete anything on the strength of that.
@@ -88,6 +90,7 @@ impl DiscordState {
             author_roles: None,
             author_is_bot: true,
             is_system: false,
+            in_dobbys_thread: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: Timestamp::UNIX_EPOCH,
@@ -97,6 +100,8 @@ impl DiscordState {
         });
         let mut all: Vec<_> = self.posted.iter().cloned().chain(own).collect();
         all.retain(|message| message.at.channel == channel);
+        let in_dobbys_thread = self.dobbys_threads.contains(&channel);
+        all.iter_mut().for_each(|message| message.in_dobbys_thread = in_dobbys_thread);
         if self.no_texts {
             all.iter_mut().for_each(|message| message.content = "".into());
         }
@@ -255,12 +260,16 @@ impl Discord for FakeDiscord {
         self.0.call(|state| Ok(state.channels.clone()))
     }
 
-    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ChannelPlace>> {
+    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ThreadInfo>> {
         self.0.call(|state| {
             let here = state.threads.iter().filter(|(_, (parent, archived))| {
                 *parent == channel && archived.is_none_or(|at| at >= since)
             });
-            Ok(here.map(|(id, _)| ChannelPlace { id: *id, parent: Some(channel) }).collect())
+            let info = |id: &ChannelId| ThreadInfo {
+                place: ChannelPlace { id: *id, parent: Some(channel) },
+                is_dobbys: state.dobbys_threads.contains(id),
+            };
+            Ok(here.map(|(id, _)| info(id)).collect())
         })
     }
 
@@ -272,6 +281,7 @@ impl Discord for FakeDiscord {
         self.0.call(|state| {
             let id = ChannelId::new(FIRST_SENT + state.threads.len() as u64);
             state.threads.insert(id, (channel, None));
+            state.dobbys_threads.insert(id);
             Ok(id)
         })
     }

@@ -52,7 +52,7 @@ pub trait Discord: Send + Sync {
     async fn channels(&self) -> Result<Vec<ChannelInfo>>;
 
     /// The channel's threads that Dobby can see: all open ones, and those archived since then.
-    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ChannelPlace>>;
+    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ThreadInfo>>;
 
     async fn roles(&self) -> Result<Vec<RoleInfo>>;
 
@@ -81,6 +81,13 @@ pub struct ChannelPlace {
     pub id: ChannelId,
     /// The channel a thread belongs to.
     pub parent: Option<ChannelId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadInfo {
+    pub place: ChannelPlace,
+    /// Dobby started it, for example for an answer. Discord tells who did.
+    pub is_dobbys: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +151,8 @@ pub struct PostedMessage {
     /// Discord made it, such as "Sam joined the server", though it names a person as the author. Don't
     /// remember it as something they wrote.
     pub is_system: bool,
+    /// Dobby started the thread it is in. Such threads are not remembered.
+    pub in_dobbys_thread: bool,
     pub mentions_dobby: bool,
     pub reply_to: Option<MessageId>,
     pub sent_at: Timestamp,

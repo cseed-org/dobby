@@ -152,7 +152,9 @@ async fn messages_come_oldest_first_with_their_place() {
         me
     })
     .await;
-    answer(&server, "GET", "channels/30", 200, thread(30, 11, "2026-01-01T00:00:00+00:00")).await;
+    let mut own = thread(30, 11, "2026-01-01T00:00:00+00:00");
+    own["owner_id"] = json!("999");
+    answer(&server, "GET", "channels/30", 200, own).await;
     let mut mention = message(5, "hi Dobby");
     mention["mentions"] = json!([user(999)]);
     mention["edited_timestamp"] = json!("2026-01-01T00:00:01.500000+00:00");
@@ -169,6 +171,7 @@ async fn messages_come_oldest_first_with_their_place() {
     let ids: Vec<_> = messages.iter().map(|message| message.at.message.get()).collect();
     assert_eq!(ids, [4, 5]);
     assert!(messages[1].mentions_dobby && !messages[0].mentions_dobby);
+    assert!(messages.iter().all(|message| message.in_dobbys_thread), "Dobby started it");
     assert_eq!((messages[0].parent, messages[0].guild), (Some(CHANNEL), Some(GuildId::new(GUILD))));
     assert_eq!(messages[1].edited_at.unwrap().as_millisecond() % 10_000, 1_500);
 }
@@ -291,10 +294,12 @@ async fn threads_are_listed_page_by_page_until_they_are_too_old() {
         .mount(&server)
         .await;
     // The second page has one that is new enough and one that is not, so there is no third.
-    let second = json!([
-        thread(32, 11, "2026-01-07T00:00:00+00:00"),
-        thread(33, 11, "2026-01-01T00:00:00+00:00"),
-    ]);
+    let mut own = thread(32, 11, "2026-01-07T00:00:00+00:00");
+    own["owner_id"] = json!("999");
+    let mut me = user(999);
+    me["mfa_enabled"] = json!(false);
+    answer(&server, "GET", "users/@me", 200, me).await;
+    let second = json!([own, thread(33, 11, "2026-01-01T00:00:00+00:00"),]);
     archived()
         .and(|request: &Request| request.url.query_pairs().any(|(name, _)| name == "before"))
         .respond_with(page(second, true))
@@ -314,9 +319,11 @@ async fn threads_are_listed_page_by_page_until_they_are_too_old() {
 
     let since = "2026-01-05T00:00:00Z".parse().unwrap();
     let threads = rest(&server).await.threads(CHANNEL, since).await.unwrap();
-    let ids: Vec<_> = threads.iter().map(|place| place.id.get()).collect();
+    let ids: Vec<_> = threads.iter().map(|thread| thread.place.id.get()).collect();
     assert_eq!(ids, [30, 31, 32, 35]);
-    assert!(threads.iter().all(|place| place.parent == Some(CHANNEL)));
+    assert!(threads.iter().all(|thread| thread.place.parent == Some(CHANNEL)));
+    let own: Vec<_> = threads.iter().filter(|thread| thread.is_dobbys).collect();
+    assert!(own.len() == 1 && own[0].place.id.get() == 32);
 }
 
 #[tokio::test]
