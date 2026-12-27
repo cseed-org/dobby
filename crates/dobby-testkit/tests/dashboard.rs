@@ -398,7 +398,11 @@ async fn days_are_those_of_the_officers_zone() {
     assert_eq!(names(&read(&dashboard, "events?from=2027-01-10").await), [""; 0]);
     assert_eq!(names(&read(&dashboard, "events?q=atrium").await), ["Evening"], "also the place");
     dashboard.set_zone("Europe/Berlin");
-    assert_eq!(names(&read(&dashboard, "events?from=2027-01-10").await), ["Evening"]);
+    dashboard.officer(SAM, "Sam");
+    let (_, for_sam) = read_for(&dashboard, SAM, "events?from=2027-01-10").await;
+    assert_eq!(names(&for_sam), ["Evening"]);
+    let for_nobody = read(&dashboard, "events?from=2027-01-10").await;
+    assert_eq!(names(&for_nobody), [""; 0], "without an officer it is the club's zone");
 
     dashboard.set_time("2027-01-09T12:00:00Z");
     assert_eq!(names(&read(&dashboard, "events?when=past").await), ["Maybe"]);

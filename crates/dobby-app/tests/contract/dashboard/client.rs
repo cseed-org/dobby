@@ -1,6 +1,6 @@
 //! What only HTTP can show.
 
-use super::{OFFICER, server};
+use super::OFFICER;
 use dobby_app::dashboard::{Access, Client, Connection};
 use dobby_core::{
     ErrorKind,
@@ -9,7 +9,7 @@ use dobby_core::{
         NewMeeting, NewNote, NoteTarget, Reader, Receipt,
     },
 };
-use dobby_testkit::fakes::FakeClock;
+use dobby_testkit::{dashboard::SimulatedDashboard, fakes::FakeClock};
 use serde_json::{Value, json};
 use std::{
     sync::Arc,
@@ -23,8 +23,16 @@ use wiremock::{
 const BY: Approved<'_> = Approved::new(OFFICER, "synthetic-key");
 
 fn connection(url: &str) -> Connection {
-    let access = Access { id: "synthetic-id".into(), secret: "synthetic-secret".into() };
-    Connection { url: url.into(), token: "synthetic-token".into(), access: Some(access) }
+    let access = Access {
+        id: SimulatedDashboard::ACCESS_ID.into(),
+        secret: SimulatedDashboard::ACCESS_SECRET.into(),
+    };
+    Connection { url: url.into(), token: SimulatedDashboard::TOKEN.into(), access: Some(access) }
+}
+
+fn refusal(status: u16, code: &str) -> ResponseTemplate {
+    let body = json!({"error": {"code": code, "message": "synthetic server text"}});
+    ResponseTemplate::new(status).set_body_json(body)
 }
 
 fn clock() -> Arc<FakeClock> {
@@ -157,7 +165,7 @@ async fn each_page_and_each_try_counts_toward_a_persons_share() {
 #[tokio::test]
 async fn a_read_is_tried_three_times_and_a_write_once() {
     for (answer, kind) in [
-        (server::refusal(500, "internal"), ErrorKind::Unavailable),
+        (refusal(500, "internal"), ErrorKind::Unavailable),
         (ResponseTemplate::new(504), ErrorKind::Timeout),
         (ResponseTemplate::new(200).set_body_string("{not json"), ErrorKind::Unavailable),
         (ResponseTemplate::new(200).set_body_json(json!({})), ErrorKind::Unavailable),
@@ -193,16 +201,16 @@ async fn refusals_are_told_apart_and_never_quote_the_server() {
     let login = ResponseTemplate::new(302).insert_header("location", "https://login.example.org");
     let door = "Cloudflare Access";
     for (answer, kind, says) in [
-        (server::refusal(401, "unauthorized"), NotConfigured, "no longer accepts Dobby's token"),
+        (refusal(401, "unauthorized"), NotConfigured, "no longer accepts Dobby's token"),
         (ResponseTemplate::new(401), NotConfigured, door),
         (ResponseTemplate::new(403).set_body_string("<html>"), NotConfigured, door),
         (login, NotConfigured, door),
-        (server::refusal(403, "forbidden"), NotAllowed, "doesn't allow that"),
-        (server::refusal(403, "onboarding_required"), NotAllowed, "Finish setting up"),
-        (server::refusal(400, "bad_request"), InvalidInput, "didn't accept that"),
-        (server::refusal(409, "conflict"), Conflict, "changed on the dashboard"),
-        (server::refusal(503, "not_configured"), NotConfigured, "isn't set up for that"),
-        (server::refusal(507, "storage_quota"), InvalidInput, "full or busy"),
+        (refusal(403, "forbidden"), NotAllowed, "doesn't allow that"),
+        (refusal(403, "onboarding_required"), NotAllowed, "Finish setting up"),
+        (refusal(400, "bad_request"), InvalidInput, "didn't accept that"),
+        (refusal(409, "conflict"), Conflict, "changed on the dashboard"),
+        (refusal(503, "not_configured"), NotConfigured, "isn't set up for that"),
+        (refusal(507, "storage_quota"), InvalidInput, "full or busy"),
     ] {
         let (_server, client) = answering(answer, 1).await;
         let error = client.submit_purchase(BY, "r1").await.unwrap_err();
@@ -215,7 +223,7 @@ async fn refusals_are_told_apart_and_never_quote_the_server() {
 #[tokio::test]
 async fn a_write_that_came_too_fast_is_sent_again_with_the_same_key() {
     let server = MockServer::start().await;
-    let busy = server::refusal(429, "rate_limited").insert_header("retry-after", "1");
+    let busy = refusal(429, "rate_limited").insert_header("retry-after", "1");
     Mock::given(method("DELETE")).respond_with(busy).up_to_n_times(1).mount(&server).await;
     Mock::given(method("DELETE"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
@@ -236,7 +244,7 @@ async fn a_write_that_came_too_fast_is_sent_again_with_the_same_key() {
 
 #[tokio::test]
 async fn a_write_that_stays_too_fast_ends_as_unsure() {
-    let busy = |wait: &str| server::refusal(429, "rate_limited").insert_header("retry-after", wait);
+    let busy = |wait: &str| refusal(429, "rate_limited").insert_header("retry-after", wait);
     // Three tries, or none after a wait that is longer than an action may take.
     let start = Instant::now();
     for (wait, tries) in [("0", 3), ("3600", 1)] {
@@ -266,7 +274,7 @@ async fn a_dashboard_that_is_down_is_unavailable() {
 
 #[tokio::test]
 async fn an_id_cannot_lead_to_another_route() {
-    let (server, client) = answering(server::refusal(404, "not_found"), 1).await;
+    let (server, client) = answering(refusal(404, "not_found"), 1).await;
     assert_eq!(client.event(Reader::Dobby, "../officers?x=1#y").await.unwrap(), None);
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests[0].url.path(), "/api/agent/dobby/events/..%2Fofficers%3Fx=1%23y");
@@ -294,7 +302,7 @@ async fn a_receipt_is_sent_whole_with_a_harmless_name() {
 async fn an_all_day_meeting_says_so() {
     let server = MockServer::start().await;
     Mock::given(body_partial_json(json!({"allDay": true, "startsAt": "2027-01-12"})))
-        .respond_with(server::refusal(409, "conflict"))
+        .respond_with(refusal(409, "conflict"))
         .expect(1)
         .mount(&server)
         .await;
