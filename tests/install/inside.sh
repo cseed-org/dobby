@@ -1,0 +1,211 @@
+#!/bin/bash
+# The part of run.sh that runs on the clean Debian, as root. Robin is the person who installs.
+set -euo pipefail
+
+say() { printf '\n== %s\n' "$*"; }
+fail() { printf 'FAILED: %s\n' "$*"; [ ! -e /tmp/said ] || cat /tmp/said; exit 1; }
+# The output holds this.
+says() { grep -qF -- "$1" /tmp/said || fail "it doesn't say: $1"; }
+silent() { ! grep -qF -- "$1" /tmp/said || fail "it says: $1"; }
+# As Robin, with a new login each time, without a terminal.
+robin() { su - robin -c "$1" >/tmp/said 2>&1 </dev/null; }
+# The same at a terminal, typing what comes in.
+types() { su - robin -c "script -qec \"$1\" /dev/null" >/tmp/said 2>&1; }
+refused() { if robin "$1"; then fail "it went on: $1"; fi; }
+INSTALL='DOBBY_REPOSITORY=/work/dobby.git sh /work/install.sh'
+
+apt-get update -q >/dev/null
+apt-get install -y -q sudo >/dev/null
+useradd --create-home --shell /bin/bash robin
+echo 'robin ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/robin
+git() { command git -c safe.directory='*' "$@"; }
+
+# There is no systemd here to start Docker, so apt does it.
+cat >/usr/local/sbin/start-docker <<'START'
+#!/bin/sh
+[ -x /usr/bin/dockerd ] && [ -x /usr/bin/docker ] && ! pgrep -x dockerd >/dev/null || exit 0
+dockerd >/var/log/dockerd.log 2>&1 &
+for _ in $(seq 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
+docker load --quiet --input /work/image.tar
+START
+chmod +x /usr/local/sbin/start-docker
+apt-get install -y -q procps >/dev/null
+echo 'DPkg::Post-Invoke { "/usr/local/sbin/start-docker"; };' >/etc/apt/apt.conf.d/99start-docker
+
+say "half a download does nothing"
+size=$(stat -c %s /work/install.sh)
+for part in 2 3 5; do
+  head -c $((size - size / part)) /work/install.sh >/tmp/half.sh
+  robin 'sh /tmp/half.sh --yes' || true
+  silent "This machine"
+done
+head -n -1 /work/install.sh >/tmp/half.sh
+robin 'sh /tmp/half.sh --yes' && [ ! -s /tmp/said ] || fail "all but the last line did something"
+
+say "it asks, and takes no for an answer"
+refused "$INSTALL"
+says "add --yes"
+types "$INSTALL" <<<n || true
+says "Nothing was changed"
+[ ! -e /usr/bin/curl ] && [ ! -e /usr/bin/git ] || fail "it installed something"
+
+say "other systems are named, and left alone"
+cp /etc/os-release /tmp/os-release
+cp --remove-destination /tmp/os-release /etc/os-release
+sed -i 's/^ID=.*/ID=fedora/; s/^PRETTY_NAME=.*/PRETTY_NAME="Fedora"/' /etc/os-release
+refused "$INSTALL --yes"
+says "this is Fedora"
+cp /tmp/os-release /etc/os-release
+mkdir /tmp/32bit
+printf '#!/bin/sh\necho armhf\n' >/tmp/32bit/dpkg
+chmod +x /tmp/32bit/dpkg
+refused "PATH=/tmp/32bit:\$PATH $INSTALL --yes"
+says "64-bit"
+
+say "broken off while it gets Docker"
+mkdir /tmp/broken
+# Everything but Docker's key arrives.
+printf '#!/bin/sh\ncase "$*" in */gpg*) echo half; exit 56 ;; esac\nexec /usr/bin/curl "$@"\n' >/tmp/broken/curl
+chmod +x /tmp/broken/curl
+echo 'Defaults secure_path="/tmp/broken:/usr/sbin:/usr/bin:/sbin:/bin"' >/etc/sudoers.d/broken
+refused "$INSTALL --yes"
+says 'Stopped at "Docker"'
+rm /etc/sudoers.d/broken
+command -v docker && fail "Docker is there"
+
+say "then Docker, and broken off while it gets the files"
+refused "DOBBY_REPOSITORY=/work/nowhere.git sh /work/install.sh --yes"
+says 'Stopped at "Files"'
+docker compose version
+[[ " $(id -nG robin) " == *" docker "* ]] || fail "Robin may not use Docker"
+[ ! -e /home/robin/dobby ] || fail "there are half the files"
+
+say "a folder and a Dobby that aren't this one are left alone"
+su robin -c 'mkdir /home/robin/dobby && echo mine >/home/robin/dobby/notes'
+refused "$INSTALL --yes"
+says "It is left alone"
+[ "$(cat /home/robin/dobby/notes)" = mine ]
+rm -r /home/robin/dobby
+docker run --detach --name other --label com.docker.compose.project=dobby \
+  --label com.docker.compose.project.working_dir=/opt/dobby "$IMAGE" >/dev/null
+refused "$INSTALL --yes"
+says "in /opt/dobby. It is left alone"
+[ "$(docker inspect --format '{{.State.Running}}' other)" = true ] || fail "the other one was stopped"
+docker rm --force other >/dev/null
+
+say "with another program on port 8080, up to setup"
+perl -MIO::Socket::INET -e 'IO::Socket::INET->new(LocalAddr => "127.0.0.1:8080", Listen => 1) or die; sleep' &
+sleep 1
+export DOBBY_IMAGE="$IMAGE"
+echo "export DOBBY_IMAGE=$IMAGE" >>/home/robin/.profile
+refused "$INSTALL --yes"
+says 'Stopped at "Setup"'
+[ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "another version"
+grep -qx DOBBY_PORT=8081 /home/robin/dobby/.env || fail "no other port"
+
+say "it runs, and the script changes nothing twice"
+robin 'dobby/dobby start'
+for _ in $(seq 60); do
+  health=$(docker inspect --format '{{.State.Health.Status}}' dobby-dobby-1)
+  [ "$health" != healthy ] || break
+  sleep 1
+done
+[ "$health" = healthy ] || fail "Dobby is $health"
+state() {
+  dpkg-query -W
+  cat /etc/apt/sources.list.d/docker.list /etc/group /home/robin/dobby/.env /home/robin/.profile
+  sha256sum /etc/apt/keyrings/docker.asc
+  git -C /home/robin/dobby rev-parse HEAD
+  docker inspect --format '{{.Id}} {{.State.StartedAt}}' dobby-dobby-1
+}
+state >/tmp/before
+robin "$INSTALL --yes" || fail "the second time"
+says "already runs"
+says "ok       database"
+state >/tmp/after
+diff /tmp/before /tmp/after || fail "it changed something twice"
+
+say "swap on a Raspberry Pi goes to compressed memory once, and nothing restarts by itself"
+mkdir /tmp/pi
+printf '#!/bin/sh\ncase "$*" in *rpi-swap*) echo install ok installed ;; *) exec /usr/bin/dpkg-query "$@" ;; esac\n' >/tmp/pi/dpkg-query
+chmod +x /tmp/pi/dpkg-query
+if [ "$(wc -l </proc/swaps)" -gt 1 ]; then
+  for _ in 1 2; do
+    robin "PATH=/tmp/pi:\$PATH $INSTALL --yes"
+    says "restart this machine"
+    diff /etc/rpi/swap.conf.d/80-dobby.conf <(printf '[Main]\nMechanism=zram\n') || fail "the swap settings"
+  done
+else
+  echo "NOT TESTED: this computer has no swap"
+fi
+
+say "the short commands"
+robin dobby/dobby
+says "./dobby doctor"
+refused 'dobby/dobby nonsense'
+robin 'dobby/dobby status'
+says healthy
+robin 'dobby/dobby logs'
+says "Dobby is running"
+robin 'dobby/dobby backup'
+backup=$(grep -o 'dobby-[0-9-]*\.sqlite3' /tmp/said)
+robin 'umask 077; dobby/dobby backup - >copy.sqlite3'
+[ "$(head -c 15 /home/robin/copy.sqlite3)" = "SQLite format 3" ] || fail "the copy is no database"
+refused 'dobby/dobby restore wrong.sqlite3'
+says "$backup"
+robin 'dobby/dobby status'
+says "Up "
+robin "dobby/dobby restore $backup"
+says Restored
+robin 'dobby/dobby restore - <copy.sqlite3'
+robin 'dobby/dobby status'
+says "Up "
+
+say "an update that can't be downloaded changes nothing"
+sed -i '/DOBBY_IMAGE/d' /home/robin/.profile
+unset DOBBY_IMAGE
+refused 'dobby/dobby update 99.0.0'
+says "Dobby is still $VERSION"
+[ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "the files are from the new version"
+refused 'dobby/dobby update 0.0.1'
+says "is older"
+
+say "an image from other files is not started, and the right one is"
+# In place of the registry: what it would send is here already.
+mkdir /tmp/registry
+# shellcheck disable=SC2016 # for the script that this writes
+printf '#!/bin/sh\n[ "$1 $2" != "compose pull" ] || exit 0\nexec /usr/bin/docker "$@"\n' >/tmp/registry/docker
+chmod +x /tmp/registry/docker
+# shellcheck disable=SC2016
+echo 'export PATH=/tmp/registry:$PATH' >>/home/robin/.profile
+published() {
+  printf 'FROM %s\nLABEL org.opencontainers.image.revision=%s\n' "$IMAGE" "$1" |
+    docker build --quiet --tag ghcr.io/cseed-org/dobby:99.0.0 - >/dev/null
+}
+published 0000000000000000000000000000000000000000
+refused 'dobby/dobby update 99.0.0'
+says "was not built from the files"
+says "Dobby is still $VERSION"
+published "$(git -C /work/dobby.git rev-parse 'v99.0.0^{commit}')"
+types 'dobby/dobby update' <<<n
+[ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "it updated without a yes"
+# `doctor` finds what was never set up here.
+types 'dobby/dobby update' <<<y || true
+says "Saved /data/backups/"
+[ "$(git -C /home/robin/dobby describe --tags)" = v99.0.0 ] || fail "the files are from the old version"
+[ "$(docker inspect --format '{{.Config.Image}}' dobby-dobby-1)" = ghcr.io/cseed-org/dobby:99.0.0 ] ||
+  fail "the old image runs"
+robin 'dobby/dobby update'
+says "99.0.0 already"
+
+say "uninstall asks, and leaves nothing of Dobby and all of the rest"
+docker run --detach --name neighbour --volume neighbour:/data "$IMAGE" >/dev/null
+types 'dobby/dobby uninstall' <<<n
+says "Nothing was deleted"
+docker volume inspect dobby_data >/dev/null
+types 'dobby/dobby uninstall' <<<y
+if docker volume inspect dobby_data >/dev/null 2>&1; then fail "the data is still there"; fi
+[ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=dobby)" ] || fail "a container is left"
+[ "$(docker inspect --format '{{.State.Running}}' neighbour)" = true ] || fail "the neighbour was stopped"
+
+say "all of it works"

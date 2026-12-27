@@ -125,7 +125,7 @@ pub fn sign_in_problem(text: &str) -> Markup {
 pub fn not_set_up() -> axum::response::Html<String> {
     let text = html! {
         p { "Dobby is running, but its page isn't set up. On Dobby's machine, run "
-            code { "docker compose run --rm dobby setup" } " and then restart Dobby." }
+            code { "./dobby setup" } " and then restart Dobby." }
     };
     axum::response::Html(frame("Not set up yet", None, &text).into_string())
 }

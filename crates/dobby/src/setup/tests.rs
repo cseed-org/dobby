@@ -107,7 +107,7 @@ async fn a_first_run_asks_for_everything_and_never_repeats_a_secret() {
     let (ended, said) = club.setup(None, &lines).await;
     ended.unwrap();
     assert!(!said.contains("synthetic"), "{said}");
-    assert!(said.contains("docker compose up -d"), "{said}");
+    assert!(said.contains("./dobby start"), "{said}");
 
     let config = club.config();
     assert_eq!(config.discord.guild_id.unwrap().get(), 9);
@@ -138,7 +138,7 @@ async fn it_goes_on_where_it_stopped() {
     let club = Club::new().await;
     let (ended, _) = club.setup(None, &["synthetic-discord", "y"]).await;
     let error = ended.unwrap_err();
-    assert!(error.user_text().contains("docker compose run --rm dobby setup"));
+    assert!(error.user_text().contains("./dobby setup"));
     assert!(club.config().discord.guild_id.is_some(), "what worked is saved");
 
     let uri = club.services.uri();

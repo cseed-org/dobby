@@ -4,6 +4,7 @@
 pub mod swap;
 
 use crate::{
+    clock,
     config::{
         COMPOSIO_API_KEY, Config, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET, DASHBOARD_TOKEN,
         DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY, SECRET_FILES,
@@ -26,6 +27,7 @@ pub enum Check {
     Database,
     Disk,
     Swap,
+    Clock,
     Discord,
     Model,
     Dashboard,
@@ -36,13 +38,14 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Settings,
         Self::Running,
         Self::Files,
         Self::Database,
         Self::Disk,
         Self::Swap,
+        Self::Clock,
         Self::Discord,
         Self::Model,
         Self::Dashboard,
@@ -60,6 +63,7 @@ impl Check {
             Self::Database => "the database is whole",
             Self::Disk => "the disk has space left",
             Self::Swap => "memory never goes to a disk, where a recording could stay",
+            Self::Clock => "this machine's clock is right, compared with Discord's",
             Self::Discord => "the bot's token, its intents, its server and its permissions",
             Self::Model => {
                 "the language model can do what Dobby asks of it. This wakes one that is asleep"
@@ -113,7 +117,7 @@ fn from_problem(problem: &Problem) -> Finding {
     broken(&problem.what, problem.fix)
 }
 
-const NOT_SET_UP: &str = "docker compose run --rm dobby setup";
+const NOT_SET_UP: &str = "./dobby setup";
 
 pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
     match check {
@@ -123,6 +127,7 @@ pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
         Check::Database => database(config).await,
         Check::Disk => space(Space::in_folder(&config.data_dir)),
         Check::Swap => judge(&swap::look(Path::new("/proc"), Path::new("/sys"))),
+        Check::Clock => right_time(config, live).await,
         Check::Discord => discord(config, live).await,
         Check::Model => model(config, live).await,
         Check::Dashboard => dashboard(config, live).await,
@@ -165,10 +170,10 @@ fn running(config: &Config) -> Finding {
         InUse::These => Finding::Good("with the settings as they are now".into()),
         InUse::Older => broken(
             "Dobby still runs with the settings from before the last change",
-            "docker compose restart",
+            "./dobby restart",
         ),
         InUse::Nothing if config.secrets.is_set(DISCORD_TOKEN) => {
-            warning("Dobby isn't running", "docker compose up -d")
+            warning("Dobby isn't running", "./dobby start")
         }
         InUse::Nothing => Finding::Unused("not started. Run setup first"),
     }
@@ -244,7 +249,7 @@ async fn approvals(config: &Config, live: &Live) -> Finding {
             Err(_) => {
                 return warning(
                     "Dobby can't tell who sees every channel",
-                    "docker compose run --rm dobby doctor discord",
+                    "./dobby doctor discord",
                 );
             }
         }
@@ -255,10 +260,9 @@ async fn approvals(config: &Config, live: &Live) -> Finding {
             "no channel is chosen, so posts can be asked for only where nobody but officers reads",
             "an admin chooses one under Approvals on Dobby's page",
         ),
-        Err(_) => warning(
-            "Dobby can't tell whether a channel is chosen",
-            "docker compose run --rm dobby doctor database",
-        ),
+        Err(_) => {
+            warning("Dobby can't tell whether a channel is chosen", "./dobby doctor database")
+        }
     }
 }
 
@@ -308,6 +312,23 @@ fn judge(swap: &Swap) -> Finding {
     }
 }
 
+async fn right_time(config: &Config, live: &Live) -> Finding {
+    let Some(token) = config.secrets.get(DISCORD_TOKEN) else {
+        return Finding::Unused("not compared: that needs the bot token");
+    };
+    match live.clock_ahead(token).await {
+        Ok(ahead) => match clock::wrong(ahead) {
+            None => Finding::Good("right".into()),
+            Some(what) => broken(&what, "docs/install.md#the-clock"),
+        },
+        // `discord` says why. With a clock that is far off, no secure connection works either.
+        Err(_) => warning(
+            "Dobby can't compare it, because Discord gave no answer",
+            "see discord below. If timedatectl shows a wrong date: docs/install.md#the-clock",
+        ),
+    }
+}
+
 async fn discord(config: &Config, live: &Live) -> Finding {
     let Some(token) = config.secrets.get(DISCORD_TOKEN) else {
         return broken("no bot token", NOT_SET_UP);
@@ -332,11 +353,11 @@ async fn discord(config: &Config, live: &Live) -> Finding {
     match servers.iter().find(|server| server.id == guild) {
         None => broken(
             "the bot is not in its server",
-            "docker compose run --rm dobby setup server, which shows the link to add it",
+            "./dobby setup server, which shows the link to add it",
         ),
         Some(server) if !server.missing.is_empty() => broken(
             &format!("missing permissions in the server: {}", server.missing.join(", ")),
-            "docker compose run --rm dobby setup server, which shows the link to add them",
+            "./dobby setup server, which shows the link to add them",
         ),
         Some(_) => Finding::Good("signed in, in its server, with every permission".into()),
     }

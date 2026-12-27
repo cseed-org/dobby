@@ -25,12 +25,12 @@ In the container, everything is in the `data` volume, at `/data`:
 
 ## Backups
 
-`docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the
+`./dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the
 last five there and deletes older ones when it makes a new one, because an old backup still holds what was forgotten since. To put
 the copy on the machine itself, or on another one, write it to a file there that only you can read:
 
 ```sh
-(umask 077; docker compose run --rm -T dobby backup - > dobby-backup.sqlite3)
+(umask 077; ./dobby backup - > dobby-backup.sqlite3)
 ```
 
 A backup leaves out
@@ -38,20 +38,17 @@ messages and their search index: after a restore, Dobby reads recent messages fr
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
 actions that wait or ended in the last 30 days, such as posts.
 
-To restore one, stop Dobby first. Give the name that `backup` printed. With a wrong name, `restore` lists the ones there are:
+To restore one, give the name that `backup` printed. With a wrong name, `restore` lists the ones there are.
+`./dobby restore` stops Dobby meanwhile, and starts it again:
 
 ```sh
-docker compose stop
-docker compose run --rm dobby restore dobby-20270115-180000.sqlite3
-docker compose up -d
+./dobby restore dobby-20270115-180000.sqlite3
 ```
 
 Or read a file of the machine with `-`:
 
 ```sh
-docker compose stop
-docker compose run --rm -T dobby restore - < dobby-backup.sqlite3
-docker compose up -d
+./dobby restore - < dobby-backup.sqlite3
 ```
 
 If the connection breaks while `restore` asks something, it can go on waiting, and Dobby doesn't start meanwhile. Find its

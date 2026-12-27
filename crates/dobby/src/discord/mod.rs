@@ -107,8 +107,8 @@ pub fn connect(config: &Config) -> Result<Arc<dyn Discord>> {
 pub async fn run(config: &Config, app: &Arc<App>, stop: watch::Receiver<bool>) -> Result<()> {
     let Some(connection) = Connection::new(config)? else {
         tracing::warn!(
-            "Discord is not set up, so Dobby answers nobody. Run docker compose run --rm dobby setup, \
-             then docker compose restart"
+            "Discord is not set up, so Dobby answers nobody. Run ./dobby setup, \
+             then ./dobby restart"
         );
         return Ok(());
     };

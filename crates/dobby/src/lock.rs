@@ -29,7 +29,7 @@ impl DataLock {
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
             Err(TryLockError::WouldBlock) => Err(Error::new(ErrorKind::Conflict, LOCKING)
-                .told("Dobby is running on this data folder. Stop it first: docker compose stop")),
+                .told("Dobby is running on this data folder. Stop it first: ./dobby stop")),
             Err(TryLockError::Error(error)) => Err(failed(error)),
         }
     }

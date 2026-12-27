@@ -68,9 +68,9 @@ fn doctor_works_when_the_settings_are_broken_and_does_one_check_alone() {
     assert_eq!(said(&one).lines().count(), 1);
     let all = dobby.command(&["doctor"]);
     assert!(!all.status.success(), "nothing is set up yet");
-    assert_eq!(said(&all).lines().count(), 13);
+    assert_eq!(said(&all).lines().count(), 14);
     let list = dobby.command(&["doctor", "--list"]);
-    assert_eq!(said(&list).lines().count(), 13);
+    assert_eq!(said(&list).lines().count(), 14);
 }
 
 #[test]
@@ -80,10 +80,10 @@ fn doctor_sees_that_dobby_runs_with_the_settings_from_before() {
     let running = || dobby.command(&["doctor", "running"]);
     assert!(running().status.success(), "{}", said(&running()));
     let output = feed(&dobby, &["setup", "page"], b"dobby.example.org\n");
-    assert!(said(&output).contains("docker compose restart"), "{}", said(&output));
+    assert!(said(&output).contains("./dobby restart"), "{}", said(&output));
     let found = running();
     assert!(!found.status.success());
-    assert!(said(&found).contains("docker compose restart"), "{}", said(&found));
+    assert!(said(&found).contains("./dobby restart"), "{}", said(&found));
     assert!(dobby.stop().success());
 }
 
@@ -95,7 +95,7 @@ fn a_restore_brings_the_backup_back_and_keeps_what_was_there() {
     assert!(dobby.command(&["backup"]).status.success());
     let name = "dobby-20261226-120000.sqlite3";
     let refused = dobby.command(&["restore", name]);
-    assert!(!refused.status.success() && said(&refused).contains("docker compose stop"));
+    assert!(!refused.status.success() && said(&refused).contains("./dobby stop"));
     assert!(dobby.stop().success());
 
     set_zone(&dobby, "Asia/Tokyo");
@@ -272,7 +272,7 @@ fn a_new_program_does_not_change_the_database_of_a_running_old_one() {
     lock.try_lock().unwrap();
     let refused = dobby.command(&["backup"]);
     assert!(!refused.status.success());
-    assert!(said(&refused).contains("docker compose up -d"), "{}", said(&refused));
+    assert!(said(&refused).contains("./dobby start"), "{}", said(&refused));
     assert_eq!(set_version(newest), [0, 0, 0, 1], "it was left alone");
     assert!(dobby.command(&["backup"]).status.success(), "with the same version it works");
 }

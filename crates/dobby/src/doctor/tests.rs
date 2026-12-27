@@ -208,7 +208,7 @@ fn it_says_whether_dobby_runs_with_the_settings_as_they_are() {
     let secret = folder.path().join("secrets/discord-token");
     std::fs::create_dir(secret.parent().unwrap()).unwrap();
     std::fs::write(&secret, "synthetic").unwrap();
-    assert!(matches!(look(), Finding::Warning(text) if text.contains("docker compose up -d")));
+    assert!(matches!(look(), Finding::Warning(text) if text.contains("./dobby start")));
 
     let start = || {
         let lock = lock::DataLock::take(folder.path()).unwrap();
@@ -236,6 +236,38 @@ fn it_says_whether_dobby_runs_with_the_settings_as_they_are() {
     assert!(is_old());
     drop(lock);
     assert!(matches!(look(), Finding::Unused(_)));
+}
+
+#[tokio::test]
+async fn a_wrong_clock_is_named_with_how_wrong_it_is() {
+    for (seconds, says) in [
+        (0, None),
+        (-25, None),
+        (45, Some("45 seconds fast")),
+        (-600, Some("10 minutes slow")),
+        (7500, Some("125 minutes fast")),
+        (3 * 86_400 + 60, Some("3 days fast")),
+    ] {
+        let (_folder, services, config) = healthy().await;
+        // Discord's clock is the other way round.
+        let time = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(seconds);
+        let date = time.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let answer =
+            ResponseTemplate::new(200).set_body_json(json!({})).insert_header("Date", &*date);
+        let mock = Mock::given(path("/api/v10/gateway")).respond_with(answer);
+        mock.with_priority(1).mount(&services).await;
+        let line = look(Check::Clock, &config).await.line(Check::Clock);
+        match says {
+            None => assert!(line.starts_with("ok "), "{line}"),
+            Some(says) => assert!(line.starts_with("BROKEN") && line.contains(says), "{line}"),
+        }
+    }
+    let (_folder, services, mut config) = healthy().await;
+    let mock = Mock::given(path("/api/v10/gateway")).respond_with(ResponseTemplate::new(503));
+    mock.with_priority(1).mount(&services).await;
+    assert!(matches!(look(Check::Clock, &config).await, Finding::Warning(_)));
+    config.secrets = crate::config::Secrets::default();
+    assert!(matches!(look(Check::Clock, &config).await, Finding::Unused(_)));
 }
 
 #[test]

@@ -19,7 +19,7 @@ pub fn run(config: &Config, file: Option<PathBuf>) -> Result<()> {
     if database.exists() && lock::is_running(&config.data_dir) && Store::is_older(&database)? {
         return Err(Error::new(ErrorKind::Conflict, "backing up an older database").told(
             "Dobby was updated, but the old version still runs. Start the new one first: \
-             docker compose up -d",
+             ./dobby start",
         ));
     }
     let writing = lock::writing_backup(&config.data_dir)?;
