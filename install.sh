@@ -47,15 +47,21 @@ docker_() {
 
 is_installed() { dpkg-query -W -f '${Status}' "$1" 2>/dev/null | grep -q '^install ok installed$'; }
 
-look_at_the_machine() {
-  STEP="This machine"
+# One value of /etc/os-release. In a shell of its own: that file also sets VERSION.
+about_the_system() (
   # shellcheck source=/dev/null
   [ ! -r /etc/os-release ] || . /etc/os-release
-  SYSTEM=${ID:-unknown}
-  CODENAME=${VERSION_CODENAME:-}
+  eval "printf '%s' \"\${$1:-unknown}\""
+)
+
+look_at_the_machine() {
+  STEP="This machine"
+  SYSTEM=$(about_the_system ID)
+  CODENAME=$(about_the_system VERSION_CODENAME)
+  name=$(about_the_system PRETTY_NAME)
   case $SYSTEM in
     debian | ubuntu) ;;
-    *) stop "This script knows Raspberry Pi OS, Debian and Ubuntu, and this is ${PRETTY_NAME:-another system}. By hand: $GUIDE" ;;
+    *) stop "This script knows Raspberry Pi OS, Debian and Ubuntu, and this is $name. By hand: $GUIDE" ;;
   esac
   ARCHITECTURE=$(dpkg --print-architecture)
   case $ARCHITECTURE in
@@ -65,7 +71,7 @@ look_at_the_machine() {
   if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null; then
     stop "This needs sudo, or run it as root."
   fi
-  step "This machine" "${PRETTY_NAME:-$SYSTEM}, $ARCHITECTURE"
+  step "This machine" "$name, $ARCHITECTURE"
 }
 
 install_tools() {
@@ -103,7 +109,7 @@ install_docker() {
   agree "Install it from Docker's own packages?" || stop "Dobby needs it. Nothing was changed."
   source=https://download.docker.com/linux/$SYSTEM
   curl -fsSL --retry 3 -o /dev/null "$source/dists/$CODENAME/Release" ||
-    stop "Docker has no packages for ${PRETTY_NAME:-this system}, or can't be reached. By hand: $GUIDE#prepare-the-machine"
+    stop "Docker has no packages for $name, or can't be reached. By hand: $GUIDE#prepare-the-machine"
   root install -m 0755 -d /etc/apt/keyrings
   root curl -fsSL --retry 3 "$source/gpg" -o /etc/apt/keyrings/docker.asc
   root chmod a+r /etc/apt/keyrings/docker.asc
@@ -193,9 +199,9 @@ get_the_files() {
 is_running() { [ -n "$(docker_ compose ps -q --status running dobby)" ]; }
 
 is_taken() {
-  port=$(printf '%04X' "$1")
+  hex=$(printf '%04X' "$1")
   # The local address, in every state that listens.
-  awk -v port="$port" '$4 == "0A" && $2 ~ ":" port "$" { found = 1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+  awk -v hex="$hex" '$4 == "0A" && $2 ~ ":" hex "$" { found = 1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null
 }
 
 choose_a_port() {

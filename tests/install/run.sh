@@ -15,11 +15,11 @@ mkdir "$work/files"
 cp -R install.sh dobby compose.yaml docs "$work/files/"
 release() {
   git -C "$work/files" add --all
+  git -C "$work/files" update-index --chmod=+x dobby
   git -C "$work/files" -c user.name=Test -c user.email=test@example.org commit --quiet --message "$1"
   git -C "$work/files" tag "v$1"
 }
 git -C "$work/files" init --quiet
-chmod +x "$work/files/dobby"
 release "$version"
 sed -i "s/$version/99.0.0/" "$work/files/compose.yaml" "$work/files/install.sh"
 release 99.0.0

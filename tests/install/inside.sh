@@ -4,6 +4,8 @@ set -euo pipefail
 
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf 'FAILED: %s\n' "$*"; [ ! -e /tmp/said ] || cat /tmp/said; exit 1; }
+set -E
+trap 'fail "line $LINENO: $BASH_COMMAND"' ERR
 # The output holds this.
 says() { grep -qF -- "$1" /tmp/said || fail "it doesn't say: $1"; }
 silent() { ! grep -qF -- "$1" /tmp/said || fail "it says: $1"; }
@@ -12,13 +14,22 @@ robin() { su - robin -c "$1" >/tmp/said 2>&1 </dev/null; }
 # The same at a terminal, typing what comes in.
 types() { su - robin -c "script -qec \"$1\" /dev/null" >/tmp/said 2>&1; }
 refused() { if robin "$1"; then fail "it went on: $1"; fi; }
-INSTALL='DOBBY_REPOSITORY=/work/dobby.git sh /work/install.sh'
+INSTALL='DOBBY_REPOSITORY=file:///srv/dobby.git sh /work/install.sh'
 
 apt-get update -q >/dev/null
 apt-get install -y -q sudo >/dev/null
 useradd --create-home --shell /bin/bash robin
+cp -R /work/dobby.git /srv/dobby.git
+chown -R robin: /srv/dobby.git
 echo 'robin ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/robin
 git() { command git -c safe.directory='*' "$@"; }
+
+# Limits for memory and processes work only for a Docker whose own processes are in a group of their own.
+if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+  mkdir -p /sys/fs/cgroup/init
+  xargs -rn1 </sys/fs/cgroup/cgroup.procs >/sys/fs/cgroup/init/cgroup.procs || true
+  sed -e 's/ / +/g' -e 's/^/+/' </sys/fs/cgroup/cgroup.controllers >/sys/fs/cgroup/cgroup.subtree_control
+fi
 
 # There is no systemd here to start Docker, so apt does it.
 cat >/usr/local/sbin/start-docker <<'START'
@@ -94,7 +105,7 @@ says "in /opt/dobby. It is left alone"
 docker rm --force other >/dev/null
 
 say "with another program on port 8080, up to setup"
-perl -MIO::Socket::INET -e 'IO::Socket::INET->new(LocalAddr => "127.0.0.1:8080", Listen => 1) or die; sleep' &
+perl -MIO::Socket::INET -e 'my $listener = IO::Socket::INET->new(LocalAddr => "127.0.0.1:8080", Listen => 1) or die; sleep' &
 sleep 1
 export DOBBY_IMAGE="$IMAGE"
 echo "export DOBBY_IMAGE=$IMAGE" >>/home/robin/.profile
@@ -149,14 +160,18 @@ robin 'dobby/dobby logs'
 says "Dobby is running"
 robin 'dobby/dobby backup'
 backup=$(grep -o 'dobby-[0-9-]*\.sqlite3' /tmp/said)
+# A backup is named after its second, and never replaces another.
+sleep 1
 robin 'umask 077; dobby/dobby backup - >copy.sqlite3'
 [ "$(head -c 15 /home/robin/copy.sqlite3)" = "SQLite format 3" ] || fail "the copy is no database"
 refused 'dobby/dobby restore wrong.sqlite3'
 says "$backup"
 robin 'dobby/dobby status'
 says "Up "
+sleep 1
 robin "dobby/dobby restore $backup"
 says Restored
+sleep 1
 robin 'dobby/dobby restore - <copy.sqlite3'
 robin 'dobby/dobby status'
 says "Up "
@@ -164,6 +179,8 @@ says "Up "
 say "an update that can't be downloaded changes nothing"
 sed -i '/DOBBY_IMAGE/d' /home/robin/.profile
 unset DOBBY_IMAGE
+# This version was downloaded at some time.
+docker tag "$IMAGE" "ghcr.io/cseed-org/dobby:$VERSION"
 refused 'dobby/dobby update 99.0.0'
 says "Dobby is still $VERSION"
 [ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "the files are from the new version"
@@ -186,7 +203,7 @@ published 0000000000000000000000000000000000000000
 refused 'dobby/dobby update 99.0.0'
 says "was not built from the files"
 says "Dobby is still $VERSION"
-published "$(git -C /work/dobby.git rev-parse 'v99.0.0^{commit}')"
+published "$(git -C /srv/dobby.git rev-parse 'v99.0.0^{commit}')"
 types 'dobby/dobby update' <<<n
 [ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "it updated without a yes"
 # `doctor` finds what was never set up here.
