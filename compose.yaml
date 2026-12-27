@@ -27,6 +27,8 @@ services:
       DISCORD_TOKEN_FILE: /data/secrets/discord-token
       MODEL_API_KEY_FILE: /data/secrets/model-api-key
       DASHBOARD_TOKEN_FILE: /data/secrets/dashboard-token
+      DASHBOARD_ACCESS_CLIENT_ID_FILE: /data/secrets/dashboard-access-client-id
+      DASHBOARD_ACCESS_CLIENT_SECRET_FILE: /data/secrets/dashboard-access-client-secret
       COMPOSIO_API_KEY_FILE: /data/secrets/composio-api-key
       LUMA_API_KEY_FILE: /data/secrets/luma-api-key
       DOBBY_LOG: ${DOBBY_LOG:-info}

@@ -4,8 +4,8 @@ Settings live in three places:
 
 | Where | What | How to change it |
 | --- | --- | --- |
-| Secret files on the machine | Discord token, model key, dashboard token, optional Composio and Luma keys | Run `setup` again |
-| `dobby.toml` on the machine | The server's ID, and the addresses of the model and the dashboard | Run `setup` again |
+| Secret files on the machine | Discord token, model key, dashboard token, Cloudflare Access service token, optional Composio and Luma keys | Run `setup` again |
+| `dobby.toml` on the machine | The server's ID, and the addresses of the model, the dashboard and Dobby's page | Run `setup` again |
 | Dobby's page in the officer dashboard | Everything else | On the page, as an admin |
 
 Secrets are kept in files, not in environment variables, and Dobby never prints them. Dobby's page never asks for one.
@@ -17,8 +17,9 @@ In the container, everything is in the `data` volume, at `/data`:
 | `secrets/discord-token` | Discord bot token |
 | `secrets/model-api-key` | Key of the model endpoint |
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
+| `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
-| `dobby.toml` | What isn't secret: the server's ID and the addresses of the model and the dashboard |
+| `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page, and the public key that checks the dashboard's sign-in codes |
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |
 
@@ -38,8 +39,9 @@ was off run, except those that must not happen twice, such as sending a reminder
 | --- | --- |
 | Channels Dobby remembers | None. An admin turns on each one |
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
-| Weekly digest: channel and time | **To fill in**. It uses only channels that everyone who can see the digest's channel can also see |
+| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see |
 | Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
+| Where Dobby says that something for an event is late | Nowhere |
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 
@@ -57,12 +59,13 @@ doesn't see anyone's personal calendar.
 | --- | --- | --- |
 | Officer dashboard | Dobby's token | A token that an admin creates and can revoke |
 | Notion | [Composio](https://composio.dev) | Share each page Dobby may use with the integration, inside Notion |
-| Google Drive and Docs | Composio | **To fill in** (connections stage) |
+| Google Drive and Google Docs | Composio, as two connections | Sign in to both with the club's Google account. Dobby can open only what that account can |
 | Instagram | Composio | A Business or Creator account, linked to a Facebook Page, and your own Meta app with `instagram_basic` and `instagram_content_publish` |
-| LinkedIn | Composio | Your own LinkedIn app with **Share on LinkedIn** (`w_member_social`) |
-| Luma | Directly | A Luma key. Used only for what the dashboard doesn't cover |
+| LinkedIn | Composio | Your own LinkedIn app with **Share on LinkedIn** (`w_member_social`) and **Sign In with LinkedIn using OpenID Connect** (`openid`, `profile`), which tells Dobby whom it posts as |
+| Luma | Directly | A key of the club's Luma calendar, which needs a **Luma Plus** subscription. Used only for what the dashboard doesn't cover |
 
 Every Instagram or LinkedIn post needs the requester's confirmation and then a different officer's approval.
 
-Composio keeps the sign-ins for its services, so revoking one there cuts Dobby off. The needs for Notion, Instagram and
-LinkedIn come from the Python version; the connections stage checks them again.
+In Composio, connect each service for the user ID `dobby`: Dobby uses no other. Keep the connections private, which is
+the default: Dobby doesn't see shared ones. Composio keeps these sign-ins, so revoking one
+there cuts Dobby off.
