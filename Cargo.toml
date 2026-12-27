@@ -26,13 +26,18 @@ dobby-store = { path = "crates/dobby-store" }
 dobby-testkit = { path = "crates/dobby-testkit" }
 
 async-trait = "0.1.95"
+# The one that rustls uses already.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+base64 = "0.23.1"
 clap = { version = "4.6.10", default-features = false, features = ["derive", "help", "std", "usage", "error-context"] }
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
 http-body = "1.0.1"
 # The container has no time zone files, so the database is compiled in.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
+# 0.28 rewrote its API days ago.
+maud = "0.27.0"
 proptest = { version = "1.9.0", default-features = false, features = ["std"] }
 regex = "1.13.2"
 # TLS is rustls with the system's root certificates, which the image has.
@@ -51,6 +56,7 @@ tempfile = "3.27.0"
 tokio = { version = "1.55.0", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 toml = "0.9.8"
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tracing = { version = "0.1.45", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["env-filter", "fmt"] }
 # TLS as reqwest has it. Without compression, which nobody needs for one server.

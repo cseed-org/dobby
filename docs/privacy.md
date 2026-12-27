@@ -44,8 +44,9 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Meeting notes | In the officer dashboard |
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
-| Log of actions | Who did what and when, never the content |
+| Log of actions | Who did what and when, never the content. For a change on Dobby's page also the old and the new value: a channel, the roles' access, the digest's day and time, or the time zone |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
+| Who is signed in to Dobby's page | Their Discord ID, until when they count as an admin, a fingerprint (hash) of their cookie, a random key for the page's forms, and the ID of the sign-in code. It counts for one hour, and is deleted when they sign out or at the next sign-in after that. Never in a backup |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
 
 **In a channel that isn't remembered**, Dobby answers from memory only with your question itself. It doesn't keep the
@@ -126,6 +127,8 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
   that was only proposed, or is unclear, is marked so. What comes from a public thread counts like what comes from its
   channel. Nothing from a private thread is in it, and no task made in a DM, in the Instagram DM
   relay or its threads, or at a meeting recorded in person.
+- On Dobby's page, officers see whether the connections work. Only dashboard admins see and change the settings: the names of all
+  channels that Dobby can see, also private ones, the server's roles, and the log of actions with names.
 - **Documents:** any officer can find, and ask about, every document that the club's Notion and Google accounts can open,
   also one that wasn't shared with that officer. Notion and Google tell Dobby only what the club's accounts may see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.

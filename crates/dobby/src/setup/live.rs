@@ -1,7 +1,7 @@
 //! Tries each connection for real, for `setup` and `doctor`. What it says never holds a value: neither
 //! a secret nor an address.
 
-use crate::config::Config;
+use crate::{config::Config, web::sign_in::Checker};
 use axum::http::Method;
 use dobby_app::{
     agent::{self, ModelCheck, ModelClient, Thinking},
@@ -316,11 +316,7 @@ impl Live {
             return Ok(None);
         }
         let key = answer.body.as_ref().and_then(|body| body["publicKey"].as_str());
-        // 32 bytes in base64url without padding.
-        let is_key = |key: &&str| {
-            key.len() == 43
-                && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-        };
+        let is_key = |key: &&str| Checker::parse_key(key).is_some();
         key.filter(is_key).map(|key| Some(key.to_owned())).ok_or_else(|| strange("The dashboard"))
     }
 

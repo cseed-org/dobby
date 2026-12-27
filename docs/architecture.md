@@ -84,6 +84,13 @@ the contract between the two:
    or `&error=signed_out`, `no_discord` (the account has no Discord ID) or `not_officer`. It takes Dobby's address from its own
    settings, never from the request.
 3. Dobby checks that the state belongs to the cookie, checks the code, uses it up, and starts its own session of one hour.
+4. Being an admin counts for 10 minutes. After that, opening Settings or the audit log, or saving something, goes through
+   steps 1 to 3 again. While the person is signed in to the dashboard, this needs no click. A form they just sent is kept for
+   up to 5 minutes, in memory only, and saved once the dashboard has said that they are still an admin.
+
+So someone who stops being an admin can change Dobby's settings for at most 10 more minutes, and someone who stops being an
+officer can see the status page for at most one more hour. **Signing out of the dashboard doesn't end Dobby's session.** On
+a shared computer, also press "Sign out" on Dobby's page.
 
 **The code** is `<payload>.<signature>`. The payload is this JSON as UTF-8, in base64url:
 
@@ -92,9 +99,12 @@ the contract between the two:
 | `aud` | Dobby's origin, such as `https://dobby.example.org`, without a slash at the end |
 | `iat`, `exp` | When it was made and when it ends, in whole Unix seconds. At most 60 seconds apart |
 | `jti` | A random ID, different for every code, of 1 to 128 characters |
-| `state` | The state from step 1, unchanged |
+| `state` | The state from step 1, unchanged. The dashboard refuses a request whose state isn't 43 characters of base64url |
 | `discordId` | The officer's Discord ID, as a string |
 | `admin` | `true` if they are a dashboard admin. Only admins may see and change Dobby's settings |
+
+For every code, the dashboard reads from its database whether the person is an active officer and an admin. Its own session
+can be older than a change of these.
 
 The signature is Ed25519 (RFC 8032), in base64url, over the ASCII text `dobby-sign-in-v1.` followed by the encoded payload.
 
@@ -108,6 +118,15 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
 
 **In a frame:** the dashboard shows Dobby's page in a frame, so its `frame-src` needs Dobby's origin and its own, and
 `/api/dobby/sign-in` may be framed by the dashboard itself. Dobby lets only the dashboard's origin frame it.
+
+- The dashboard's API sends `X-Frame-Options: DENY` and `frame-ancestors 'none'` with every answer. The sign-in route needs an
+  exception from both, also for its errors.
+- If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-popups` and
+  `allow-popups-to-escape-sandbox`. Without them, Dobby refuses every form and the recorder doesn't open.
+
+**Limits:** Dobby reads forms only from people who are signed in, up to 64 KB and for up to 10 seconds, and answers at most 64
+requests at once. It doesn't cut off a connection that never finishes its headers, and enough of those would fill its memory.
+A tunnel or proxy normally keeps them away. **Never open Dobby's port to the internet without a proxy.**
 
 ## Jobs
 

@@ -10,9 +10,9 @@ use dobby_store::{Setting, SettingChange, Store};
 use jiff::{civil::Time, tz::TimeZone};
 
 // Only DigestPlan changes these two, so that they always fit together.
-const DIGEST_CHANNEL: Setting<ChannelId> = Setting::new("digest_channel");
+const DIGEST_CHANNEL: Setting<ChannelId> = Setting::new("digest_channel").logged();
 /// For the digest's `When::Setting`.
-pub(super) static DIGEST_SCHEDULE: Setting<Schedule> = Setting::new("digest_schedule");
+pub(super) static DIGEST_SCHEDULE: Setting<Schedule> = Setting::new("digest_schedule").logged();
 
 /// Where and when the digest is posted, in the club's time zone. Without one there is no digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
