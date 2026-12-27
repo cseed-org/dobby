@@ -6,6 +6,7 @@
     "crates/dobby-app/src/agent/client.rs": 95,
     "crates/dobby-app/src/agent/extract.rs": 95,
     "crates/dobby-app/src/agent/lanes.rs": 95,
+    "crates/dobby-app/src/agent/limits.rs": 95,
     "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
     "crates/dobby-app/src/connectors/relay/answers.rs": 95,

@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex};
 
 pub type Calls = Arc<Mutex<Vec<Noted>>>;
 
+/// What the private stand-in answers. No prompt and no channel may ever hold it.
+pub const AMOUNT: &str = "$4,321.09";
+
 pub struct StandIns {
     pub calls: Calls,
     pub fail: bool,
@@ -30,6 +33,7 @@ struct StandIn {
     answer: &'static str,
     calls: Calls,
     fail: bool,
+    visibility: Visibility,
 }
 
 impl StandIn {
@@ -49,7 +53,9 @@ impl Feature for StandIns {
         let tool = |name, description, fields: Value, answer: Option<&'static str>| {
             let required: Vec<_> = fields.as_object().unwrap().keys().cloned().collect();
             let (calls, fail) = (self.calls.clone(), self.fail);
-            let it = StandIn { name, answer: answer.unwrap_or_default(), calls, fail };
+            let visibility =
+                if answer == Some(AMOUNT) { Visibility::Private } else { Visibility::Public };
+            let it = StandIn { name, answer: answer.unwrap_or_default(), calls, fail, visibility };
             let parameters = json!({
                 "type": "object",
                 "properties": fields,
@@ -82,6 +88,12 @@ impl Feature for StandIns {
                 "Finds Notion pages",
                 json!({"words": text("What to search for")}),
                 Some("Budget 2026"),
+            ),
+            tool(
+                "find_budget",
+                "Shows how much money is left in a budget",
+                json!({"budget": text("Its name, as the person said it")}),
+                Some(AMOUNT),
             ),
             tool(
                 "create_event",
@@ -126,7 +138,7 @@ impl ReadTool for StandIn {
     }
 
     fn visibility(&self) -> Visibility {
-        Visibility::Public
+        self.visibility
     }
 }
 

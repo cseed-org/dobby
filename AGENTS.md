@@ -85,6 +85,8 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
   is untrusted: check it, and restore placeholders only for the audience that will see them. Only `agent` asks the model
   (tested): turn text into fields with `agent::extract`, and offer actions as tools. A tool that reads answers in a DM,
   unless its `visibility` says that everyone in the channel may see it.
+  Tool schemas are strict (tested): every property is in `required`, and one that people may leave out also allows `null`,
+  which the tool gets as not given.
 - **Remembered messages**: ask `Discord::visible_channels` first and pass the result to the query. Never cache it. Read
   through the `readable_` views, which hide what was just edited or deleted. Delete with `Store::purge`.
 - **Errors**: `Error::new(kind, "what Dobby was doing")`. People see only `user_text()`. For a write, use a kind that

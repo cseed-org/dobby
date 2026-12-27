@@ -45,11 +45,13 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 toml = "0.9.8"
 tracing = { version = "0.1.45", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["env-filter", "fmt"] }
-twilight-gateway = { version = "0.18.0", default-features = false }
-twilight-http = { version = "0.18.0", default-features = false }
+# TLS as reqwest has it. Without compression, which nobody needs for one server.
+twilight-gateway = { version = "0.18.0", default-features = false, features = ["rustls-platform-verifier"] }
+twilight-http = { version = "0.18.0", default-features = false, features = ["rustls-platform-verifier"] }
 twilight-interactions = "0.18.0"
 twilight-model = "0.18.0"
 url = "2.5.9"
