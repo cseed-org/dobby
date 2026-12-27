@@ -1,6 +1,12 @@
-//! What Dobby does by itself when something changes on the officer dashboard.
+//! Requests to the officer dashboard, and what Dobby does by itself when something changes there.
 
-use dobby_testkit::{Simulation, dashboard::SimulatedDashboard};
+use crate::purchase;
+use dobby_core::ids::UserId;
+use dobby_testkit::{
+    Simulation,
+    dashboard::{Failure, SimulatedDashboard},
+    discord::Seen,
+};
 
 #[test]
 fn a_new_officer_is_welcomed_once_also_after_a_crash() {
@@ -31,5 +37,66 @@ fn a_new_officer_is_welcomed_once_also_after_a_crash() {
     set_time(&mut club, "2026-12-26T23:30:00Z");
     assert_eq!(club.discord.written_by_dobby().len(), 1, "once, and only to her");
     assert_eq!(dashboard.unexpected(), [""; 0]);
+    club.end();
+}
+
+/// The request to the dashboard went wrong after it was saved there. Dobby starts again, and a day
+/// passes with all its jobs.
+fn a_day_later(
+    dashboard: &SimulatedDashboard,
+    club: &mut Simulation,
+    sam: UserId,
+    card: &Seen,
+) -> Vec<Seen> {
+    club.dobby.kill();
+    club.start();
+    for time in ["2026-12-26T20:06:00Z", "2026-12-26T23:00:00Z", "2026-12-27T21:00:00Z"] {
+        dashboard.set_time(time);
+        club.set_time(time);
+    }
+    assert_eq!(dashboard.purchases().len(), 1, "a purchase is never sent again");
+    let writes = dashboard.writes();
+    assert_eq!(writes.iter().filter(|it| it.path == "purchase-requests").count(), 1, "{writes:?}");
+    assert_eq!(dashboard.unexpected(), [""; 0]);
+
+    let seen = club.discord.seen_by(sam, club.discord.dm(sam));
+    let card = seen.iter().find(|message| message.at == card.at).unwrap();
+    assert!(card.text.contains(UNSURE) && card.buttons.is_empty(), "{card:?}");
+    seen
+}
+
+const UNSURE: &str = "Dobby can't tell whether that worked. Check before you ask for it again.";
+
+fn count(seen: &[Seen], words: &str) -> usize {
+    seen.iter().filter(|message| message.text.contains(words)).count()
+}
+
+#[test]
+fn a_purchase_whose_answer_was_lost_is_sent_once_and_the_person_told() {
+    let (dashboard, mut club, [sam, _]) = purchase::club();
+    let card = purchase::fill_in(&mut club, sam);
+    dashboard.fail_when("POST purchase-requests", Failure::Lost);
+    let told = "doesn't know whether your request **Zanzibar pizza** arrived";
+    club.discord.press(sam, card.at.message, "Approve");
+    club.discord.wait_for_message(club.discord.dm(sam), told);
+    club.discord.wait_for_message(club.discord.dm(sam), UNSURE);
+
+    let seen = a_day_later(&dashboard, &mut club, sam, &card);
+    assert_eq!((count(&seen, told), count(&seen, UNSURE)), (1, 1), "{seen:?}");
+    club.end();
+}
+
+#[test]
+fn a_purchase_that_a_crash_interrupted_is_sent_once_and_the_person_told() {
+    let (dashboard, mut club, [sam, _]) = purchase::club();
+    let card = purchase::fill_in(&mut club, sam);
+    // It is saved, and Dobby still waits for the answer.
+    dashboard.fail_when("POST purchase-requests", Failure::Hangs);
+    club.discord.press(sam, card.at.message, "Approve");
+    dashboard.wait_for_request("POST purchase-requests");
+
+    let seen = a_day_later(&dashboard, &mut club, sam, &card);
+    // On the card, and in a message of its own, because an edit notifies nobody.
+    assert_eq!((count(&seen, UNSURE), count(&seen, "About request")), (2, 1), "{seen:?}");
     club.end();
 }

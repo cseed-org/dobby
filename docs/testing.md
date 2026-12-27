@@ -68,7 +68,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Promise | Test |
 | --- | --- |
 | Secrets never show up in output or logs | `secrets.rs` |
-| What people write never shows up in logs | `conversations.rs` |
+| What people write never shows up in logs | `conversations.rs`, `dashboard.rs` |
 | Text from people or the model can't write, ping or link | `untrusted_text.rs`, `conversations.rs`, `render.rs` in `crates/dobby` |
 | A private value never moves to a channel | `untrusted_text.rs` |
 | Backups hold no messages | `backup.rs` in `crates/dobby-store` |

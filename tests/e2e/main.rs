@@ -1,7 +1,7 @@
 //! The real program from the outside. Lanes add simulated services and walk through each command,
 //! button, DM, reminder, digest and meeting; one file per area, listed here.
 #![cfg(unix)]
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 mod approvals;
 mod chat;
@@ -10,6 +10,8 @@ mod dashboard;
 mod discord;
 mod installation;
 mod lifecycle;
+#[path = "../purchase.rs"]
+mod purchase;
 mod tasks;
 mod threads;
 
