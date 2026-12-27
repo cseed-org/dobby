@@ -159,7 +159,7 @@ impl World {
                 Answer::Message(message) | Answer::Private(message) => message,
             },
             Plan::Refuse(message) => message,
-            Plan::Update(_) => panic!(),
+            Plan::Update(_) | Plan::Ask(_) => panic!(),
         }
     }
 

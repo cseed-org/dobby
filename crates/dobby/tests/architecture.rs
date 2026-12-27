@@ -241,3 +241,22 @@ fn the_image_builds_with_the_pinned_rust() {
     let dockerfile = std::fs::read_to_string(root().join("Dockerfile")).unwrap();
     assert!(dockerfile.contains(&format!("FROM rust:{version}-slim-trixie@sha256:")));
 }
+
+#[test]
+fn what_only_tests_may_turn_on_stays_out_of_the_program() {
+    // The end of `"testing"` and of `"dobby-store/testing"`.
+    let feature = "testing\"";
+    let text = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    assert!(!text(root().join("Cargo.toml")).contains(feature));
+    for (name, _) in LAYERS {
+        let manifest = text(root().join("crates").join(name).join("Cargo.toml"));
+        let is_testkit = name == "dobby-testkit";
+        assert_eq!(manifest.contains(feature), is_testkit, "{name}");
+    }
+    // With `-p`, Cargo leaves out what only the tests of these two need. With `--bin` it doesn't.
+    let dockerfile = text(root().join("Dockerfile"));
+    let builds: Vec<_> = dockerfile.lines().filter(|line| line.contains("cargo build")).collect();
+    assert_eq!(builds.len(), 1);
+    assert!(builds[0].contains("-p dobby -p dobby-transcribe") && !builds[0].contains("--bin"));
+    assert!(!dockerfile.contains("--features") && !dockerfile.contains("--all-features"));
+}
