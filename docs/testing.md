@@ -80,10 +80,10 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Instagram DMs never go to the model or into memory | `instagram_dms.rs` in `crates/dobby-app/tests` |
 | Orders in a message, document or DM have no power | `untrusted_text.rs`, `main.rs` in `tests/evals`, `documents.rs` and `instagram_dms.rs` in `crates/dobby-app/tests` |
 | What Dobby said in a chat is used for 30 minutes | `chat.rs` in `crates/dobby-app/tests` |
-| What an action was about is gone after 30 days, however it ended | `actions/tests.rs` in `crates/dobby-store`, `confirmations.rs` in `crates/dobby-app/tests` |
+| What an action was about is gone after 30 days, however it ended | `actions/tests.rs` in `crates/dobby-store`, `confirmations/main.rs` in `crates/dobby-app/tests` |
 | A finished or declined task is gone after 30 days | `tasks/tests.rs` in `crates/dobby-store`, `tasks/offers.rs` in `crates/dobby-app/tests` |
 | The log of actions holds IDs and names of settings, no content | `log_of_actions.rs` in `crates/dobby-app/tests` |
-| The chosen channel for approvals shows drafts to officers only | `confirmations.rs` in `crates/dobby-app/tests`. Without a chosen channel nothing checks who can read a card |
+| The chosen channel for approvals shows drafts to officers only | `confirmations/main.rs` in `crates/dobby-app/tests`. Without a chosen channel nothing checks who can read a card |
 | No audio or transcript is left after success, failure or a crash | Waits for meetings |
 
 ## Before a release

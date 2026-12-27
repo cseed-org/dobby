@@ -558,11 +558,9 @@ async fn a_dm_reaches_neither_the_model_nor_memory_and_gives_no_orders() {
     assert_eq!(world.shown("zanzibar"), 1);
     assert_eq!(asked(), "[]");
     let calls = test.connectors.edit(|state| state.calls.clone());
-    assert!(
-        calls.iter().all(|call| {
-            actions::effect(call.service, call.action) == Some(actions::Effect::Reads)
-        })
-    );
+    assert!(calls.iter().all(|call| {
+        actions::effect(call.service, call.action) == Some(actions::Effect::Reads)
+    }));
     let action = app.services.store.actions().get(ActionId::new(1)).await.unwrap();
     assert_eq!(action, None, "nobody asked for anything");
 
@@ -576,13 +574,23 @@ async fn a_dm_reaches_neither_the_model_nor_memory_and_gives_no_orders() {
     assert!(asked.contains("what do they want?"), "{asked}");
     assert!(!asked.contains("zanzibar") && !asked.contains("quokka"), "{asked}");
 
-    hear(503, (TestApp::CHANNEL, None), "hello", false).await;
+    let talk = TestApp::posted(503, "the picnic is on Friday in the yard");
+    app.receive(DiscordEvent::Posted(talk)).await.unwrap().await.unwrap();
     let stored = async |channel| {
         let messages = app.services.store.messages();
         messages.known(channel, MessageId::new(0), 100).await.unwrap().len()
     };
     assert_eq!(stored(TestApp::CHANNEL).await, 1, "memory works");
     assert_eq!((stored(RELAY).await, stored(thread.0).await), (0, 0));
+
+    // Summaries are made from what memory has.
+    test.clock.advance(SignedDuration::from_hours(1));
+    while world.runner.tick(app).await.unwrap() {}
+    let for_the_model = JobRunner::new(Runner::Model, Duration::ZERO).unwrap();
+    while for_the_model.tick(app).await.unwrap() {}
+    let asked = test.model.edit(|state| format!("{:?}", bodies(&state.requests)));
+    assert!(asked.contains("the picnic is on Friday"), "summaries work: {asked}");
+    assert!(!asked.contains("zanzibar") && !asked.contains("quokka"), "{asked}");
 }
 
 /// Everything that the model was sent.
