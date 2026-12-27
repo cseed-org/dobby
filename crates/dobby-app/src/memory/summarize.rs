@@ -16,7 +16,8 @@ use dobby_core::{
     redaction::Audience,
 };
 use dobby_store::{
-    ClaimedJob, Decision, DecisionStatus, NewClaim, NewDecision, NewTopic, Quiet, StoredMessage,
+    ClaimedJob, Decision, DecisionStatus, Fingerprint, NewClaim, NewDecision, NewTopic, Quiet,
+    StoredMessage,
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
@@ -33,6 +34,10 @@ const LONGEST_WAIT: SignedDuration = SignedDuration::from_hours(6);
 const MAX_CONVERSATIONS: usize = 8;
 /// Requests an hour for the same message: each edit asks for a new summary of its conversation.
 const MAX_AN_HOUR: usize = 3;
+/// After an answer that was no use, the conversation waits this long for the next try.
+const NEXT_TRY: SignedDuration = SignedDuration::from_hours(6);
+/// If one is still no use after this long, it is the conversation and not the model's bad day.
+const GIVE_UP: SignedDuration = SignedDuration::from_hours(24);
 const READ_AT_ONCE: u32 = 500;
 /// Earlier decisions that a new one is compared with.
 const OPEN_DECISIONS: u32 = 40;
@@ -95,40 +100,68 @@ struct Same {
     pairs: Vec<[usize; 2]>,
 }
 
-/// Remembers when it last gave each message to the model. A restart may forget it.
+/// Remembers what it asked the model. A restart may forget it.
 #[derive(Default)]
-pub struct Summarize(Mutex<HashMap<MessageId, Vec<Timestamp>>>);
+pub struct Summarize(Mutex<Asked>);
+
+#[derive(Default)]
+struct Asked {
+    /// When each message went to the model in the last hour.
+    recent: HashMap<MessageId, Vec<Timestamp>>,
+    /// The first and last answer that was no use, by the first message of the conversation.
+    unusable: HashMap<MessageId, (Timestamp, Timestamp)>,
+}
+
+/// What one run found out.
+#[derive(Default)]
+struct Run {
+    /// The model gave an answer that can be used.
+    has_worked: bool,
+    unusable: Vec<(Quiet, Vec<StoredMessage>)>,
+}
 
 impl Summarize {
-    fn recent(&self, now: Timestamp) -> MutexGuard<'_, HashMap<MessageId, Vec<Timestamp>>> {
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        recent.retain(|_, times| {
+    fn state(&self) -> MutexGuard<'_, Asked> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn forget_old(&self, now: Timestamp) {
+        let mut asked = self.state();
+        asked.recent.retain(|_, times| {
             times.retain(|time| now.duration_since(*time) < SignedDuration::from_hours(1));
             !times.is_empty()
         });
-        recent
+        // Edited or deleted ones are never asked about again.
+        asked.unusable.retain(|_, (_, last)| now.duration_since(*last) < GIVE_UP * 7);
     }
 
     fn may_ask(&self, conversation: &[StoredMessage], now: Timestamp) -> bool {
-        let recent = self.recent(now);
-        conversation.iter().all(|message| {
-            recent.get(&message.at.message).is_none_or(|times| times.len() < MAX_AN_HOUR)
-        })
+        let asked = self.state();
+        let waits = first(conversation)
+            .and_then(|first| asked.unusable.get(&first))
+            .is_some_and(|(_, last)| now.duration_since(*last) < NEXT_TRY);
+        !waits
+            && conversation.iter().all(|message| {
+                let times = asked.recent.get(&message.at.message);
+                times.is_none_or(|times| times.len() < MAX_AN_HOUR)
+            })
     }
 
-    fn asked(&self, conversation: &[StoredMessage], now: Timestamp) {
-        let mut recent = self.recent(now);
+    fn asked(&self, conversation: &[StoredMessage], now: Timestamp, is_usable: bool) {
+        let mut asked = self.state();
         for message in conversation {
-            recent.entry(message.at.message).or_default().push(now);
+            asked.recent.entry(message.at.message).or_default().push(now);
+        }
+        let Some(first) = first(conversation) else { return };
+        if is_usable {
+            asked.unusable.remove(&first);
+        } else {
+            asked.unusable.entry(first).or_insert((now, now)).1 = now;
         }
     }
-}
 
-#[async_trait]
-impl JobHandler for Summarize {
-    async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
+    async fn summarize_waiting(&self, app: &App, now: Timestamp, run: &mut Run) -> Result<()> {
         let messages = app.services.store.messages();
-        let now = app.now();
         let mut left = MAX_CONVERSATIONS;
         for place in messages.to_summarize(now - PAUSE, now - LONGEST_WAIT).await? {
             let waiting = messages.unsummarized(place.channel, READ_AT_ONCE).await?;
@@ -142,20 +175,68 @@ impl JobHandler for Summarize {
                 }
                 left -= 1;
                 match summarize(app, place, &conversation).await {
+                    Err(error) if agent::is_unusable(&error) => {
+                        tracing::warn!(%error, "a summary could not be read; its messages wait");
+                        self.asked(&conversation, now, false);
+                        run.unusable.push((place, conversation));
+                    }
                     // The messages stay where they are, and the next run tries again.
                     Err(error) if is_model_away(error.kind()) => {
                         tracing::warn!(%error, "no summaries now: the model can't be used");
                         return Ok(());
                     }
                     ended => {
-                        self.asked(&conversation, now);
+                        self.asked(&conversation, now, true);
                         ended?;
+                        run.has_worked |= conversation.iter().any(has_words);
                     }
                 }
             }
         }
         Ok(())
     }
+
+    /// Notes the conversations that the model can do nothing with as not worth keeping. Their messages
+    /// can still be found. An answer that was no use can also be the model's fault, so this needs
+    /// another conversation that worked, or a second try on another day.
+    async fn give_up(&self, app: &App, now: Timestamp, run: Run) -> Result<()> {
+        for (place, conversation) in run.unusable {
+            let Some(first) = first(&conversation) else { continue };
+            let since = self.state().unusable.get(&first).map(|(since, _)| *since);
+            let is_old = since.is_some_and(|since| now.duration_since(since) >= GIVE_UP);
+            if run.has_worked || is_old {
+                app.services.store.topics().add(place, read(&conversation), vec![], now).await?;
+                self.state().unusable.remove(&first);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl JobHandler for Summarize {
+    async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
+        let now = app.now();
+        self.forget_old(now);
+        let mut run = Run::default();
+        let ended = self.summarize_waiting(app, now, &mut run).await;
+        self.give_up(app, now, run).await?;
+        ended
+    }
+}
+
+fn first(conversation: &[StoredMessage]) -> Option<MessageId> {
+    conversation.first().map(|message| message.at.message)
+}
+
+fn has_words(message: &StoredMessage) -> bool {
+    !message.content.expose().trim().is_empty()
+}
+
+/// What the model was given, as it was then.
+fn read(conversation: &[StoredMessage]) -> Vec<(MessageId, Fingerprint)> {
+    let of = |message: &StoredMessage| (message.at.message, message.fingerprint.clone());
+    conversation.iter().map(of).collect()
 }
 
 pub fn is_model_away(kind: ErrorKind) -> bool {
@@ -173,14 +254,11 @@ pub fn is_model_away(kind: ErrorKind) -> bool {
 async fn summarize(app: &App, place: Quiet, conversation: &[StoredMessage]) -> Result<()> {
     let channel = place.channel;
     let with_words: Vec<&StoredMessage> =
-        conversation.iter().filter(|message| !message.content.expose().trim().is_empty()).collect();
+        conversation.iter().filter(|message| has_words(message)).collect();
     let topics =
         if with_words.is_empty() { vec![] } else { write(app, channel, &with_words).await? };
-    let read = conversation
-        .iter()
-        .map(|message| (message.at.message, message.fingerprint.clone()))
-        .collect();
-    let added = app.services.store.topics().add(place, read, topics, app.now()).await?;
+    let added =
+        app.services.store.topics().add(place, read(conversation), topics, app.now()).await?;
     let Some(decisions) = added else {
         tracing::info!("messages changed while they were summarized; trying again later");
         return Ok(());
@@ -192,8 +270,7 @@ async fn summarize(app: &App, place: Quiet, conversation: &[StoredMessage]) -> R
     Ok(())
 }
 
-/// Asks the model, and keeps only what it proves. An answer that is no use twice counts as nothing
-/// worth keeping: the messages themselves can still be found.
+/// Asks the model, and keeps only what it proves.
 async fn write(
     app: &App,
     channel: ChannelId,
@@ -206,14 +283,8 @@ async fn write(
         let about = format!("{}, {sent_at}", message.author_name.expose());
         sources.add(&about, message.content.expose())?;
     }
-    match sources.ask::<Written>(app, &SUMMARY, None).await {
-        Ok(written) => Ok(check(&sources, conversation, written)),
-        Err(error) if agent::is_unusable(&error) => {
-            tracing::warn!(%error, "a summary could not be read");
-            Ok(vec![])
-        }
-        Err(error) => Err(error),
-    }
+    let written = sources.ask::<Written>(app, &SUMMARY, None).await?;
+    Ok(check(&sources, conversation, written))
 }
 
 fn summary_schema() -> Value {

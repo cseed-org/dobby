@@ -173,15 +173,67 @@ async fn statements_without_proof_are_not_stored() {
     summarize(&test).await;
     let shown = command(&test, "catchup", vec![]).await;
     assert!(shown.contains("**Conversation**\n- Mixer date: the big hall"), "{shown}");
+}
 
-    // Twice nonsense: noted as nothing worth keeping, and not asked for again.
-    post(&test, GENERAL, 3, "Something else entirely").await;
-    test.model.will_say("not JSON");
-    test.model.will_say("not JSON");
+/// Whether messages wait for a summary, as `/catchup` tells.
+async fn waits(test: &TestApp) -> bool {
+    command(test, "catchup", vec![]).await.contains("**Not summarized yet**")
+}
+
+#[tokio::test]
+async fn an_unusable_answer_leaves_the_messages_waiting() {
+    let test = world().await;
+    let text = "The mixer moves to Friday at six";
+    post(&test, GENERAL, 1, text).await;
+    // Empty, twice: the extractor asks once more.
+    for _ in 0..2 {
+        test.model.will_say("");
+    }
     summarize(&test).await;
-    let before = requests(&test);
+    assert_eq!(requests(&test), 2);
+    assert!(waits(&test).await);
+    // Not again at once, and then it can still work.
     summarize(&test).await;
-    assert_eq!(requests(&test), before);
+    assert_eq!(requests(&test), 2);
+    test.clock.advance(HOUR * 6);
+    let proof = [quote(1, "mixer moves to Friday")];
+    test.model.will_say(summary("Mixer", "The mixer is on Friday.", &proof, None));
+    summarize(&test).await;
+    assert!(!waits(&test).await);
+    assert!(command(&test, "catchup", vec![]).await.contains("The mixer is on Friday."));
+}
+
+#[tokio::test]
+async fn it_gives_up_on_another_day_or_when_other_conversations_work() {
+    let test = world().await;
+    post(&test, GENERAL, 1, "The mixer moves to Friday at six").await;
+    for _ in 0..2 {
+        test.model.will_say("");
+    }
+    summarize(&test).await;
+    test.clock.advance(HOUR * 24);
+    for _ in 0..2 {
+        test.model.will_say("not JSON");
+    }
+    summarize(&test).await;
+    assert_eq!(requests(&test), 4);
+    test.clock.advance(HOUR * 24);
+    summarize(&test).await;
+    assert_eq!(requests(&test), 4, "it was given up");
+
+    // The first conversation is no use, and the next one in the same run works.
+    let text = "The budget is tight this year";
+    post(&test, GENERAL, 2, "Something else entirely").await;
+    test.clock.advance(HOUR);
+    post(&test, GENERAL, 3, text).await;
+    for _ in 0..2 {
+        test.model.will_say("");
+    }
+    test.model.will_say(summary("Budget", "It is tight.", &[quote(1, text)], None));
+    summarize(&test).await;
+    assert_eq!(requests(&test), 7);
+    assert!(command(&test, "catchup", vec![]).await.contains("It is tight."));
+    assert!(!waits(&test).await);
 }
 
 #[tokio::test]
