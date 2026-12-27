@@ -28,7 +28,10 @@ async fn answer(server: &MockServer, verb: &str, address: &str, status: u16, bod
 }
 
 fn user(id: u64) -> Value {
-    json!({"id": id.to_string(), "username": "sam", "discriminator": "0", "avatar": null})
+    json!({
+        "id": id.to_string(), "username": "sam", "discriminator": "0", "avatar": null,
+        "public_flags": 0,
+    })
 }
 
 fn message(id: u64, content: &str) -> Value {
@@ -214,6 +217,7 @@ async fn server_with_channels(server: &MockServer) {
     answer(server, "GET", "channels/31/thread-members/1", 200, joined).await;
     answer(server, "GET", "channels/31/thread-members/2", 404, refusal(10_013)).await;
     answer(server, "GET", "channels/32", 404, refusal(10_003)).await;
+    answer(server, "GET", "channels/5", 404, refusal(10_003)).await;
 }
 
 #[tokio::test]
@@ -233,13 +237,7 @@ async fn people_see_what_discord_lets_them_see_now() {
     for (audience, seen) in
         [(8, &[7, 8, 30][..]), (7, &[7, 30]), (30, &[7, 30]), (31, &[]), (5, &[])]
     {
-        let answer = rest.visible_to_all_of(ChannelId::new(audience), &among).await;
-        if audience == 5 {
-            // The mock server knows nothing about it, and answers 404 without Discord's code.
-            assert!(answer.is_ok_and(|visible| visible.is_empty()));
-            continue;
-        }
-        let visible = answer.unwrap();
+        let visible = rest.visible_to_all_of(ChannelId::new(audience), &among).await.unwrap();
         assert_eq!(visible.iter().map(ChannelId::get).collect::<Vec<_>>(), seen, "{audience}");
     }
 }
