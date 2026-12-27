@@ -1,4 +1,4 @@
-use super::{DM, LATER, OFFICER, World, all_features};
+use super::{DM, OFFICER, World, all_features, later};
 use dobby_app::{
     App, Caller, Registry, Services,
     agent::{self, PatternRedactor},
@@ -175,8 +175,8 @@ async fn a_request_that_was_half_sent_says_so() {
 async fn only_real_receipts_are_taken() {
     let world = world().await;
     world.command("request", Some(("kind", "purchase"))).await;
-    assert!(world.send_file(9, "receipt.pdf", PDF).await.contains("at the end"));
-    world.say(10, "cancel").await;
+    assert!(world.send_file(8, "receipt.pdf", PDF).await.contains("at the end"));
+    world.say(9, "cancel").await;
     fill_in_purchase(&world).await;
     assert!(world.send_file(30, "receipt.pdf", b"MZ program").await.contains("only take PDF"));
     for id in 31..=35 {
@@ -378,7 +378,7 @@ async fn nobody_can_send_someone_elses_file() {
             "fundId": "id-Operating", "justification": "Dinner", "submit": true
         },
         "receipts": [{
-            "channel": DM.to_string(), "message": (LATER + 30).to_string(),
+            "channel": DM.to_string(), "message": later(30).to_string(),
             "name": "receipt.pdf", "bytes": PDF.len()
         }]
     });

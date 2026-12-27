@@ -23,6 +23,7 @@ const COPIED: &[&str] = &[
     "dobby_mentions",
     "executions",
     "jobs",
+    "meeting_requests",
     "meetings",
     "memory_channels",
     "message_changes",

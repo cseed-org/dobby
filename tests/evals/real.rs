@@ -5,7 +5,8 @@
 use crate::{
     Talk,
     case::{self, Case, Gap, Said, What},
-    extraction, run,
+    meetings::{self, Meeting},
+    run,
 };
 use async_trait::async_trait;
 use dobby_app::agent::{self, ModelCheck, ModelClient, Provider, Thinking};
@@ -136,6 +137,7 @@ impl Row {
 async fn report(
     model: Arc<dyn Model>,
     cases: &[Case],
+    meetings: &[Meeting],
     times_each: usize,
     mut show: impl FnMut(String),
 ) -> bool {
@@ -158,15 +160,15 @@ async fn report(
     let (mut always, mut passed, mut had, mut silent_in_a_row) = (0, 0, 0, 0);
     let mut gaps = vec![];
     let mut requests = vec![];
-    let notes = [None];
-    for case in cases.iter().map(Some).chain(notes) {
+    let cases = cases.iter().map(Ok);
+    for case in cases.chain(meetings.iter().map(Err)) {
         let mut row = Row::default();
         for _ in 0..times_each {
             *watched.failed.lock().unwrap() = None;
             let begun = Instant::now();
             let reasons = match case {
-                Some(case) => run(case, watched.clone()).await,
-                None => extraction::judged(watched.clone()).await,
+                Ok(case) => run(case, watched.clone()).await,
+                Err(meeting) => meetings::judged(meeting, watched.clone()).await,
             };
             if let Some(failed) = watched.failed.lock().unwrap().take() {
                 (row.silent, silent_in_a_row) = (row.silent + 1, silent_in_a_row + 1);
@@ -182,9 +184,9 @@ async fn report(
             row.wrong.extend(reasons);
         }
         requests.append(&mut watched.took.lock().unwrap());
-        let name = case.map_or("meeting-notes", |case| &*case.id);
+        let name = case.map_or_else(|meeting| meeting.id, |case| &*case.id);
         let shown = row.shown(name, times_each);
-        if case.is_some_and(|case| case.gap.is_some()) {
+        if case.is_ok_and(|case| case.gap.is_some()) {
             gaps.push(shown);
         } else {
             show(shown);
@@ -223,7 +225,9 @@ async fn every_case() {
     let wanted = std::env::var("EVAL_CASES").unwrap_or_default();
     let mut cases = case::all();
     cases.retain(|case| case.id.contains(&wanted));
-    let ended = report(model, &cases, times_each, |line| println!("{line}")).await;
+    let mut notes = Vec::from(meetings::ALL);
+    notes.retain(|meeting| meeting.id.contains(&wanted));
+    let ended = report(model, &cases, &notes, times_each, |line| println!("{line}")).await;
     assert!(ended, "the model stopped answering");
 }
 
@@ -290,12 +294,10 @@ async fn the_table_says_how_often_each_case_passed_and_why_not() {
         "title": "Design review", "start": "2026-12-31T14:00", "end": null, "location": null,
         "description": null, "guests": ["maya nobody"], "email_guests": null, "calendar": null,
     });
-    let notes = json!({
-        "summary": "The picnic is on the lawn.", "decisions": ["Hold it on the lawn"],
-        "tasks": ["Maya writes to the caterer before Friday"],
-    });
-    let notes = text(&notes.to_string());
-    for answer in [
+    let meeting = &meetings::ALL[..1];
+    let notes: Vec<_> =
+        meeting[0].answers().iter().map(|answer| text(&answer.to_string())).collect();
+    let answers = [
         route("chat", &[]),
         text("Dobby can help with meetings."),
         route("chat", &[]),
@@ -309,12 +311,9 @@ async fn the_table_says_how_often_each_case_passed_and_why_not() {
         Answer::tool("create_meeting", &invite),
         route("change", &["create_meeting"]),
         Answer::tool("create_meeting", &invite),
-        notes.clone(),
-        notes.clone(),
-        notes,
-    ] {
-        model.answer_next(answer);
-    }
+    ];
+    let notes = [notes.clone(), notes.clone(), notes].concat();
+    answers.into_iter().chain(notes).for_each(|answer| model.answer_next(answer));
     let client = connect(&folder.path().join("dobby.toml"), None).unwrap();
     let mut table = String::new();
     let mut cases = cases(&["greeting-capabilities", "invite-known-person"]);
@@ -322,13 +321,14 @@ async fn the_table_says_how_often_each_case_passed_and_why_not() {
     let shows = "create_meeting refused it".to_owned();
     let invites = cases.iter_mut().find(|case| case.id == "invite-known-person").unwrap();
     invites.gap = Some(Gap { name: "made_up".into(), shows });
-    let ended = report(Arc::new(client), &cases, 3, |line| table += &format!("{line}\n")).await;
+    let ended =
+        report(Arc::new(client), &cases, meeting, 3, |line| table += &format!("{line}\n")).await;
     assert!(ended, "{table}");
     assert_eq!(model.unexpected(), [""; 0]);
     for part in [
         "| greeting-capabilities | 1 of 3, 1 no answer | ",
         "the answer has none of",
-        "| meeting-notes | 3 of 3 | ",
+        "| notes-one-event | 3 of 3 | ",
         "1 of 2 cases passed every time, 4 of 6 conversations.",
     ] {
         assert!(table.contains(part), "{part}\n{table}");
@@ -348,16 +348,16 @@ async fn it_stops_when_the_model_does_not_answer() {
     let cases = cases(&["greeting-capabilities", "nonsense-input"]);
     let mut table = String::new();
     let client = Arc::new(connect(&file, None).unwrap());
-    assert!(!report(client, &cases, 2, |line| table += &line).await);
+    assert!(!report(client, &cases, &[], 2, |line| table += &line).await);
     assert!(table.starts_with("The model doesn't answer"), "{table}");
 
     is_ready(&model);
     let mut table = String::new();
     let client = Arc::new(connect(&file, None).unwrap());
-    assert!(!report(client, &cases, 2, |line| table += &format!("{line}\n")).await);
+    assert!(!report(client, &cases, &meetings::ALL, 2, |line| table += &format!("{line}\n")).await);
     assert!(table.contains("| greeting-capabilities | 0 of 2, 2 no answer | - | - |"), "{table}");
     assert!(table.contains("Stopped: 3 conversations in a row"), "{table}");
-    assert!(!table.contains("meeting-notes"), "{table}");
+    assert!(!table.contains("notes-one-event"), "{table}");
 }
 
 #[test]
