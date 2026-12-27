@@ -7,7 +7,7 @@ use super::{
 use dobby_app::{
     App,
     command::Answer,
-    router::{Plan, Request},
+    router::{Plan, Request, RequestKind},
 };
 use dobby_core::{
     Error, ErrorKind, Result,
@@ -21,7 +21,7 @@ use twilight_http::Client;
 use twilight_model::{
     application::interaction::Interaction,
     channel::message::MessageFlags,
-    http::interaction::InteractionResponseType,
+    http::interaction::{InteractionResponse, InteractionResponseType},
     id::{Id, marker::ApplicationMarker},
 };
 
@@ -29,6 +29,18 @@ use twilight_model::{
 const TO_PLAN: Duration = Duration::from_secs(2);
 /// Discord takes answers for 15 minutes.
 const TO_ANSWER: Duration = Duration::from_secs(14 * 60);
+
+const TOO_LATE: &str = "That took too long, so Dobby couldn't open the form. Please try again.";
+
+/// Says that an answer follows.
+fn wait(is_press: bool) -> InteractionResponse {
+    let kind = if is_press {
+        InteractionResponseType::DeferredUpdateMessage
+    } else {
+        InteractionResponseType::DeferredChannelMessageWithSource
+    };
+    InteractionResponse { kind, data: None }
+}
 
 /// Where the rest of an answer goes.
 struct Reply<'a> {
@@ -47,11 +59,27 @@ pub async fn answer(http: &Client, app: &App, interaction: Interaction) {
     let pressed_is_private = flags.is_some_and(|flags| flags.contains(MessageFlags::EPHEMERAL));
     let Some(request) = Request::from_interaction(interaction) else { return };
     let user = request.user;
-    let plan = tokio::time::timeout(TO_PLAN, app.plan(request)).await.unwrap_or_else(|_| {
-        tracing::warn!("a request took too long to check");
-        Plan::Refuse(Message::error(&Error::new(ErrorKind::Timeout, "checking a request")))
-    });
-    let response = first_response(&plan);
+    let is_dm = request.guild.is_none();
+    let is_press = matches!(
+        request.kind,
+        RequestKind::Button { .. } | RequestKind::Form { message: Some(_), .. }
+    );
+    let planning = app.plan(request);
+    tokio::pin!(planning);
+    let in_time = match tokio::time::timeout(TO_PLAN, &mut planning).await {
+        Ok(plan) => Some(plan),
+        // In a DM the person's roles have to be looked up first. Nobody else sees the reply, so it can
+        // start before that.
+        Err(_) if is_dm => None,
+        Err(_) => {
+            tracing::warn!("a request took too long to check");
+            Some(Plan::Refuse(Message::error(&Error::new(
+                ErrorKind::Timeout,
+                "checking a request",
+            ))))
+        }
+    };
+    let response = in_time.as_ref().map_or_else(|| wait(is_press), first_response);
     let first = http.interaction(application);
     let first = first.create_response(id, &token, &response);
     if let Err(error) = send("answering a request", first).await {
@@ -59,14 +87,25 @@ pub async fn answer(http: &Client, app: &App, interaction: Interaction) {
         tracing::warn!(%error, "a request could not be answered in time");
         return;
     }
-    let (run, is_private) = match plan {
-        Plan::Refuse(_) | Plan::Ask(_) => return,
-        Plan::Reply(visibility, run) => (run, visibility == Visibility::Private),
-        Plan::Update(run) => (run, pressed_is_private),
-    };
     let is_reply = response.kind == InteractionResponseType::DeferredChannelMessageWithSource;
+    let was_in_time = in_time.is_some();
+    let plan = match in_time {
+        Some(plan) => plan,
+        None => planning.await,
+    };
+    let (answer, is_private) = match plan {
+        Plan::Refuse(_) | Plan::Ask(_) if was_in_time => return,
+        Plan::Refuse(message) => (Answer::Private(message), true),
+        // Discord takes a form only as the first response.
+        Plan::Ask(_) => {
+            let error = Error::new(ErrorKind::Timeout, "showing a form");
+            (Answer::Private(Message::error(&error.told(TOO_LATE))), true)
+        }
+        Plan::Reply(visibility, run) => (run.run(app).await, visibility == Visibility::Private),
+        Plan::Update(run) => (run.run(app).await, pressed_is_private),
+    };
     let reply = Reply { http, application, token, user, started };
-    let sent = match run.run(app).await {
+    let sent = match answer {
         Answer::Message(message) => reply.fill(app, &message, is_private).await,
         // The reply is waiting to be filled in; a pressed message stays.
         Answer::Private(message) if is_reply => reply.fill(app, &message, is_private).await,
@@ -132,3 +171,6 @@ impl Reply<'_> {
         app.services.discord.send(Destination::Person(self.user), message).await.map(drop)
     }
 }
+
+#[cfg(test)]
+mod tests;

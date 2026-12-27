@@ -56,7 +56,7 @@ impl Connection {
         }
         let http = Arc::new(http.build());
         Ok(Some(Self {
-            rest: Rest::new(Arc::clone(&http), guild, origin)?,
+            rest: Rest::new(Arc::clone(&http), guild, config.clock()?, origin)?,
             http,
             guild,
             token: token.clone(),

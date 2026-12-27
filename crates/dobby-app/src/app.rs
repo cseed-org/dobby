@@ -9,7 +9,10 @@ use dobby_core::{
 };
 use dobby_store::{Setting, Store};
 use jiff::{Timestamp, tz::TimeZone};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, atomic::AtomicUsize},
+};
 use tokio_util::task::TaskTracker;
 
 /// Which Discord roles give which access.
@@ -40,6 +43,8 @@ pub struct App {
     /// Answers and approved actions that are under way. Dobby waits for them a moment when it stops.
     pub tasks: TaskTracker,
     pub(crate) turn: Turn,
+    /// How many [`Hiding`](crate::events::Hiding) exist.
+    pub(crate) hiding: Arc<AtomicUsize>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -54,7 +59,13 @@ pub struct Caller {
 
 impl App {
     pub fn new(services: Services, registry: Registry) -> Self {
-        Self { services, registry, tasks: TaskTracker::new(), turn: Turn::default() }
+        Self {
+            services,
+            registry,
+            tasks: TaskTracker::new(),
+            turn: Turn::default(),
+            hiding: Arc::default(),
+        }
     }
 
     pub fn now(&self) -> Timestamp {

@@ -1,5 +1,6 @@
 use super::*;
 use dobby_core::output::{Button, ButtonId, ButtonStyle};
+use dobby_testkit::fakes::FakeClock;
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
@@ -16,7 +17,8 @@ async fn rest(server: &MockServer) -> Rest {
         .proxy(server.address().to_string(), true)
         .build();
     let origin = Url::parse(&server.uri()).unwrap();
-    Rest::new(Arc::new(http), GuildId::new(GUILD), Some(origin)).unwrap()
+    let clock = Arc::new(FakeClock::at("2026-01-02T00:00:00Z".parse().unwrap()));
+    Rest::new(Arc::new(http), GuildId::new(GUILD), clock, Some(origin)).unwrap()
 }
 
 async fn answer(server: &MockServer, verb: &str, address: &str, status: u16, body: Value) {
@@ -380,4 +382,72 @@ async fn what_discord_wrote_itself_stays_in_the_page_and_is_marked() {
     let marks: Vec<_> =
         messages.iter().map(|message| (message.at.message.get(), message.is_system)).collect();
     assert_eq!(marks, [(3, false), (4, true), (5, false), (6, false)]);
+}
+
+#[tokio::test]
+async fn many_threads_are_all_checked() {
+    let server = MockServer::start().await;
+    server_with_channels(&server).await;
+    for id in 40..70 {
+        let thread = thread(id, 11, "2026-01-01T00:00:00+00:00");
+        answer(&server, "GET", &format!("channels/{id}"), 200, thread).await;
+    }
+    let among: Vec<_> =
+        (40..70).map(|id| ChannelPlace { id: ChannelId::new(id), parent: None }).collect();
+    let rest = rest(&server).await;
+    assert_eq!(rest.visible_channels(PERSON, &among).await.unwrap().iter().count(), 30);
+    // One that can't be checked fails the whole answer; it isn't quietly left out.
+    answer(&server, "GET", "channels/70", 500, refusal(0)).await;
+    let broken = ChannelPlace { id: ChannelId::new(70), parent: None };
+    let among: Vec<_> = among.into_iter().chain([broken]).collect();
+    assert!(rest.visible_channels(PERSON, &among).await.is_err());
+}
+
+#[tokio::test]
+async fn a_time_out_counts_while_it_lasts() {
+    let server = MockServer::start().await;
+    server_with_channels(&server).await;
+    let voice = json!([
+        {"id": "7", "type": 0, "permission_overwrites": []},
+        {"id": "10", "type": 2, "permission_overwrites": [
+            {"id": "9", "type": 0, "allow": (1_u64 << 20).to_string(), "deny": "0"},
+        ]},
+    ]);
+    // In place of the channels above.
+    Mock::given(path("/api/v10/guilds/9/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(voice))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let rest = rest(&server).await;
+    let among = [7, 10].map(|id| ChannelPlace { id: ChannelId::new(id), parent: None });
+    // It is the second of January at midnight.
+    for (person, until, seen) in [(4, "2026-01-02T00:00:01", 1), (5, "2026-01-01T23:59:59", 2)] {
+        let member = json!({
+            "user": user(person), "roles": [], "deaf": false, "mute": false, "flags": 0,
+            "joined_at": "2026-01-01T00:00:00.000000+00:00",
+            "communication_disabled_until": format!("{until}.000000+00:00"),
+        });
+        answer(&server, "GET", &format!("guilds/9/members/{person}"), 200, member).await;
+        let visible = rest.visible_channels(UserId::new(person), &among).await.unwrap();
+        assert_eq!(visible.iter().count(), seen, "{until}");
+    }
+}
+
+#[tokio::test]
+async fn a_channel_that_became_an_announcement_channel_gets_the_right_threads() {
+    let server = MockServer::start().await;
+    let channel = |kind| json!({"id": "7", "type": kind, "guild_id": "9"});
+    Mock::given(path("/api/v10/channels/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(channel(0)))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    answer(&server, "GET", "channels/7", 200, channel(5)).await;
+    let started = thread(30, 10, "2026-01-01T00:00:00+00:00");
+    answer(&server, "POST", "channels/7/threads", 201, started).await;
+    let rest = rest(&server).await;
+    assert_eq!(rest.known(CHANNEL).await.unwrap().kind, ChannelType::GuildText);
+    rest.create_thread(CHANNEL, "synthetic").await.unwrap();
+    assert_eq!(bodies(&server, "POST").await[0]["type"], 10);
 }

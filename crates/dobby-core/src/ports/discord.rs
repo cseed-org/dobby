@@ -28,8 +28,9 @@ pub trait Discord: Send + Sync {
         among: &[ChannelPlace],
     ) -> Result<VisibleChannels>;
 
-    /// Which of these everyone who can read `audience` can read too, for a message that is posted
-    /// there. The same rules and caution as [`visible_channels`](Self::visible_channels).
+    /// Which of these everyone who sees `audience` can read, for a message that is posted there.
+    /// Someone sees its new messages even if they may not read its history, so without such a rule
+    /// for everyone not even `audience` itself is certain. The same rules and caution as [`visible_channels`](Self::visible_channels).
     async fn visible_to_all_of(
         &self,
         audience: ChannelId,

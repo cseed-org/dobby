@@ -10,7 +10,10 @@ use jiff::{SignedDuration, Timestamp};
 use std::{
     future::poll_fn,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::Poll,
     time::Duration,
 };
@@ -31,15 +34,64 @@ const COMPARE_AGAIN: SignedDuration = SignedDuration::from_mins(1);
 /// listed nowhere.
 pub(crate) type Turn = Mutex<Option<Timestamp>>;
 
+/// Changes that are hidden, or about to be, and that the listeners still have to hear about. While
+/// there is one, nothing is tried again: a retry could tell the listeners about a deletion before the
+/// message itself, which may be waiting in front of it.
+pub struct Hiding {
+    listed: JoinHandle<Result<Vec<PendingChange>>>,
+    _count: Count,
+}
+
+struct Count(Arc<AtomicUsize>);
+
+impl Count {
+    fn new(all: &Arc<AtomicUsize>) -> Self {
+        all.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(all))
+    }
+}
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Hiding {
+    async fn listed(&mut self) -> Result<Vec<PendingChange>> {
+        let broke = |_| Err(Error::internal("recording a change in Discord: it broke"));
+        (&mut self.listed).await.unwrap_or_else(broke)
+    }
+}
+
 impl App {
+    /// Starts hiding what an edit or deletion touches. The connection calls this as soon as it hears of
+    /// one, also when earlier events still wait, and passes the result to
+    /// [`receive_hidden`](Self::receive_hidden) in its turn.
+    pub fn hide(self: &Arc<Self>, changes: Vec<MessageChange>) -> Hiding {
+        let app = Arc::clone(self);
+        let listed = self.tasks.spawn(async move { app.list(changes).await });
+        Hiding { listed, _count: Count::new(&self.hiding) }
+    }
+
     /// Handles one event. The connection calls this for each event in the order they came, and waits
     /// for it before the next: a deletion must not overtake its message.
     ///
     /// An edit or deletion first hides what it touches. It stays hidden until every listener handled
     /// it, however often that has to be tried. Answering a message happens in the returned task.
     pub async fn receive(self: &Arc<Self>, event: DiscordEvent) -> Option<JoinHandle<()>> {
+        let hiding = self.hide(changes(&event));
+        self.receive_hidden(event, hiding).await
+    }
+
+    /// [`receive`](Self::receive), for an event whose changes are already being hidden.
+    pub async fn receive_hidden(
+        self: &Arc<Self>,
+        event: DiscordEvent,
+        mut hiding: Hiding,
+    ) -> Option<JoinHandle<()>> {
         // Before waiting for the turn, so that it is hidden at once.
-        let listed = self.list(changes(&event)).await;
+        let listed = hiding.listed().await;
         {
             let mut compare_at = self.turn.lock().await;
             let handled = self.hear(&event).await;
@@ -68,10 +120,9 @@ impl App {
         }))
     }
 
-    /// For an edit that the connection can't describe now. The message is hidden, and read again a
-    /// minute later.
-    pub async fn edited_unread(&self, at: MessageRef) {
-        if self.list(vec![MessageChange::Edited(at)]).await.is_err() {
+    /// For a hidden edit that the connection can't describe now. It is read again a minute later.
+    pub async fn try_later(&self, mut hiding: Hiding) {
+        if hiding.listed().await.is_err() {
             self.compare_soon().await;
         }
     }
@@ -116,6 +167,10 @@ impl App {
             let handled = self.hear(&DiscordEvent::Reconnected).await;
             *compare_at = (!handled).then(|| self.now() + COMPARE_AGAIN);
             return Ok(handled);
+        }
+        // Newer events wait to be heard first.
+        if self.hiding.load(Ordering::SeqCst) > 0 {
+            return Ok(false);
         }
         let Some(pending) = self.services.store.changes().retry(self.now()).await? else {
             return Ok(false);
@@ -186,7 +241,8 @@ fn deleted(at: MessageRef) -> DiscordEvent {
     DiscordEvent::Deleted { channel: at.channel, messages: vec![at.message] }
 }
 
-fn changes(event: &DiscordEvent) -> Vec<MessageChange> {
+/// What an event changes, for [`App::hide`].
+pub fn changes(event: &DiscordEvent) -> Vec<MessageChange> {
     match event {
         DiscordEvent::Posted(_) | DiscordEvent::Reconnected => vec![],
         DiscordEvent::Edited(message) => vec![MessageChange::Edited(message.at)],
