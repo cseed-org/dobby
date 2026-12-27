@@ -8,10 +8,10 @@ use dobby_app::{
 use dobby_core::{
     ErrorKind,
     access::AccessLevel,
-    ids::{MessageId, UserId},
+    ids::{ChannelId, MessageId, UserId},
     ports::{
         dashboard::{Event, EventDetails, Officer},
-        discord::{DiscordEvent, MessageRef},
+        discord::{ChannelPlace, DiscordEvent, MessageRef},
     },
 };
 use dobby_store::Store;
@@ -203,7 +203,7 @@ async fn an_offer_from_before_a_restore_is_not_sent_again() {
     store.finish_restore(world.app.now()).await.unwrap();
     let registry = Registry::new(&features::tasks::features()).unwrap();
     let services = Services { store, ..world.app.services.clone() };
-    let world = World { app: Arc::new(App { services, registry }), ..world };
+    let world = World { app: Arc::new(App::new(services, registry)), ..world };
     world.work().await;
     assert_eq!(world.dms(ROBIN).len(), 1, "it was sent before the restore");
     world.set("2026-12-26T18:31:00Z");
@@ -345,7 +345,7 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
     let found = || MeetingTasks {
         meeting,
         organizer: SAM,
-        place: None,
+        place: Some(ChannelPlace { id: TestApp::CHANNEL, parent: None }),
         tasks: vec![
             noted("Book the room", Some(ROBIN)),
             noted("Order pizza", None),
@@ -355,6 +355,12 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
             NotedTask { due: None, ..noted("Write the recap", Some(SAM)) },
         ],
     };
+    // A thread has to come with its parent, and messages with their channel.
+    let thread = ChannelPlace { id: ChannelId::new(70), parent: None };
+    for place in [Some(thread), None] {
+        let unknown = propose_from_notes(&world.app, MeetingTasks { place, ..found() }).await;
+        assert_eq!(unknown.unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
     world.test.discord.fail_next(ErrorKind::Unavailable);
     assert!(propose_from_notes(&world.app, found()).await.is_err());
     let outcomes = propose_from_notes(&world.app, found()).await.unwrap();

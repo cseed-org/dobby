@@ -10,7 +10,7 @@ use dobby_app::{
 use dobby_core::{
     ids::{GuildId, MessageId, UserId},
     output::Message,
-    ports::discord::{Destination, Member, MessageRef},
+    ports::discord::{ChannelInfo, Destination, Member, MessageRef},
 };
 use dobby_testkit::TestApp;
 use std::{sync::Arc, time::Duration};
@@ -55,6 +55,8 @@ impl World {
             }
             let guest = Member { user: GUEST, display_name: "Guest".into(), roles: [].into() };
             state.members.insert(GUEST, guest);
+            let name = "general".into();
+            state.channels = vec![ChannelInfo { id: TestApp::CHANNEL, name, category: None }];
         });
         let app = Arc::clone(&test.app);
         let world = Self { test, app };

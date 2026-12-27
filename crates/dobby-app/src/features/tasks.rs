@@ -13,7 +13,7 @@ pub use propose::{MeetingTasks, NotedTask, Outcome, propose_from_notes};
 pub use rules::{NameMatch, match_name};
 
 use crate::{
-    App, Feature, HelpEntry,
+    App, Caller, Feature, HelpEntry,
     command::{ButtonSpec, CommandCall, CommandHandler, CommandSpec},
     feature::EventListener,
     jobs::{JobSpec, Runner, When},
@@ -155,11 +155,7 @@ impl CommandHandler for Handler {
         let caller = call.caller;
         let (me, tasks) = (caller.user, app.services.store.tasks());
         match call.options()? {
-            TaskCommand::New(new) => {
-                // In a DM there is no channel to judge by who may read of it later.
-                let place = caller.guild.map(|_| ChannelPlace { id: caller.channel, parent: None });
-                create(app, me, place, new).await
-            }
+            TaskCommand::New(new) => create(app, me, place(app, &caller).await, new).await,
             TaskCommand::List(List) => text::overview(app, me, Message::default()).await,
             TaskCommand::Reassign(Reassign { number, owner }) => {
                 let task = tasks.own(TaskId::new(number), me).await?;
@@ -173,6 +169,20 @@ impl CommandHandler for Handler {
                 tasks.mute(me, !on, app.now()).await?;
                 text::reminders_set(app, me, on).await
             }
+        }
+    }
+}
+
+/// The channel it is made in, by which the digest judges who may read of it. Without one, as in a DM,
+/// it is in no digest. That goes for a thread too: Discord's command doesn't get its parent this far.
+async fn place(app: &App, caller: &Caller) -> Option<ChannelPlace> {
+    caller.guild?;
+    let place = ChannelPlace { id: caller.channel, parent: None };
+    match propose::is_whole(app, place).await {
+        Ok(is_whole) => is_whole.then_some(place),
+        Err(error) => {
+            tracing::warn!(%error, "a task is kept out of the digest: its channel is not known");
+            None
         }
     }
 }

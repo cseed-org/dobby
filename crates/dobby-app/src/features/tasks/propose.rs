@@ -17,7 +17,8 @@ pub struct MeetingTasks {
     pub meeting: MeetingId,
     /// They propose the tasks, and the people asked see that.
     pub organizer: UserId,
-    /// The meeting's channel. Without one, its tasks are never in the digest.
+    /// The meeting's channel, for a thread with its parent. `None` if it was recorded in person: its
+    /// tasks are never in the digest.
     pub place: Option<ChannelPlace>,
     pub tasks: Vec<NotedTask>,
 }
@@ -48,6 +49,15 @@ pub enum Outcome {
 /// Offers each task to its owner, for whom it counts only once they accept. The outcomes are in the
 /// order of the tasks. After an error, call it again with the same tasks: none is offered twice.
 pub async fn propose_from_notes(app: &App, found: MeetingTasks) -> Result<Vec<Outcome>> {
+    let has_sources = found.tasks.iter().any(|task| !task.sources.is_empty());
+    let is_whole = match found.place {
+        Some(place) => is_whole(app, place).await?,
+        None => !has_sources,
+    };
+    if !is_whole {
+        // Otherwise the sources could not be found when their channel is deleted or forgotten.
+        return Err(Error::new(ErrorKind::InvalidInput, "proposing tasks: where are they from?"));
+    }
     let today = today(app).await?;
     let mut outcomes = Vec::with_capacity(found.tasks.len());
     for noted in found.tasks {
@@ -82,6 +92,15 @@ pub async fn propose_from_notes(app: &App, found: MeetingTasks) -> Result<Vec<Ou
         });
     }
     Ok(outcomes)
+}
+
+/// Whether the place says all there is: a thread needs its parent channel.
+pub(super) async fn is_whole(app: &App, place: ChannelPlace) -> Result<bool> {
+    if place.parent.is_some() {
+        return Ok(true);
+    }
+    let channels = app.services.discord.channels().await?;
+    Ok(channels.iter().any(|channel| channel.id == place.id))
 }
 
 /// Adds the task, and plans the DM if it is for someone else.
