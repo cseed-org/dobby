@@ -10,7 +10,7 @@ use dobby_core::{
     form::{Answers, Field},
     ids::{ActionId, UserId},
     output::{Message, Visibility},
-    ports::{discord::Attachment, model::ToolDefinition},
+    ports::{dashboard::Approved, discord::Attachment, model::ToolDefinition},
     redaction::RedactedText,
 };
 use serde_json::Value;
@@ -106,6 +106,13 @@ pub struct ApprovedCall {
     /// The files on the card, exactly as the approvers saw them, with addresses that work now. Empty if
     /// the card is gone or can't be read: a tool that needs one then does nothing.
     pub files: Vec<Attachment>,
+}
+
+impl ApprovedCall {
+    /// What every change on the dashboard needs.
+    pub fn for_dashboard(&self) -> Approved<'_> {
+        Approved::new(self.requester, &self.key)
+    }
 }
 
 #[derive(Clone, Debug)]
