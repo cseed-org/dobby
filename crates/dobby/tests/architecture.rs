@@ -217,6 +217,7 @@ fn the_log_of_actions_gets_no_words_of_people() {
         "digest_schedule",
         "instagram.dm_relay",
         "late_event_channel",
+        "notion.parent_page",
         "time_zone",
     ];
     let (audit, settings) =

@@ -30,6 +30,7 @@ const COPIED: &[&str] = &[
     "pending_actions",
     "replaced_sources",
     "settings",
+    "summary_requests",
     "task_offers",
     "task_people",
     "task_sources",

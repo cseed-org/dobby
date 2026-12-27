@@ -50,6 +50,14 @@ pub struct KnownMessage {
     pub has_words: bool,
 }
 
+/// What [`Messages::expire`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Expired {
+    pub removed: usize,
+    /// Of these, how many no summary had read.
+    pub unread: u32,
+}
+
 #[derive(Clone, Copy)]
 pub struct Messages<'a>(pub(crate) &'a Store);
 
@@ -187,8 +195,8 @@ impl Messages<'_> {
             .await
     }
 
-    /// Removes messages that are 90 days old, and returns how many.
-    pub async fn expire(self, now: Timestamp) -> Result<usize> {
+    /// Removes messages that are 90 days old.
+    pub async fn expire(self, now: Timestamp) -> Result<Expired> {
         const EXPIRING: &str = "removing messages after 90 days";
         let old = "SELECT EXISTS (SELECT 1 FROM messages WHERE expires_at <= ?1)
                        OR EXISTS (SELECT 1 FROM topics
@@ -197,10 +205,16 @@ impl Messages<'_> {
         let find = move |db: &Connection| db.query_row(old, [to_ms(now), before], |row| row.get(0));
         // Otherwise the search indexes would be made again each time for nothing.
         if !self.0.read::<bool>(EXPIRING, find).await? {
-            return Ok(0);
+            return Ok(Expired::default());
         }
         self.0
             .purge(EXPIRING, Reindex::Soon, move |db| {
+                let unread = db.query_row(
+                    "SELECT count(*) FROM messages WHERE expires_at <= ?1
+                         AND id NOT IN (SELECT message_id FROM topic_messages)",
+                    [to_ms(now)],
+                    |row| row.get(0),
+                )?;
                 let removed =
                     db.execute("DELETE FROM messages WHERE expires_at <= ?1", [to_ms(now)])?;
                 // These only said that there was nothing worth keeping in their messages.
@@ -209,7 +223,7 @@ impl Messages<'_> {
                     [before],
                 )?;
                 db.execute("DELETE FROM dobby_mentions WHERE version <= ?1", [before])?;
-                Ok(removed)
+                Ok(Expired { removed, unread })
             })
             .await
     }
@@ -326,7 +340,7 @@ fn put(db: &Connection, message: &PostedMessage, now: Timestamp) -> rusqlite::Re
                 .execute([id, version])?;
         }
         // A meeting's decision can rest on a message of any channel.
-        removal::take_apart(db, message.at.message, Some(&fingerprint))?;
+        removal::take_apart(db, message.at.message, Some(&fingerprint), now)?;
         return Ok(false);
     }
     let expires_at = message.sent_at + MESSAGES_KEPT;
@@ -359,7 +373,7 @@ fn put(db: &Connection, message: &PostedMessage, now: Timestamp) -> rusqlite::Re
             to_ms(expires_at),
         ])?;
     }
-    removal::take_apart(db, message.at.message, Some(&fingerprint))?;
+    removal::take_apart(db, message.at.message, Some(&fingerprint), now)?;
     Ok(is_first)
 }
 

@@ -25,6 +25,7 @@
     "crates/dobby-app/src/features/tasks/propose.rs": 95,
     "crates/dobby-app/src/memory/ask.rs": 95,
     "crates/dobby-app/src/memory/audience.rs": 95,
+    "crates/dobby-app/src/memory/budget.rs": 95,
     "crates/dobby-app/src/memory/catch_up.rs": 95,
     "crates/dobby-app/src/memory/compare.rs": 95,
     "crates/dobby-app/src/memory/sources.rs": 95,
@@ -53,6 +54,7 @@
     "crates/dobby/src/discord/access.rs": 95,
     "crates/dobby/src/discord/client.rs": 95,
     "crates/dobby-store/src/sign_in.rs": 95,
+    "crates/dobby/src/web/audit.rs": 95,
     "crates/dobby/src/web/mod.rs": 95,
     "crates/dobby/src/web/settings.rs": 95,
     "crates/dobby/src/web/sign_in.rs": 95

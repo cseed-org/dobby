@@ -1,4 +1,4 @@
-use crate::{config::Config, discord, health, lock::DataLock, web, wiring};
+use crate::{config::Config, discord, disk, health, lock::DataLock, web, wiring};
 use dobby_app::jobs::{IdleReport, JobRunner, Runner};
 use dobby_core::{Error, Result};
 use dobby_store::Store;
@@ -90,13 +90,14 @@ async fn serve(config: &Config) -> Result<()> {
     };
 
     let work = async {
-        let (served, (), (), (), connected, ()) = tokio::join!(
+        let (served, (), (), (), connected, (), ()) = tokio::join!(
             server,
             everyday.run(&app, stopping.clone()),
             for_model.run(&app, stopping.clone()),
             reading.run(&app, stopping.clone()),
             discord::run(config, &app, stopping.clone()),
-            sweeping
+            sweeping,
+            disk::watch(|| disk::Space::in_folder(&config.data_dir), stopping.clone())
         );
         // Answers and approved actions that are still under way.
         app.tasks.close();

@@ -1,5 +1,6 @@
 //! Numbered sources for one request to the model, and checking what it claims to have from them.
 
+use super::budget::{self, Work};
 use crate::{
     App,
     agent::{self, Extraction},
@@ -65,6 +66,24 @@ impl<'a> Sources<'a> {
     ) -> Result<T> {
         let text = self.text(question)?;
         agent::extract(app, task, &self.scope, text, self.audience).await
+    }
+
+    /// Asks the model for a summary's part, and counts each request.
+    pub async fn ask_counted<T: DeserializeOwned>(
+        &mut self,
+        app: &App,
+        task: &Extraction,
+        work: Work,
+    ) -> Result<T> {
+        let text = self.text(None)?;
+        let once = async || {
+            budget::count(app, work).await?;
+            agent::extract_once(app, task, &self.scope, text.clone(), self.audience).await
+        };
+        match once().await {
+            Err(error) if agent::is_unusable(&error) => once().await,
+            answered => answered,
+        }
     }
 
     fn text(&mut self, question: Option<&str>) -> Result<RedactedText> {
