@@ -70,7 +70,8 @@ fn connect(file: &Path, key: impl Fn(Provider) -> Option<PathBuf>) -> Result<Mod
 fn from_environment() -> ModelClient {
     let path = |name| std::env::var_os(name).map(PathBuf::from);
     let file = path("EVAL_CONFIG").unwrap_or_else(|| "/data/dobby.toml".into());
-    connect(&file, |provider| path(provider.key_variable())).unwrap_or_else(|problem| panic!("{problem}"))
+    connect(&file, |provider| path(provider.key_variable()))
+        .unwrap_or_else(|problem| panic!("{problem}"))
 }
 
 /// Tells a model that doesn't answer from one that answers badly, and how long it takes.
@@ -373,9 +374,8 @@ fn what_is_missing_in_the_settings_is_named_without_what_is_in_them() {
     let model = SimulatedModel::start();
     let folder = installation(&model);
     let file = folder.path().join("dobby.toml");
-    let problem = |file: &Path, key: Option<&str>| {
-        connect(file, |_| key.map(PathBuf::from)).err().unwrap()
-    };
+    let problem =
+        |file: &Path, key: Option<&str>| connect(file, |_| key.map(PathBuf::from)).err().unwrap();
     assert!(problem(&folder.path().join("none.toml"), None).contains("can't read the settings"));
     assert!(problem(&file, Some("/not/there")).contains("can't read the model's key"));
     let write = |text: &str| std::fs::write(&file, text).unwrap();

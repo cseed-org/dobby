@@ -3,7 +3,7 @@
 
 mod connectors;
 mod dashboard;
-mod model;
+pub mod model;
 mod redactor;
 mod transcriber;
 
