@@ -34,8 +34,10 @@ struct Club {
     officers: [UserId; 2],
     member: UserId,
     channel: ChannelId,
-    /// Titles of the tasks that Dobby said it offers.
-    offered: Vec<String>,
+    /// Titles of the tasks that Dobby said it offers, and when.
+    offered: Vec<(String, Timestamp)>,
+    /// Titles of the tasks that someone accepted, and when.
+    accepted: BTreeMap<String, Timestamp>,
     /// DMs as they were when they came. Buttons change them later.
     dms: Vec<String>,
     known: BTreeSet<MessageId>,
@@ -53,8 +55,19 @@ impl Club {
         simulation.discord.wait_for_command("task");
         let now = Simulation::START.parse().unwrap();
         let (offered, dms, known) = (vec![], vec![], BTreeSet::new());
-        let reminders = BTreeMap::new();
-        Self { simulation, now, officers, member, channel, offered, dms, known, reminders }
+        let (accepted, reminders) = (BTreeMap::new(), BTreeMap::new());
+        Self {
+            simulation,
+            now,
+            officers,
+            member,
+            channel,
+            offered,
+            accepted,
+            dms,
+            known,
+            reminders,
+        }
     }
 
     fn answers(&self) -> usize {
@@ -99,11 +112,12 @@ impl Club {
         let asked = discord.command(self.officers[from], self.channel, "task", &task);
         // Otherwise it was one too many for a day.
         if discord.answer(asked).text.starts_with("Proposed to") {
-            self.offered.push(title);
+            self.offered.push((title, self.now));
         }
     }
 
-    /// Accepts the newest offer that still waits.
+    /// Accepts the newest offer that still waits. The answer to an earlier one lists those too for
+    /// which no DM came yet.
     fn accept(&mut self) {
         let discord = &self.simulation.discord;
         for person in self.officers {
@@ -114,6 +128,11 @@ impl Club {
                 Some((message, labels.find(|label| label.starts_with("Accept"))?))
             });
             if let Some((message, label)) = open {
+                let (_, number) = label.split_once(' ').unwrap();
+                let task = format!("{number} **");
+                let (_, title) = message.text.split_once(&task).unwrap();
+                let (title, _) = title.split_once("**").unwrap();
+                self.accepted.insert(title.to_owned(), self.now);
                 let pressed = discord.press(person, message.at.message, label);
                 discord.answer(pressed);
                 return;
@@ -165,10 +184,15 @@ impl Club {
         for _ in 0..24 {
             self.wait(SignedDuration::from_hours(2));
         }
-        for title in &self.offered {
+        // Quiet hours, and the three hours between two DMs with offers.
+        let longest = SignedDuration::from_hours(12 + 3);
+        for (title, at) in &self.offered {
             let name = format!("**{title}**");
             let is_offer = |dm: &&String| dm.contains("Will you take") && dm.contains(&name);
-            assert_eq!(self.dms.iter().filter(is_offer).count(), 1, "{title} is offered once");
+            let offers = self.dms.iter().filter(is_offer).count();
+            let accepted = self.accepted.get(title);
+            let was_early = accepted.is_some_and(|accepted| accepted.duration_since(*at) < longest);
+            assert!(offers == 1 || offers == 0 && was_early, "{title} came in {offers} DMs");
         }
         assert!(!self.offered.is_empty() && !self.reminders.is_empty(), "too short a run");
         self.simulation.end();
