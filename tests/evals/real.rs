@@ -111,8 +111,13 @@ struct Row {
 
 impl Row {
     fn shown(&self, name: &str, times_each: usize) -> String {
-        let mut wrong = self.wrong.clone();
-        wrong.dedup();
+        // Each reason once, in the order they came.
+        let mut wrong: Vec<&str> = vec![];
+        for reason in &self.wrong {
+            if !wrong.contains(&reason.as_str()) {
+                wrong.push(reason);
+            }
+        }
         let wrong = wrong.join("; ").replace('\n', " ").replace('|', "/");
         let cut: String = wrong.chars().take(MAX_REASON_CHARS).collect();
         let more = if cut.len() < wrong.len() { "…" } else { "" };
@@ -346,6 +351,13 @@ async fn it_stops_when_the_model_does_not_answer() {
     assert!(table.contains("| greeting-capabilities | 0 of 2, 2 no answer | - | - |"), "{table}");
     assert!(table.contains("Stopped: 3 conversations in a row"), "{table}");
     assert!(!table.contains("meeting-notes"), "{table}");
+}
+
+#[test]
+fn a_reason_is_shown_once() {
+    let wrong = ["a | b", "c\nd", "a | b", "c\nd"].map(str::to_owned).to_vec();
+    let row = Row { passed: 1, wrong, took: vec![Duration::from_secs(2)], ..Row::default() };
+    assert_eq!(row.shown("name", 3), "| name | 1 of 3 | 2.0 | 2.0 | a / b; c d |");
 }
 
 #[test]
