@@ -14,7 +14,7 @@ use dobby_core::{
 use dobby_store::{ClaimedAction, ProposedAction};
 use jiff::SignedDuration;
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 /// How long a card can be approved.
 const CARD_LIFETIME: SignedDuration = SignedDuration::from_hours(24);
@@ -66,21 +66,18 @@ impl App {
     /// when the caller stops waiting.
     ///
     /// `Unknown` means it may have happened: never run it again. The error's text says so.
-    pub async fn execute(
-        self: &Arc<Self>,
-        claimed: ClaimedAction,
-    ) -> (ActionState, Result<ToolOutput>) {
-        let app = Arc::clone(self);
+    pub async fn execute(&self, claimed: ClaimedAction) -> (ActionState, Result<ToolOutput>) {
+        let app = self.clone();
         let work = self.tasks.spawn(async move { app.execute_and_record(claimed).await });
         work.await.unwrap_or_else(|error| unsure(Error::internal(EXECUTING).caused_by(error)))
     }
 
     async fn execute_and_record(
-        self: Arc<Self>,
+        self,
         claimed: ClaimedAction,
     ) -> (ActionState, Result<ToolOutput>) {
         let id = claimed.action().id;
-        let result = Arc::clone(&self).run_approved(&claimed).await;
+        let result = self.run_approved(&claimed).await;
         let outcome = ActionOutcome::of(&result);
         let external_id = result.as_ref().ok().and_then(|output| output.external_id.clone());
         if let Err(error) = &result {
@@ -98,7 +95,7 @@ impl App {
         }
     }
 
-    async fn run_approved(self: Arc<Self>, claimed: &ClaimedAction) -> Result<ToolOutput> {
+    async fn run_approved(&self, claimed: &ClaimedAction) -> Result<ToolOutput> {
         let action = claimed.action();
         let refuse = |kind| Error::new(kind, EXECUTING);
         let tool = self.registry.tool(&action.tool).ok_or_else(|| refuse(ErrorKind::NotFound))?;
@@ -125,7 +122,7 @@ impl App {
             level,
             parameters: Hidden(parameters),
         };
-        let (app, name) = (Arc::clone(&self), action.tool.clone());
+        let (app, name) = (self.clone(), action.tool.clone());
         // In a task of its own, so that a panic ends only this action.
         let mut work = tokio::spawn(async move {
             match app.registry.tool(&name).map(|tool| &tool.effect) {

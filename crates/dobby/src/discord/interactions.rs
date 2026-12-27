@@ -71,6 +71,7 @@ pub async fn answer(http: &Client, app: &App, interaction: Interaction) {
         // The reply is waiting to be filled in; a pressed message stays.
         Answer::Private(message) if is_reply => reply.fill(app, &message, is_private).await,
         Answer::Private(message) => reply.add(app, &message).await,
+        Answer::Handled => Ok(()),
     };
     if let Err(error) = sent {
         tracing::warn!(%error, "an answer could not be sent");

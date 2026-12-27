@@ -103,7 +103,9 @@ fn fill(target: &mut Connection, from: &str) -> rusqlite::Result<()> {
         copy.execute(&format!("INSERT INTO main.\"{table}\" SELECT * FROM live.\"{table}\""), [])?;
     }
     copy.execute_batch(
-        "UPDATE main.pending_actions SET nonce = NULL, state = CASE state
+        // Nobody is told about these after a restore: it may be months later.
+        "UPDATE main.pending_actions SET nonce = NULL, ended_at = coalesce(ended_at, expires_at),
+             told_at = coalesce(told_at, expires_at), state = CASE state
              WHEN 'pending' THEN 'expired' WHEN 'executing' THEN 'unknown' ELSE state END;",
     )?;
     copy.execute(
