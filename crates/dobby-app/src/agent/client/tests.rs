@@ -85,12 +85,13 @@ async fn a_server_without_a_queue_is_asked_until_it_is_awake() {
 #[tokio::test]
 async fn people_who_give_up_on_a_waking_server_do_not_pause_it() {
     let (_server, client) = asleep_for(u64::from(FAILURES) + 1, Duration::from_secs(30)).await;
+    let question = question();
     for _ in 0..=FAILURES {
-        let asked = tokio::time::timeout(Duration::from_millis(300), client.complete(&question()));
+        let asked = tokio::time::timeout(Duration::from_millis(300), client.complete(&question));
         assert!(asked.await.is_err(), "it still waits");
         assert!(client.waking.goes_on() && client.ready().is_ok());
     }
-    assert_eq!(client.complete(&question()).await.unwrap().text.as_str(), "pong");
+    assert_eq!(client.complete(&question).await.unwrap().text.as_str(), "pong");
 }
 
 #[tokio::test]

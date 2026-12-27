@@ -92,7 +92,8 @@ impl Live {
     /// Only a server of one's own can be asleep.
     async fn own_models(&self, url: &str, headers: &[(&str, &str)]) -> Checked<Answer> {
         let request = || private_request(&self.model, MODEL, Method::GET, url, headers);
-        request()?;
+        // The same every time, so this is the place to say what is wrong with it.
+        drop(request()?);
         let ask = |left| {
             let request = request();
             async move {
