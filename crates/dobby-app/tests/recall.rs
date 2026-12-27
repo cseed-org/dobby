@@ -16,7 +16,7 @@ use dobby_core::{
     output::Visibility,
     ports::{
         discord::{ChannelInfo, DiscordEvent, MessageRef, PostedMessage},
-        model::ModelMessage,
+        model::{ModelMessage, ModelReply},
     },
     visibility::{ChannelAccess, Place},
 };
@@ -203,37 +203,137 @@ async fn an_unusable_answer_leaves_the_messages_waiting() {
     assert!(command(&test, "catchup", vec![]).await.contains("The mixer is on Friday."));
 }
 
+/// Two conversations of one channel.
+async fn two_conversations(test: &TestApp) {
+    post(test, GENERAL, 1, "Something else entirely").await;
+    test.clock.advance(HOUR);
+    post(test, GENERAL, 2, BUDGET).await;
+}
+
+const BUDGET: &str = "The budget is tight this year";
+
+fn budget() -> String {
+    summary("Budget", "It is tight.", &[quote(1, BUDGET)], None)
+}
+
 #[tokio::test]
-async fn it_gives_up_on_another_day_or_when_other_conversations_work() {
+async fn it_gives_up_only_after_a_second_try_at_another_time() {
+    let test = world().await;
+    two_conversations(&test).await;
+    let nonsense = || (0..2).for_each(|_| test.model.will_say("not JSON"));
+    nonsense();
+    test.model.will_say(budget());
+    summarize(&test).await;
+    assert_eq!(requests(&test), 3);
+    let shown = command(&test, "catchup", vec![]).await;
+    assert!(shown.contains("It is tight.") && waits(&test).await, "{shown}");
+
+    test.clock.advance(HOUR * 6);
+    nonsense();
+    summarize(&test).await;
+    assert_eq!(requests(&test), 5);
+    assert!(!waits(&test).await, "it was given up");
+}
+
+#[tokio::test]
+async fn a_conversation_that_always_fails_holds_up_no_other() {
+    for kind in [ErrorKind::Internal, ErrorKind::Unavailable] {
+        let test = world().await;
+        two_conversations(&test).await;
+        test.model.fail_next(kind);
+        test.model.will_say(budget());
+        summarize(&test).await;
+        if kind == ErrorKind::Unavailable {
+            // The model seemed away, so nothing else was tried. The next run begins with the other one.
+            assert_eq!(requests(&test), 0);
+            summarize(&test).await;
+        }
+        let shown = command(&test, "catchup", vec![]).await;
+        assert!(shown.contains("It is tight.") && waits(&test).await, "{kind:?}: {shown}");
+        // From now on it waits for its second try.
+        let before = requests(&test);
+        summarize(&test).await;
+        assert_eq!(requests(&test), before, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_whose_summary_was_cut_off_is_split() {
     let test = world().await;
     post(&test, GENERAL, 1, "The mixer moves to Friday at six").await;
-    for _ in 0..2 {
-        test.model.will_say("");
-    }
+    post(&test, GENERAL, 2, BUDGET).await;
+    test.model.edit(|state| {
+        let reply = || ModelReply { cut_off: true, ..ModelReply::default() };
+        state.replies.extend([reply(), reply()]);
+    });
     summarize(&test).await;
-    test.clock.advance(HOUR * 24);
-    for _ in 0..2 {
-        test.model.will_say("not JSON");
-    }
+    assert!(waits(&test).await);
+    test.clock.advance(HOUR * 6);
+    let proof = [quote(1, "mixer moves to Friday")];
+    test.model.will_say(summary("Mixer", "The mixer is on Friday.", &proof, None));
+    test.model.will_say(budget());
     summarize(&test).await;
     assert_eq!(requests(&test), 4);
-    test.clock.advance(HOUR * 24);
-    summarize(&test).await;
-    assert_eq!(requests(&test), 4, "it was given up");
+    assert!(!sent(&test).contains("mixer"), "only the second half");
+    let shown = command(&test, "catchup", vec![]).await;
+    assert!(shown.contains("The mixer is on Friday.") && shown.contains("It is tight."), "{shown}");
+}
 
-    // The first conversation is no use, and the next one in the same run works.
-    let text = "The budget is tight this year";
-    post(&test, GENERAL, 2, "Something else entirely").await;
-    test.clock.advance(HOUR);
-    post(&test, GENERAL, 3, text).await;
-    for _ in 0..2 {
-        test.model.will_say("");
-    }
-    test.model.will_say(summary("Budget", "It is tight.", &[quote(1, text)], None));
+#[tokio::test]
+async fn a_few_characters_are_not_worth_a_request() {
+    let test = world().await;
+    post(&test, GENERAL, 1, "ok").await;
+    assert!(waits(&test).await);
     summarize(&test).await;
-    assert_eq!(requests(&test), 7);
-    assert!(command(&test, "catchup", vec![]).await.contains("It is tight."));
+    assert_eq!(requests(&test), 0);
     assert!(!waits(&test).await);
+}
+
+#[tokio::test]
+async fn a_question_to_dobby_is_not_found_as_its_own_answer() {
+    let test = world().await;
+    let text = "When is the mixer?";
+    let mention = PostedMessage { mentions_dobby: true, ..TestApp::posted(1, text) };
+    test.app.receive(DiscordEvent::Posted(mention)).await;
+    let ask = async || {
+        let caller = TestApp::caller(AccessLevel::Officer);
+        let question = json!({"question": text});
+        test.app.read_with_tool(memory::ASK_TOOL, caller, question).await.unwrap().message.text()
+    };
+    assert!(ask().await.starts_with("I don't know. I found nothing about that"));
+    // Also if the mention comes with an edit.
+    post(&test, GENERAL, 2, "The mixer, anyone?").await;
+    let edited_at = Some(test.clock.now() + HOUR);
+    let message = TestApp::posted(2, "The mixer, @Dobby?");
+    let edited = PostedMessage { mentions_dobby: true, edited_at, ..message };
+    test.app.receive(DiscordEvent::Edited(edited)).await;
+    assert!(ask().await.starts_with("I don't know. I found nothing about that"));
+    assert_eq!(requests(&test), 0);
+}
+
+#[tokio::test]
+async fn asking_with_the_command_has_the_limits_of_chat() {
+    let test = world().await;
+    post(&test, GENERAL, 1, "The mixer moves to Friday at six").await;
+    let good = || sentence("It is on Friday.", &[quote(1, "mixer moves to Friday")]);
+    // One that finds nothing, or that the model can't get, is free.
+    ask(&test, "Where is the zebra?").await;
+    for _ in 0..20 {
+        test.model.will_say(good());
+        assert!(ask(&test, "When is the mixer?").await.starts_with("It is on Friday."));
+    }
+    let refused = ask(&test, "When is the mixer?").await;
+    assert!(refused.contains("a lot of questions") && refused.contains("other than /ask"));
+    assert!(ask(&test, "Where is the zebra?").await.starts_with("I don't know."));
+    assert_eq!(requests(&test), 20);
+    // Chat counted before it chose the tool.
+    test.model.will_say(good());
+    let caller = TestApp::caller(AccessLevel::Officer);
+    let question = json!({"question": "When is the mixer?"});
+    test.app.read_with_tool(memory::ASK_TOOL, caller, question).await.unwrap();
+    test.clock.advance(HOUR);
+    test.model.will_say(good());
+    assert!(ask(&test, "When is the mixer?").await.starts_with("It is on Friday."));
 }
 
 #[tokio::test]
@@ -257,7 +357,7 @@ async fn a_model_that_is_away_costs_nothing_but_time() {
 }
 
 #[tokio::test]
-async fn a_message_that_is_edited_all_day_gets_a_few_summaries_an_hour() {
+async fn a_message_that_is_edited_all_day_gets_one_summary_an_hour() {
     let test = world().await;
     let text = "The plan is ready to go";
     post(&test, GENERAL, 1, text).await;
@@ -277,13 +377,12 @@ async fn a_message_that_is_edited_all_day_gets_a_few_summaries_an_hour() {
             while runner.tick(&test.app).await.unwrap() {}
         }
     };
-    for _ in 0..4 {
-        edit().await;
+    for hour in 1..=2 {
+        for _ in 0..6 {
+            edit().await;
+        }
+        assert_eq!(requests(&test), 1 + hour);
     }
-    assert_eq!(requests(&test), 3);
-    test.clock.advance(HOUR);
-    edit().await;
-    assert_eq!(requests(&test), 4);
 }
 
 #[tokio::test]

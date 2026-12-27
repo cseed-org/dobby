@@ -1,5 +1,6 @@
 use crate::{
     Registry,
+    agent::Questions,
     events::Turn,
     jobs::{Answer, Answering},
 };
@@ -57,6 +58,8 @@ pub struct App {
     pub(crate) answering: Arc<Answering>,
     /// Held while a card is sent, so that the parts of two cards never mix.
     pub(crate) sending_card: Arc<tokio::sync::Mutex<()>>,
+    /// How much was asked, in chat and with `/ask` together.
+    pub(crate) questions: Arc<Questions>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -79,6 +82,7 @@ impl App {
             hiding: Arc::default(),
             answering: Arc::default(),
             sending_card: Arc::default(),
+            questions: Arc::default(),
         }
     }
 

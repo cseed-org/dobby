@@ -242,6 +242,10 @@ impl Decisions<'_> {
 
 /// Whether a later decision replaced what exactly these messages said. If one more message says it, it
 /// was said again.
+///
+/// It goes by message. If one message held two decisions and only one was replaced, a new summary of it
+/// has neither: nothing here can tell them apart, and an outdated decision is worse than a missing one.
+/// The summary's sentences keep the other.
 pub(crate) fn was_replaced(db: &Connection, sources: &[Source]) -> rusqlite::Result<bool> {
     let mut find = db.prepare_cached(
         "SELECT 1 FROM replaced_sources WHERE message_id = ?1 AND content_hash = ?2",

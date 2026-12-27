@@ -1,4 +1,4 @@
-//! How much people can ask in chat. Every question costs time on the club's endpoint, and keeps it
+//! How much people can ask in chat and with `/ask`. Every question costs time on the club's endpoint, and keeps it
 //! awake. The docs name the same numbers (tested).
 
 use dobby_core::ids::UserId;
@@ -12,12 +12,12 @@ pub const EACH_PER_HOUR: usize = 20;
 pub const EACH_PER_DAY: usize = 60;
 pub const ALL_PER_DAY: usize = 300;
 
-pub const TOO_MANY_THIS_HOUR: &str = "That was a lot of questions! Dobby needs a rest from you for up to an hour. Commands still work: \
-     try /help.";
-pub const TOO_MANY_TODAY: &str = "That was a lot of questions for one day! Please ask Dobby again tomorrow. Commands still work: \
-     try /help.";
-pub const TOO_MANY_BY_ALL: &str = "The club has asked Dobby all he can answer in a day. Please try again later. Commands still work: \
-     try /help.";
+pub const TOO_MANY_THIS_HOUR: &str = "That was a lot of questions! Dobby needs a rest from you for up to an hour. Commands other \
+     than /ask still work: try /help.";
+pub const TOO_MANY_TODAY: &str = "That was a lot of questions for one day! Please ask Dobby again tomorrow. Commands other \
+     than /ask still work: try /help.";
+pub const TOO_MANY_BY_ALL: &str = "The club has asked Dobby all he can answer in a day. Please try again later. Commands other \
+     than /ask still work: try /help.";
 
 /// When the last questions were asked, oldest first. In memory: a restart starts again at zero.
 #[derive(Default)]

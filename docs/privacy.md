@@ -10,7 +10,8 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 
 - Dobby remembers only channels that an admin turned on, with their threads. It then also reads what was posted there in the
   last 90 days. That includes private threads that Dobby can read. Only people who can read such a thread get answers from it.
-  Threads that Dobby itself started, for its answers or for Instagram DMs, are not remembered.
+  Threads that Dobby itself started, for its answers or for Instagram DMs, are not remembered. Neither are messages that
+  mention Dobby.
   `/meeting start` also reads the channel it is used in.
 - It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
 - It answers you only from channels you can see at that moment. If you ask in a channel, everyone there can read the
@@ -51,7 +52,8 @@ question, and memory reads nothing else there.
 
 Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
 
-- your question or request, and the messages or summaries needed to answer it;
+- your question or request, and the messages, summaries and decisions needed to answer it, with their dates and the
+  authors' names;
 - when you mention Dobby or write it a DM: that message, and your own last exchanges with it there, at most six from the
   last 30 minutes. If you delete or edit one of those messages, it is left out, and so is every answer made from it. Nobody
   else's messages go along. What a tool answered is left out: the model only learns which tool it was;
@@ -125,7 +127,8 @@ This describes how Dobby works. It is not legal advice.
 ## When you edit or delete a message
 
 - **Delete:** the message leaves search, and summaries and decisions that used it are hidden at once. They are rebuilt if
-  their other messages are still kept. Otherwise the parts that used it are removed.
+  their other messages are still kept. Otherwise, after 90 days, the sentences and decisions that point to it are removed.
+  The other sentences of that summary stay, though the model had read the message when it wrote them.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
 - **Tasks:** one that was found in the message and that nobody accepted yet is deleted, also after an edit,
   and when an admin turns off its channel. An accepted task

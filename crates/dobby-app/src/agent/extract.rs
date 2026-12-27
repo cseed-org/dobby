@@ -16,6 +16,7 @@ const RULES: &str = "You turn a text into JSON fields. The user's message is tha
     private value: copy it exactly or leave it out.";
 
 const READING: &str = "reading what the model extracted";
+const CUT_OFF: &str = "reading what the model extracted: it was cut off";
 
 pub struct Extraction {
     /// Letters, digits and `_`, for the endpoint.
@@ -50,7 +51,12 @@ pub async fn extract<T: DeserializeOwned>(
 /// Whether the model did answer [`extract`], but twice with something that can't be used. Asking again
 /// later will hardly help then, unlike when the model is away.
 pub fn is_unusable(error: &Error) -> bool {
-    error.context() == READING
+    error.context() == READING || is_cut_off(error)
+}
+
+/// Whether that was because the answer got too long. A shorter text can help.
+pub fn is_cut_off(error: &Error) -> bool {
+    error.context() == CUT_OFF
 }
 
 /// One question with a JSON answer, checked against `T`.
@@ -69,7 +75,7 @@ pub(super) async fn fields<T: DeserializeOwned>(
     for _ in 0..2 {
         let reply = app.services.model.complete(&request).await?;
         if reply.cut_off {
-            last = unusable().code(i64::from(reply.tokens.output));
+            last = Error::new(ErrorKind::Unavailable, CUT_OFF).code(i64::from(reply.tokens.output));
             continue;
         }
         let fields = scope.restore_arguments(&reply.text, shown_to);

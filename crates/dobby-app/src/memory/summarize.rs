@@ -25,19 +25,22 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 pub const JOB: &str = "memory_summarize";
 /// A channel that never goes quiet is summarized after this long.
 const LONGEST_WAIT: SignedDuration = SignedDuration::from_hours(6);
-/// Requests in one run. A run may take five minutes; the next one goes on.
-const MAX_CONVERSATIONS: usize = 8;
-/// Requests an hour for the same message: each edit asks for a new summary of its conversation.
-const MAX_AN_HOUR: usize = 3;
-/// After an answer that was no use, the conversation waits this long for the next try.
+/// Conversations in one run.
+const MAX_CONVERSATIONS: usize = 40;
+/// No other one begins after this long. A run may take five minutes, and the next one goes on.
+const LONGEST_RUN: Duration = Duration::from_secs(3 * 60);
+/// After a failure of its own, a conversation waits this long for its second and last try.
 const NEXT_TRY: SignedDuration = SignedDuration::from_hours(6);
-/// If one is still no use after this long, it is the conversation and not the model's bad day.
-const GIVE_UP: SignedDuration = SignedDuration::from_hours(24);
+/// Tries are forgotten after this long, such as those of messages that were deleted.
+const TRIES_KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// With less than this there is nothing to sum up, as in "ok", so the model is not asked.
+const MIN_CHARS: usize = 12;
 const READ_AT_ONCE: u32 = 500;
 /// Earlier decisions that a new one is compared with.
 const OPEN_DECISIONS: u32 = 40;
@@ -100,116 +103,118 @@ struct Same {
     pairs: Vec<[usize; 2]>,
 }
 
-/// Remembers what it asked the model. A restart may forget it.
+/// Remembers the conversations that did not work, by their first message. A restart may forget it.
 #[derive(Default)]
-pub struct Summarize(Mutex<Asked>);
+pub struct Summarize(Mutex<HashMap<MessageId, Try>>);
 
-#[derive(Default)]
-struct Asked {
-    /// When each message went to the model in the last hour.
-    recent: HashMap<MessageId, Vec<Timestamp>>,
-    /// The first and last answer that was no use, by the first message of the conversation.
-    unusable: HashMap<MessageId, (Timestamp, Timestamp)>,
+#[derive(Clone, Copy)]
+struct Try {
+    at: Timestamp,
+    ended: Ended,
 }
 
-/// What one run found out.
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// Noted before asking. If it is still there in the next run, this one took too long.
+    Not,
+    /// The model seemed away.
+    Away,
+    /// The model could do nothing with this conversation.
+    Failed { was_cut_off: bool },
+}
+
+/// What one run did so far.
 struct Run {
+    now: Timestamp,
+    started: Instant,
+    left: usize,
     /// The model gave an answer that can be used.
     has_worked: bool,
-    unusable: Vec<(Quiet, Vec<StoredMessage>)>,
 }
 
 impl Summarize {
-    fn state(&self) -> MutexGuard<'_, Asked> {
+    fn tries(&self) -> MutexGuard<'_, HashMap<MessageId, Try>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn forget_old(&self, now: Timestamp) {
-        let mut asked = self.state();
-        asked.recent.retain(|_, times| {
-            times.retain(|time| now.duration_since(*time) < SignedDuration::from_hours(1));
-            !times.is_empty()
-        });
-        // Edited or deleted ones are never asked about again.
-        asked.unusable.retain(|_, (_, last)| now.duration_since(*last) < GIVE_UP * 7);
+    fn last_try(&self, conversation: &[StoredMessage]) -> Option<Try> {
+        self.tries().get(&first(conversation)?).copied()
     }
 
-    fn may_ask(&self, conversation: &[StoredMessage], now: Timestamp) -> bool {
-        let asked = self.state();
-        let waits = first(conversation)
-            .and_then(|first| asked.unusable.get(&first))
-            .is_some_and(|(_, last)| now.duration_since(*last) < NEXT_TRY);
-        !waits
-            && conversation.iter().all(|message| {
-                let times = asked.recent.get(&message.at.message);
-                times.is_none_or(|times| times.len() < MAX_AN_HOUR)
-            })
-    }
-
-    fn asked(&self, conversation: &[StoredMessage], now: Timestamp, is_usable: bool) {
-        let mut asked = self.state();
-        for message in conversation {
-            asked.recent.entry(message.at.message).or_default().push(now);
-        }
-        let Some(first) = first(conversation) else { return };
-        if is_usable {
-            asked.unusable.remove(&first);
-        } else {
-            asked.unusable.entry(first).or_insert((now, now)).1 = now;
-        }
-    }
-
-    async fn summarize_waiting(&self, app: &App, now: Timestamp, run: &mut Run) -> Result<()> {
+    /// New conversations first. One that did not work before comes last, so it holds up no other.
+    async fn summarize_waiting(&self, app: &App, run: &mut Run) -> Result<()> {
         let messages = app.services.store.messages();
-        let mut left = MAX_CONVERSATIONS;
-        for place in messages.to_summarize(now - PAUSE, now - LONGEST_WAIT).await? {
+        let mut again = Vec::new();
+        for place in messages.to_summarize(run.now - PAUSE, run.now - LONGEST_WAIT).await? {
             let waiting = messages.unsummarized(place.channel, READ_AT_ONCE).await?;
             for conversation in conversations(waiting) {
-                if left == 0 {
+                if let Some(before) = self.last_try(&conversation) {
+                    let waited = run.now.duration_since(before.at);
+                    if before.ended == Ended::Away || waited >= NEXT_TRY {
+                        again.push((before, place, conversation));
+                    }
+                } else if !self.summarize_one(app, place, &conversation, run).await? {
                     return Ok(());
                 }
-                if !self.may_ask(&conversation, now) {
-                    // It waits, and does not hold up the others.
-                    continue;
-                }
-                left -= 1;
-                match summarize(app, place, &conversation).await {
-                    Err(error) if agent::is_unusable(&error) => {
-                        tracing::warn!(%error, "a summary could not be read; its messages wait");
-                        self.asked(&conversation, now, false);
-                        run.unusable.push((place, conversation));
-                    }
-                    // The messages stay where they are, and the next run tries again.
-                    Err(error) if is_model_away(error.kind()) => {
-                        tracing::warn!(%error, "no summaries now: the model can't be used");
-                        return Ok(());
-                    }
-                    ended => {
-                        self.asked(&conversation, now, true);
-                        ended?;
-                        run.has_worked |= conversation.iter().any(has_words);
-                    }
+            }
+        }
+        again.sort_by_key(|(before, ..)| before.at);
+        for (before, place, conversation) in again {
+            let was_cut_off = before.ended == Ended::Failed { was_cut_off: true };
+            // A shorter text has a shorter answer.
+            let middle = if was_cut_off { conversation.len() / 2 } else { 0 };
+            let (one, other) = conversation.split_at(middle);
+            for part in [one, other].into_iter().filter(|part| !part.is_empty()) {
+                if !self.summarize_one(app, place, part, run).await? {
+                    return Ok(());
                 }
             }
         }
         Ok(())
     }
 
-    /// Notes the conversations that the model can do nothing with as not worth keeping. Their messages
-    /// can still be found. An answer that was no use can also be the model's fault, so this needs
-    /// another conversation that worked, or a second try on another day.
-    async fn give_up(&self, app: &App, now: Timestamp, run: Run) -> Result<()> {
-        for (place, conversation) in run.unusable {
-            let Some(first) = first(&conversation) else { continue };
-            let since = self.state().unusable.get(&first).map(|(since, _)| *since);
-            let is_old = since.is_some_and(|since| now.duration_since(since) >= GIVE_UP);
-            if run.has_worked || is_old {
-                app.services.store.topics().add(place, read(&conversation), vec![], now).await?;
-                self.state().unusable.remove(&first);
-            }
+    /// Returns whether the run can go on. What did not work stays where it is and waits.
+    async fn summarize_one(
+        &self,
+        app: &App,
+        place: Quiet,
+        conversation: &[StoredMessage],
+        run: &mut Run,
+    ) -> Result<bool> {
+        let Some(first) = first(conversation) else { return Ok(true) };
+        let size = |message: &StoredMessage| message.content.expose().trim().chars().count();
+        if conversation.iter().map(size).sum::<usize>() < MIN_CHARS {
+            return store(app, place, conversation, vec![]).await.map(|()| true);
         }
-        Ok(())
+        if run.left == 0 || run.started.elapsed() >= LONGEST_RUN {
+            return Ok(false);
+        }
+        run.left -= 1;
+        let before = self.tries().insert(first, Try { at: run.now, ended: Ended::Not });
+        let error = match write(app, place.channel, conversation).await {
+            Ok(topics) => {
+                run.has_worked = true;
+                self.tries().remove(&first);
+                return store(app, place, conversation, topics).await.map(|()| true);
+            }
+            Err(error) => error,
+        };
+        let is_away = is_model_away(error.kind()) && !agent::is_unusable(&error);
+        // An endpoint that breaks at this text each time also seems to be away.
+        let is_its_own = !is_away || (run.has_worked && before.is_some());
+        tracing::warn!(%error, is_away, "a conversation could not be summarized; it waits");
+        let failed = |before: Try| matches!(before.ended, Ended::Failed { .. });
+        if is_its_own && before.is_some_and(failed) {
+            // Its messages can still be found.
+            tracing::warn!("giving up on a conversation after its second try");
+            store(app, place, conversation, vec![]).await?;
+            self.tries().remove(&first);
+            return Ok(!is_away);
+        }
+        let was_cut_off = agent::is_cut_off(&error);
+        let ended = if is_its_own { Ended::Failed { was_cut_off } } else { Ended::Away };
+        self.tries().insert(first, Try { at: run.now, ended });
+        Ok(!is_away)
     }
 }
 
@@ -217,11 +222,10 @@ impl Summarize {
 impl JobHandler for Summarize {
     async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
         let now = app.now();
-        self.forget_old(now);
-        let mut run = Run::default();
-        let ended = self.summarize_waiting(app, now, &mut run).await;
-        self.give_up(app, now, run).await?;
-        ended
+        self.tries().retain(|_, one| now.duration_since(one.at) < TRIES_KEPT);
+        let started = Instant::now();
+        let mut run = Run { now, started, left: MAX_CONVERSATIONS, has_worked: false };
+        self.summarize_waiting(app, &mut run).await
     }
 }
 
@@ -251,19 +255,20 @@ pub fn is_model_away(kind: ErrorKind) -> bool {
     )
 }
 
-async fn summarize(app: &App, place: Quiet, conversation: &[StoredMessage]) -> Result<()> {
-    let channel = place.channel;
-    let with_words: Vec<&StoredMessage> =
-        conversation.iter().filter(|message| has_words(message)).collect();
-    let topics =
-        if with_words.is_empty() { vec![] } else { write(app, channel, &with_words).await? };
-    let added =
-        app.services.store.topics().add(place, read(conversation), topics, app.now()).await?;
+/// With no topics, notes that there was nothing worth keeping.
+async fn store(
+    app: &App,
+    place: Quiet,
+    conversation: &[StoredMessage],
+    topics: Vec<NewTopic>,
+) -> Result<()> {
+    let topics_of = app.services.store.topics();
+    let added = topics_of.add(place, read(conversation), topics, app.now()).await?;
     let Some(decisions) = added else {
         tracing::info!("messages changed while they were summarized; trying again later");
         return Ok(());
     };
-    if let Err(error) = close_replaced(app, channel, &decisions).await {
+    if let Err(error) = close_replaced(app, place.channel, &decisions).await {
         // Then an answer shows both, with their dates.
         tracing::warn!(%error, "decisions could not be compared");
     }
@@ -274,17 +279,19 @@ async fn summarize(app: &App, place: Quiet, conversation: &[StoredMessage]) -> R
 async fn write(
     app: &App,
     channel: ChannelId,
-    conversation: &[&StoredMessage],
+    conversation: &[StoredMessage],
 ) -> Result<Vec<NewTopic>> {
+    let conversation: Vec<&StoredMessage> =
+        conversation.iter().filter(|message| has_words(message)).collect();
     // Whoever can see the summary can see the channel.
     let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(channel))?;
-    for message in conversation {
+    for message in &conversation {
         let sent_at = message.sent_at.strftime("%Y-%m-%d %H:%M UTC");
         let about = format!("{}, {sent_at}", message.author_name.expose());
         sources.add(&about, message.content.expose())?;
     }
     let written = sources.ask::<Written>(app, &SUMMARY, None).await?;
-    Ok(check(&sources, conversation, written))
+    Ok(check(&sources, &conversation, written))
 }
 
 fn summary_schema() -> Value {

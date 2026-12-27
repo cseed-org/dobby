@@ -6,7 +6,6 @@
 use super::{
     ASLEEP, ask, in_voice,
     lanes::{Lane, Selection, route, select},
-    limits::Questions,
     no_answer, redaction_scope,
 };
 use crate::{
@@ -99,7 +98,6 @@ impl Feature for Chat {
 #[derive(Default)]
 struct Talk {
     exchanges: Mutex<VecDeque<Exchange>>,
-    questions: Questions,
     busy: Mutex<BTreeSet<UserId>>,
 }
 
@@ -207,7 +205,7 @@ impl Conversation for Talk {
         };
         // Before counting: nobody pays for a question that is not sent.
         app.services.model.ready().map_err(in_voice)?;
-        if let Some(refusal) = self.questions.count(caller.user, app.now()) {
+        if let Some(refusal) = app.questions.count(caller.user, app.now()) {
             return Ok(Some(Message::new(refusal)));
         }
         let mut work = Box::pin(async {

@@ -89,7 +89,7 @@ impl CommandHandler for AskCommand {
         let caller = call.caller;
         let Ask { question } = call.options()?;
         // The reply is private, so only the asker's own view counts.
-        answer(app, &caller, Audience::Person(caller.user), &question).await
+        answer(app, &caller, Audience::Person(caller.user), &question, Limit::Count).await
     }
 }
 
@@ -122,7 +122,8 @@ impl ReadTool for AskTool {
         let Arguments { question } = serde_json::from_value(call.arguments.0).map_err(|error| {
             Error::new(ErrorKind::InvalidInput, "reading a question").caused_by(error)
         })?;
-        Ok(answer(app, &call.caller, audience(&call.caller), &question).await?.into())
+        let (caller, readers) = (&call.caller, audience(&call.caller));
+        Ok(answer(app, caller, readers, &question, Limit::AlreadyCounted).await?.into())
     }
 
     /// In a channel it uses only what everyone there can see.
@@ -147,7 +148,20 @@ enum Key {
     Decision(DecisionId),
 }
 
-async fn answer(app: &App, caller: &Caller, audience: Audience, question: &str) -> Result<Message> {
+/// Whether the question still has to be counted: in chat it was, before the model chose this tool.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    Count,
+    AlreadyCounted,
+}
+
+async fn answer(
+    app: &App,
+    caller: &Caller,
+    audience: Audience,
+    question: &str,
+    limit: Limit,
+) -> Result<Message> {
     if question.chars().count() > MAX_QUESTION_CHARS {
         return Err(Error::new(ErrorKind::InvalidInput, "answering a question")
             .told("That question is too long for me. Try it in one or two sentences."));
@@ -171,7 +185,19 @@ async fn answer(app: &App, caller: &Caller, audience: Audience, question: &str) 
     for source in &found {
         sources.add(&source.about, &source.text)?;
     }
-    let written = match sources.ask::<Written>(app, &ANSWER, Some(question)).await {
+    let ready = app.services.model.ready();
+    // Nobody pays for a question that is not sent.
+    if limit == Limit::Count
+        && ready.is_ok()
+        && let Some(refusal) = app.questions.count(caller.user, app.now())
+    {
+        return Ok(Message::new(refusal));
+    }
+    let asked = match ready {
+        Ok(()) => sources.ask::<Written>(app, &ANSWER, Some(question)).await,
+        Err(error) => Err(error),
+    };
+    let written = match asked {
         Ok(written) => written,
         Err(error) if agent::is_unusable(&error) => {
             tracing::warn!(%error, "an answer could not be read");
@@ -197,11 +223,9 @@ async fn answer(app: &App, caller: &Caller, audience: Audience, question: &str) 
     }
 
     // The model can take minutes. What was deleted or hidden from someone meanwhile must not show.
+    // That counts for all that it read: a sentence can hold more than what it cites.
     let still = still_usable(app, caller, audience, &found).await?;
-    let holds = |(_, used): &(String, Vec<usize>)| {
-        used.iter().all(|index| still.contains(&found[*index].key))
-    };
-    if !proven.iter().all(holds) {
+    if !found.iter().all(|source| still.contains(&source.key)) {
         return Err(Error::new(ErrorKind::Conflict, "answering a question")
             .told("The messages changed while I was reading. Please ask again."));
     }

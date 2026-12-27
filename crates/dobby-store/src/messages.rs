@@ -299,8 +299,12 @@ fn put(db: &Connection, message: &PostedMessage, now: Timestamp) -> rusqlite::Re
         .query_row(params![id, channel, parent], |row| row.get(0))?;
     let content = message.content.expose();
     let fingerprint = Fingerprint::of(message);
-    let is_left_out = message.author_is_bot || message.is_system || message.in_dobbys_thread;
-    if !may || is_left_out {
+    // What people say to Dobby is no conversation of the club. A question would also be the best match
+    // for itself.
+    let is_to_dobby = message.in_dobbys_thread || message.mentions_dobby;
+    if !may || message.author_is_bot || message.is_system || is_to_dobby {
+        // It can have been stored before an edit added the mention.
+        db.prepare_cached("DELETE FROM messages WHERE id = ?1")?.execute([id])?;
         // A meeting's decision can rest on a message of any channel.
         removal::take_apart(db, message.at.message, Some(&fingerprint))?;
         return Ok(false);

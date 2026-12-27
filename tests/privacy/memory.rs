@@ -241,3 +241,30 @@ async fn what_is_deleted_or_hidden_while_the_model_writes_is_not_shown() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_answer_rests_on_everything_the_model_read_not_only_on_what_it_cites() {
+    let test = Arc::new(world().await);
+    test.discord.edit(|state| state.access.insert((TestApp::OFFICER, TestApp::CHANNEL), OPEN));
+    let place = "The zanzibar party will be held at the place of Dana, who has room for all of us";
+    for (id, text) in [(1, "The zanzibar party is on Friday"), (2, place)] {
+        test.app.receive(DiscordEvent::Posted(TestApp::posted(id, text))).await;
+    }
+    // The model mixes in the other message, and cites only the first.
+    let quote = json!([{"source": 1, "quote": "party is on Friday"}]);
+    let said = json!({"sentences": [{"text": "On Friday, at Dana's.", "sources": quote}]});
+    let question = json!({"question": "When is the zanzibar party?"});
+    let caller = TestApp::caller(AccessLevel::Officer);
+    test.model.will_say(said.to_string());
+    let output = test.app.read_with_tool(memory::ASK_TOOL, caller, question.clone()).await.unwrap();
+    assert!(output.message.text().contains("Dana"), "while both are there");
+
+    test.model.will_say(said.to_string());
+    let messages = vec![MessageId::new(2)];
+    let gone = DiscordEvent::Deleted { channel: TestApp::CHANNEL, messages };
+    let model = Meanwhile { test: test.clone(), event: Mutex::new(Some(gone)) };
+    let services = Services { model: Arc::new(model), ..test.app.services.clone() };
+    let app = App::new(services, Registry::new(&memory::features()).unwrap());
+    let error = app.read_with_tool(memory::ASK_TOOL, caller, question).await.unwrap_err();
+    assert!(error.user_text().contains("changed while I was reading"));
+}

@@ -98,7 +98,8 @@ impl Feature for Memory {
             job(compare::JOB, When::OnDemand, Runner::Reading, Box::new(compare::Compare)),
             JobSpec {
                 name: summarize::JOB,
-                when: When::Every(Schedule::Minutes { minutes: 10 }),
+                // Together, so that the model's endpoint wakes less often.
+                when: every(1),
                 missed: MissedRun::RunOnce,
                 // The next run does what this one could not.
                 max_attempts: 1,
