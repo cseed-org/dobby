@@ -1,6 +1,6 @@
 //! Which channels Dobby remembers. An admin turns each one on, on Dobby's page.
 
-use crate::{Reindex, Store, audit, from_db, from_ms, to_db, to_ms};
+use crate::{Reindex, Store, audit, from_db, from_ms, tasks, to_db, to_ms};
 use dobby_core::{
     Result,
     ids::{ChannelId, UserId},
@@ -57,9 +57,10 @@ impl Channels<'_> {
     }
 
     /// Stops remembering these channels and removes what is kept from them and their threads: the
-    /// messages, the summaries and decisions made from them, and which of them a task came from. Tasks
-    /// stay: they are their owners', and so do a meeting's decisions. `by` is who turned them off, or
-    /// `None` for Dobby itself. After an error, call it again: the channels can be off already.
+    /// messages, the summaries and decisions made from them, and tasks found in them that nobody
+    /// accepted. Accepted tasks stay, but no longer say where they came from: they are their owners'. A
+    /// meeting's decisions stay too. `by` is who turned them off, or `None` for Dobby itself. After an
+    /// error, call it again: the channels can be off already.
     ///
     /// Work that is running meanwhile can still hold a channel's text. Whatever stores something made
     /// from messages must check, in the transaction that stores it, that the channel is remembered since
@@ -96,13 +97,9 @@ pub(crate) fn remove(
 ) -> rusqlite::Result<bool> {
     let id = to_db(channel.get());
     let was_on = db.execute("DELETE FROM memory_channels WHERE channel_id = ?1", [id])? > 0;
-    // While the messages, topics and decisions are still here to find these by.
-    db.execute(
-        "DELETE FROM task_sources
-         WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = ?1)
-            OR message_id IN (SELECT id FROM messages WHERE channel_id = ?1 OR parent_id = ?1)",
-        [id],
-    )?;
+    // Before the messages, which tell what came from them.
+    tasks::forget_channel(db, id)?;
+    // While the topics and decisions are still here to find these by.
     db.execute(
         "DELETE FROM unchecked_messages WHERE channel_id = ?1
              OR channel_id IN (SELECT channel_id FROM topics WHERE parent_id = ?1)
