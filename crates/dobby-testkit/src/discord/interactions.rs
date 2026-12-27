@@ -5,12 +5,15 @@ use super::{
     rest::{self, Reply, found},
     world::{
         APPLICATION, DM, DOBBY, EPHEMERAL, GUILD, LOADING, Posted, Refusal, UNKNOWN_MESSAGE, VIEW,
-        World, all_components, check_body, refuse,
+        World, all_components, check_body, check_components, refuse,
     },
 };
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 const ACKNOWLEDGED: Refusal = refuse(400, 40060, "Interaction has already been acknowledged.");
 const UNKNOWN_INTERACTION: Refusal = refuse(404, 10062, "Unknown interaction");
@@ -94,17 +97,27 @@ pub fn commands(
     Ok(found(if method == "POST" { known.last().cloned().into() } else { known.clone().into() }))
 }
 
-/// Discord's rules for names and descriptions, for the command and all its options.
+/// Discord's rules for names, descriptions, choices and the order of options, for the command and all
+/// its options.
 fn is_valid(command: &Value) -> bool {
     let name = command["name"].as_str().unwrap_or_default();
     let allowed = |c: char| (c.is_alphanumeric() && !c.is_uppercase()) || matches!(c, '-' | '_');
     let length = |text: &str| text.chars().count();
     let options = command["options"].as_array().map_or(&[][..], Vec::as_slice);
     let description = command["description"].as_str().unwrap_or_default();
+    let choices = command["choices"].as_array().map_or(&[][..], Vec::as_slice);
+    let is_choice =
+        |choice: &Value| (1..=100).contains(&length(choice["name"].as_str().unwrap_or_default()));
+    let names: BTreeSet<_> = options.iter().map(|option| option["name"].as_str()).collect();
+    let is_optional = |option: &Value| option["required"] != true;
     (1..=32).contains(&length(name))
         && name.chars().all(allowed)
         && (1..=100).contains(&length(description))
         && options.len() <= 25
+        && names.len() == options.len()
+        && options.is_sorted_by_key(is_optional)
+        && choices.len() <= 25
+        && choices.iter().all(is_choice)
         && options.iter().all(is_valid)
 }
 
@@ -145,12 +158,7 @@ pub fn callback(
             (Some(source), true)
         }
         (9, _) if world.interactions[&id].kind != FORM => {
-            let parts = data["components"].as_array().filter(|parts| !parts.is_empty());
-            if parts.is_none()
-                || data["title"].as_str().is_none_or(|title| title.chars().count() > 45)
-            {
-                return Err(refuse(400, 50035, "Invalid Form Body"));
-            }
+            check_form(data)?;
             (None, false)
         }
         _ => return Err(refuse(400, 50035, "Invalid Form Body")),
@@ -172,6 +180,22 @@ pub fn callback(
     });
     let interaction = json!({"id": id.to_string(), "type": world.interactions[&id].kind});
     Ok(found(json::with(json!({"interaction": interaction}), "resource", resource)))
+}
+
+fn check_form(form: &Value) -> Result<(), Refusal> {
+    let fits = |text: &Value, limit| {
+        text.as_str().is_some_and(|text| (1..=limit).contains(&text.chars().count()))
+    };
+    let parts = form["components"].as_array().map_or(&[][..], Vec::as_slice);
+    let has_label = |part: &Value| part["type"] != 18 || fits(&part["label"], 45);
+    if !(1..=5).contains(&parts.len())
+        || !fits(&form["title"], 45)
+        || !fits(&form["custom_id"], 100)
+        || !parts.iter().all(has_label)
+    {
+        return Err(refuse(400, 50035, "Invalid Form Body"));
+    }
+    check_components(parts)
 }
 
 /// Later answers, which need only the interaction's token.

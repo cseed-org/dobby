@@ -15,7 +15,7 @@ use twilight_model::{
         command::Command,
         interaction::{Interaction, InteractionData},
     },
-    channel::message::AllowedMentions,
+    channel::{ChannelType, message::AllowedMentions},
     gateway::payload::incoming::GuildCreate,
     http::interaction::InteractionResponse,
     id::{Id, marker::ApplicationMarker},
@@ -92,6 +92,23 @@ fn interaction(event: Event) -> Interaction {
         Event::InteractionCreate(interaction) => (*interaction).0,
         other => panic!("{other:?}"),
     }
+}
+
+/// Sends a body that twilight would refuse, and returns Discord's error code, or 0.
+async fn send(
+    discord: &SimulatedDiscord,
+    method: &str,
+    path: &str,
+    body: &serde_json::Value,
+) -> u64 {
+    let url = format!("{}/api/v10/{path}", discord.address());
+    let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+    let request = reqwest::Client::new().request(method, url).json(body);
+    let response = request.header("Authorization", format!("Bot {TOKEN}")).send().await.unwrap();
+    if response.status().is_success() {
+        return 0;
+    }
+    response.json::<serde_json::Value>().await.unwrap()["code"].as_u64().unwrap()
 }
 
 /// The simulated Discord never waits for the test's runtime, except in functions that block.
@@ -309,6 +326,93 @@ async fn discords_refusals() {
     assert_eq!(code(http.create_message(dm.id).content("hello").await), 50007);
     assert_eq!(discord.seen_by(robin, discord.dm(robin)).len(), 1);
     assert!(discord.seen_by(sam, discord.dm(robin)).is_empty());
+    discord.leave(robin);
+    assert_eq!(code(http.create_message(dm.id).content("hello").await), 50278);
+    assert_eq!(discord.unexpected(), [""; 0], "people and admins can cause all of these");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn threads_and_replies_need_their_permissions() {
+    let discord = SimulatedDiscord::start();
+    let http = client(&discord);
+    let (sam, dobby) = (discord.person("Sam", &[]), SimulatedDiscord::DOBBY);
+    let channel = discord.channel("general");
+    let first = discord.post(sam, channel, "first");
+    let start = |kind| http.create_thread(id(channel), "Planning", kind).into_future();
+    let thread = start(ChannelType::PublicThread).await.unwrap().model().await.unwrap().id;
+    let card = http.create_message(thread).content("card").await.unwrap().model().await.unwrap().id;
+    http.update_thread(thread).archived(true).await.unwrap();
+    let edit = || http.update_message(thread, card).content(Some("changed")).into_future();
+    assert_eq!(code(edit().await), 50083);
+    http.update_thread(thread).archived(false).await.unwrap();
+    edit().await.unwrap();
+
+    discord.set_threads(channel, dobby, false);
+    assert_eq!(code(start(ChannelType::PublicThread).await), 50013);
+    assert_eq!(code(start(ChannelType::PrivateThread).await), 50013);
+    let reply = || http.create_message(id(channel)).reply(message_id(first)).content("yes");
+    reply().await.unwrap();
+    discord.set_history(channel, dobby, false);
+    assert_eq!(code(reply().await), 160_002);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mistake_of_dobbys_is_unexpected_unless_the_test_said_so() {
+    let discord = SimulatedDiscord::start();
+    let channel = discord.channel("general");
+    let too_long = json!({"content": "a".repeat(2001)});
+    let path = format!("channels/{channel}/messages");
+    assert_eq!(send(&discord, "POST", &path, &too_long).await, 50035);
+    let noted = discord.unexpected();
+    assert!(noted.len() == 1 && noted[0].contains("50035"), "{noted:?}");
+
+    discord.expect_refusal(50035);
+    assert!(discord.unexpected()[1].contains("never came"));
+    assert_eq!(send(&discord, "POST", &path, &too_long).await, 50035);
+    assert_eq!(discord.unexpected(), noted, "the expected one is left out");
+    assert_eq!(send(&discord, "POST", &path, &too_long).await, 50035);
+    assert_eq!(discord.unexpected().len(), 2, "only one was expected");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nonce_stops_a_repeat_for_some_minutes() {
+    let discord = SimulatedDiscord::start();
+    let path = format!("channels/{}/messages", discord.channel("general"));
+    let body = |nonce: &str| json!({"content": "once", "nonce": nonce, "enforce_nonce": true});
+    let short = body(&"n".repeat(25));
+    for expected in [1, 1] {
+        assert_eq!(send(&discord, "POST", &path, &short).await, 0);
+        assert_eq!(discord.written_by_dobby().len(), expected);
+    }
+    discord.set_time("2026-12-26T12:06:00Z");
+    assert_eq!(send(&discord, "POST", &path, &short).await, 0);
+    assert_eq!(discord.written_by_dobby().len(), 2);
+    assert_eq!(send(&discord, "POST", &path, &body(&"n".repeat(26))).await, 50035);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_that_break_a_rule_are_refused() {
+    let discord = SimulatedDiscord::start();
+    let application = client(&discord).current_user_application().await.unwrap();
+    let application = application.model().await.unwrap().id;
+    let path = format!("applications/{application}/commands");
+    let option = |name: &str, required: bool| json!({"type": 3, "name": name, "description": "Synthetic", "required": required});
+    let choices = |count: usize| {
+        let mut option = option("which", true);
+        option["choices"] =
+            (0..count).map(|n| json!({"name": n.to_string(), "value": n.to_string()})).collect();
+        option
+    };
+    for (options, expected) in [
+        (vec![option("a", true), option("b", false)], 0),
+        (vec![option("a", false), option("b", true)], 50035),
+        (vec![option("a", true), option("a", true)], 50035),
+        (vec![choices(25)], 0),
+        (vec![choices(26)], 50035),
+    ] {
+        let command = json!({"name": "probe", "description": "Synthetic", "options": options});
+        assert_eq!(send(&discord, "PUT", &path, &json!([command])).await, expected, "{command}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -319,6 +423,8 @@ async fn a_message_that_breaks_a_limit_is_refused() {
     let button = |id: &str| json!({"type": 2, "style": 1, "label": "Go", "custom_id": id});
     let row = |buttons: Vec<_>| json!({"type": 1, "components": buttons});
     let ids = |count: usize| (0..count).map(|n| button(&n.to_string())).collect::<Vec<_>>();
+    let nameless = json!({"type": 2, "style": 1, "label": "Go"});
+    let link = json!({"type": 2, "style": 5, "label": "Go", "url": "https://example.org"});
     let long = "é".repeat(2000);
     for (body, expected) in [
         (json!({"content": long}), None),
@@ -328,6 +434,8 @@ async fn a_message_that_breaks_a_limit_is_refused() {
         (json!({"content": "a", "components": [row(ids(6))]}), Some(50035)),
         (json!({"content": "a", "components": [row(vec![button("x"), button("x")])]}), Some(50035)),
         (json!({"content": "a", "components": [row(vec![button(&"x".repeat(101))])]}), Some(50035)),
+        (json!({"content": "a", "components": [row(vec![nameless])]}), Some(50035)),
+        (json!({"content": "a", "components": [row(vec![link])]}), None),
     ] {
         let bytes = body.to_string().into_bytes();
         let sent = http.create_message(channel).payload_json(&bytes).await;
@@ -394,7 +502,7 @@ async fn permissions_follow_discords_order() {
     discord.set_visible(channel, robin, true);
     assert!(sees(robin));
     discord.set_history(channel, robin, false);
-    assert!(!sees(robin));
+    assert!(sees(robin), "without history, people still see what is posted while they look");
     discord.set_visible(channel, sam, true);
     discord.set_roles(sam, &[]);
     assert!(sees(sam));
@@ -461,6 +569,8 @@ async fn a_command_with_a_private_answer_that_comes_later() {
 
     discord.set_time("2026-12-26T12:16:00Z");
     assert_eq!(code(answers.update_response(&got.token).content(Some("late")).await), 50027);
+    let noted = discord.unexpected();
+    assert_eq!(noted.len(), 2, "a second answer and a late one: {noted:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -486,10 +596,20 @@ async fn a_button_opens_a_form_and_the_form_changes_the_message() {
     let form = response(json!({"type": 9, "data": {
         "custom_id": "card:save:1", "title": "Edit",
         "components": [
-            {"type": 18, "label": "Text", "component": input},
+            {"type": 18, "label": "Text", "component": input.clone()},
             {"type": 18, "label": "File", "component": upload},
         ],
     }}));
+    let part = |label: &str| json!({"type": 18, "label": label, "component": input});
+    let callback = format!("interactions/{}/{}/callback", got.id, got.token);
+    for parts in [vec![part("Text"); 6], vec![part(&"x".repeat(46))], vec![part("a"), part("b")]] {
+        let bad = json!({"custom_id": "x", "title": "Edit", "components": parts});
+        discord.expect_refusal(50035);
+        assert_eq!(
+            send(&discord, "POST", &callback, &json!({"type": 9, "data": bad})).await,
+            50035
+        );
+    }
     let answers = http.interaction(got.application_id);
     answers.create_response(got.id, &got.token, &form).await.unwrap();
     let sent = discord.fill_in(pressed, &json!({"text": "Better"}));

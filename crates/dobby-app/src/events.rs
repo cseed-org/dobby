@@ -45,11 +45,15 @@ impl App {
             }
         }
         let DiscordEvent::Posted(message) = event else { return None };
+        let answer = self.answering.begin(message.at.message);
         if message.author_is_bot {
             return None;
         }
         let app = Arc::clone(self);
-        Some(tokio::spawn(async move { app.converse(message).await }))
+        Some(tokio::spawn(async move {
+            let _answer = answer;
+            app.converse(message).await;
+        }))
     }
 
     /// Lists the event's changes, so that what they touch is hidden. The disk may be full for a
