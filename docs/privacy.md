@@ -43,7 +43,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits to be passed on, how often that failed, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | What people write in a meeting that `/meeting start` notes | In memory only, until the notes are made, or 24 hours if that fails. Dobby reads it in Discord when the meeting has ended |
 | How often the model was asked for meeting notes | Only the day and the number, until the first request of a later day |
-| That such a meeting was held | Who started it, where and when, the event or project it is about, and the IDs of Dobby's two messages around it. Until removed. While Dobby works on the notes, also the ID of their draft on the dashboard whether not every officer can read the channel, and which of Dobby's DMs about the notes were sent |
+| That such a meeting was held | Who started it, where and when, the event or project it is about, and the IDs of Dobby's two messages around it. Until removed. While Dobby works on the notes, also the ID of their draft on the dashboard, whether not every officer can read the channel, and which of Dobby's DMs about the notes were sent |
 | Meeting audio | In memory only, until the notes are made |
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Finished meeting notes that the officer dashboard doesn't have yet | Until it has them, at most 24 hours after the meeting ended. Then Dobby deletes them, also if that failed. If Dobby is off at that time, when it runs again. Never in a backup |
