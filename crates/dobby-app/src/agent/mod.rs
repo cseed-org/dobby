@@ -19,7 +19,7 @@ use dobby_core::{
 pub use check::{ModelCheck, try_model};
 pub use client::{ModelClient, Thinking};
 pub use extract::{Extraction, extract, is_cut_off, is_unusable};
-pub(crate) use limits::Questions;
+pub(crate) use limits::{Commands, Questions};
 pub use redactor::PatternRedactor;
 
 const ASLEEP: &str = "Dobby's thinking-magic isn't answering just now. Please ask again in a few minutes. \

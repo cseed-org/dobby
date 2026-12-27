@@ -44,7 +44,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Meeting notes | In the officer dashboard |
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
-| Log of actions | Who did what and when, never the content. For a change on Dobby's page also the old and the new value: a channel, the roles' access, the digest's day and time, or the time zone |
+| Log of actions | Who did what and when, never the content. For something that waited for approval: who asked, approved or rejected, and its kind, such as "Shared a file in Drive", without the file's name or who got it. **This stays**, also after the content is deleted. For a change on Dobby's page also the old and the new value: a channel, the roles' access, the digest's day and time, or the time zone |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
 | Who is signed in to Dobby's page | Their Discord ID, until when they count as an admin, a fingerprint (hash) of their cookie, a random key for the page's forms, and the ID of the sign-in code. It counts for one hour, and is deleted when they sign out or at the next sign-in after that. Never in a backup |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
@@ -113,6 +113,9 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
 - `/catchup` and `/ask` reply only to you, from what you can see. When you ask Dobby in a channel, it uses only what
   everyone who can read that channel can also see.
 - Dobby checks again right before it answers. If a source was deleted or hidden from you meanwhile, it shows nothing of it.
+- If a private answer, or a change that only you confirm, doesn't work out, Dobby tells you why in a DM, not in the channel: the
+  reason can say whether a document or meeting exists.
+- If an officer rejects your public post, Dobby tells you in a DM who it was. Their name is on the card too.
 - Something you can't see gets the same reply as something that doesn't exist.
 - Drafts of public posts, and the cards to approve them, are only where nobody but officers can read. Dobby checks that
   before each card. In a private thread it also checks the members. If it can't tell, it posts nothing.

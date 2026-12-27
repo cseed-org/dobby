@@ -6,6 +6,7 @@ use super::{
 };
 use dobby_core::{
     access::AccessPolicy,
+    action::known_tool,
     ids::{ChannelId, RoleId},
     schedule::Schedule,
 };
@@ -36,15 +37,26 @@ pub fn outcome(entry: &AuditEntry) -> &str {
 pub fn what(entry: &AuditEntry, names: &Names) -> String {
     let id = entry.subject.split_once(':').map_or("", |(_, id)| id);
     let channel = || id.parse().map_or_else(|_| id.to_owned(), |id| names.channels.name(id));
+    // Numbered as on its card.
+    let tool = entry.tool.as_deref().and_then(known_tool);
+    let request = |did: &str| match tool {
+        Some(tool) => format!("{did} request {id}: {}", tool.does),
+        None => format!("{did} request {id}"),
+    };
     match entry.action.as_str() {
         "setting.change" => setting(entry, names),
         "memory.on" => format!("Turned on memory of {}", channel()),
         "memory.off" => format!("Turned off memory of {} and deleted it", channel()),
-        "action.propose" => format!("Asked for approval of action {id}"),
-        "action.approve" => format!("Approved action {id}"),
-        "action.cancel" => format!("Cancelled action {id}"),
-        "action.execute" => format!("Carried out action {id}"),
-        "action.close" => format!("Closed action {id}"),
+        "action.propose" => request("Asked for approval of"),
+        "action.approve" => request("Approved"),
+        "action.cancel" => request("Cancelled"),
+        "action.reject" => request("Rejected"),
+        "action.execute" => match tool {
+            Some(tool) if entry.outcome == "done" => format!("{} (request {id})", tool.did),
+            Some(tool) => format!("Tried to {} (request {id})", tool.does),
+            None => request("Carried out"),
+        },
+        "action.close" => request("Closed"),
         "task.add" => format!("Added task {id}"),
         "task.hand_over" => format!("Offered task {id} to someone else"),
         "task.accept" => format!("Accepted task {id}"),
@@ -140,17 +152,19 @@ mod tests {
             action: action.into(),
             subject: subject.into(),
             outcome: "done".into(),
+            tool: None,
             before: values.map(|(before, _)| before.into()),
             after: values.map(|(_, after)| after.into()),
         };
         let names = Names::default();
         for (action, subject, values, says) in [
             ("memory.off", "channel:7", None, "Turned off memory of Channel 7 and deleted it"),
-            ("action.propose", "action:3", None, "Asked for approval of action 3"),
-            ("action.approve", "action:3", None, "Approved action 3"),
-            ("action.cancel", "action:3", None, "Cancelled action 3"),
-            ("action.execute", "action:3", None, "Carried out action 3"),
-            ("action.close", "action:3", None, "Closed action 3"),
+            ("action.propose", "action:3", None, "Asked for approval of request 3"),
+            ("action.approve", "action:3", None, "Approved request 3"),
+            ("action.cancel", "action:3", None, "Cancelled request 3"),
+            ("action.execute", "action:3", None, "Carried out request 3"),
+            ("action.reject", "action:3", None, "Rejected request 3"),
+            ("action.close", "action:3", None, "Closed request 3"),
             ("task.add", "task:4", None, "Added task 4"),
             ("task.hand_over", "task:4", None, "Offered task 4 to someone else"),
             ("task.accept", "task:4", None, "Accepted task 4"),
@@ -175,6 +189,21 @@ mod tests {
         ] {
             assert_eq!(what(&entry(action, subject, values), &names), says);
         }
+        for (action, outcome, says) in [
+            ("action.propose", "pending", "Asked for approval of request 3: share a file in Drive"),
+            ("action.approve", "done", "Approved request 3: share a file in Drive"),
+            ("action.reject", "cancelled", "Rejected request 3: share a file in Drive"),
+            ("action.execute", "done", "Shared a file in Drive (request 3)"),
+            ("action.execute", "unknown", "Tried to share a file in Drive (request 3)"),
+            ("action.close", "expired", "Closed request 3: share a file in Drive"),
+        ] {
+            let entry = AuditEntry {
+                tool: Some("share_document".into()),
+                outcome: outcome.into(),
+                ..entry(action, "action:3", None)
+            };
+            assert_eq!(what(&entry, &names), says);
+        }
     }
 
     #[test]
@@ -185,6 +214,7 @@ mod tests {
             action: String::new(),
             subject: String::new(),
             outcome: String::new(),
+            tool: None,
             before: None,
             after: None,
         };

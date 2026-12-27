@@ -5,7 +5,9 @@ use crate::{DbContext, Reindex, Store, audit, from_db, from_ms, to_db, to_ms};
 use dobby_core::{
     Error, ErrorKind, Result,
     access::AccessLevel,
-    action::{ActionEvent, ActionOutcome, ActionState, ApprovalRule, NewAction, Parameters},
+    action::{
+        ActionEvent, ActionOutcome, ActionState, ApprovalRule, NewAction, Parameters, known_tool,
+    },
     ids::{ActionId, ChannelId, MessageId, UserId},
     ports::discord::MessageRef,
 };
@@ -54,6 +56,8 @@ pub struct ActionRecord {
     pub key: String,
     pub state: ActionState,
     pub approvers: Vec<UserId>,
+    /// The officer who rejected it, if that wasn't the requester.
+    pub rejected_by: Option<UserId>,
     /// How many files the card showed.
     pub files: u32,
     pub expires_at: Timestamp,
@@ -108,7 +112,8 @@ impl Actions<'_> {
                     ],
                 )?;
                 let id = ActionId::new(db.last_insert_rowid());
-                record(db, now, Some(action.requester), id, "action.propose", "pending")?;
+                let what = (id, &*action.tool);
+                record(db, now, Some(action.requester), what, "action.propose", "pending")?;
                 Ok(ProposedAction { id, nonce: Nonce(nonce) })
             })
             .await
@@ -199,7 +204,7 @@ impl Actions<'_> {
                         "INSERT INTO action_approvals VALUES (?1, ?2, ?3)",
                         params![id.get(), to_db(approver.get()), to_ms(now)],
                     )?;
-                    record(db, now, Some(approver), id, "action.approve", "done")
+                    record(db, now, Some(approver), (id, &action.tool), "action.approve", "done")
                 };
                 store(db).context(APPROVING)?;
                 action.approvers.push(approver);
@@ -217,24 +222,35 @@ impl Actions<'_> {
             .await
     }
 
-    /// The requester takes it back.
+    /// The requester takes it back, or someone who could give the second approval rejects it. Returns
+    /// it as it is then.
     pub async fn cancel(
         self,
         id: ActionId,
         nonce: Nonce,
         by: UserId,
+        level: AccessLevel,
         now: Timestamp,
-    ) -> Result<()> {
+    ) -> Result<ActionRecord> {
+        let context = "cancelling an action";
         self.0
-            .transact("cancelling an action", move |db| {
-                let action = pending(db, id, &nonce, now)?;
+            .transact(context, move |db| {
+                let mut action = pending(db, id, &nonce, now)?;
+                action.approval.check_stop(action.requester, by, level)?;
+                action.state = change(db, id, action.state, ActionEvent::Cancel, now)?;
+                let mut step = "action.cancel";
                 if action.requester != by {
-                    return Err(Error::new(ErrorKind::NotAllowed, "cancelling an action")
-                        .told("Only the person who asked for this can cancel it."));
+                    step = "action.reject";
+                    action.rejected_by = Some(by);
+                    db.execute(
+                        "UPDATE pending_actions SET rejected_by = ?2 WHERE id = ?1",
+                        params![id.get(), to_db(by.get())],
+                    )
+                    .context(context)?;
                 }
-                change(db, id, action.state, ActionEvent::Cancel, now)?;
-                record(db, now, Some(by), id, "action.cancel", "cancelled")
-                    .context("cancelling an action")
+                let state = action.state.as_str();
+                record(db, now, Some(by), (id, &action.tool), step, state).context(context)?;
+                Ok(action)
             })
             .await
     }
@@ -249,7 +265,7 @@ impl Actions<'_> {
     ) -> Result<ActionState> {
         self.0
             .transact("finishing an action", move |db| {
-                let ActionRecord { id, state, requester, .. } = claimed.0;
+                let ActionRecord { id, state, requester, tool, .. } = claimed.0;
                 let state = change(db, id, state, outcome.event(), now)?;
                 let store = |db: &Connection| {
                     db.execute(
@@ -257,7 +273,8 @@ impl Actions<'_> {
                          WHERE action_id = ?1",
                         params![id.get(), to_ms(now), external_id],
                     )?;
-                    record(db, now, Some(requester), id, "action.execute", state.as_str())
+                    let what = (id, &*tool);
+                    record(db, now, Some(requester), what, "action.execute", state.as_str())
                 };
                 store(db).context("finishing an action")?;
                 Ok(state)
@@ -287,20 +304,20 @@ impl Actions<'_> {
             .transact(context, move |db| {
                 let find = || {
                     db.prepare(
-                        "SELECT id FROM pending_actions
+                        "SELECT id, tool FROM pending_actions
                          WHERE state = ?1 AND (state = 'executing' OR expires_at <= ?2)",
                     )?
                     .query_map(params![from.as_str(), to_ms(now)], |row| {
-                        row.get(0).map(ActionId::new)
+                        Ok((ActionId::new(row.get(0)?), row.get(1)?))
                     })?
-                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .collect::<rusqlite::Result<Vec<(ActionId, String)>>>()
                 };
-                let ids = find().context(context)?;
-                for id in &ids {
-                    let state = change(db, *id, from, event, now)?;
-                    record(db, now, None, *id, "action.close", state.as_str()).context(context)?;
+                let found = find().context(context)?;
+                for (id, tool) in &found {
+                    let state = change(db, *id, from, event, now)?.as_str();
+                    record(db, now, None, (*id, tool), "action.close", state).context(context)?;
                 }
-                Ok(ids)
+                Ok(found.into_iter().map(|(id, _)| id).collect())
             })
             .await
     }
@@ -350,7 +367,7 @@ fn load(db: &Connection, id: ActionId) -> rusqlite::Result<Option<ActionRecord>>
     let action = db
         .query_row(
             "SELECT requester_id, tool, target, parameters, approval, state, expires_at, key,
-                    card_channel_id, card_message_id, files
+                    card_channel_id, card_message_id, files, rejected_by
              FROM pending_actions WHERE id = ?1",
             [id.get()],
             |row| read(row, id),
@@ -381,6 +398,7 @@ fn read(row: &Row<'_>, id: ActionId) -> rusqlite::Result<ActionRecord> {
         approval: serde_json::from_value(json(4)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
         state: ActionState::parse(&state).ok_or(rusqlite::Error::InvalidQuery)?,
         approvers: Vec::new(),
+        rejected_by: row.get::<_, Option<i64>>(11)?.map(|id| UserId::new(from_db(id))),
         files: row.get(10)?,
         expires_at: from_ms(row.get(6)?)?,
         key: row.get(7)?,
@@ -398,11 +416,11 @@ fn record(
     db: &Connection,
     now: Timestamp,
     actor: Option<UserId>,
-    id: ActionId,
-    what: &'static str,
+    (id, tool): (ActionId, &str),
+    step: &'static str,
     outcome: &'static str,
 ) -> rusqlite::Result<()> {
-    audit::insert(db, now, actor, what, ("action", id.get()), outcome)
+    audit::insert_action(db, now, actor, step, (id, known_tool(tool)), outcome)
 }
 
 #[cfg(test)]

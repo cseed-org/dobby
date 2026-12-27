@@ -64,11 +64,64 @@ async fn a_wrong_nonce_a_stranger_and_a_late_press_do_nothing() {
     assert_eq!(approve(&store, &wrong, ASKER, 2).await.unwrap_err().kind(), ErrorKind::NotFound);
     assert_eq!(approve(&store, &card, OFFICER, 2).await.unwrap_err().kind(), ErrorKind::NotAllowed);
     assert_eq!(approve(&store, &card, ASKER, 100).await.unwrap_err().kind(), ErrorKind::Expired);
-    let cancel = |by| store.actions().cancel(card.id, card.nonce.clone(), by, at(3));
-    assert!(cancel(OFFICER).await.is_err());
-    cancel(ASKER).await.unwrap();
+    let level = AccessLevel::Leadership;
+    let cancel = |by| store.actions().cancel(card.id, card.nonce.clone(), by, level, at(3));
+    assert_eq!(cancel(OFFICER).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+    assert_eq!(cancel(ASKER).await.unwrap().rejected_by, None);
     assert!(approve(&store, &card, ASKER, 4).await.is_err());
     assert!(!format!("{card:?}").contains(card.nonce.as_str()));
+}
+
+#[tokio::test]
+async fn an_officer_rejects_what_needs_two_until_it_runs() {
+    let (store, _folder) = store();
+    let two = ApprovalRule::RequesterAndSecond(AccessLevel::Officer);
+    let mut post = action(two);
+    post.tool = "post_to_linkedin".into();
+    let reject = |card: &ProposedAction, level| {
+        store.actions().cancel(card.id, card.nonce.clone(), OFFICER, level, at(3))
+    };
+    let card = store.actions().propose(post.clone(), at(1)).await.unwrap();
+    let refused = reject(&card, AccessLevel::Member).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::NotAllowed);
+    let rejected = reject(&card, AccessLevel::Officer).await.unwrap();
+    assert_eq!((rejected.state, rejected.rejected_by), (ActionState::Cancelled, Some(OFFICER)));
+    assert_eq!(store.actions().get(card.id).await.unwrap().unwrap().rejected_by, Some(OFFICER));
+    assert!(approve(&store, &card, ASKER, 4).await.is_err());
+    let log = store.audit().latest(1).await.unwrap().remove(0);
+    assert_eq!((&*log.action, log.actor), ("action.reject", Some(OFFICER)));
+
+    let card = store.actions().propose(post, at(1)).await.unwrap();
+    approve(&store, &card, ASKER, 2).await.unwrap();
+    let Ok(Approval::Claimed(claimed)) = approve(&store, &card, OFFICER, 2).await else { panic!() };
+    let running = reject(&card, AccessLevel::Officer).await.unwrap_err();
+    assert_eq!(running.kind(), ErrorKind::Conflict);
+    store.actions().finish(claimed, ActionOutcome::Done, None, at(3)).await.unwrap();
+    let done = reject(&card, AccessLevel::Officer).await.unwrap_err();
+    assert_eq!(done.kind(), ErrorKind::Conflict);
+}
+
+#[tokio::test]
+async fn every_step_is_logged_with_the_programs_own_name_of_the_tool() {
+    let (store, _folder) = store();
+    let actions = store.actions();
+    for (tool, logged) in [("share_document", Some("share_document")), ("the secret party", None)] {
+        let new = || NewAction { tool: tool.into(), ..action(ApprovalRule::Requester) };
+        let done = actions.propose(new(), at(1)).await.unwrap();
+        let Ok(Approval::Claimed(claimed)) = approve(&store, &done, ASKER, 2).await else {
+            panic!()
+        };
+        actions.finish(claimed, ActionOutcome::Done, None, at(3)).await.unwrap();
+        let skipped = actions.propose(new(), at(1)).await.unwrap();
+        let level = AccessLevel::Officer;
+        actions.cancel(skipped.id, skipped.nonce, ASKER, level, at(3)).await.unwrap();
+        actions.propose(new(), at(1)).await.unwrap();
+        actions.expire(at(200)).await.unwrap();
+        // Three proposed, then approved, carried out, cancelled and closed.
+        let log = store.audit().latest(7).await.unwrap();
+        assert!(log.iter().all(|entry| entry.tool.as_deref() == logged), "{log:?}");
+        assert_eq!(log.iter().filter(|entry| entry.action == "action.propose").count(), 3);
+    }
 }
 
 #[tokio::test]
@@ -134,7 +187,8 @@ async fn content_is_forgotten_however_it_ended() {
     }
     approve(&store, &cards[2], ASKER, 2).await.unwrap();
     actions.recover(at(3)).await.unwrap();
-    actions.cancel(cards[3].id, cards[3].nonce.clone(), ASKER, at(3)).await.unwrap();
+    let level = AccessLevel::Officer;
+    actions.cancel(cards[3].id, cards[3].nonce.clone(), ASKER, level, at(3)).await.unwrap();
     actions.expire(at(100)).await.unwrap();
     let mut states = vec![];
     actions.forget_content(at(101)).await.unwrap();
@@ -158,7 +212,7 @@ async fn old_content_leaves_the_files_and_waiting_content_stays() {
     let (store, folder) = store();
     let actions = store.actions();
     let old = actions.propose(action(ApprovalRule::Requester), at(1)).await.unwrap();
-    actions.cancel(old.id, old.nonce, ASKER, at(2)).await.unwrap();
+    actions.cancel(old.id, old.nonce, ASKER, AccessLevel::Officer, at(2)).await.unwrap();
     assert_eq!(actions.forget_content(at(2)).await.unwrap(), 0, "not old enough");
     assert_eq!(actions.forget_content(at(3)).await.unwrap(), 1);
     assert_eq!(actions.forget_content(at(3)).await.unwrap(), 0, "once");

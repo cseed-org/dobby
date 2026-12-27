@@ -5,6 +5,7 @@
 
 use crate::{
     App, Caller, Feature,
+    app::SENT_A_DM,
     command::{Answer, ButtonCall, ButtonHandler, ButtonSpec, FormCall},
     jobs::{JobHandler, JobSpec, Runner, When},
     tool::Effect,
@@ -32,6 +33,7 @@ pub const APPROVALS_CHANNEL: Setting<Option<ChannelId>> =
 const NAME: &str = "confirmations";
 const APPROVE: &str = "approve";
 const EDIT: &str = "edit";
+/// Only the label says "Reject" on a card for two: there, "Skip" would read as "not me".
 const SKIP: &str = "skip";
 
 /// Whoever pressed the button is being told right now, so the job leaves it alone.
@@ -90,7 +92,8 @@ impl App {
         let proposed = self.propose_with(tool, caller, arguments, files).await?;
         let sent = send_card(self, &proposed.action, proposed.card, to, caller, None).await?;
         Ok(match (to, caller.guild) {
-            (Destination::Person(_), Some(_)) => Message::new("I sent you a DM to confirm it."),
+            // The same as when it can't be asked for: the difference would show others what exists.
+            (Destination::Person(_), Some(_)) => Message::new(SENT_A_DM),
             // Where it is, not where it was meant to go: a thread may have taken no messages.
             (Destination::Channel(_), guild) if sent.channel != caller.answered_in() => {
                 let answer =
@@ -274,7 +277,7 @@ async fn send_part(
 /// Cancels it for its requester, who is told by the caller of this.
 async fn withdraw(app: &App, id: ActionId, nonce: Nonce, requester: UserId) -> Result<()> {
     let actions = app.services.store.actions();
-    actions.cancel(id, nonce, requester, app.now()).await?;
+    actions.cancel(id, nonce, requester, AccessLevel::Guest, app.now()).await?;
     actions.told(id, app.now()).await
 }
 
@@ -293,10 +296,14 @@ fn waiting(app: &App, action: &ActionRecord, nonce: &Nonce) -> Result<Message> {
     let text = match (action.approval, &action.approvers[..]) {
         (ApprovalRule::Requester, _) => "**Shall I?**".to_owned(),
         (ApprovalRule::RequesterAndSecond(_), []) => {
-            format!("**Shall I?** <@{requester}> confirms first, then a second officer.")
+            format!(
+                "**Shall I?** <@{requester}> confirms first, then a second officer. Any officer can reject it."
+            )
         }
         (ApprovalRule::RequesterAndSecond(_), _) => {
-            format!("<@{requester}> confirmed. **A second officer has to approve it too.**")
+            format!(
+                "<@{requester}> confirmed. **A second officer has to approve it too.** Any officer can reject it."
+            )
         }
     };
     let ends = action.expires_at.as_second();
@@ -311,7 +318,8 @@ fn waiting(app: &App, action: &ActionRecord, nonce: &Nonce) -> Result<Message> {
     if fields(app, action)?.is_some() {
         message = message.button(button(EDIT, "Edit", ButtonStyle::Secondary)?);
     }
-    Ok(message.button(button(SKIP, "Skip", ButtonStyle::Secondary)?))
+    let label = if action.approval == ApprovalRule::Requester { "Skip" } else { "Reject" };
+    Ok(message.button(button(SKIP, label, ButtonStyle::Secondary)?))
 }
 
 fn fields(app: &App, action: &ActionRecord) -> Result<Option<Vec<dobby_core::form::Field>>> {
@@ -355,7 +363,18 @@ impl ButtonHandler for Card {
             APPROVE => match actions.approve(id, nonce.clone(), user, level, now).await? {
                 Approval::NeedsSecond => {
                     let action = actions.pending(id, nonce.clone(), now).await?;
-                    Ok(waiting(app, &action, &nonce)?.into())
+                    let card = waiting(app, &action, &nonce)?;
+                    if let Err(error) = app.services.discord.edit(call.message, &card).await {
+                        tracing::warn!(%error, "a card could not be changed");
+                        return Ok(card.into());
+                    }
+                    // Someone may have ended it meanwhile, and this just covered what their press showed.
+                    match actions.get(id).await? {
+                        Some(now) if now.state.is_final() => {
+                            Ok(about(id, how_it_ended(&now, now.state)).into())
+                        }
+                        _ => Ok(Answer::Handled),
+                    }
                 }
                 Approval::Claimed(claimed) => {
                     let action = claimed.action().clone();
@@ -374,9 +393,18 @@ impl ButtonHandler for Card {
                 }
             },
             SKIP => {
-                actions.cancel(id, nonce, user, now).await?;
-                actions.told(id, now).await?;
-                Ok(about(id, ended(ActionState::Cancelled)).into())
+                let action = actions.cancel(id, nonce, user, level, now).await?;
+                let tell = async {
+                    if action.requester != user {
+                        tell_requester(app, &action, action.state).await?;
+                    }
+                    actions.told(id, now).await
+                };
+                if let Err(error) = tell.await {
+                    // The job tries again.
+                    tracing::warn!(action = %id, %error, "a requester was not told yet");
+                }
+                Ok(about(id, how_it_ended(&action, action.state)).into())
             }
             _ => Err(unknown_card()),
         }
@@ -452,6 +480,16 @@ fn ended(state: ActionState) -> Message {
     })
 }
 
+/// The same, with who rejected it.
+fn how_it_ended(action: &ActionRecord, state: ActionState) -> Message {
+    match action.rejected_by {
+        Some(by) if state == ActionState::Cancelled => {
+            Message::new(format!("<@{by}> rejected this, so nothing was changed."))
+        }
+        _ => ended(state),
+    }
+}
+
 /// Shows the result on the card. If someone else gave the last approval, the requester gets a DM.
 /// What fails here is tried again by the job.
 async fn show_end(
@@ -489,7 +527,7 @@ fn is_in_dm(action: &ActionRecord) -> bool {
 /// Someone whose DMs are closed is not told.
 async fn tell_requester(app: &App, action: &ActionRecord, state: ActionState) -> Result<()> {
     let news = Message::new(format!("About request {}, which you made: ", action.id));
-    let news = news.append(ended(state));
+    let news = news.append(how_it_ended(action, state));
     let news = match action.card {
         Some(card) if !is_in_dm(action) => {
             news.then(format!("\nThe card is in <#{}>.", card.channel))
@@ -524,7 +562,12 @@ impl JobHandler for TellEnded {
 async fn tell_end(app: &App, action: &ActionRecord) -> Result<()> {
     let mut is_told = false;
     if let Some(card) = action.card {
-        match app.services.discord.edit(card, &about(action.id, ended(action.state))).await {
+        match app
+            .services
+            .discord
+            .edit(card, &about(action.id, how_it_ended(action, action.state)))
+            .await
+        {
             // The card was deleted, or Dobby can't see it any more.
             Err(error) if error.kind().may_pass() => return Err(error),
             // An edit notifies nobody. That is enough only if nothing happened.
