@@ -29,17 +29,24 @@ assert!(discord.unexpected().is_empty());
 - **What people see:** `seen_by(person, channel)` follows Discord's permissions and includes that person's private answers.
   `written_by_dobby()` is everything Dobby said to anyone.
 - **What leaves the machine:** `SimulatedModel::requests()` has every request's whole body.
+- **The dashboard:** `SimulatedDashboard` starts empty. Add officers, events and meetings, change them with `edit` as someone
+  does on the dashboard, and look with `record` and `writes()`. It keeps the dashboard's rules: who may see a request, what
+  changed since Dobby read it, and one change per key.
 - **Failures:** `fail_next` gives one request a rate limit, a status, or an answer that gets lost after the request took
   effect. `drop_connection` breaks the gateway but keeps the session; `go_down` loses what happens until `come_back`.
 - **Time:** give `SimulatedDiscord::set_time` and `DobbyProcess::set_time` the same time, Discord first. The second returns
   when all scheduled work that is due has ended.
+  Whether a connected service answers is remembered for a minute of real time, so moving the clock does not ask it again.
+  Wait for the answer to a command, a button or a form before you move the clock: it can be answered for only 15 minutes.
 - **That Dobby did not answer:** an answer comes a moment later, so a check right after `post` proves nothing. Call
-  `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered all it heard. Dobby
+  `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered every message so far. Dobby
   never hears messages that Discord wrote itself, or what was posted while it was off: post an ordinary message afterwards
   and wait for that one. For a command, a button or a form, wait for its `answer`.
+- **Files:** `files(message)` has what Dobby uploaded. As in Discord, a file's address ends after a day: read the message again
+  to get a new one.
 - **`unexpected()`** lists what only a mistake of Dobby's can cause, such as a message that is too long or a second answer to
   a command. End each test with a check that it is empty. Does the test provoke such a refusal? Announce it with
-  `expect_refusal(code)`. What people can cause, such as closed DMs or missing permissions, is not in it.
+  `expect_refusal(method, path, code)`. What people can cause, such as closed DMs or missing permissions, is not in it.
 
 The simulated Discord follows Discord's documentation and twilight's types. It leaves out sharding, voice, compression, and
 rate limits that no test asked for.

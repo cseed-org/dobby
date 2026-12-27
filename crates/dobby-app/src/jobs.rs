@@ -121,8 +121,8 @@ impl Drop for Answer {
 }
 
 /// With simulated time, tells a test in a file up to when all scheduled work is done: how many times
-/// it reported, the time, and the last message that Dobby heard. It reports only while Dobby answers
-/// nobody.
+/// it reported, the time, and the last message that Dobby heard. It reports only while no answer to a
+/// message is under way. Commands, buttons and forms are not counted.
 ///
 /// For each report the everyday runner looks first, because looking can add jobs for the other: it
 /// plans the schedules and tries missed changes again. The model's runner looks after it. Both look

@@ -17,7 +17,7 @@ use twilight_model::{
     },
     channel::{ChannelType, message::AllowedMentions},
     gateway::payload::incoming::GuildCreate,
-    http::interaction::InteractionResponse,
+    http::{attachment::Attachment, interaction::InteractionResponse},
     id::{Id, marker::ApplicationMarker},
 };
 
@@ -366,12 +366,18 @@ async fn a_mistake_of_dobbys_is_unexpected_unless_the_test_said_so() {
     let noted = discord.unexpected();
     assert!(noted.len() == 1 && noted[0].contains("50035"), "{noted:?}");
 
-    discord.expect_refusal(50035);
+    discord.expect_refusal("POST", "/messages", 50035);
     assert!(discord.unexpected()[1].contains("never came"));
+    let wrong = json!([{"name": "Not A Name", "description": "Synthetic"}]);
+    let application = client(&discord).current_user_application().await.unwrap();
+    let commands = format!("applications/{}/commands", application.model().await.unwrap().id);
+    assert_eq!(send(&discord, "PUT", &commands, &wrong).await, 50035);
+    let noted = [&noted[..], &discord.unexpected()[1..2]].concat();
+    assert!(noted[1].starts_with("PUT"), "the same code for another request: {noted:?}");
     assert_eq!(send(&discord, "POST", &path, &too_long).await, 50035);
     assert_eq!(discord.unexpected(), noted, "the expected one is left out");
     assert_eq!(send(&discord, "POST", &path, &too_long).await, 50035);
-    assert_eq!(discord.unexpected().len(), 2, "only one was expected");
+    assert_eq!(discord.unexpected().len(), 3, "only one was expected");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -388,6 +394,83 @@ async fn a_nonce_stops_a_repeat_for_some_minutes() {
     assert_eq!(send(&discord, "POST", &path, &short).await, 0);
     assert_eq!(discord.written_by_dobby().len(), 2);
     assert_eq!(send(&discord, "POST", &path, &body(&"n".repeat(26))).await, 50035);
+    for expected in [3, 4] {
+        let without = json!({"content": "again", "enforce_nonce": true});
+        assert_eq!(send(&discord, "POST", &path, &without).await, 0);
+        assert_eq!(discord.written_by_dobby().len(), expected, "nothing to compare");
+    }
+}
+
+/// Reads a file at its address, as Dobby does: without the token.
+async fn download(url: &str) -> Option<Vec<u8>> {
+    let response = reqwest::get(url).await.unwrap();
+    if response.status() != 200 {
+        return None;
+    }
+    Some(response.bytes().await.unwrap().to_vec())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_keeps_its_picture_and_the_address_is_read_again_later() {
+    let discord = SimulatedDiscord::start();
+    let http = client(&discord);
+    let channel = id(discord.channel("board"));
+    // More than one request's usual limit, and with the bytes that end a part's header.
+    let picture = [b"\r\n\r\n--".to_vec(), vec![7; 3 << 20]].concat();
+    let file = |name: &str, bytes: &[u8], id| Attachment::from_bytes(name.into(), bytes.into(), id);
+    let first = [file("poster.png", &picture, 0)];
+    let card = http.create_message(channel).content("Post it?").attachments(&first);
+    let card = card.await.unwrap().model().await.unwrap();
+    let sent = &card.attachments[0];
+    assert_eq!(
+        (sent.filename.as_str(), sent.content_type.as_deref()),
+        ("poster.png", Some("image/png"))
+    );
+    assert_eq!(download(&sent.url).await.unwrap(), picture);
+    assert_eq!(download(sent.url.split('?').next().unwrap()).await, None, "it needs its signature");
+
+    http.update_message(channel, card.id).content(Some("Approved")).await.unwrap();
+    discord.set_time("2026-12-28T12:00:00Z");
+    assert_eq!(download(&sent.url).await, None, "an address ends");
+    let again = async || http.message(channel, card.id).await.unwrap().model().await.unwrap();
+    let kept = again().await.attachments;
+    assert_eq!((kept.len(), kept[0].id), (1, sent.id), "an edit without files keeps the old ones");
+    assert_eq!(download(&kept[0].url).await.unwrap(), picture);
+
+    let second = [file("second.pdf", b"synthetic", 0)];
+    let edit = || http.update_message(channel, card.id);
+    edit().attachments(&second).keep_attachment_ids(&[sent.id]).await.unwrap();
+    assert_eq!(again().await.attachments.len(), 2);
+    edit().attachments(&second).await.unwrap();
+    let names: Vec<_> = again().await.attachments.into_iter().map(|file| file.filename).collect();
+    assert_eq!(names, ["second.pdf"], "files that a list leaves out are removed");
+    assert_eq!(discord.unexpected(), [""; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_have_limits_and_a_file_is_enough_for_a_message() {
+    let discord = SimulatedDiscord::start();
+    let http = client(&discord);
+    let channel = id(discord.channel("board"));
+    let file = |size| [Attachment::from_bytes("a.png".into(), vec![0; size], 0)];
+    let send_file = async |size| {
+        let result = http.create_message(channel).attachments(&file(size)).await;
+        result.map(|_| ())
+    };
+    send_file(20 << 20).await.unwrap();
+    let card = MessageId::new(discord.written_by_dobby()[0].at.message.get());
+    discord.expect_refusal("POST", "/messages", 40005);
+    assert_eq!(code(send_file((20 << 20) + 1).await), 40005);
+
+    let path = format!("channels/{channel}/messages/{card}");
+    for (body, expected) in
+        [(json!({"attachments": [{"id": "5"}]}), 50035), (json!({"attachments": []}), 50006)]
+    {
+        discord.expect_refusal("PATCH", "/messages/", expected);
+        assert_eq!(send(&discord, "PATCH", &path, &body).await, u64::from(expected), "{body}");
+    }
+    assert_eq!(discord.files(card).len(), 1);
+    assert_eq!(discord.unexpected(), [""; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -556,13 +639,16 @@ async fn a_command_with_a_private_answer_that_comes_later() {
     answers.create_response(got.id, &got.token, &wait).await.unwrap();
     assert_eq!(code(answers.create_response(got.id, &got.token, &wait).await), 40060);
     assert_eq!(discord.seen_by(sam, channel)[0].text, "(thinking)");
-    answers.update_response(&got.token).content(Some("done")).await.unwrap().model().await.unwrap();
+    let receipt = [Attachment::from_bytes("copy.png".into(), b"synthetic".into(), 0)];
+    let done = answers.update_response(&got.token).content(Some("done")).attachments(&receipt);
+    done.await.unwrap().model().await.unwrap();
     let seen = blocking({
         let discord = discord.clone();
         move || discord.answer(asked)
     });
     let seen = seen.await;
     assert_eq!((seen.text.as_str(), seen.private_to), ("done", Some(sam)));
+    assert_eq!(discord.files(seen.at.message)["copy.png"], b"synthetic");
     assert!(discord.seen_by(robin, channel).is_empty());
     let history = http.channel_messages(id(channel)).await.unwrap().models().await.unwrap();
     assert!(history.is_empty(), "nobody can read a private answer later");
@@ -604,7 +690,7 @@ async fn a_button_opens_a_form_and_the_form_changes_the_message() {
     let callback = format!("interactions/{}/{}/callback", got.id, got.token);
     for parts in [vec![part("Text"); 6], vec![part(&"x".repeat(46))], vec![part("a"), part("b")]] {
         let bad = json!({"custom_id": "x", "title": "Edit", "components": parts});
-        discord.expect_refusal(50035);
+        discord.expect_refusal("POST", "/callback", 50035);
         assert_eq!(
             send(&discord, "POST", &callback, &json!({"type": 9, "data": bad})).await,
             50035
@@ -618,10 +704,13 @@ async fn a_button_opens_a_form_and_the_form_changes_the_message() {
     assert_eq!((data.custom_id.as_str(), data.components.len()), ("card:save:1", 2));
     assert!(format!("{:?}", data.components).contains("Better"));
 
-    let update = response(json!({"type": 7, "data": {"content": "Posted", "components": []}}));
+    let mut update = response(json!({"type": 7, "data": {"content": "Posted", "components": []}}));
+    let poster = Attachment::from_bytes("poster.png".into(), b"synthetic".into(), 3);
+    update.data.as_mut().unwrap().attachments = Some(vec![poster]);
     answers.create_response(got.id, &got.token, &update).await.unwrap();
     let seen = discord.answer(sent);
     assert_eq!((seen.at.message, seen.text.as_str()), (card, "Posted"));
+    assert_eq!(discord.files(card)["poster.png"], b"synthetic");
     assert!(seen.buttons.is_empty() && seen.is_edited && seen.private_to.is_none());
     assert_eq!(discord.unexpected(), [""; 0]);
 }
