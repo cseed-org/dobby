@@ -18,6 +18,7 @@ dobby-store.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
 reqwest.workspace = true
+rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -28,6 +29,9 @@ twilight-gateway.workspace = true
 twilight-http.workspace = true
 twilight-model.workspace = true
 url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 dobby-testkit.workspace = true

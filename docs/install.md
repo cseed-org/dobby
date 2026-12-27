@@ -12,19 +12,53 @@ Dobby runs as one container. You download a ready-made image, for a Raspberry Pi
 
 | What | Where it comes from |
 | --- | --- |
-| A Raspberry Pi 5, or another 64-bit Linux machine | It must stay on and have internet access |
-| Docker with Compose v2 | [Docker's guide for Debian](https://docs.docker.com/engine/install/debian/), which also fits 64-bit Raspberry Pi OS. `docker compose version` must print 2 or higher |
-| Swap that never reaches the disk | Raspberry Pi OS needs a change for this: see [Swap](#swap) |
-| A Discord bot token | [Discord Developer Portal](https://discord.com/developers/applications): create an application, open **Bot**, copy the token and turn on **Message Content Intent** |
-| A Discord server where you may add bots | `setup` prints the link that invites Dobby to it |
+| A Raspberry Pi 5 with 64-bit Raspberry Pi OS, or another 64-bit Linux machine | It must stay on and have internet access |
+| A Discord account that has **Manage Server** in the club's server | `setup` explains how to make the bot's account, and prints the link that adds it to the server |
 | The address and key of a model endpoint | The club's language model runs on [Modal](https://modal.com), a hosting service; ask a maintainer. Any other OpenAI-compatible endpoint works too |
-| A Dobby token for the officer dashboard | An admin creates it in the [officer dashboard](https://github.com/cseed-org/officer-dashboard) |
+| The address of the [officer dashboard](https://github.com/cseed-org/officer-dashboard) and a token for Dobby | A dashboard admin creates the token, with all three `dobby` permissions and no end date: see [who should do it](#who-creates-the-dashboard-token). If the dashboard is behind Cloudflare Access, also ask for the client ID and secret of its service token |
 | Optional: a [Composio](https://composio.dev) key and a Luma key | Only for the [connections](configuration.md#connections) that use them. You can add them later |
 
-To record meetings in person, you also need an HTTPS address for Dobby's site, because browsers allow the microphone only
-over HTTPS. A subdomain on the dashboard's Cloudflare Tunnel is the simplest.
+Dobby's page, where admins choose its settings and officers record meetings, needs an HTTPS address of its own. Without one
+Dobby still answers in Discord, but remembers no channel. [Give the page an address](#give-dobbys-page-an-address) has the steps.
 
-**To fill in** (hardening stage): memory and storage needed, and the steps for that subdomain.
+**To fill in** (hardening stage): memory and storage needed.
+
+## Prepare the machine
+
+These steps start at a fresh 64-bit Raspberry Pi OS (Bookworm or newer). Open a terminal and copy the blocks in order. On
+another Linux, follow [Docker's guide](https://docs.docker.com/engine/install/) instead of step 2. If `docker compose version`
+already prints 2 or higher, go on with step 3.
+
+1. Install what the next steps need:
+
+   ```sh
+   sudo apt update
+   sudo apt install -y git ca-certificates curl
+   ```
+
+2. Install Docker from Docker's own packages ([its guide for Debian](https://docs.docker.com/engine/install/debian/) explains them):
+
+   ```sh
+   sudo install -m 0755 -d /etc/apt/keyrings
+   sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+   sudo chmod a+r /etc/apt/keyrings/docker.asc
+   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list
+   sudo apt update
+   sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+   ```
+
+3. Allow yourself to use Docker. Whoever is in this group is as powerful as root on this machine.
+
+   ```sh
+   sudo usermod -aG docker $USER
+   ```
+
+4. Keep memory off the disk: do the steps under [Swap](#swap). They end with a restart, which step 3 needs too.
+5. After the restart, this must print 2 or higher:
+
+   ```sh
+   docker compose version
+   ```
 
 ## Install and start
 
@@ -35,20 +69,68 @@ docker compose run --rm dobby setup
 docker compose up -d
 ```
 
-`setup` asks for the values above and checks each one as you enter it. It writes the secrets to files, not to environment
-variables. If you stop halfway, run it again and it continues where you were. Run it again too when you want to
-add or change a key. Never enter a key on Dobby's page.
+`setup` goes through seven parts, tries each value for real and saves it as soon as it works:
+
+| Part | It asks for |
+| --- | --- |
+| Discord bot | The bot's token. It shows where to click to get one, and waits until **Message Content Intent** is on |
+| Discord server | Which of the bot's servers is Dobby's. If it isn't in the right one yet, `setup` prints the link that adds it |
+| Language model | Its address and key, and which model if there are several. It tries [what Dobby needs from it](configuration.md#the-model). A model that is asleep can take a few minutes to answer |
+| Officer dashboard | Its address and Dobby's token, and the service token if it is behind Cloudflare Access |
+| Dobby's page | Its HTTPS address. Press Enter to do this later |
+| Composio, Luma | Their keys. Press Enter if you don't use them. Later, `setup composio` or `setup luma` can change or remove one |
+
+What you paste as a key or token stays hidden. `setup` writes them to files that only Dobby can read; [Configuration](configuration.md)
+lists the files. If you stop halfway, run it again: it continues where you were, and names what is still missing in Discord.
+
+To change one value later, name its part (`discord`, `server`, `model`, `dashboard`, `page`, `composio` or `luma`), then restart Dobby:
+
+```sh
+docker compose run --rm dobby setup model
+docker compose restart
+```
+
+Never enter a key on Dobby's page: it never asks for one.
+
+> [!WARNING]
+> Use a Discord application of its own for Dobby 1.0, also for a trial. It can't share one with the old Python bot: Dobby 1.0
+> empties the server's list of commands, and both would answer every message. Never run two Dobbys with one token either:
+> they answer everything twice.
+
+The link gives the bot only what it needs: View Channels, Send Messages, Send Messages in Threads, Read Message History,
+Create Public Threads and Manage Threads. Keep the bot out of a channel by removing its **View Channel** permission there.
 
 Then open **Dobby** in the officer dashboard's sidebar. Choose the channels Dobby may remember and where the weekly digest
 goes. Until you choose a channel, Dobby remembers none. [Configuration](configuration.md) covers the rest. In Discord,
 `/help` lists what you can ask.
 
-When someone asks Dobby something in a channel, it answers in a thread on their message. For that it needs **Create Public
-Threads** and **Send Messages in Threads**, besides **View Channel**, **Send Messages** and **Read Message History**. Where
-it may not start a thread, it answers in the channel.
+When someone asks Dobby something in a channel, it answers in a thread on their message. Where it lacks **Create Public
+Threads** or **Send Messages in Threads**, it answers in the channel.
 
-**To fill in** (setup stage): the exact questions, the other Discord permissions, where the files go, and how to
-restore a backup during setup.
+### Who creates the dashboard token
+
+Choose an admin who
+
+- **stays in the club:** the token stops working when they are no longer an admin.
+- **doesn't usually approve purchases, and isn't the club's only owner:** whoever created the token can't approve or settle
+  purchases that are made through Dobby.
+
+### Give Dobby's page an address
+
+Dobby listens on port 8080 of its own machine only. A tunnel or proxy gives it an HTTPS address. If the dashboard uses a
+Cloudflare Tunnel, add a subdomain **of the same domain**, such as `dobby.example.org` next to `dashboard.example.org`: browsers
+then treat the two as one site, and the sign-in works inside the dashboard.
+
+1. In Cloudflare's dashboard, open the tunnel and add a published application (a public hostname).
+2. Enter the subdomain and domain. As the service, choose HTTP and `localhost:8080` if the tunnel runs on Dobby's machine.
+   A tunnel that runs in a container can't reach that address: put it on Dobby's Docker network and use `dobby:8080`.
+3. Don't put Cloudflare Access in front of it. Officers sign in through the dashboard.
+4. Tell Dobby, and restart it:
+
+   ```sh
+   docker compose run --rm dobby setup page
+   docker compose restart
+   ```
 
 ## Check it
 
@@ -56,15 +138,39 @@ restore a backup during setup.
 docker compose run --rm dobby doctor
 ```
 
-`doctor` tests each part, says what is wrong and how to fix it. It can also list its checks or run just one. If
-you are still stuck, see [Support](../SUPPORT.md).
+`doctor` tries each part and prints one line for it: `ok`, `unused`, `WARNING` (Dobby works, but not all of it) or `BROKEN`,
+with the fix. It also asks the model, which wakes one that is asleep: that can take minutes, and cost a little. `doctor --list` lists the checks, and `doctor swap` does only that one. If you are still stuck, see
+[Support](../SUPPORT.md).
 
 ### Swap
 
 When memory runs short, Linux can move parts of it to disk, which is called swap. A recording must never end up there, so
 `doctor` fails if swap is on a disk, even if you don't record. Raspberry Pi OS uses the disk by default.
 
-**To fill in** (hardening stage): the tested change for Raspberry Pi OS.
+**A new Raspberry Pi OS** has the `rpi-swap` package. Keep swap in compressed memory only, and restart:
+
+```sh
+sudo mkdir -p /etc/rpi/swap.conf.d
+printf '[Main]\nMechanism=zram\n' | sudo tee /etc/rpi/swap.conf.d/80-dobby.conf
+sudo reboot
+```
+
+This also removes the old swap file. The setting is from the package's
+[manual](https://github.com/raspberrypi/rpi-swap/blob/HEAD/man/man5/swap.conf.5).
+
+**An older Raspberry Pi OS** has `dphys-swapfile`, which turns swap on at every start. If
+`systemctl status dphys-swapfile` finds it, turn that off, and restart:
+
+```sh
+sudo systemctl disable --now dphys-swapfile
+sudo reboot
+```
+
+**On another Linux**, turn swap off with `sudo swapoff -a` and remove its line from `/etc/fstab`.
+
+Once Dobby is installed, run `docker compose run --rm dobby doctor swap` after a restart: some systems turn swap on again.
+
+**To fill in** (hardening stage): a test of these commands on a Raspberry Pi 5.
 
 ## Update
 
@@ -77,7 +183,9 @@ docker compose pull
 docker compose up -d
 ```
 
-**To fill in** (hardening stage): where backups go, how to restore one, and how to go back a version.
+[Backups](configuration.md#backups) says where the backup is and how to restore it.
+
+**To fill in** (hardening stage): how to go back a version.
 
 ## Move from the Python version
 

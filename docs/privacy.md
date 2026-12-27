@@ -39,7 +39,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
 | Log of actions | Who did what and when, never the content |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
-| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. They stay until an admin deletes them |
+| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
 
 **To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
 
@@ -101,7 +101,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 - Whoever proposed a task sees whether you answered, what you said, and whether Dobby can DM you.
 - If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see. The chat of a voice
-  channel is left out, unless the digest is posted in that channel.
+  channel is left out, unless the digest is posted in that channel. It names the club's events only if everyone who can see
+  its channel is an officer, except where someone wrote one into a task's title.
   It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
   with `/task`, or at a meeting recorded in person is not in it.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
@@ -133,8 +134,8 @@ This describes how Dobby works. It is not legal advice.
 - **Search:** a deleted message, or what you edited out, can't be found any more at once. Single words of it can stay
   inside the search index's file, unreadable through Dobby, until the index is made again: within ten minutes, or at the
   next start.
-- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
-  that backup brings them back and turns the channel on again, so turn it off again right after the restore.
+- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. `restore` lists
+  such channels, and brings them back only if the admin says so. Otherwise it removes what was made from them.
 
 **A private thread that Dobby was removed from:** no answer uses it any more, but its messages can stay in the database for
 up to 90 days, and its summaries and decisions until an admin turns the channel off.

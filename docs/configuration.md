@@ -25,14 +25,48 @@ In the container, everything is in the `data` volume, at `/data`:
 
 ## Backups
 
-`docker compose run --rm dobby backup` copies the database while Dobby runs, and never replaces a file. A backup leaves out
+`docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the
+last five there and deletes older ones when it makes a new one, because an old backup still holds what was forgotten since. To put
+the copy on the machine itself, or on another one, write it to a file there that only you can read:
+
+```sh
+(umask 077; docker compose run --rm -T dobby backup - > dobby-backup.sqlite3)
+```
+
+A backup leaves out
 messages and their search index: after a restore, Dobby reads recent messages from Discord again. It doesn't hold the
 secrets or `dobby.toml` either. Keep it private all the same: it has summaries, decisions and tasks, and the exact content of
 actions that wait or ended in the last 30 days, such as posts.
 
+To restore one, stop Dobby first. Give the name that `backup` printed. With a wrong name, `restore` lists the ones there are:
+
+```sh
+docker compose stop
+docker compose run --rm dobby restore dobby-20270115-180000.sqlite3
+docker compose up -d
+```
+
+Or read a file of the machine with `-`:
+
+```sh
+docker compose stop
+docker compose run --rm -T dobby restore - < dobby-backup.sqlite3
+docker compose up -d
+```
+
+If the connection breaks while `restore` asks something, it can go on waiting, and Dobby doesn't start meanwhile. Find its
+container with `docker ps` and end it with `docker stop` and its name.
+
+Dobby backs up what is there now before it replaces it. On a new machine, run `setup` first, then restore.
+
+A backup can hold channels that an admin turned off since. `restore` lists them. With a file from `/data/backups` it asks whether
+to remember them again. With `-` it can't ask, so it stops, and you run it again with `--channels forget`, which also removes
+what was made from them, or `--channels remember`.
+
 After a restore, no approval card from before works, so ask again for what was still waiting. Jobs that were due while Dobby
 was off run, except those that must not happen twice, such as sending a reminder: they are skipped. No reminder is
-sent on the day of the restore.
+sent on the day of the restore. If you restore a backup from before this week's digest and also
+move the digest to a later day of the same week, a second one is posted.
 
 ## On Dobby's page
 
@@ -40,7 +74,7 @@ sent on the day of the restore.
 | --- | --- |
 | Channels Dobby remembers | None. An admin turns on each one, which includes its threads and the last 90 days. Turning one off removes what Dobby remembers of it |
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
-| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can read its channel is an officer. Dobby can't check that yet, so events are left out |
+| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can see its channel is an officer. Drafts and events without a time are left out |
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
 | Channel for what a second officer has to approve, such as public posts | The channel where someone asked. Only a channel that nobody but officers can read can be chosen. If others can read it later, Dobby posts no card and says so |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
@@ -57,6 +91,16 @@ sent on the day of the restore.
 | `"off"`, the default | Tells the server to switch thinking off, in the way that vLLM takes (`enable_thinking`). Models that never think ignore it |
 | `"on"` | A model whose thinking can't be switched off. Dobby leaves room for it, and answers take longer |
 | `"never"` | A server that refuses the switch as an unknown setting, with a model that doesn't think |
+
+The server must be able to call tools and to answer in a given JSON form (`response_format` with a JSON schema). vLLM calls tools
+only if it is started with both of these options:
+
+- `--enable-auto-tool-choice`
+- `--tool-call-parser <parser>`, with the parser for its model, such as `hermes` for Qwen2.5.
+  [vLLM's list](https://docs.vllm.ai/en/latest/features/tool_calling/) has the others.
+
+`setup` tries all this with a few small questions and sets `thinking` itself. `doctor` tries it again, and says what the server
+can't do.
 
 Mention Dobby in a channel with a question, and it answers in a thread on your message. What needs no thought, such as a
 limit that was reached, it says in the channel. To go on, mention it again in that thread: there it

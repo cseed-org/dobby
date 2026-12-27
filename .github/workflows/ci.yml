@@ -234,7 +234,22 @@ jobs:
           code=$(docker inspect "$(docker compose ps -aq dobby)" --format '{{.State.ExitCode}}')
           [[ "$code" == 0 ]] || { echo "::error::exit code $code"; exit 1; }
           docker compose up -d --wait --wait-timeout 60
-          docker compose run --rm dobby doctor
+      # What docs/install.md and docs/configuration.md tell an admin to type.
+      - name: Setup, doctor, backup and restore work as written
+        run: |
+          echo dobby.example.org | docker compose run --rm -T dobby setup page
+          docker compose restart
+          # Nothing is connected here, so it has to find faults, and not crash.
+          if docker compose run --rm -T dobby doctor > doctor.txt; then echo "::error::doctor found nothing"; exit 1; fi
+          cat doctor.txt
+          grep -q '^BROKEN  *discord .*Fix: docker compose run --rm dobby setup' doctor.txt
+          grep -q '^ok  *database' doctor.txt
+          grep -q '^ok  *files' doctor.txt
+          docker compose run --rm -T dobby backup - > dobby-backup.sqlite3
+          if docker compose run --rm -T dobby restore - < dobby-backup.sqlite3; then echo "::error::restored under a running Dobby"; exit 1; fi
+          docker compose stop
+          docker compose run --rm -T dobby restore - < dobby-backup.sqlite3
+          docker compose up -d --wait --wait-timeout 60
       - if: failure()
         run: docker compose logs --tail 100
       - if: always()

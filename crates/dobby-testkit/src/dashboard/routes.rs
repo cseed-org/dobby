@@ -101,7 +101,7 @@ pub struct Call<'a> {
     path: Vec<&'a str>,
     query: Vec<(String, String)>,
     /// The officer's ID on the dashboard.
-    officer: Option<String>,
+    pub officer: Option<String>,
     headers: &'a HeaderMap,
     body: &'a [u8],
     /// What a repeated key is compared by.

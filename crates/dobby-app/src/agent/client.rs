@@ -85,6 +85,10 @@ impl ModelClient {
             max_tokens: 200,
         };
         let completion = self.ask(&question).await?;
+        if completion.choices.is_empty() {
+            // No answer says nothing about thinking.
+            return Err(Error::new(ErrorKind::Unavailable, CONTEXT));
+        }
         let thinks = |choice: &Choice| {
             let Answer { content, reasoning, reasoning_content, .. } = &choice.message;
             let has_tag = content.as_deref().is_some_and(|text| text.contains("think>"));
