@@ -63,6 +63,8 @@ fn a_model_that_is_away_gets_the_person_an_apology() {
     // Nothing is queued, so the model answers with a 503.
     club.ask(sam, channel, "what is a quorum?");
     let said = club.discord.written_by_dobby();
-    assert!(!said.is_empty() && !said[0].text.is_empty(), "{said:?}");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].text.contains("thinking-magic isn't answering"), "{said:?}");
+    assert!(!club.model.requests().is_empty(), "the model was asked");
     club.end();
 }

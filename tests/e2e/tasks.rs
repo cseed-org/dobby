@@ -78,7 +78,9 @@ fn only_officers_can_use_tasks_or_get_them() {
     club.discord.wait_for_command("task");
     let mine = json!({"new": {"title": "Book the room", "due": "tomorrow"}});
     let refused = club.discord.command(robin, channel, "task", &mine);
-    assert_eq!(club.discord.answer(refused).private_to, Some(robin));
+    let refused = club.discord.answer(refused);
+    assert_eq!(refused.private_to, Some(robin));
+    assert!(refused.text.contains("You don't have access to that."), "{}", refused.text);
     let refused = club.discord.command(sam, channel, "task", &propose(robin));
     let refused = club.discord.answer(refused).text;
     assert!(refused.contains("Only officers can have tasks."), "{refused}");
