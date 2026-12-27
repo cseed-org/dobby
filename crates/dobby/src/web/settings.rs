@@ -5,7 +5,9 @@ use super::{
     forms::Fields,
     go,
     names::Channels,
-    page, pages, posted,
+    page,
+    pages::{self, Notice},
+    posted,
     sign_in::{same, sha256},
     welcome::Typed,
 };
@@ -95,6 +97,11 @@ impl Current {
         sha256(&[what, " ", &value]).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
     }
 
+    /// Whether no role gives access. One that Discord no longer lists doesn't count.
+    pub fn nobody_may(&self) -> bool {
+        nobody_may(&self.policy, self.discord_answers.then_some(&self.roles))
+    }
+
     /// What someone typed for this setting, if it was refused.
     pub fn typed(&self, what: &str) -> Option<&Fields> {
         self.typed.as_ref().filter(|(refused, _)| refused == what).map(|(_, fields)| fields)
@@ -110,14 +117,17 @@ impl Current {
     }
 }
 
+/// `roles` are the server's, if Discord told them.
+pub fn nobody_may(policy: &AccessPolicy, roles: Option<&BTreeMap<RoleId, String>>) -> bool {
+    let chosen: BTreeSet<_> = policy.officers().union(&policy.member).copied().collect();
+    !chosen.iter().any(|role| roles.is_none_or(|roles| roles.contains_key(role)))
+}
+
 /// Without `@everyone`.
 pub fn names_of(roles: Vec<RoleInfo>) -> BTreeMap<RoleId, String> {
     let names = roles.into_iter().map(|role| (role.id, role.name.into_exposed()));
     names.filter(|(_, name)| name != "@everyone").collect()
 }
-
-/// In the address of the settings after one was saved.
-const SAVED: &str = "saved=1";
 
 fn not_admin() -> Response {
     let text = "Only dashboard admins can see and change Dobby's settings.";
@@ -155,8 +165,10 @@ pub async fn show(State(site): Shared, RawQuery(query): RawQuery, headers: Heade
             return apply(&site, &visitor, form.what, form.fields).await;
         }
         let current = Current::read(&site).await?;
-        let notice = (query.as_deref() == Some(SAVED)).then_some("Saved.");
-        Ok(page(StatusCode::OK, pages::settings(&visitor, &current, notice)))
+        let query = Fields::parse(query.as_deref().unwrap_or_default().as_bytes());
+        let saved = pages::known_setting(query.get("saved"));
+        let notice = saved.map(|(what, _)| Notice { what, text: "Saved.", is_saved: true });
+        Ok(page(StatusCode::OK, pages::settings(&visitor, &current, notice.as_ref())))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
 }
@@ -168,7 +180,9 @@ pub async fn save(
     body: Body,
 ) -> Response {
     let saved = async {
-        let (visitor, fields) = match posted(&site, &headers, body).await? {
+        let back = pages::known_setting(&what)
+            .map_or_else(|| "/settings".into(), |(what, _)| format!("/settings#{what}"));
+        let (visitor, fields) = match posted(&site, &headers, body, &back).await? {
             Ok(posted) => posted,
             Err(refused) => return Ok(refused),
         };
@@ -199,7 +213,8 @@ async fn apply(site: &Site, visitor: &Visitor, what: String, fields: Fields) -> 
     let (what, fields) = (what.as_str(), &fields);
     let mut current = Current::read(site).await?;
     let answer = |status, current: &Current, text: &str| {
-        page(status, pages::settings(visitor, current, Some(text)))
+        let notice = Notice { what, text, is_saved: false };
+        page(status, pages::settings(visitor, current, Some(&notice)))
     };
     if !same(&current.version(what), fields.get("was")) {
         let mut text = "Someone changed this in the meantime. Nothing was saved. Look again.";
@@ -250,7 +265,7 @@ async fn apply(site: &Site, visitor: &Visitor, what: String, fields: Fields) -> 
     };
     Ok(match outcome {
         // To another page, so that reloading it doesn't send the form again.
-        Outcome::Saved => go(&format!("/settings?{SAVED}"), &[]),
+        Outcome::Saved => go(&format!("/settings?saved={what}#{what}"), &[]),
         // Of several channels, some may be on now.
         Outcome::Refused(status, text) => {
             let mut now = Current::read(site).await?;

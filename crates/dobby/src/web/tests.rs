@@ -1,5 +1,6 @@
 mod audit;
 mod disk;
+mod notices;
 mod notion;
 mod saving;
 mod welcome;
@@ -119,8 +120,9 @@ impl Browser {
         let (parts, body) = response.into_parts();
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         // As a browser does after something was saved.
-        if parts.headers.get(header::LOCATION).is_some_and(|to| to == "/settings?saved=1") {
-            return Box::pin(self.get("/settings?saved=1")).await;
+        let to = parts.headers.get(header::LOCATION).map(|to| to.to_str().unwrap().to_owned());
+        if let Some(to) = to.filter(|to| to.starts_with("/settings?saved=")) {
+            return Box::pin(self.get(to.split_once('#').unwrap().0)).await;
         }
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         Shown { status: parts.status, headers: parts.headers, text }
@@ -156,7 +158,7 @@ impl Browser {
     /// Fills in one form of the settings page as it is now, and sends it.
     async fn save(&mut self, what: &str, fields: &[(&str, &str)]) -> Shown {
         let page = self.get("/settings").await.text;
-        let form = page.split_once(&format!("action=\"/settings/{what}\"")).unwrap().1;
+        let form = page.split_once(&format!("action=\"/settings/{what}#")).unwrap().1;
         let (key, was) = (hidden(form, "key"), hidden(form, "was"));
         let mut all = vec![("key", &*key), ("was", &*was)];
         all.extend_from_slice(fields);
@@ -289,7 +291,7 @@ async fn a_form_from_another_site_or_without_the_key_changes_nothing() {
     let mut browser = Browser::new().await;
     browser.sign_in(true).await;
     let page = browser.get("/settings").await.text;
-    let form = page.split_once("action=\"/settings/relay\"").unwrap().1;
+    let form = page.split_once("action=\"/settings/relay#").unwrap().1;
     let (key, was) = (hidden(form, "key"), hidden(form, "was"));
     let body = |key: &str| format!("key={key}&was={was}&channel=7");
     for (origin, body) in [
@@ -318,7 +320,7 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     assert!(page.contains("Best choose one"), "an approvals channel is recommended");
     assert!(page.contains("time zone in the officer dashboard"), "the two have to be the same");
     assert!(page.contains("The same as Officer for now."), "what each level may do");
-    assert!(page.contains("the dashboard doesn't sign you out here"));
+    assert!(page.contains("the dashboard doesn't sign you out of Dobby's page"));
 
     for (what, fields) in [
         ("roles", vec![("role-50", "Leadership"), ("role-51", "Member")]),
@@ -416,7 +418,7 @@ async fn an_old_page_does_not_overwrite_what_someone_else_changed() {
     let mut browser = Browser::new().await;
     browser.sign_in(true).await;
     let page = browser.get("/settings").await.text;
-    let form = page.split_once("action=\"/settings/relay\"").unwrap().1;
+    let form = page.split_once("action=\"/settings/relay#").unwrap().1;
     let (key, was) = (hidden(form, "key"), hidden(form, "was"));
     let other = Some(ChannelId::new(8));
     browser.test.app.set_dm_relay(other, UserId::new(1)).await.unwrap();
@@ -537,7 +539,7 @@ async fn a_database_that_cannot_write_signs_nobody_in_and_loses_nothing() {
     assert_eq!(browser.get(&link).await.status, StatusCode::SEE_OTHER, "the code still counts");
 
     let page = browser.get("/settings").await.text;
-    let form = page.split_once("action=\"/settings/relay\"").unwrap().1;
+    let form = page.split_once("action=\"/settings/relay#").unwrap().1;
     let (key, was) = (hidden(form, "key"), hidden(form, "was"));
     let fields = [("key", &*key), ("was", &*was), ("channel", "7")];
     store.fail_writes(1);

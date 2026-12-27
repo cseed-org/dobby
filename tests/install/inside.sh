@@ -160,18 +160,14 @@ robin 'dobby/dobby logs'
 says "Dobby is running"
 robin 'dobby/dobby backup'
 backup=$(grep -o 'dobby-[0-9-]*\.sqlite3' /tmp/said)
-# A backup is named after its second, and never replaces another.
-sleep 1
 robin 'umask 077; dobby/dobby backup - >copy.sqlite3'
 [ "$(head -c 15 /home/robin/copy.sqlite3)" = "SQLite format 3" ] || fail "the copy is no database"
 refused 'dobby/dobby restore wrong.sqlite3'
 says "$backup"
 robin 'dobby/dobby status'
 says "Up "
-sleep 1
 robin "dobby/dobby restore $backup"
 says Restored
-sleep 1
 robin 'dobby/dobby restore - <copy.sqlite3'
 robin 'dobby/dobby status'
 says "Up "

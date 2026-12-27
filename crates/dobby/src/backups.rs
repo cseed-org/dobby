@@ -58,13 +58,19 @@ fn folder(config: &Config) -> PathBuf {
     config.data_dir.join("backups")
 }
 
-/// Called after the time.
+/// Called after the time, or after the next second that no backup has: two can be made within one.
 pub fn new_file(config: &Config) -> Result<PathBuf> {
     let folder = folder(config);
     std::fs::create_dir_all(&folder)
         .map_err(|error| file_error("creating the backups folder", error))?;
-    let time = config.clock()?.now().strftime("%Y%m%d-%H%M%S");
-    Ok(folder.join(format!("dobby-{time}.sqlite3")))
+    let mut time = config.clock()?.now();
+    loop {
+        let file = folder.join(format!("dobby-{}.sqlite3", time.strftime("%Y%m%d-%H%M%S")));
+        if !file.exists() {
+            return Ok(file);
+        }
+        time += jiff::SignedDuration::from_secs(1);
+    }
 }
 
 /// The time in the name of a file that [`new_file`] named. Others belong to whoever named them.
