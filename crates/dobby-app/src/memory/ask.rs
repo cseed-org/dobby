@@ -310,7 +310,7 @@ async fn closest(
     nothing: Message,
 ) -> Result<Message> {
     let still = still_usable(app, caller, audience, found).await?;
-    let mut near = found.iter().filter(|source| still.contains(&source.key)).peekable();
+    let mut near = found.iter().filter(|source: &&Found| still.contains(&source.key)).peekable();
     if near.peek().is_none() {
         return Ok(nothing);
     }
