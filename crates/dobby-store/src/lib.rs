@@ -12,6 +12,7 @@ mod connection;
 mod connector_health;
 mod dashboard;
 pub mod decisions;
+mod digests;
 mod dms;
 mod jobs;
 pub mod meetings;
@@ -30,6 +31,7 @@ pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
 pub use connector_health::{ConnectorHealth, HealthHour};
 pub use dashboard::{Notice, Notices, OpenRequest, OpenRequests};
+pub use digests::{DigestEnd, Digests, LastDigest};
 pub use dms::{DmConversation, DmThread, Dms, SeenDm};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use settings::{Setting, SettingChange, Settings};
@@ -122,6 +124,10 @@ impl Store {
 
     pub fn tasks(&self) -> tasks::Tasks<'_> {
         tasks::Tasks(self)
+    }
+
+    pub fn digests(&self) -> Digests<'_> {
+        Digests(self)
     }
 
     pub fn meetings(&self) -> meetings::Meetings<'_> {

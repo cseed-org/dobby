@@ -96,6 +96,8 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
 - If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see. The chat of a voice
   channel is left out, unless the digest is posted in that channel.
+  It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
+  with `/task`, or at a meeting recorded in person is not in it.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings
