@@ -114,7 +114,7 @@ Not promises to people, but still missing before 1.0:
 | Design requests, meetings and events in the real program with the simulated dashboard | A test |
 | A picture from the card to the post, in the real program | A test |
 | A form in the real program | A tool that opens one |
-| Long random runs every night | The nightly workflow |
+| Long random runs every night | Written (`nightly.yml`). GitHub starts it once it is on `main` |
 
 ## Before a release
 
