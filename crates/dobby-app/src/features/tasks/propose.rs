@@ -94,17 +94,18 @@ pub async fn propose_from_notes(app: &App, found: MeetingTasks) -> Result<Vec<Ou
     Ok(outcomes)
 }
 
-/// Whether the place says all there is: a thread needs its parent channel.
+/// Whether the place is a channel of the server, or a thread that names one.
 pub(super) async fn is_whole(app: &App, place: ChannelPlace) -> Result<bool> {
-    if place.parent.is_some() {
-        return Ok(true);
-    }
     let channels = app.services.discord.channels().await?;
-    Ok(channels.iter().any(|channel| channel.id == place.id))
+    let channel = place.parent.unwrap_or(place.id);
+    Ok(channels.iter().any(|known| known.id == channel))
 }
 
 /// Adds the task, and plans the DM if it is for someone else.
-pub(super) async fn add(app: &App, task: NewTask) -> Result<Option<TaskKey>> {
+pub(super) async fn add(app: &App, mut task: NewTask) -> Result<Option<TaskKey>> {
+    if let Some(event) = &mut task.event {
+        event.title = rules::event_title(event.title.expose())?;
+    }
     let (by, owner) = (task.by, task.owner);
     if by != owner || task.meeting.is_some() {
         check_recipient(app, owner).await?;

@@ -1,7 +1,7 @@
 //! The weekly digest: one short post with decisions, what is due and late, and upcoming events. Code
 //! writes it; the model has no part in it. A week with nothing to say has no post.
 
-use super::tasks::{text, today};
+use super::tasks::{ACCESS, text, today};
 use crate::{
     App, Feature,
     jobs::{JobHandler, JobSpec, Runner, When},
@@ -17,7 +17,10 @@ use dobby_core::{
 };
 use dobby_store::{ClaimedJob, RESTORED_AT, Setting};
 use jiff::{SignedDuration, Timestamp, ToSpan, civil::Date, tz::TimeZone};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet, btree_map::Entry},
+    sync::Arc,
+};
 
 /// Where the digest goes. Dobby's page sets it together with [`DIGEST_SCHEDULE`], or clears both.
 pub const DIGEST_CHANNEL: Setting<ChannelId> = Setting::new("digest_channel");
@@ -49,7 +52,8 @@ pub trait DigestSources: Send + Sync {
         channels: &VisibleChannels,
     ) -> Result<Vec<Sensitive>>;
 
-    /// What every officer may see of these days, the first one at the top.
+    /// What every officer may see of these days, the first one at the top. No drafts, and nothing that
+    /// was cancelled.
     async fn events(&self, app: &App, from: Date, to: Date) -> Result<Vec<DigestEvent>>;
 }
 
@@ -171,8 +175,15 @@ impl Post {
         let decisions = self.sources.decisions(app, since, &visible).await?;
         let decisions = decisions.iter().map(|decision| text::plain(decision.expose())).collect();
         let (mut due, mut late) = (vec![], vec![]);
-        let mut names = text::Names::default();
+        let (mut names, mut is_officer) = (text::Names::default(), BTreeMap::new());
         for task in store.tasks().due_by(until, &visible).await? {
+            if let Entry::Vacant(new) = is_officer.entry(task.owner) {
+                new.insert(app.access_level(task.owner, None).await? >= ACCESS);
+            }
+            // Someone who left can't look after it any more.
+            if !is_officer[&task.owner] {
+                continue;
+            }
             let owner = names.of(app, task.owner).await?;
             let is_late = task.due.is_some_and(|due| due < today);
             let line = format!(

@@ -2,6 +2,7 @@
 //! in front of a mock server, so the fake cannot drift from the truth. The client's own tests add
 //! what only HTTP can show: timeouts, 429, 303, broken JSON and expired tokens.
 
+use dobby_app::connectors::actions;
 use dobby_core::{
     ErrorKind, Hidden,
     ids::{ChannelId, MessageId, UserId},
@@ -78,16 +79,30 @@ pub async fn model(port: &dyn Model) {
     assert_eq!(port.complete(&request).await.unwrap_err().kind(), ErrorKind::Unavailable);
 }
 
-/// Notion is connected and Luma is not. The first call works. The answer to the second gets lost.
+/// Notion is connected, LinkedIn's sign-in expired and Luma is not connected. The first call works.
+/// The answer to the second, which changes something, gets lost.
 pub async fn connectors(port: &dyn Connectors) {
     assert_eq!(port.status(Service::Notion).await.unwrap(), ConnectionStatus::Connected);
     assert_eq!(port.status(Service::Luma).await.unwrap(), ConnectionStatus::NotConnected);
-    let call = |service| ConnectorCall { service, action: "SYNTHETIC", arguments: json!({"a": 1}) };
-    assert!(port.call(&call(Service::Notion)).await.is_ok());
-    let lost = port.call(&call(Service::Notion)).await.unwrap_err();
+    assert_eq!(port.status(Service::LinkedIn).await.unwrap(), ConnectionStatus::Expired);
+    let call =
+        |service, action| ConnectorCall { service, action, arguments: json!({"query": "picnic"}) };
+    assert!(port.call(&call(Service::Notion, actions::notion::SEARCH)).await.is_ok());
+    let lost = port.call(&call(Service::Notion, actions::notion::CREATE_PAGE)).await.unwrap_err();
     assert!(!lost.kind().had_no_effect(), "it may have happened");
-    let refused = port.call(&call(Service::Luma)).await.unwrap_err();
-    assert_eq!(refused.kind(), ErrorKind::NotConfigured);
+    for (service, action) in [
+        (Service::Luma, actions::luma::EVENTS),
+        (Service::Luma, actions::luma::INVITE),
+        (Service::LinkedIn, actions::linkedin::POST),
+    ] {
+        let refused = port.call(&call(service, action)).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::NotConfigured, "{action}");
+    }
+    // Neither an unknown action nor one of another service.
+    for action in ["NOTION_DELETE_BLOCK", actions::linkedin::POST] {
+        let refused = port.call(&call(Service::Notion, action)).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::NotFound, "{action}");
+    }
 }
 
 /// `event` exists, and its `field` has the value `old`; `stranger` has no dashboard account.

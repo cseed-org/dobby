@@ -148,6 +148,18 @@ async fn a_task_from_a_channel_that_one_reader_cannot_see_is_left_out() {
 }
 
 #[tokio::test]
+async fn a_task_of_someone_who_is_no_officer_any_more_is_left_out() {
+    let (world, _) = world(Fixture::default()).await;
+    world.own(ROBIN, "Book the room", "Dec 30").await;
+    world.own(SAM, "Order pizza", "Dec 30").await;
+    world.test.discord.edit(|state| state.members.get_mut(&ROBIN).unwrap().roles.clear());
+    world.set("2026-12-28T17:00:00Z");
+    world.work().await;
+    let [post] = posts(&world).try_into().unwrap();
+    assert!(post.contains("Order pizza") && !post.contains("Book the room"), "{post}");
+}
+
+#[tokio::test]
 async fn long_sections_are_counted() {
     let (world, _) = world(Fixture::default()).await;
     for number in 0..7 {

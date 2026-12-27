@@ -12,7 +12,7 @@ use dobby_app::{
 use dobby_core::{
     clock::Clock,
     ids::{ChannelId, UserId},
-    ports::discord::{ChannelPlace, Destination, Member},
+    ports::discord::{ChannelInfo, ChannelPlace, Destination, Member},
     schedule::{Schedule, Weekday},
     visibility::{ChannelAccess, Place},
 };
@@ -43,6 +43,8 @@ async fn a_task_reaches_its_owner_and_no_one_else() {
         let guest =
             Member { user: TestApp::STRANGER, display_name: "Guest".into(), roles: [].into() };
         state.members.insert(TestApp::STRANGER, guest);
+        let name = "board".into();
+        state.channels = vec![ChannelInfo { id: SECRET, name, category: None }];
         // Both read the digest. Only the officer sees where the meeting was.
         for (person, channel) in [
             (TestApp::OFFICER, TestApp::CHANNEL),

@@ -12,6 +12,7 @@ const COPIED: &[&str] = &[
     "audit_log",
     "claim_sources",
     "claims",
+    "connector_health",
     "decision_sources",
     "decisions",
     "deleted_messages",

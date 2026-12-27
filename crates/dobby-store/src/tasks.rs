@@ -6,18 +6,27 @@ mod reminders;
 use crate::{DbContext, Store, audit, from_db, from_ms, to_db, to_ms};
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
-    ids::{ChannelId, MeetingId, MessageId, TaskId, UserId},
+    ids::{MeetingId, MessageId, TaskId, UserId},
     ports::discord::ChannelPlace,
 };
 use jiff::{SignedDuration, Timestamp, civil::Date};
 use rusqlite::{Connection, OptionalExtension, Params, Row, params, types::Type};
 use std::{fmt, str::FromStr};
 
-/// How many tasks one person may offer another in 24 hours. Each can become a DM.
-pub const MAX_OFFERS_A_DAY: u32 = 10;
+mod removal;
+
+/// How many tasks one person may offer another in 24 hours. Deleting a task doesn't make room.
+pub const MAX_OFFERS_A_DAY: u32 = 5;
+/// A person gets no two DMs with offers closer together than this, whoever the offers are from.
+pub const BETWEEN_OFFER_DMS: SignedDuration = SignedDuration::from_hours(3);
+/// Of one DM, so that each has its buttons. The rest waits for the next one.
+pub const MAX_OFFERS_IN_A_DM: usize = 10;
+
 const DAY: SignedDuration = SignedDuration::from_hours(24);
-/// How long someone sees that their proposal was declined.
-const SHOW_DECLINED: SignedDuration = SignedDuration::from_hours(24 * 30);
+/// How long finished and declined tasks are kept.
+const KEEP_CLOSED: SignedDuration = SignedDuration::from_hours(24 * 30);
+/// How long someone sees that their proposal was accepted.
+const SHOW_ACCEPTED: SignedDuration = SignedDuration::from_hours(24 * 7);
 
 /// Names a task in a button. A number alone could mean another task after a restore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +93,7 @@ pub enum OfferState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
+    id: i64,
     pub from: UserId,
     pub to: UserId,
     pub state: OfferState,
@@ -119,7 +129,7 @@ pub struct TaskList {
     /// Offered to them.
     pub waiting: Vec<Task>,
     pub own: Vec<Task>,
-    /// What they offered others: unanswered, or declined in the last 30 days.
+    /// What they offered others: unanswered, declined in the last 30 days, or accepted in the last 7.
     pub proposed: Vec<Task>,
 }
 
@@ -127,6 +137,8 @@ pub struct TaskList {
 pub struct Reachable {
     pub muted: bool,
     pub dms_closed: bool,
+    /// When they last got a DM with offers.
+    pub asked_at: Option<Timestamp>,
 }
 
 impl Reachable {
@@ -140,7 +152,8 @@ pub struct Tasks<'a>(pub(crate) &'a Store);
 
 impl Tasks<'_> {
     /// Adds a task. One that someone makes for themselves is accepted; every other is an offer. From a
-    /// meeting, a repeat of the same task is ignored and gives `None`.
+    /// meeting, a repeat of the same task is ignored and gives `None`. Refused if one of its messages
+    /// was edited or deleted meanwhile.
     pub async fn add(self, new: NewTask, today: Date, now: Timestamp) -> Result<Option<TaskKey>> {
         const CONTEXT: &str = "adding a task";
         self.0
@@ -159,6 +172,10 @@ impl Tasks<'_> {
                     .context(CONTEXT)?;
                 if known {
                     return Ok(None);
+                }
+                if sources_gone(db, &new).context(CONTEXT)? {
+                    return Err(Error::new(ErrorKind::Conflict, CONTEXT)
+                        .told("The message it came from was edited or deleted."));
                 }
                 let is_own = new.by == new.owner && meeting.is_none();
                 let state = if is_own { "accepted" } else { "offered" };
@@ -203,7 +220,8 @@ impl Tasks<'_> {
             .await
     }
 
-    /// The owner offers their task to someone else, and keeps it until that person accepts.
+    /// The owner offers their task to someone else, and keeps it until that person accepts. Nobody is
+    /// asked again while they think about it, or after they said no.
     pub async fn hand_over(
         self,
         key: TaskKey,
@@ -218,6 +236,14 @@ impl Tasks<'_> {
                 if owner == to {
                     return Err(Error::new(ErrorKind::InvalidInput, CONTEXT)
                         .told("That task is yours already."));
+                }
+                let refusal = match earlier_answer(db, key.id, to).context(CONTEXT)? {
+                    Some(OfferState::Waiting) => Some("You already asked them."),
+                    Some(OfferState::Declined) => Some("They said no to this task."),
+                    _ => None,
+                };
+                if let Some(refusal) = refusal {
+                    return Err(Error::new(ErrorKind::Conflict, CONTEXT).told(refusal));
                 }
                 withdraw(db, key.id).context(CONTEXT)?;
                 offer(db, key.id, owner, to, now)?;
@@ -251,8 +277,9 @@ impl Tasks<'_> {
                     if accept { ("accepted", "task.accept") } else { ("declined", "task.decline") };
                 let write = || {
                     db.execute(
-                        "UPDATE task_offers SET state = ?2 WHERE task_id = ?1 AND state = 'waiting'",
-                        params![key.id.get(), answer],
+                        "UPDATE task_offers SET state = ?2, answered_at = ?3
+                         WHERE task_id = ?1 AND state = 'waiting'",
+                        params![key.id.get(), answer, to_ms(now)],
                     )?;
                     if accept {
                         let remind_on = task.due.and_then(|due| first_reminder(due, today));
@@ -322,25 +349,21 @@ impl Tasks<'_> {
             .await
     }
 
-    /// Deletes a task for good: its owner any time, whoever proposed it only while nobody has it.
-    pub async fn remove(self, id: TaskId, person: UserId, now: Timestamp) -> Result<()> {
-        const CONTEXT: &str = "removing a task";
-        let removed = self
-            .0
-            .purge(CONTEXT, move |db| {
-                let removed = db.execute(
-                    "DELETE FROM tasks WHERE id = ?1 AND (
-                         (owner_id = ?2 AND state IN ('accepted', 'done'))
-                         OR (created_by = ?2 AND state IN ('offered', 'declined', 'cancelled')))",
-                    params![id.get(), to_db(person.get())],
-                )?;
-                if removed > 0 {
-                    record(db, now, person, "task.remove", id)?;
-                }
-                Ok(removed)
+    /// Whose the task with this number is, or whom it was offered to.
+    pub async fn owner(self, id: TaskId) -> Result<Option<UserId>> {
+        self.0
+            .read("reading whose a task is", move |db| {
+                db.query_row("SELECT owner_id FROM tasks WHERE id = ?1", [id.get()], |row| {
+                    Ok(UserId::new(from_db(row.get(0)?)))
+                })
+                .optional()
             })
-            .await?;
-        if removed > 0 { Ok(()) } else { Err(no_such_task(CONTEXT)) }
+            .await
+    }
+
+    /// Every accepted task, to find those whose owner can't look after them any more.
+    pub async fn accepted(self) -> Result<Vec<Task>> {
+        self.0.read("listing all tasks", |db| select(db, "t.state = 'accepted'", [])).await
     }
 
     /// The person's own open task with this number.
@@ -364,18 +387,23 @@ impl Tasks<'_> {
                     own: select(db, "t.owner_id = ?1 AND t.state = 'accepted'", [person])?,
                     proposed: select(
                         db,
-                        "t.created_by = ?1 AND t.owner_id <> ?1 AND (t.state = 'offered'
-                             OR (t.state = 'declined' AND t.updated_at > ?2))",
-                        [person, to_ms(now - SHOW_DECLINED)],
+                        "t.owner_id <> ?1 AND (
+                             (t.created_by = ?1 AND (t.state = 'offered'
+                                 OR (t.state = 'declined' AND t.updated_at > ?2)))
+                             OR (t.state IN ('accepted', 'done') AND EXISTS (
+                                 SELECT 1 FROM task_offers AS a
+                                 WHERE a.task_id = t.id AND a.from_id = ?1 AND a.to_id = t.owner_id
+                                     AND a.state = 'accepted' AND a.answered_at > ?3)))",
+                        [person, to_ms(now - KEEP_CLOSED), to_ms(now - SHOW_ACCEPTED)],
                     )?,
                 })
             })
             .await
     }
 
-    /// Takes the offers this person has not been sent, at most 10 at a time, and marks them as sent. So
-    /// send them now: nobody else gets them. None for someone who doesn't want DMs. After a restore,
-    /// `since` leaves out those from before, which may have been sent.
+    /// Takes the offers this person has not been sent, at most [`MAX_OFFERS_IN_A_DM`], and marks them
+    /// as sent. So send them now: nobody else gets them. None for someone who doesn't want DMs. After a
+    /// restore, `since` leaves out those from before, which may have been sent.
     pub async fn claim_offers(
         self,
         person: UserId,
@@ -392,16 +420,18 @@ impl Tasks<'_> {
                     "o.state = 'waiting' AND o.to_id = ?1 AND o.sent_at IS NULL AND o.created_at > ?2",
                     [to_db(person.get()), since.map_or(i64::MIN, to_ms)],
                 )?;
-                tasks.truncate(10);
-                mark_sent(db, &tasks, Some(now))?;
+                tasks.truncate(MAX_OFFERS_IN_A_DM);
+                if !tasks.is_empty() {
+                    mark_sent(db, person, &tasks, Some(now))?;
+                }
                 Ok(tasks)
             })
             .await
     }
 
     /// The DM was certainly not sent.
-    pub async fn release_offers(self, tasks: Vec<Task>) -> Result<()> {
-        self.0.write("releasing offered tasks", move |db| mark_sent(db, &tasks, None)).await
+    pub async fn release_offers(self, person: UserId, tasks: Vec<Task>) -> Result<()> {
+        self.0.write("releasing offered tasks", move |db| mark_sent(db, person, &tasks, None)).await
     }
 
     pub async fn reachable(self, person: UserId) -> Result<Reachable> {
@@ -423,72 +453,17 @@ impl Tasks<'_> {
             .await
     }
 
-    /// Their DMs are closed: nothing more is sent.
+    /// Their DMs are closed: nothing more is sent, and the last one didn't arrive.
     pub async fn dms_closed(self, person: UserId, now: Timestamp) -> Result<()> {
         self.0
             .write("noting closed DMs", move |db| {
                 db.execute(
                     "INSERT INTO task_people (person_id, unreachable_at) VALUES (?1, ?2)
-                     ON CONFLICT (person_id) DO UPDATE SET unreachable_at = excluded.unreachable_at",
+                     ON CONFLICT (person_id) DO UPDATE SET
+                         unreachable_at = excluded.unreachable_at, asked_at = NULL",
                     params![to_db(person.get()), to_ms(now)],
                 )
                 .map(drop)
-            })
-            .await
-    }
-
-    /// These messages were edited or deleted. What nobody accepted goes with them. A task that someone
-    /// accepted is theirs and stays, but only for them: it is in no digest from now on.
-    pub async fn sources_changed(self, messages: Vec<MessageId>) -> Result<()> {
-        let ids: Vec<i64> = messages.iter().map(|id| to_db(id.get())).collect();
-        let ids = serde_json::Value::from(ids).to_string();
-        let filter = "id IN (SELECT task_id FROM task_sources
-                          WHERE message_id IN (SELECT value FROM json_each(?1)))";
-        self.forget_places(filter, "1", ids).await
-    }
-
-    /// As [`sources_changed`](Self::sources_changed), for a deleted channel or thread.
-    pub async fn channel_deleted(self, channel: ChannelId) -> Result<()> {
-        self.forget_places(
-            "?1 IN (channel_id, parent_id)",
-            "id IN (SELECT task_id FROM task_sources)",
-            to_db(channel.get()),
-        )
-        .await
-    }
-
-    async fn forget_places(
-        self,
-        touched: &'static str,
-        derived: &'static str,
-        value: impl rusqlite::ToSql + Send + 'static,
-    ) -> Result<()> {
-        const CONTEXT: &str = "following a changed message";
-        let find = move |db: &Connection| -> rusqlite::Result<Vec<(i64, bool)>> {
-            db.prepare(&format!("SELECT id, {derived} FROM tasks WHERE {touched}"))?
-                .query_map([&value], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect()
-        };
-        let tasks = self.0.read(CONTEXT, find).await?;
-        if tasks.is_empty() {
-            return Ok(());
-        }
-        self.0
-            .purge(CONTEXT, move |db| {
-                for (id, is_derived) in tasks {
-                    if is_derived {
-                        db.execute(
-                            "DELETE FROM tasks WHERE id = ?1 AND state IN ('offered', 'declined')",
-                            [id],
-                        )?;
-                    }
-                    db.execute(
-                        "UPDATE tasks SET channel_id = NULL, parent_id = NULL WHERE id = ?1",
-                        [id],
-                    )?;
-                    db.execute("DELETE FROM task_sources WHERE task_id = ?1", [id])?;
-                }
-                Ok(())
             })
             .await
     }
@@ -518,6 +493,12 @@ fn record(
 
 fn offer(db: &Connection, id: TaskId, from: UserId, to: UserId, now: Timestamp) -> Result<()> {
     const CONTEXT: &str = "offering a task";
+    // Those of deleted tasks are kept for the count below, and for nothing else.
+    db.execute(
+        "DELETE FROM task_offers WHERE task_id IS NULL AND created_at <= ?1",
+        [to_ms(now - DAY)],
+    )
+    .context(CONTEXT)?;
     let recent: u32 = db
         .query_row(
             "SELECT count(*) FROM task_offers WHERE from_id = ?1 AND to_id = ?2 AND created_at > ?3",
@@ -525,10 +506,11 @@ fn offer(db: &Connection, id: TaskId, from: UserId, to: UserId, now: Timestamp) 
             |row| row.get(0),
         )
         .context(CONTEXT)?;
-    if recent >= MAX_OFFERS_A_DAY {
+    // Someone's own tasks from their meeting are for themselves.
+    if from != to && recent >= MAX_OFFERS_A_DAY {
         // Not `RateLimited`: that would pass by itself in a minute.
         return Err(Error::new(ErrorKind::NotAllowed, CONTEXT)
-            .told("You already offered them 10 tasks today. Try again tomorrow."));
+            .told("You offered them as many tasks as you can in a day. Try again tomorrow."));
     }
     db.execute(
         "INSERT INTO task_offers (task_id, from_id, to_id, created_at) VALUES (?1, ?2, ?3, ?4)",
@@ -545,13 +527,53 @@ fn withdraw(db: &Connection, id: TaskId) -> rusqlite::Result<usize> {
     )
 }
 
-fn mark_sent(db: &Connection, tasks: &[Task], at: Option<Timestamp>) -> rusqlite::Result<()> {
-    let mut mark = db.prepare_cached(
-        "UPDATE task_offers SET sent_at = ?2 WHERE task_id = ?1 AND state = 'waiting'",
+/// What this person said to an earlier offer of this task: to the last one that wasn't taken back.
+fn earlier_answer(db: &Connection, id: TaskId, to: UserId) -> rusqlite::Result<Option<OfferState>> {
+    db.query_row(
+        "SELECT state FROM task_offers WHERE task_id = ?1 AND to_id = ?2 AND state <> 'withdrawn'
+         ORDER BY id DESC LIMIT 1",
+        params![id.get(), to_db(to.get())],
+        |row| Ok(offer_state(&row.get::<_, String>(0)?)),
+    )
+    .optional()
+}
+
+/// Whether a message the task came from was edited or deleted since it was read.
+fn sources_gone(db: &Connection, new: &NewTask) -> rusqlite::Result<bool> {
+    let channel = new.place.map(|place| to_db(place.id.get()));
+    let parent = new.place.and_then(|place| place.parent).map(|id| to_db(id.get()));
+    let mut find = db.prepare_cached(
+        "SELECT 1 FROM deleted_messages WHERE message_id = ?1
+         UNION ALL SELECT 1 FROM message_changes
+             WHERE message_id = ?1 OR (kind = 'channel_deleted' AND channel_id IN (?3, ?4))
+         UNION ALL SELECT 1 FROM messages WHERE id = ?1 AND content_hash <> ?2",
     )?;
-    tasks
-        .iter()
-        .try_for_each(|task| mark.execute(params![task.key.id.get(), at.map(to_ms)]).map(drop))
+    for (message, hash) in &new.sources {
+        if find.exists(params![to_db(message.get()), hash, channel, parent])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// By offer, not by task: the task may have been offered to someone else since.
+fn mark_sent(
+    db: &Connection,
+    person: UserId,
+    tasks: &[Task],
+    at: Option<Timestamp>,
+) -> rusqlite::Result<()> {
+    let at = at.map(to_ms);
+    let mut mark = db.prepare_cached("UPDATE task_offers SET sent_at = ?2 WHERE id = ?1")?;
+    for offer in tasks.iter().filter_map(|task| task.offer) {
+        mark.execute(params![offer.id, at])?;
+    }
+    db.execute(
+        "INSERT INTO task_people (person_id, asked_at) VALUES (?1, ?2)
+         ON CONFLICT (person_id) DO UPDATE SET asked_at = excluded.asked_at",
+        params![to_db(person.get()), at],
+    )
+    .map(drop)
 }
 
 fn get(db: &Connection, key: TaskKey) -> Result<Task> {
@@ -577,11 +599,12 @@ fn owned(db: &Connection, key: TaskKey, owner: UserId) -> Result<Task> {
 fn reachable(db: &Connection, person: UserId) -> rusqlite::Result<Reachable> {
     let found = db
         .prepare_cached(
-            "SELECT muted_at IS NOT NULL, unreachable_at IS NOT NULL FROM task_people
+            "SELECT muted_at IS NOT NULL, unreachable_at IS NOT NULL, asked_at FROM task_people
              WHERE person_id = ?1",
         )?
         .query_row([to_db(person.get())], |row| {
-            Ok(Reachable { muted: row.get(0)?, dms_closed: row.get(1)? })
+            let asked_at = row.get::<_, Option<i64>>(2)?.map(from_ms).transpose()?;
+            Ok(Reachable { muted: row.get(0)?, dms_closed: row.get(1)?, asked_at })
         })
         .optional()?;
     Ok(found.unwrap_or_default())
@@ -592,7 +615,7 @@ fn select(db: &Connection, filter: &str, params: impl Params) -> rusqlite::Resul
     let sql = format!(
         "SELECT t.id, t.created_at, t.title, t.created_by, t.owner_id, t.state, t.due_on,
              t.snoozed_until, t.event_title, t.meeting_id IS NOT NULL,
-             o.from_id, o.to_id, o.state, o.sent_at IS NOT NULL
+             o.from_id, o.to_id, o.state, o.sent_at IS NOT NULL, o.id
          FROM readable_tasks AS t LEFT JOIN task_offers AS o
              ON o.id = (SELECT max(id) FROM task_offers WHERE task_id = t.id)
          WHERE {filter} ORDER BY t.due_on IS NULL, t.due_on, t.id"
@@ -600,19 +623,24 @@ fn select(db: &Connection, filter: &str, params: impl Params) -> rusqlite::Resul
     db.prepare_cached(&sql)?.query_map(params, task)?.collect()
 }
 
+fn offer_state(text: &str) -> OfferState {
+    match text {
+        "waiting" => OfferState::Waiting,
+        "accepted" => OfferState::Accepted,
+        "declined" => OfferState::Declined,
+        _ => OfferState::Withdrawn,
+    }
+}
+
 fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
     let person = |at: usize| row.get(at).map(|id| UserId::new(from_db(id)));
     let offer = match row.get::<_, Option<String>>(12)? {
         None => None,
         Some(state) => Some(Offer {
+            id: row.get(14)?,
             from: person(10)?,
             to: person(11)?,
-            state: match state.as_str() {
-                "waiting" => OfferState::Waiting,
-                "accepted" => OfferState::Accepted,
-                "declined" => OfferState::Declined,
-                _ => OfferState::Withdrawn,
-            },
+            state: offer_state(&state),
             sent: row.get(13)?,
         }),
     };

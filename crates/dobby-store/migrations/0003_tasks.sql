@@ -12,14 +12,16 @@ ALTER TABLE tasks ADD COLUMN snoozed_until TEXT;
 -- the owner until the other accepts. The newest offer of a task is the only one that can be waiting.
 CREATE TABLE task_offers (
     id INTEGER PRIMARY KEY,
-    task_id INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    -- NULL once the task is deleted: the offer still counts for the limit of that day.
+    task_id INTEGER REFERENCES tasks (id) ON DELETE SET NULL,
     from_id INTEGER NOT NULL,
     to_id INTEGER NOT NULL,
     state TEXT NOT NULL DEFAULT 'waiting'
         CHECK (state IN ('waiting', 'accepted', 'declined', 'withdrawn')),
     created_at INTEGER NOT NULL,
     -- Set before the DM is sent, so that it is sent once.
-    sent_at INTEGER
+    sent_at INTEGER,
+    answered_at INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX task_offers_waiting ON task_offers (task_id) WHERE state = 'waiting';
 CREATE INDEX task_offers_by_task ON task_offers (task_id);
@@ -31,6 +33,8 @@ CREATE TABLE task_people (
     muted_at INTEGER,
     -- Their DMs were closed. Nothing is sent until they turn reminders on again.
     unreachable_at INTEGER,
+    -- When they last got a DM that offers tasks, so that the next one waits.
+    asked_at INTEGER,
     -- The local day of their last reminder: one a day.
     reminded_on TEXT
 ) STRICT;
