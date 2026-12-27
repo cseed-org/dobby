@@ -82,14 +82,14 @@ fn code<T>(result: Result<T, twilight_http::Error>) -> u64 {
 
 fn content(event: Event) -> String {
     match event {
-        Event::MessageCreate(message) => message.0.content,
+        Event::MessageCreate(message) => (*message).0.content,
         other => panic!("{other:?}"),
     }
 }
 
 fn interaction(event: Event) -> Interaction {
     match event {
-        Event::InteractionCreate(interaction) => interaction.0,
+        Event::InteractionCreate(interaction) => (*interaction).0,
         other => panic!("{other:?}"),
     }
 }

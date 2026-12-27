@@ -115,10 +115,11 @@ impl World {
 /// Without the intent for it, the text of others is empty unless it mentions Dobby or is a DM.
 fn for_session(intents: u64, event: &str, mut data: Value) -> Value {
     let is_text = matches!(event, "MESSAGE_CREATE" | "MESSAGE_UPDATE");
-    let is_own = data["author"]["id"] == DOBBY.to_string();
+    let dobby = DOBBY.to_string();
+    let is_own = data["author"]["id"] == dobby;
     let mentions = data["mentions"]
         .as_array()
-        .is_some_and(|mentioned| mentioned.iter().any(|person| person["id"] == DOBBY.to_string()));
+        .is_some_and(|mentioned| mentioned.iter().any(|person| person["id"] == dobby));
     let is_dm = data["guild_id"].is_null();
     if is_text && intents & MESSAGE_CONTENT == 0 && !is_own && !mentions && !is_dm {
         data["content"] = "".into();
