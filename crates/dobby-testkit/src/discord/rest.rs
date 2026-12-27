@@ -129,7 +129,8 @@ pub async fn answer(
         body: parsed.as_ref().cloned().unwrap_or_default(),
     };
     let token = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
-    let is_dobby = token == Some(&format!("Bot {}", super::SimulatedDiscord::TOKEN));
+    let expected = format!("Bot {}", super::SimulatedDiscord::TOKEN);
+    let is_dobby = token == Some(expected.as_str());
     let failure = shared.change(|world| {
         world.rules.requests.push(request.clone());
         if parsed.is_err() {
@@ -433,7 +434,8 @@ fn send(world: &mut World, channel: u64, body: &Value) -> Result<Reply, Refusal>
     if let Some(id) = nonce.as_ref().and_then(|nonce| world.rules.nonces.get(nonce)) {
         return Ok(found(json::message(world, &world.messages[id], false)));
     }
-    let id = world.post(Posted { reply_to: reply_to.filter(is_there), ..written(body, channel) });
+    let reply_to = reply_to.filter(is_there);
+    let id = world.post(Posted { reply_to, ..written(body, channel) });
     if let Some(nonce) = nonce {
         world.rules.nonces.insert(nonce, id);
     }

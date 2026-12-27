@@ -110,8 +110,16 @@ async fn a_client_that_resumes_misses_nothing() {
 
     discord.drop_connection();
     discord.post(sam, channel, "two");
-    assert_eq!(content(next(&mut shard).await), "two");
-    assert!(matches!(next(&mut shard).await, Event::Resumed));
+    // "two" comes before or after, depending on how fast the client was back.
+    let mut missed = Vec::new();
+    for _ in 0..2 {
+        match next(&mut shard).await {
+            Event::Resumed => missed.push("resumed".to_owned()),
+            event => missed.push(content(event)),
+        }
+    }
+    missed.sort();
+    assert_eq!(missed, ["resumed", "two"]);
     discord.ask_to_reconnect();
     assert!(matches!(next(&mut shard).await, Event::Resumed));
     discord.post(sam, channel, "three");
@@ -349,7 +357,7 @@ async fn rate_limits_failures_and_lost_answers() {
     let discord = SimulatedDiscord::start();
     let http = client(&discord);
     let channel = discord.channel("general");
-    let send = |text| http.create_message(id(channel)).content(text).into_future();
+    let send = |text: &'static str| http.create_message(id(channel)).content(text).into_future();
     discord.fail_next("POST", "/messages", Failure::RateLimit { seconds: 0.5 });
     let started = Instant::now();
     send("waited").await.unwrap();

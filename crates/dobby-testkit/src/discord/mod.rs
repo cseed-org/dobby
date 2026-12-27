@@ -104,7 +104,7 @@ impl Post {
 }
 
 impl SimulatedDiscord {
-    pub const TOKEN: &str = "synthetic-discord-token";
+    pub const TOKEN: &'static str = "synthetic-discord-token";
     pub const GUILD: GuildId = GuildId::new(GUILD);
     pub const DOBBY: UserId = UserId::new(DOBBY);
 

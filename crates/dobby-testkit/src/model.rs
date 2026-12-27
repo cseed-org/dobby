@@ -69,8 +69,8 @@ pub struct SimulatedModel {
 }
 
 impl SimulatedModel {
-    pub const KEY: &str = "synthetic-model-key";
-    pub const NAME: &str = "synthetic-model";
+    pub const KEY: &'static str = "synthetic-model-key";
+    pub const NAME: &'static str = "synthetic-model";
 
     pub fn start() -> Self {
         let script = Shared::default();
@@ -125,7 +125,8 @@ async fn respond(
 ) -> Response {
     let mut script = lock(&shared);
     let authorization = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
-    if authorization != Some(&format!("Bearer {}", SimulatedModel::KEY)) {
+    let expected = format!("Bearer {}", SimulatedModel::KEY);
+    if authorization != Some(expected.as_str()) {
         return error(401);
     }
     let answer = match (method.as_str(), uri.path()) {
