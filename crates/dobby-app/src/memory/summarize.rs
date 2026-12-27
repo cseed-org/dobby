@@ -1,6 +1,7 @@
 //! Summaries and decisions, made in batches once a channel is quiet.
 
 use super::{
+    budget::{self, Budget, Work},
     grouping::{PAUSE, conversations},
     sources::{Quote, Sources, object, one_line, quotes_schema},
 };
@@ -12,18 +13,18 @@ use crate::{
 use async_trait::async_trait;
 use dobby_core::{
     ErrorKind, Result,
-    ids::{ChannelId, DecisionId, MessageId},
+    ids::{DecisionId, MessageId},
     redaction::Audience,
 };
 use dobby_store::{
     ClaimedJob, Decision, DecisionStatus, Fingerprint, NewClaim, NewDecision, NewJob, NewTopic,
     Quiet, StoredMessage,
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, civil::Date};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -50,7 +51,12 @@ const NEXT_TRY: SignedDuration = SignedDuration::from_hours(6);
 const TRIES_KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// With less than this there is nothing to sum up, as in "ok", so the model is not asked.
 const MIN_CHARS: usize = 12;
-const READ_AT_ONCE: u32 = 500;
+/// After an edit or a deletion, a conversation is summarized again. The next time is only after this long.
+const REBUILD_AGAIN: SignedDuration = SignedDuration::from_hours(24);
+/// Messages of one place: the oldest that wait, and as many of the newest.
+const READ_OF_EACH_END: u32 = 250;
+/// Conversations, likewise. Together a little more than [`MAX_CONVERSATIONS`].
+const KEPT_OF_EACH_END: usize = MAX_CONVERSATIONS / 2 + 1;
 /// Earlier decisions that a new one is compared with.
 const OPEN_DECISIONS: u32 = 40;
 const MAX_TITLE_CHARS: usize = 100;
@@ -127,6 +133,11 @@ struct Known {
     has_worked: bool,
     /// Runs in a row that only waited for the model.
     slow_runs: u8,
+    /// The last day on which the log said that a limit was reached.
+    limit_noted: Option<Date>,
+    /// Counts the conversations the model was asked about. When it is slow, a run has only one or two, so
+    /// the next run goes on with the turns.
+    turn: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +164,8 @@ struct Run {
     /// The model gave an answer that can be used.
     has_worked: bool,
     has_stored: bool,
+    /// Conversations that wait for another day.
+    over_limit: usize,
 }
 
 /// How a run goes on.
@@ -175,42 +188,99 @@ impl Summarize {
         self.known().tries.get(&first(conversation)?).copied()
     }
 
-    /// New conversations first. One that did not work before comes last, so it holds up no other.
+    /// In turns the conversation that waited longest and the newest one, so that a long backlog doesn't hold
+    /// up what is said now. One that did not work before comes after every four of them: it may stop the
+    /// run, but must not wait behind a backlog either. What is over the day's [`Budget`] waits.
     async fn summarize_waiting(&self, app: &App, run: &mut Run) -> Result<Next> {
         let messages = app.services.store.messages();
-        let (mut again, mut is_all) = (Vec::new(), true);
-        for place in messages.to_summarize(run.now - PAUSE, run.now - LONGEST_WAIT).await? {
-            let waiting = messages.unsummarized(place.channel, READ_AT_ONCE).await?;
-            is_all &= waiting.len() < READ_AT_ONCE as usize;
+        let budget = Budget::today(app).await?;
+        let rebuilt_before = run.now - REBUILD_AGAIN;
+        let (mut new, mut again, mut is_all) = (Vec::new(), Vec::new(), true);
+        let places =
+            messages.to_summarize(run.now - PAUSE, run.now - LONGEST_WAIT, rebuilt_before).await?;
+        for place in places {
+            let waiting =
+                messages.unsummarized(place.channel, rebuilt_before, READ_OF_EACH_END).await?;
+            let half = READ_OF_EACH_END as usize;
+            let is_whole = waiting.len() < 2 * half;
+            is_all &= is_whole;
+            // Between the two halves there can be more messages, also of the conversations there.
+            let middle = if is_whole { None } else { waiting.get(half - 1..=half) };
+            let middle: Vec<_> = middle.into_iter().flatten().map(|one| one.at.message).collect();
             for conversation in conversations(waiting) {
-                if let Some(before) = self.last_try(&conversation) {
+                if conversation.iter().any(|message| middle.contains(&message.at.message)) {
+                    continue;
+                }
+                if !is_small(&conversation) && !budget.allows(work(place, &conversation)) {
+                    run.over_limit += 1;
+                } else if let Some(before) = self.last_try(&conversation) {
                     let waited = run.now.duration_since(before.at);
                     if before.ended == Ended::Away || waited >= NEXT_TRY {
                         again.push((before, place, conversation));
                     }
-                    continue;
+                } else if !goes_on(&conversation, run.now) {
+                    new.push((place, conversation));
                 }
-                let next = self.summarize_one(app, place, &conversation, run).await?;
-                if next != Next::On {
-                    return Ok(next);
-                }
+            }
+            // More than one run can do, so that it notices. The text of others need not be held.
+            new.sort_by_key(|(_, conversation)| first(conversation));
+            if new.len() > 2 * KEPT_OF_EACH_END {
+                new.drain(KEPT_OF_EACH_END..new.len() - KEPT_OF_EACH_END);
+                is_all = false;
             }
         }
         again.sort_by_key(|(before, ..)| before.at);
-        for (before, place, conversation) in again {
-            let was_cut_off = before.ended == Ended::Failed { was_cut_off: true };
-            // A shorter text has a shorter answer.
-            let middle = if was_cut_off { conversation.len() / 2 } else { 0 };
-            let (one, other) = conversation.split_at(middle);
-            for part in [one, other].into_iter().filter(|part| !part.is_empty()) {
-                let next = self.summarize_one(app, place, part, run).await?;
-                if next != Next::On {
-                    return Ok(next);
-                }
+        let (mut new, mut again) = (VecDeque::from(new), VecDeque::from(again));
+        loop {
+            let turn = self.known().turn;
+            let next = if (turn % 5 == 4 || new.is_empty())
+                && let Some((before, place, conversation)) = again.pop_front()
+            {
+                self.try_again(app, before, place, &conversation, run).await?
+            } else {
+                let one = if turn.is_multiple_of(2) { new.pop_front() } else { new.pop_back() };
+                let Some((place, conversation)) = one else { break };
+                self.summarize_one(app, place, &conversation, run).await?
+            };
+            if next != Next::On {
+                return Ok(next);
             }
         }
         // Only if this run made room: the next one reads the same messages otherwise.
         Ok(if is_all || !run.has_stored { Next::On } else { Next::InAMinute })
+    }
+
+    async fn try_again(
+        &self,
+        app: &App,
+        before: Try,
+        place: Quiet,
+        conversation: &[StoredMessage],
+        run: &mut Run,
+    ) -> Result<Next> {
+        let was_cut_off = before.ended == Ended::Failed { was_cut_off: true };
+        // A shorter text has a shorter answer.
+        let middle = if was_cut_off { conversation.len() / 2 } else { 0 };
+        let (one, other) = conversation.split_at(middle);
+        for part in [one, other].into_iter().filter(|part| !part.is_empty()) {
+            let next = self.summarize_one(app, place, part, run).await?;
+            if next != Next::On {
+                return Ok(next);
+            }
+        }
+        Ok(Next::On)
+    }
+
+    /// Once a day is enough.
+    async fn note_limit(&self, app: &App, over_limit: usize) -> Result<()> {
+        let day = budget::day(app).await?;
+        if over_limit > 0 && self.known().limit_noted.replace(day) != Some(day) {
+            tracing::warn!(
+                conversations = over_limit,
+                "a daily limit for summaries is reached; the rest waits"
+            );
+        }
+        Ok(())
     }
 
     /// What did not work stays where it is and waits.
@@ -222,22 +292,26 @@ impl Summarize {
         run: &mut Run,
     ) -> Result<Next> {
         let Some(first) = first(conversation) else { return Ok(Next::On) };
-        let size = |message: &StoredMessage| message.content.expose().trim().chars().count();
-        if conversation.iter().map(size).sum::<usize>() < MIN_CHARS {
+        if is_small(conversation) {
             run.has_stored |= store(app, place, conversation, vec![]).await?;
             return Ok(Next::On);
         }
         if run.left == 0 || run.started.elapsed() >= LAST_START {
             return Ok(Next::InAMinute);
         }
+        if !Budget::today(app).await?.allows(work(place, conversation)) {
+            run.over_limit += 1;
+            return Ok(Next::On);
+        }
         run.left -= 1;
         let before = {
             let mut known = self.known();
             let before = known.tries.insert(first, Try { at: run.now, ended: Ended::Not });
             known.asking = Some((first, before));
+            known.turn += 1;
             before
         };
-        let written = write(app, place.channel, conversation).await;
+        let written = write(app, place, conversation).await;
         self.known().asking = None;
         let error = match written {
             Ok(topics) => {
@@ -306,8 +380,10 @@ impl JobHandler for Summarize {
             }
         }
         let (started, left) = (Instant::now(), MAX_CONVERSATIONS);
-        let mut run = Run { now, started, left, has_worked: false, has_stored: false };
+        let mut run =
+            Run { now, started, left, has_worked: false, has_stored: false, over_limit: 0 };
         let work = tokio::time::timeout(LONGEST_RUN, self.summarize_waiting(app, &mut run)).await;
+        self.note_limit(app, run.over_limit).await?;
         let next = work.unwrap_or_else(|_| Ok(self.note_slow_run(now)))?;
         if next == Next::InAMinute { go_on(app).await } else { Ok(()) }
     }
@@ -329,6 +405,25 @@ async fn go_on(app: &App) -> Result<()> {
 
 fn first(conversation: &[StoredMessage]) -> Option<MessageId> {
     conversation.first().map(|message| message.at.message)
+}
+
+fn work(place: Quiet, conversation: &[StoredMessage]) -> Work {
+    let is_rebuild = conversation.iter().any(|message| message.is_rebuild);
+    Work { channel: place.main, is_rebuild }
+}
+
+/// In a channel with a backlog, the newest conversation can be one that isn't over.
+fn goes_on(conversation: &[StoredMessage], now: Timestamp) -> bool {
+    let is_after = |message: Option<&StoredMessage>, time: SignedDuration| {
+        message.is_some_and(|message| message.sent_at > now - time)
+    };
+    is_after(conversation.last(), PAUSE) && is_after(conversation.first(), LONGEST_WAIT)
+}
+
+/// Then there is nothing to sum up, and the model is not asked.
+fn is_small(conversation: &[StoredMessage]) -> bool {
+    let size = |message: &StoredMessage| message.content.expose().trim().chars().count();
+    conversation.iter().map(size).sum::<usize>() < MIN_CHARS
 }
 
 fn has_words(message: &StoredMessage) -> bool {
@@ -367,7 +462,7 @@ async fn store(
         tracing::info!("messages changed while they were summarized; trying again later");
         return Ok(false);
     };
-    if let Err(error) = close_replaced(app, place.channel, &decisions).await {
+    if let Err(error) = close_replaced(app, place, work(place, conversation), &decisions).await {
         // Then an answer shows both, with their dates.
         tracing::warn!(%error, "decisions could not be compared");
     }
@@ -375,21 +470,18 @@ async fn store(
 }
 
 /// Asks the model, and keeps only what it proves.
-async fn write(
-    app: &App,
-    channel: ChannelId,
-    conversation: &[StoredMessage],
-) -> Result<Vec<NewTopic>> {
+async fn write(app: &App, place: Quiet, conversation: &[StoredMessage]) -> Result<Vec<NewTopic>> {
+    let work = work(place, conversation);
     let conversation: Vec<&StoredMessage> =
         conversation.iter().filter(|message| has_words(message)).collect();
     // Whoever can see the summary can see the channel.
-    let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(channel))?;
+    let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(place.channel))?;
     for message in &conversation {
         let sent_at = message.sent_at.strftime("%Y-%m-%d %H:%M UTC");
         let about = format!("{}, {sent_at}", message.author_name.expose());
         sources.add(&about, message.content.expose())?;
     }
-    let written = sources.ask::<Written>(app, &SUMMARY, None).await?;
+    let written = sources.ask_counted::<Written>(app, &SUMMARY, work).await?;
     Ok(check(&sources, &conversation, written))
 }
 
@@ -468,22 +560,22 @@ fn check(
 
 /// Finds earlier decisions of the same channel that a new one replaces. The model only names
 /// numbers, so nothing it reads here gets into a summary.
-async fn close_replaced(app: &App, channel: ChannelId, new: &[DecisionId]) -> Result<()> {
+async fn close_replaced(app: &App, place: Quiet, work: Work, new: &[DecisionId]) -> Result<()> {
     if new.is_empty() {
         return Ok(());
     }
     let store = app.services.store.decisions();
-    let open: Vec<Decision> = store.open_in(channel, OPEN_DECISIONS).await?;
+    let open: Vec<Decision> = store.open_in(place.channel, OPEN_DECISIONS).await?;
     if open.len() < 2 {
         return Ok(());
     }
-    let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(channel))?;
+    let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(place.channel))?;
     for decision in &open {
         let about = decision.decided_at.strftime("%Y-%m-%d").to_string();
         let text = format!("{}: {}", decision.subject.expose(), decision.value.expose());
         sources.add(&about, &text)?;
     }
-    let Same { pairs } = sources.ask(app, &SAME_MATTER, None).await?;
+    let Same { pairs } = sources.ask_counted(app, &SAME_MATTER, work).await?;
     for [one, other] in pairs {
         let find = |number: usize| number.checked_sub(1).and_then(|index| open.get(index));
         let (Some(one), Some(other)) = (find(one), find(other)) else { continue };

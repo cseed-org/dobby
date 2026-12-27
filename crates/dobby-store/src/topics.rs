@@ -2,7 +2,7 @@
 
 use crate::{
     DbContext, DecisionStatus, Fingerprint, Quiet, SearchWords, Store, decisions, from_db, from_ms,
-    messages::place, to_db, to_ms, visible_json,
+    ids_json, messages::place, to_db, to_ms, visible_json,
 };
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
@@ -80,6 +80,7 @@ impl Topics<'_> {
                 if topics.is_empty() {
                     read.insert(db, "", "", now, true).context(ADDING)?;
                 }
+                read.note_rebuilt(db, now).context(ADDING)?;
                 let mut decisions = Vec::new();
                 for topic in &topics {
                     let claims: Vec<_> =
@@ -190,7 +191,7 @@ pub(crate) type Source = (MessageId, Vec<u8>, i64);
 impl Read {
     fn check(
         db: &Connection,
-        Quiet { channel, enabled_at }: Quiet,
+        Quiet { channel, enabled_at, .. }: Quiet,
         read: &[(MessageId, Fingerprint)],
     ) -> rusqlite::Result<Option<Self>> {
         let mut parent = None;
@@ -222,6 +223,18 @@ impl Read {
             return Ok(None);
         }
         Ok((!messages.is_empty()).then_some(Self { place, messages }))
+    }
+
+    /// If a summary of any of these was taken apart before, then all of them were summarized again now.
+    fn note_rebuilt(&self, db: &Connection, now: Timestamp) -> rusqlite::Result<()> {
+        let ids: Vec<MessageId> = self.messages.keys().copied().collect();
+        db.prepare_cached(
+            "UPDATE messages SET rebuilt_at = ?2 WHERE id IN (SELECT value FROM json_each(?1))
+                 AND EXISTS (SELECT 1 FROM messages WHERE rebuilt_at IS NOT NULL
+                     AND id IN (SELECT value FROM json_each(?1)))",
+        )?
+        .execute(params![ids_json(&ids), to_ms(now)])?;
+        Ok(())
     }
 
     fn insert(

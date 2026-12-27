@@ -8,6 +8,7 @@ use crate::{
         COMPOSIO_API_KEY, Config, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET, DASHBOARD_TOKEN,
         DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY, SECRET_FILES,
     },
+    disk::Space,
     setup::live::{Access, Live, Outsiders, Problem},
 };
 use dobby_app::{app::ACCESS_POLICY, features::confirmations::APPROVALS_CHANNEL};
@@ -115,7 +116,7 @@ pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
         Check::Settings => settings(config),
         Check::Files => files(config),
         Check::Database => database(config).await,
-        Check::Disk => space(free(&config.data_dir)),
+        Check::Disk => space(Space::in_folder(&config.data_dir)),
         Check::Swap => judge(&swap::look(Path::new("/proc"), Path::new("/sys"))),
         Check::Discord => discord(config, live).await,
         Check::Model => model(config, live).await,
@@ -260,28 +261,17 @@ fn not_all_officers(outsiders: Outsiders) -> Finding {
     warning(&what, &fix)
 }
 
-/// In bytes. `None` when the system doesn't tell.
-#[cfg(unix)]
-fn free(folder: &Path) -> Option<u64> {
-    let disk = rustix::fs::statvfs(folder).ok()?;
-    Some(disk.f_bavail.saturating_mul(disk.f_frsize))
-}
-
-#[cfg(not(unix))]
-fn free(_: &Path) -> Option<u64> {
-    None
-}
-
-fn space(free: Option<u64>) -> Finding {
-    const MEGABYTE: u64 = 1024 * 1024;
+fn space(space: Space) -> Finding {
     let fix = "delete what you don't need on this machine, for example with docker image prune";
-    match free.map(|bytes| bytes / MEGABYTE) {
-        None => {
+    match space {
+        Space::Unknown => {
             warning("Dobby can't tell how much space is left", "check that its data folder exists")
         }
-        Some(left @ ..100) => broken(&format!("only {left} MB left, so Dobby may lose data"), fix),
-        Some(left @ ..1024) => warning(&format!("only {left} MB left"), fix),
-        Some(left) => Finding::Good(format!("{} GB left", left / 1024)),
+        Space::AlmostNone(left) => {
+            broken(&format!("only {left} MB left, so Dobby may lose data"), fix)
+        }
+        Space::Low(left) => warning(&format!("only {left} MB left"), fix),
+        Space::Enough(left) => Finding::Good(format!("{} GB left", left / 1024)),
     }
 }
 

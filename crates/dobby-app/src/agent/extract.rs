@@ -42,10 +42,29 @@ pub async fn extract<T: DeserializeOwned>(
     text: RedactedText,
     shown_to: Audience,
 ) -> Result<T> {
+    twice(app, &request(task, text), scope, shown_to).await
+}
+
+/// The same with a single request, for work that counts its requests. If the answer
+/// [can't be used](is_unusable), one more try can help.
+pub async fn extract_once<T: DeserializeOwned>(
+    app: &App,
+    task: &Extraction,
+    scope: &RedactionScope,
+    text: RedactedText,
+    shown_to: Audience,
+) -> Result<T> {
+    once(app, &request(task, text), scope, shown_to).await
+}
+
+fn request(task: &Extraction, text: RedactedText) -> ModelRequest {
     let rules = [RedactedText::fixed(RULES), RedactedText::fixed(task.instructions)];
-    let output = OutputFormat::Json { name: task.name, schema: (task.schema)() };
     let rules = RedactedText::join(&rules, "\n\n");
-    fields(app, rules, text, output, task.max_tokens, (scope, shown_to)).await
+    ModelRequest {
+        messages: vec![ModelMessage::System(rules), ModelMessage::User(text)],
+        output: OutputFormat::Json { name: task.name, schema: (task.schema)() },
+        max_tokens: task.max_tokens,
+    }
 }
 
 /// Whether the model did answer [`extract`], but twice with something that can't be used. Asking again
@@ -70,21 +89,34 @@ pub(super) async fn fields<T: DeserializeOwned>(
 ) -> Result<T> {
     let messages = vec![ModelMessage::System(rules), ModelMessage::User(text)];
     let request = ModelRequest { messages, output, max_tokens };
-    let unusable = || Error::new(ErrorKind::Unavailable, READING);
-    let mut last = unusable();
-    for _ in 0..2 {
-        let reply = app.services.model.complete(&request).await?;
-        if reply.cut_off {
-            last = Error::new(ErrorKind::Unavailable, CUT_OFF).code(i64::from(reply.tokens.output));
-            continue;
-        }
-        let fields = scope.restore_arguments(&reply.text, shown_to);
-        match fields.and_then(|fields| {
-            serde_json::from_value(fields).map_err(|error| unusable().caused_by(error))
-        }) {
-            Ok(fields) => return Ok(fields),
-            Err(error) => last = unusable().caused_by(error),
-        }
+    twice(app, &request, scope, shown_to).await
+}
+
+async fn twice<T: DeserializeOwned>(
+    app: &App,
+    request: &ModelRequest,
+    scope: &RedactionScope,
+    shown_to: Audience,
+) -> Result<T> {
+    match once(app, request, scope, shown_to).await {
+        Err(error) if is_unusable(&error) => once(app, request, scope, shown_to).await,
+        answered => answered,
     }
-    Err(last)
+}
+
+async fn once<T: DeserializeOwned>(
+    app: &App,
+    request: &ModelRequest,
+    scope: &RedactionScope,
+    shown_to: Audience,
+) -> Result<T> {
+    let reply = app.services.model.complete(request).await?;
+    if reply.cut_off {
+        let tokens = i64::from(reply.tokens.output);
+        return Err(Error::new(ErrorKind::Unavailable, CUT_OFF).code(tokens));
+    }
+    let unusable = |error| Error::new(ErrorKind::Unavailable, READING).caused_by(error);
+    let fields = scope.restore_arguments(&reply.text, shown_to).map_err(unusable)?;
+    serde_json::from_value(fields)
+        .map_err(|error| Error::new(ErrorKind::Unavailable, READING).caused_by(error))
 }

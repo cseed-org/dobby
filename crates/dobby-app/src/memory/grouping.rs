@@ -79,6 +79,7 @@ mod tests {
             sent_at: Timestamp::from_second(minute * 60).unwrap(),
             content: content.into(),
             fingerprint: any_fingerprint(),
+            is_rebuild: false,
         }
     }
 
