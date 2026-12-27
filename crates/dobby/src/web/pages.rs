@@ -203,7 +203,8 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
                 "Where it was asked for",
             ))
             p class="quiet" {
-                "Drafts are shown there, so only a channel that just officers can read works."
+                "Best choose one: a second officer easily misses a request inside someone's thread. \
+                 Drafts are shown there, so only a channel that just officers can read works."
             }
         }))
         (set("relay", "Instagram messages", channel_choice(

@@ -286,6 +286,7 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     let page = browser.get("/settings").await.text;
     assert!(page.contains("#&lt;b&gt;board&lt;/b&gt;"), "names are escaped");
     assert!(!page.contains("@everyone"));
+    assert!(page.contains("Best choose one"), "an approvals channel is recommended");
 
     for (what, fields) in [
         ("roles", vec![("role-50", "Leadership"), ("role-51", "Member")]),
