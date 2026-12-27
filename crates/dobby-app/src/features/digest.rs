@@ -164,8 +164,11 @@ impl Post {
         let made = since - UNTIL_FOUND..job.occurrence - UNTIL_FOUND;
 
         // What takes long comes first, and texts last: they can be deleted meanwhile.
-        let mut only_officers = only_officers_see(app, channel).await;
-        let mut events = if only_officers { events(app, job, today, until).await? } else { vec![] };
+        let mut only_officers = only_officers_see(app, job, channel).await?;
+        let mut events = Some(vec![]);
+        if only_officers {
+            events = events_of(app, job, today, until).await?;
+        }
         let (mut names, mut officers) = (text::Names::default(), BTreeMap::new());
         for owner in store.tasks().owners(until).await? {
             // Someone who left can't look after it any more.
@@ -183,9 +186,10 @@ impl Post {
         } else {
             app.services.discord.visible_to_all_of(channel, &places).await?
         };
-        only_officers = only_officers && only_officers_see(app, channel).await;
+        // Again, because someone may see the channel only since then.
+        only_officers = only_officers && only_officers_see(app, job, channel).await?;
         if !only_officers {
-            events.clear();
+            events = Some(vec![]);
         }
 
         let decisions = self.sources.decisions(app, made, &visible).await?;
@@ -206,50 +210,61 @@ impl Post {
             );
             if is_late { late.push(line) } else { due.push(line) }
         }
+        let could_read = events.is_some();
+        let events = events.unwrap_or_default();
         let events =
             events.iter().map(|(start, event)| describe(event, *start, &zone, today)).collect();
 
         let sections =
             [("Decided", decisions), ("Due this week", due), ("Late", late), ("Coming up", events)];
-        let text: String = sections.iter().map(|(title, lines)| section(title, lines)).collect();
+        let mut text: String =
+            sections.iter().map(|(title, lines)| section(title, lines)).collect();
+        if !could_read {
+            text.push_str("\n\nDobby couldn't read the events from the dashboard.");
+        }
         Ok((!text.is_empty()).then(|| Message::new(format!("**Weekly digest**{text}"))))
     }
 }
 
-/// Whether everyone who sees the channel is an officer. In doubt no.
-async fn only_officers_see(app: &App, channel: ChannelId) -> bool {
-    let answer = app.only_officers_see(channel).await;
-    if let Err(error) = &answer {
-        tracing::warn!(%error, "who reads the digest is not known, so it names no events");
+fn may_try_again(error: &Error, job: &ClaimedJob) -> bool {
+    error.kind().may_pass() && job.attempt < job.max_attempts
+}
+
+/// Whether everyone who sees the channel is an officer. In doubt no, but only after another try.
+async fn only_officers_see(app: &App, job: &ClaimedJob, channel: ChannelId) -> Result<bool> {
+    match app.only_officers_see(channel).await {
+        Err(error) if !may_try_again(&error, job) => {
+            tracing::warn!(%error, "who reads the digest is not known, so it names no events");
+            Ok(false)
+        }
+        answer => answer,
     }
-    answer.unwrap_or(false)
 }
 
 /// The published events of these days that have a time, the first one at the top. Not from the club's
-/// calendar, which lists each event once more.
-async fn events(
+/// calendar, which lists each event once more. `None` if they could not be read, also after another
+/// try. A club without the dashboard has none.
+async fn events_of(
     app: &App,
     job: &ClaimedJob,
     from: Date,
     to: Date,
-) -> Result<Vec<(Timestamp, Event)>> {
+) -> Result<Option<Vec<(Timestamp, Event)>>> {
     let query = EventQuery { from: Some(from), to: Some(to), ..EventQuery::default() };
     let events = match app.services.dashboard.events(Reader::Dobby, &query).await {
         Ok(events) => events,
-        // The rest of the digest can do without them, but only after another try.
-        Err(error) if error.kind().may_pass() && job.attempt < job.max_attempts => {
-            return Err(error);
-        }
+        Err(error) if error.kind() == ErrorKind::NotConfigured => return Ok(Some(vec![])),
+        Err(error) if may_try_again(&error, job) => return Err(error),
         Err(error) => {
             tracing::warn!(%error, "the digest is posted without events");
-            return Ok(vec![]);
+            return Ok(None);
         }
     };
     let published = events.into_iter().filter(|event| event.status == EventStatus::Published);
     let mut events: Vec<_> =
         published.filter_map(|event| event.starts_at.map(|start| (start, event))).collect();
     events.sort_by_key(|(start, _)| *start);
-    Ok(events)
+    Ok(Some(events))
 }
 
 /// Someone's words as part of one line.

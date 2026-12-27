@@ -37,12 +37,17 @@ struct Fixture {
     /// Someone who is no officer reads the digest's channel and the test channel.
     has_guests: bool,
     made: Mutex<Option<Range<Timestamp>>>,
+    /// Happens once while the digest is being written, after it read the events.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[async_trait]
 impl DigestSources for Fixture {
     async fn places(&self, _: &App, made: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
         *self.made.lock().unwrap() = Some(made);
+        if let Some(happens) = self.meanwhile.lock().unwrap().take() {
+            happens();
+        }
         Ok(self.decisions.iter().map(|(id, _)| ChannelPlace { id: *id, parent: None }).collect())
     }
 
@@ -197,22 +202,62 @@ async fn long_sections_are_counted() {
     assert!(post.contains("Task 4") && !post.contains("Task 5") && post.ends_with("\nand 2 more"));
 }
 
+const TRIES: [&str; 3] = ["2026-12-28T17:00:00Z", "2026-12-28T17:01:00Z", "2026-12-28T17:05:00Z"];
+
 #[tokio::test]
-async fn events_are_left_out_unless_certainly_only_officers_read() {
-    for has_guests in [true, false] {
+async fn events_are_left_out_where_a_guest_reads() {
+    let events = vec![event("Demo day", "2027-01-02T02:00:00Z")];
+    let (world, _) = world(Fixture { events, has_guests: true, ..Fixture::default() }).await;
+    world.own(SAM, "Book the room", "Dec 30").await;
+    world.set(TRIES[0]);
+    world.work().await;
+    let [post] = posts(&world).try_into().unwrap();
+    assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");
+    // Whether they could be read is no news for a guest either.
+    world.test.dashboard.edit(|state| assert!(state.reads.is_empty()));
+}
+
+#[tokio::test]
+async fn events_are_left_out_only_after_three_tries_to_learn_who_reads() {
+    for (failures, posted_at) in [(1, 1), (3, 2)] {
         let events = vec![event("Demo day", "2027-01-02T02:00:00Z")];
-        let fixture = Fixture { events, has_guests, ..Fixture::default() };
-        let (world, _) = world(fixture).await;
+        let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
         world.own(SAM, "Book the room", "Dec 30").await;
-        world.set("2026-12-28T17:00:00Z");
-        if !has_guests {
-            // The digest asks that first.
-            world.test.discord.fail_next(ErrorKind::Unavailable);
+        for (number, time) in TRIES.into_iter().enumerate() {
+            world.set(time);
+            if number < failures {
+                // The digest asks that first.
+                world.test.discord.fail_next(ErrorKind::Unavailable);
+            }
+            world.work().await;
+            assert_eq!(posts(&world).len(), usize::from(number >= posted_at), "{time}");
         }
-        world.work().await;
         let [post] = posts(&world).try_into().unwrap();
-        assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");
+        assert_eq!(post.contains("Demo day"), failures == 1, "{post}");
+        assert!(post.contains("Book the room") && !post.contains("couldn't"), "{post}");
     }
+}
+
+#[tokio::test]
+async fn a_guest_who_gets_access_after_the_events_were_read_sees_none() {
+    let events = vec![event("Demo day", "2027-01-02T02:00:00Z")];
+    let (world, fixture) = world(Fixture { events, ..Fixture::default() }).await;
+    world.own(SAM, "Book the room", "Dec 30").await;
+    let (discord, dashboard) = (Arc::clone(&world.test.discord), Arc::clone(&world.test.dashboard));
+    *fixture.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        dashboard.edit(|state| assert_eq!(state.reads, [("events", Reader::Dobby)]));
+        discord.edit(|state| {
+            let access = state.access[&(SAM, DIGEST)];
+            for channel in [DIGEST, TestApp::CHANNEL] {
+                state.access.insert((GUEST, channel), access);
+            }
+        });
+    }));
+    world.set(TRIES[0]);
+    world.work().await;
+    assert!(fixture.meanwhile.lock().unwrap().is_none());
+    let [post] = posts(&world).try_into().unwrap();
+    assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");
 }
 
 #[tokio::test]
@@ -408,17 +453,33 @@ async fn one_missed_before_a_late_restore_is_not_called_unposted() {
 }
 
 #[tokio::test]
-async fn without_the_dashboard_it_tries_again_and_then_does_without_events() {
-    let events = vec![event("Demo day", "2027-01-02T02:00:00Z")];
-    let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
-    world.own(SAM, "Book the room", "Dec 30").await;
-    for (time, count) in [("17:00", 0), ("17:01", 0), ("17:05", 1)] {
-        world.set(&format!("2026-12-28T{time}:00Z"));
-        world.test.dashboard.fail_next(ErrorKind::Unavailable);
-        world.work().await;
-        assert_eq!(posts(&world).len(), count, "{time}");
+async fn without_the_dashboard_it_tries_again_and_then_says_so() {
+    let unread = "\n\nDobby couldn't read the events from the dashboard.";
+    for has_task in [true, false] {
+        let (world, _) = world(Fixture::default()).await;
+        let mut task = "";
+        if has_task {
+            world.own(SAM, "Book the room", "Dec 30").await;
+            task = "\n\n**Due this week**\n- **Book the room**, due Wed, Dec 30 (Sam)";
+        }
+        for (time, count) in TRIES.into_iter().zip([0, 0, 1]) {
+            world.set(time);
+            world.test.dashboard.fail_next(ErrorKind::Unavailable);
+            world.work().await;
+            assert_eq!(posts(&world).len(), count, "{time}");
+        }
+        assert_eq!(posts(&world), [format!("**Weekly digest**{task}{unread}")]);
+        assert_eq!(last(&world).await, ended(TRIES[0], DigestEnd::Posted));
     }
-    assert!(!posts(&world)[0].contains("Coming up"));
+}
+
+#[tokio::test]
+async fn a_club_without_the_dashboard_reads_nothing_about_it() {
+    let (world, _) = world(Fixture::default()).await;
+    world.set(TRIES[0]);
+    world.test.dashboard.fail_next(ErrorKind::NotConfigured);
+    world.work().await;
+    assert!(posts(&world).is_empty());
 }
 
 #[tokio::test]
