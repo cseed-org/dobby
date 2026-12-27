@@ -28,9 +28,8 @@ use std::{
 /// What the Python version could do and Dobby can't yet. Never add one: build it, or leave the case out
 /// with a reason. A case names its gap, and has to fail until the gap is closed. Then take the gap
 /// out here and in the case. Dobby 1.0 may have none, which a test holds.
-pub const GAPS: &[(&str, &str)] = &[
-    ("change_guests", "Add someone to a meeting that exists, or take them off"),
-];
+pub const GAPS: &[(&str, &str)] =
+    &[("change_guests", "Add someone to a meeting that exists, or take them off")];
 
 pub type Calls = Arc<Mutex<Vec<Noted>>>;
 
