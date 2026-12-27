@@ -31,7 +31,10 @@ assert!(discord.unexpected().is_empty());
 - **What leaves the machine:** `SimulatedModel::requests()` has every request's whole body.
 - **The dashboard:** `SimulatedDashboard` starts empty. Add officers, events and meetings, change them with `edit` as someone
   does on the dashboard, and look with `record` and `writes()`. It keeps the dashboard's rules: who may see a request, what
-  changed since Dobby read it, and one change per key.
+  changed since Dobby read it, which dates, hosts and receipts it takes, and one change per key. `set_zone`,
+  `allow_settings`, `remove_scope` and `revoke_token` set what an officer or an admin decides there.
+  It never slows anyone down, but the real one takes 120 reads and 20 changes a minute, and 10 changes for each officer: to
+  test that Dobby stays below that, count `requests()`. Its calendar has no weekly programs, and the real one does.
 - **Failures:** `fail_next` gives one request a rate limit, a status, or an answer that gets lost after the request took
   effect. `drop_connection` breaks the gateway but keeps the session; `go_down` loses what happens until `come_back`.
 - **Time:** give `SimulatedDiscord::set_time` and `DobbyProcess::set_time` the same time, Discord first. The second returns

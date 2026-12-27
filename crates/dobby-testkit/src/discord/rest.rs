@@ -66,9 +66,9 @@ pub struct Rules {
     nonces: BTreeMap<String, (u64, Timestamp)>,
 }
 
-/// Refusals that only a mistake of Dobby's can cause: an invalid, empty or too large body, a second
-/// first answer, and an answer that comes too late.
-const MISTAKES: [u32; 6] = [40005, 50035, 50006, 40060, 10062, 50027];
+/// Refusals that only a mistake of Dobby's can cause: too many files, an invalid, empty or too
+/// large body, a second first answer, and an answer that comes too late.
+const MISTAKES: [u32; 7] = [30015, 40005, 50035, 50006, 40060, 10062, 50027];
 /// How long Discord remembers a nonce: "the past few minutes".
 const NONCE_TIME: SignedDuration = SignedDuration::from_mins(5);
 

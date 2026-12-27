@@ -470,6 +470,24 @@ async fn uploads_have_limits_and_a_file_is_enough_for_a_message() {
         assert_eq!(send(&discord, "PATCH", &path, &body).await, u64::from(expected), "{body}");
     }
     assert_eq!(discord.files(card).len(), 1);
+
+    let many = |count: u64| -> Vec<_> {
+        (0..count).map(|n| Attachment::from_bytes(format!("{n}.png"), vec![0], n)).collect()
+    };
+    let add = async |count| {
+        let had = http.message(channel, message_id(card)).await.unwrap().model().await.unwrap();
+        let had: Vec<_> = had.attachments.iter().map(|file| file.id).collect();
+        let files = many(count);
+        let edit = http.update_message(channel, message_id(card)).attachments(&files);
+        edit.keep_attachment_ids(&had).await.map(|_| ())
+    };
+    add(9).await.unwrap();
+    assert_eq!(discord.files(card).len(), 10);
+    discord.expect_refusal("PATCH", "/messages/", 30015);
+    assert_eq!(code(add(1).await), 30015);
+    assert_eq!(discord.files(card).len(), 10, "a refused edit changes nothing");
+    discord.expect_refusal("POST", "/messages", 30015);
+    assert_eq!(code(http.create_message(channel).attachments(&many(11)).await), 30015);
     assert_eq!(discord.unexpected(), [""; 0]);
 }
 
