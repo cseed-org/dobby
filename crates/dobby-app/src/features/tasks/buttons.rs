@@ -80,13 +80,15 @@ fn ask_until(task: &Task) -> Result<Message> {
     back(message)
 }
 
-/// Offers the officers the dashboard knows. A name that two of them have is left out.
+/// Offers the active officers the dashboard knows. A name that two of them have is left out.
 async fn ask_whom(app: &App, task: &Task) -> Result<Message> {
     let mut people: BTreeMap<String, Vec<(UserId, String)>> = BTreeMap::new();
     match app.services.dashboard.officers().await {
         Ok(officers) => {
             for officer in officers {
-                if let Some(id) = officer.discord_id.filter(|id| *id != task.owner) {
+                if let Some(id) =
+                    officer.discord_id.filter(|id| officer.active && *id != task.owner)
+                {
                     let name = officer.name.into_exposed();
                     people.entry(rules::normal(&name)).or_default().push((id, name));
                 }

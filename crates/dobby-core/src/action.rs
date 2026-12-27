@@ -126,6 +126,59 @@ impl ApprovalRule {
             _ => Err(Error::new(ErrorKind::Conflict, "approving an action")),
         }
     }
+
+    /// Whether `by` may stop it before it runs: the person who asked, and whoever could give the second
+    /// approval.
+    pub fn check_stop(self, requester: UserId, by: UserId, level: AccessLevel) -> Result<()> {
+        let text = match self {
+            _ if by == requester => return Ok(()),
+            Self::RequesterAndSecond(needed) if level >= needed => return Ok(()),
+            Self::RequesterAndSecond(_) => {
+                "Only the person who asked for this, or an officer, can reject it."
+            }
+            Self::Requester => "Only the person who asked for this can cancel it.",
+        };
+        Err(Error::new(ErrorKind::NotAllowed, "stopping an action").told(text))
+    }
+}
+
+/// A write tool as the log of actions names it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct KnownTool {
+    pub name: &'static str,
+    /// After "Asked to".
+    pub does: &'static str,
+    pub did: &'static str,
+}
+
+const fn known(name: &'static str, does: &'static str, did: &'static str) -> KnownTool {
+    KnownTool { name, does, did }
+}
+
+/// Every write tool. The log takes names only from here, so that no stored or typed text gets into it.
+pub const TOOLS: [KnownTool; 14] = [
+    known("add_to_document", "add text to a document", "Added text to a document"),
+    known("change_meeting", "change a meeting", "Changed a meeting"),
+    known("create_document", "create a document", "Created a document"),
+    known("create_meeting", "create a meeting", "Created a meeting"),
+    known("delete_meeting", "delete a meeting", "Deleted a meeting"),
+    known("invite_on_luma", "invite people on Luma", "Invited people on Luma"),
+    known("post_instagram_story", "post an Instagram story", "Posted an Instagram story"),
+    known("post_to_instagram", "post on Instagram", "Posted on Instagram"),
+    known("post_to_linkedin", "post on LinkedIn", "Posted on LinkedIn"),
+    known("reply_to_instagram_dm", "answer an Instagram DM", "Answered an Instagram DM"),
+    known("share_document", "share a file in Drive", "Shared a file in Drive"),
+    known("submit_design_request", "send a design request", "Sent a design request"),
+    known("submit_purchase_request", "send a purchase request", "Sent a purchase request"),
+    known(
+        "trash_document",
+        "move a file in Drive to the trash",
+        "Moved a file in Drive to the trash",
+    ),
+];
+
+pub fn known_tool(name: &str) -> Option<&'static KnownTool> {
+    TOOLS.iter().find(|tool| tool.name == name)
 }
 
 /// The exact parameters an approval covers, as JSON with sorted keys, so equal parameters are

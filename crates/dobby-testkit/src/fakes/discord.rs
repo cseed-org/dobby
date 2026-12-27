@@ -70,6 +70,8 @@ pub struct DiscordState {
     pub hold_next_read: Option<Arc<Barrier>>,
     /// The same for the next download.
     pub hold_next_download: Option<Arc<Barrier>>,
+    /// The same for the next edit: before it arrives, twice.
+    pub hold_next_edit: Option<Arc<Barrier>>,
     /// Makes the next lookup of a member this slow.
     pub next_member_takes: Option<Duration>,
     /// Once this many members were looked up, every further lookup fails.
@@ -209,6 +211,11 @@ impl Discord for FakeDiscord {
     }
 
     async fn edit(&self, at: MessageRef, message: &Message) -> Result<()> {
+        let hold = self.edit(|state| state.hold_next_edit.take());
+        if let Some(hold) = hold {
+            hold.wait().await;
+            hold.wait().await;
+        }
         self.0.call(|state| {
             if message.split().len() > 1 {
                 return Err(Error::new(ErrorKind::InvalidInput, "editing a message"));

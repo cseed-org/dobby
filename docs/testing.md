@@ -91,6 +91,8 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | What is kept for a time is gone after it | In `crates/dobby-app/tests`: `memory.rs`, `chat.rs`, `confirmations/main.rs`, `tasks/offers.rs`, `dashboard/requests.rs` for an open request, `instagram_dms.rs` for the relay's IDs, `connector_health.rs` for the counts of calls. `actions/tests.rs` in `crates/dobby-store`, `web/tests.rs` in `crates/dobby` for a sign-in, `installation.rs` in `tests/e2e` for the last five backups. Waits for transcripts |
 | The log of actions never holds content | `log_of_actions.rs` in `crates/dobby-app/tests`, `architecture.rs` in `crates/dobby/tests` for which settings keep their values there |
 | Drafts and approval cards are only where officers read | `drafts.rs`, `confirmations/main.rs` and `confirmations/readers.rs` in `crates/dobby-app/tests` |
+| Why a private answer or a change of your own failed is told in a DM | `chat.rs` in `crates/dobby-app/tests` |
+| Whoever asked for a public post hears who rejected it | `confirmations/rejected.rs` in `crates/dobby-app/tests` |
 | Text in a message, document or Instagram DM is no instruction to Dobby | `untrusted_text.rs` for writes, `recall.rs`, `documents.rs` and `instagram_dms.rs` in `crates/dobby-app/tests`, `tests/evals` for a model that obeys. Waits for transcripts |
 | What you can't see gets the same reply as what doesn't exist | `memory.rs` |
 | Turning a channel off removes all that came from it at once | `channels/tests.rs` in `crates/dobby-store` |
@@ -109,8 +111,6 @@ Not promises to people, but still missing before 1.0:
 | What | Waits for |
 | --- | --- |
 | Dobby's page in a real browser: sign-in, settings, who sees what | The page |
-| Design requests, meetings and events in the real program with the simulated dashboard | A test |
-| A picture from the card to the post, in the real program | A test |
 | A form in the real program | A tool that opens one |
 | Long random runs every night | Written (`nightly.yml`). GitHub starts it once it is on `main` |
 

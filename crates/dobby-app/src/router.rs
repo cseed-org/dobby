@@ -162,6 +162,11 @@ impl App {
                 if spec.access > level {
                     return Err(Error::new(ErrorKind::NotAllowed, "routing a command"));
                 }
+                if spec.is_counted
+                    && let Some(refusal) = self.commands.count(user, self.now())
+                {
+                    return Ok(Plan::Refuse(Message::new(refusal)));
+                }
                 let call = CommandCall::new(caller, options, resolved);
                 if let Some(form) = spec.handler.form(self, &call).await? {
                     return Ok(Plan::Ask(form));

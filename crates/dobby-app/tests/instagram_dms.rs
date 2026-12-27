@@ -396,7 +396,7 @@ async fn an_answer_that_cannot_work_is_refused() {
 async fn whoever_writes_in_the_thread_learns_whether_it_was_sent() {
     let (world, thread) = World::with_thread().await;
     let shown = world.write(thread, "<@77> Sounds great", |m| m.mentions_dobby = true).await;
-    assert!(shown.unwrap().contains("I sent you a DM to confirm it."));
+    assert!(shown.unwrap().contains("I sent you a DM."));
     // The card with its buttons is only for the officer who wrote it.
     let dms = world.dms();
     assert!(dms.iter().all(|(person, ..)| *person == TestApp::OFFICER));

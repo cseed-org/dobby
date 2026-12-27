@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod approvals;
+mod calendar;
 mod chat;
 mod connection;
 mod dashboard;
