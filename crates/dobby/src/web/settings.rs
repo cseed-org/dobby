@@ -7,6 +7,7 @@ use super::{
     names::Channels,
     page, pages, posted,
     sign_in::{same, sha256},
+    welcome::Typed,
 };
 use axum::{
     body::Body,
@@ -18,6 +19,7 @@ use dobby_app::{
     app::{ACCESS_POLICY, DEFAULT_TIME_ZONE, TIME_ZONE},
     features::{
         confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::DigestPlan,
+        onboarding::Welcome,
     },
     memory,
 };
@@ -50,6 +52,9 @@ pub struct Current {
     pub approvals: Option<ChannelId>,
     pub relay: Option<ChannelId>,
     pub zone: String,
+    pub welcome: Welcome,
+    /// What someone typed for it that was refused.
+    pub typed: Option<Typed>,
 }
 
 impl Current {
@@ -70,6 +75,8 @@ impl Current {
             approvals: settings.get(&APPROVALS_CHANNEL).await?.flatten(),
             relay: site.app.dm_relay().await?,
             zone: settings.get(&TIME_ZONE).await?.unwrap_or_else(|| DEFAULT_TIME_ZONE.into()),
+            welcome: Welcome::read(&services.store).await?,
+            typed: None,
         })
     }
 
@@ -82,6 +89,7 @@ impl Current {
             "late-events" => format!("{:?}", self.late_events),
             "approvals" => format!("{:?}", self.approvals),
             "relay" => format!("{:?}", self.relay),
+            "welcome" => format!("{:?}", self.welcome),
             _ => self.zone.clone(),
         };
         sha256(&[what, " ", &value]).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
@@ -274,7 +282,11 @@ async fn apply(site: &Site, visitor: &Visitor, what: String, fields: Fields) -> 
     Ok(match outcome {
         Outcome::Saved => answer(StatusCode::OK, &Current::read(site).await?, "Saved."),
         // Of several channels, some may be on now.
-        Outcome::Refused(status, text) => answer(status, &Current::read(site).await?, &text),
+        Outcome::Refused(status, text) => {
+            let mut now = Current::read(site).await?;
+            now.typed = (what == "welcome").then(|| Typed::of(fields));
+            answer(status, &now, &text)
+        }
         Outcome::Ask(question) => question,
     })
 }
@@ -362,6 +374,10 @@ async fn change(
         "roles" => match policy(current, fields) {
             Ok(policy) => Ok(Ok(vec![SettingChange::set(&ACCESS_POLICY, &policy)?])),
             Err(text) => Ok(Err(text)),
+        },
+        "welcome" => match Typed::of(fields).welcome().changes() {
+            Err(error) if error.kind() == ErrorKind::InvalidInput => Ok(Err(error.user_text())),
+            changes => changes.map(Ok),
         },
         "time-zone" => {
             let zone = fields.get("zone");
