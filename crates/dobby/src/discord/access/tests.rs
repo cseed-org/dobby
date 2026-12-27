@@ -52,7 +52,8 @@ fn channel(id: u64, kind: ChannelType, rules: &[Rule]) -> Channel {
 }
 
 fn person(user: u64, roles: &[u64]) -> Person {
-    Person { user: UserId::new(user), roles: roles.iter().copied().map(RoleId::new).collect() }
+    let roles = roles.iter().copied().map(RoleId::new).collect();
+    Person { user: UserId::new(user), roles, is_silenced: false }
 }
 
 /// Whether someone with these roles can read a channel with these rules.
@@ -97,8 +98,8 @@ fn what_discord_does_not_tell_is_a_no() {
     for id in [4, 5, 6] {
         assert!(!reads(id, Place::Channel), "{id}");
         let (open, other) = (ChannelId::new(7), ChannelId::new(id));
-        assert!(!server.all_readers_can_read(open, other), "{id}");
-        assert!(!server.all_readers_can_read(other, open) || id == 5, "{id}");
+        assert!(!server.all_viewers_can_read(open, other), "{id}");
+        assert!(!server.all_viewers_can_read(other, open) || id == 5, "{id}");
     }
 }
 
@@ -125,7 +126,7 @@ fn a_voice_channels_chat_is_for_those_who_can_join() {
     };
     assert!(!reads(&[]) && reads(&[20]));
     let (voice, text) = (ChannelId::new(7), ChannelId::new(6));
-    assert!(server.all_readers_can_read(voice, text) && !server.all_readers_can_read(text, voice));
+    assert!(server.all_viewers_can_read(voice, text) && !server.all_viewers_can_read(text, voice));
 }
 
 #[test]
@@ -142,9 +143,40 @@ fn the_usual_channels_are_compared_well() {
         text(4, &[closed, officers, more]),
     ];
     let server = Server::new(&guild, channels);
-    let shared = |from, to| server.all_readers_can_read(ChannelId::new(from), ChannelId::new(to));
+    let shared = |from, to| server.all_viewers_can_read(ChannelId::new(from), ChannelId::new(to));
     assert!(shared(2, 1) && shared(2, 3) && shared(2, 4) && shared(1, 1));
     assert!(!shared(1, 2) && !shared(4, 2));
+}
+
+#[test]
+fn who_sees_a_channel_may_not_read_its_history() {
+    let history = Permissions::READ_MESSAGE_HISTORY;
+    // Only members (role 20) read what was written before.
+    let guild = guild(&[(SERVER, VIEW), (20, history)]);
+    let text = |id, rules: &[Rule]| channel(id, ChannelType::GuildText, rules);
+    let officers = [(false, SERVER, NONE, READ), (false, 21, READ, NONE)];
+    let server = Server::new(&guild, vec![text(1, &[]), text(2, &[]), text(3, &officers)]);
+    let shared = |from, to| server.all_viewers_can_read(ChannelId::new(from), ChannelId::new(to));
+    assert!(!shared(1, 2) && !shared(1, 1) && !shared(3, 1));
+    assert!(shared(3, 3), "whoever the rule lets in reads the history too");
+}
+
+#[test]
+fn a_time_out_leaves_only_seeing_and_reading() {
+    let all = READ | Permissions::MANAGE_THREADS | Permissions::CONNECT;
+    let guild = guild(&[(SERVER, all), (22, Permissions::ADMINISTRATOR)]);
+    let channels =
+        vec![channel(7, ChannelType::GuildText, &[]), channel(6, ChannelType::GuildVoice, &[])];
+    let server = Server::new(&guild, channels);
+    let thread = Place::PrivateThread { is_member: false, manage_threads: false };
+    let reads = |user, roles: &[u64], is_silenced| {
+        let person = Person { is_silenced, ..person(user, roles) };
+        [(7, Place::Channel), (7, thread), (6, Place::Channel)]
+            .map(|(id, place)| server.access(&person, ChannelId::new(id), place).can_read())
+    };
+    assert_eq!(reads(PERSON, &[], false), [true; 3]);
+    assert_eq!(reads(PERSON, &[], true), [true, false, false]);
+    assert_eq!((reads(OWNER, &[], true), reads(PERSON, &[22], true)), ([true; 3], [true; 3]));
 }
 
 fn permissions() -> impl Strategy<Value = Permissions> {
@@ -168,7 +200,7 @@ fn rules() -> impl Strategy<Value = Vec<Rule>> {
 }
 
 proptest! {
-    /// Whatever the rules: nobody reads the audience's channel who can't read the shared one.
+    /// Whatever the rules: nobody sees the audience's channel who can't read the shared one.
     #[test]
     fn sharing_never_shows_someone_what_they_cannot_read(
         base in (permissions(), permissions(), permissions()),
@@ -179,12 +211,13 @@ proptest! {
         let text = |id, rules: &[Rule]| channel(id, ChannelType::GuildText, rules);
         let server = Server::new(&guild, vec![text(1, &from), text(2, &to)]);
         let (from, to) = (ChannelId::new(1), ChannelId::new(2));
-        if server.all_readers_can_read(from, to) {
+        if server.all_viewers_can_read(from, to) {
             for user in [PERSON, 2, OWNER] {
                 for roles in [&[][..], &[20], &[21], &[20, 21]] {
                     let person = person(user, roles);
-                    let reads = |channel| server.access(&person, channel, Place::Channel).can_read();
-                    prop_assert!(!reads(from) || reads(to), "{} {:?}", user, roles);
+                    let access = |channel| server.access(&person, channel, Place::Channel);
+                    let is_safe = !access(from).view_channel || access(to).can_read();
+                    prop_assert!(is_safe, "{} {:?}", user, roles);
                 }
             }
         }

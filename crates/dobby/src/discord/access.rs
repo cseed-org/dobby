@@ -26,6 +26,8 @@ pub struct Server {
 pub struct Person {
     pub user: UserId,
     pub roles: BTreeSet<RoleId>,
+    /// In time-out now.
+    pub is_silenced: bool,
 }
 
 impl Server {
@@ -58,7 +60,7 @@ impl Server {
             other => other,
         };
         ChannelAccess {
-            view_channel: held.contains(needed(channel) - Permissions::READ_MESSAGE_HISTORY),
+            view_channel: held.contains(to_see(channel)),
             read_message_history: held.contains(Permissions::READ_MESSAGE_HISTORY),
             place,
         }
@@ -99,7 +101,9 @@ impl Server {
             }
             held = (held - deny) | allow;
         }
-        held
+        // A time-out leaves only these, whatever the rules say.
+        let left = Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY;
+        if person.is_silenced { held & left } else { held }
     }
 
     fn who(&self, overwrite: &PermissionOverwrite) -> Option<Who> {
@@ -113,10 +117,11 @@ impl Server {
         }
     }
 
-    /// Whether everyone who can read `audience` can certainly read `other` too. It compares the rules
-    /// of the two channels instead of asking for every person, which would need a list of all the
-    /// members. When the rules differ in a way that it can't follow, the answer is no.
-    pub fn all_readers_can_read(&self, audience: ChannelId, other: ChannelId) -> bool {
+    /// Whether everyone who sees `audience` can certainly read `other` too. Someone who sees a channel
+    /// gets its new messages, also when they may not read its history. It compares the rules of the two
+    /// channels instead of asking for every person, which would need a list of all the members. When the
+    /// rules differ in a way that it can't follow, the answer is no.
+    pub fn all_viewers_can_read(&self, audience: ChannelId, other: ChannelId) -> bool {
         let find = |id| {
             let channel = self.channels.get(&id)?;
             Some((channel, channel.permission_overwrites.as_deref()?))
@@ -124,39 +129,28 @@ impl Server {
         let (Some((from, from_rules)), Some((to, to_rules))) = (find(audience), find(other)) else {
             return false;
         };
-        if audience == other {
-            return true;
-        }
         needed(to).iter().all(|bit| {
-            let known = needed(from).contains(bit);
-            self.implies(bit, known.then_some(from_rules), to_rules)
+            // What they have for certain.
+            let held = if to_see(from).contains(bit) { bit } else { Permissions::VIEW_CHANNEL };
+            self.implies((held, from_rules), (bit, to_rules))
         })
     }
 
-    /// Whether everyone who has `bit` by the rules `from` has it by the rules `to`. `None` means that
-    /// nothing is known about them.
+    /// Whether everyone who has one permission by some rules has the other by the other rules.
     fn implies(
         &self,
-        bit: Permissions,
-        from: Option<&[PermissionOverwrite]>,
-        to: &[PermissionOverwrite],
+        (held, from): (Permissions, &[PermissionOverwrite]),
+        (bit, to): (Permissions, &[PermissionOverwrite]),
     ) -> bool {
         if to.iter().any(|rule| self.who(rule).is_none()) {
             return false;
         }
-        let rules = |overwrites: &[PermissionOverwrite], allow: bool| -> BTreeSet<(Who, u64)> {
-            let has = |rule: &&PermissionOverwrite| {
-                (if allow { rule.allow } else { rule.deny }).contains(bit)
-            };
-            let found = overwrites.iter().filter(has);
-            found.filter_map(|rule| Some((self.who(rule)?, rule.id.get()))).collect()
-        };
+        let allows = |bit, rules| self.named(rules, |rule| rule.allow.contains(bit));
+        let denies = |bit, rules| self.named(rules, |rule| rule.deny.contains(bit));
         let everyone = (Who::Everyone, self.id.get());
-        let (allowed, denied) = (rules(to, true), rules(to, false));
-        if let Some(from) = from
-            && rules(from, true) == allowed
-            && rules(from, false) == denied
-        {
+        let (allowed, denied) = (allows(bit, to), denies(bit, to));
+        let (from_allowed, from_denied) = (allows(held, from), denies(held, from));
+        if held == bit && from_allowed == allowed && from_denied == denied {
             return true;
         }
         // Someone may be denied it there who has it here.
@@ -167,17 +161,26 @@ impl Server {
         if allowed.contains(&everyone) || base_counts && self.everyone().contains(bit) {
             return true;
         }
-        let Some(from) = from else { return false };
-        // Each way to have it here has to be a way to have it there.
-        let (from_allowed, from_denied) = (rules(from, true), rules(from, false));
+        // Each way to have the one here has to be a way to have the other there. Their roles alone
+        // are such a way only if it is the same permission.
         let base_counts_here = !from_denied.contains(&everyone);
         let role_has =
             |id: u64| self.roles.get(&RoleId::new(id)).is_some_and(|role| role.contains(bit));
         !from_allowed.contains(&everyone)
-            && (base_counts || !base_counts_here)
+            && (held == bit && base_counts || !base_counts_here)
             && from_allowed.iter().all(|way| {
                 allowed.contains(way) || way.0 == Who::Role && base_counts && role_has(way.1)
             })
+    }
+
+    /// Whom the rules that fit are for.
+    fn named(
+        &self,
+        rules: &[PermissionOverwrite],
+        fits: impl Fn(&PermissionOverwrite) -> bool,
+    ) -> BTreeSet<(Who, u64)> {
+        let found = rules.iter().filter(|rule| fits(rule));
+        found.filter_map(|rule| Some((self.who(rule)?, rule.id.get()))).collect()
     }
 }
 
@@ -196,6 +199,11 @@ fn needed(channel: &Channel) -> Permissions {
         ChannelType::GuildVoice | ChannelType::GuildStageVoice => read | Permissions::CONNECT,
         _ => read,
     }
+}
+
+/// What getting its new messages takes.
+fn to_see(channel: &Channel) -> Permissions {
+    needed(channel) - Permissions::READ_MESSAGE_HISTORY
 }
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ mod tests {
         assert_eq!(error.kind(), dobby_core::ErrorKind::NotConfigured);
 
         let mut scope = RedactionScope::new(1);
-        let sent = scope.redact(&*app.services.redactor, "private words", &[]).unwrap();
-        assert_eq!(sent.as_str(), "[[name:00000001:1]]", "without a redactor, nothing is sent");
+        let sent = scope.redact(&*app.services.redactor, "mail robin@example.org", &[]).unwrap();
+        assert_eq!(sent.as_str(), "mail [[email:00000001:1]]");
     }
 }

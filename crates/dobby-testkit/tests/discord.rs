@@ -1,5 +1,5 @@
 //! The simulated Discord in front of twilight's own clients, whose strict types check every payload.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use dobby_core::ids::{ChannelId, MessageId, UserId};
 use dobby_testkit::discord::{Failure, Post, SimulatedDiscord};

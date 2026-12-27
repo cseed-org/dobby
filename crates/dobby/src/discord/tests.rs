@@ -9,6 +9,7 @@ use dobby_app::{
     command::{CommandCall, CommandHandler, CommandSpec},
     feature::EventListener,
     features::{confirmations, help},
+    jobs::{JobRunner, Runner},
     tool::{ApprovedCall, Effect, Proposal, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
@@ -23,6 +24,7 @@ use dobby_testkit::{
     TestApp,
     discord::{Asked, Failure, SimulatedDiscord},
 };
+use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 use tokio::task::JoinHandle;
@@ -166,7 +168,8 @@ struct Running {
     channel: ChannelId,
     stop: watch::Sender<bool>,
     gateway: JoinHandle<()>,
-    _test: TestApp,
+    app: Arc<App>,
+    test: TestApp,
 }
 
 /// Connected, with its commands registered.
@@ -180,21 +183,22 @@ async fn running() -> Running {
     features.extend(help::features());
     features.push(Box::new(posts.clone()));
 
+    let test = TestApp::new(&[]).await;
     let connect = || {
         let (token, address) = (SimulatedDiscord::TOKEN.into(), discord.address());
         let gateway = address.replacen("http", "ws", 1);
-        Connection::to(token, SimulatedDiscord::GUILD, Some(&address), Some(gateway)).unwrap()
+        let (guild, clock) = (SimulatedDiscord::GUILD, test.clock.clone());
+        Connection::to(token, guild, clock, Some(&address), Some(gateway)).unwrap()
     };
-    let test = TestApp::new(&[]).await;
     let rest: Arc<dyn Discord> = Arc::new(connect().rest);
     let services = Services { discord: rest, ..test.app.services.clone() };
     let policy = AccessPolicy { officer: [officer].into(), ..AccessPolicy::default() };
     services.store.settings().set(&ACCESS_POLICY, &policy, None, test.app.now()).await.unwrap();
     let app = Arc::new(App::new(services, Registry::new(&features).unwrap()));
     let (stop, stopping) = watch::channel(false);
-    let gateway = tokio::spawn(gateway::run(Arc::new(connect()), app, stopping));
+    let gateway = tokio::spawn(gateway::run(Arc::new(connect()), Arc::clone(&app), stopping));
     discord.wait_for_command("post");
-    Running { discord, posts, sam, kim, channel, stop, gateway, _test: test }
+    Running { discord, posts, sam, kim, channel, stop, gateway, app, test }
 }
 
 impl Running {
@@ -303,9 +307,41 @@ async fn a_request_that_cannot_be_answered_does_nothing() {
     let Running { discord, posts, sam, channel, .. } = &running;
     discord.fail_next("POST", "/callback", Failure::Status(500));
     discord.command(*sam, *channel, "post", &json!({"text": "lost"}));
+    // Dobby handles both at once, so without this the next one could get the failure.
+    let is_tried = || discord.requests().iter().any(|known| known.path.ends_with("/callback"));
+    for _ in 0..400 {
+        if is_tried() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(is_tried());
     discord.answer(discord.command(*sam, *channel, "help", &json!({})));
     let seen = discord.written_by_dobby();
     assert!(!seen.iter().any(|message| message.text.contains("lost")), "{seen:?}");
     assert!(posts.0.lock().unwrap().iter().all(|noted| !noted.starts_with("ran")));
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_in_a_thread_that_cannot_be_looked_up_is_read_again() {
+    let running = running().await;
+    let Running { discord, posts, sam, channel, app, test, .. } = &running;
+    posts.wait_for("compare", 1).await;
+    let thread = discord.thread(*channel, "synthetic");
+    let path = format!("/channels/{thread}");
+    discord.fail_next("GET", &path, Failure::Status(500));
+    discord.fail_next("GET", &path, Failure::Status(500));
+    let message = discord.post(*sam, thread, "old");
+    discord.edit(message, "new");
+    discord.post(*sam, *channel, "next");
+    posts.wait_for("posted in None: next", 1).await;
+    // Nobody hears of an edit without its thread's channel, and it stays hidden.
+    assert_eq!(*posts.0.lock().unwrap(), ["compare", "posted in None: next"]);
+    test.clock.advance(SignedDuration::from_mins(1));
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    runner.tick(app).await.unwrap();
+    // One comparison for the message that was missed, and the edit with its text of now.
+    assert_eq!(posts.0.lock().unwrap()[2..], ["compare", "edited: new"]);
     running.end().await;
 }

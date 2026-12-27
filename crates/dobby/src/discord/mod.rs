@@ -12,7 +12,8 @@ use crate::config::{Config, DISCORD_TOKEN, DiscordConfig};
 use client::Rest;
 use dobby_app::App;
 use dobby_core::{
-    Error, ErrorKind, ExposeSecret, Result, SecretString, ids::GuildId, ports::Discord,
+    Error, ErrorKind, ExposeSecret, Result, SecretString, clock::Clock, ids::GuildId,
+    ports::Discord,
 };
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -38,13 +39,15 @@ impl Connection {
         let (token, guild) = (config.secrets.get(DISCORD_TOKEN), config.discord.guild_id);
         let (Some(token), Some(guild)) = (token, guild) else { return Ok(None) };
         let DiscordConfig { api_url, gateway_url, .. } = &config.discord;
-        Self::to(token.clone(), guild, api_url.as_deref(), gateway_url.clone()).map(Some)
+        let (clock, gateway_url) = (config.clock()?, gateway_url.clone());
+        Self::to(token.clone(), guild, clock, api_url.as_deref(), gateway_url).map(Some)
     }
 
     /// The addresses are Discord's own unless they are given.
     fn to(
         token: SecretString,
         guild: GuildId,
+        clock: Arc<dyn Clock>,
         api_url: Option<&str>,
         gateway_url: Option<String>,
     ) -> Result<Self> {
@@ -63,7 +66,7 @@ impl Connection {
             Url::parse(address).map_err(|_| wrong("reading discord.gateway_url"))?;
         }
         let http = Arc::new(http.build());
-        let rest = Rest::new(Arc::clone(&http), guild, origin)?;
+        let rest = Rest::new(Arc::clone(&http), guild, clock, origin)?;
         Ok(Self { http, rest, guild, token, gateway_url })
     }
 
