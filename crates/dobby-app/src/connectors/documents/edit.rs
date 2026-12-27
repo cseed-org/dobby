@@ -104,18 +104,28 @@ impl WriteTool for Change {
             "match_case": true, "search_by_regex": false,
         });
         let answer = app.call_service(Service::GoogleDocs, docs::REPLACE, arguments).await?;
-        let replies = answer::list(&answer, &["replies"]).and_then(|replies| replies.first());
-        // Google leaves the number out when it is zero.
-        let is_nothing = replies.is_some_and(|reply| {
-            reply["replaceAllText"]["occurrencesChanged"].as_u64().unwrap_or_default() == 0
-        });
-        if is_nothing {
-            return Err(Error::new(ErrorKind::NotFound, CONTEXT).told(
-                "Google Docs found nothing to change. Text over several paragraphs has to be changed there.",
-            ));
-        }
-        done("The text is changed.", Place::Google, Some(id.to_owned()))
+        let text = match changed_places(&answer).ok_or(Error::new(ErrorKind::Unsure, CONTEXT))? {
+            0 => {
+                return Err(Error::new(ErrorKind::NotFound, CONTEXT).told(
+                    "Google Docs found nothing to change. Text over several paragraphs has to be changed there.",
+                ));
+            }
+            1 => "The text is changed.".to_owned(),
+            places => format!(
+                "It was there {places} times by then, and Dobby changed all of them. Check the document."
+            ),
+        };
+        done(&text, Place::Google, Some(id.to_owned()))
     }
+}
+
+/// In how many places Google replaced the text. `None` when its answer doesn't say: then nobody knows
+/// whether something changed.
+fn changed_places(answer: &Value) -> Option<u64> {
+    let replaced =
+        answer::list(answer, &["replies"])?.first()?.get("replaceAllText")?.as_object()?;
+    // Google leaves the number out when it is zero.
+    replaced.get("occurrencesChanged").map_or(Some(0), Value::as_u64)
 }
 
 /// For a failure before the first write.

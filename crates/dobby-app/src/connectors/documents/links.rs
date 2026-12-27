@@ -3,7 +3,7 @@
 
 use super::{invalid, places::Place};
 use dobby_core::Result;
-use url::Url;
+use reqwest::Url;
 
 /// The place and the ID, or `None` for what is no link, such as a title.
 pub fn named_by(text: &str) -> Result<Option<(Place, String)>> {
@@ -20,6 +20,7 @@ pub fn named_by(text: &str) -> Result<Option<(Place, String)>> {
         "notion.so" | "www.notion.so" | "notion.com" | "www.notion.com" | "app.notion.com" => {
             Place::Notion
         }
+        host if host.ends_with(".notion.site") => Place::Notion,
         _ => {
             return Err(invalid(
                 "Dobby can open links to Notion, Google Drive and Google Docs only.",
@@ -47,9 +48,14 @@ fn google_id(url: &Url) -> Option<String> {
 }
 
 /// `/Title-ID` or `/workspace/Title-ID`. A page that lies open above a database is in `p`.
-fn notion_id(url: &Url) -> Option<String> {
+pub fn notion_id(url: &Url) -> Option<String> {
     let last = || url.path_segments()?.rfind(|part| !part.is_empty()).map(str::to_owned);
-    let text = query(url, "p").or_else(last)?.replace('-', "");
+    ending_with_id(&query(url, "p").or_else(last)?)
+}
+
+/// The ID after a page's title, or alone, the way Notion's API writes it.
+pub fn ending_with_id(text: &str) -> Option<String> {
+    let text = text.replace('-', "");
     let id = text.get(text.len().checked_sub(32)?..)?.to_ascii_lowercase();
     if !id.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -58,50 +64,4 @@ fn notion_id(url: &Url) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dobby_core::ErrorKind;
-
-    #[test]
-    fn a_link_names_a_document_by_its_id() {
-        const FILE: &str = "1synthetic-File_ID";
-        for link in [
-            "https://docs.google.com/document/d/1synthetic-File_ID/edit?tab=t.0#heading=h.1",
-            "https://docs.google.com/spreadsheets/u/0/d/1synthetic-File_ID/edit",
-            "<https://drive.google.com/file/d/1synthetic-File_ID/view?usp=sharing>",
-            "https://drive.google.com/drive/u/1/folders/1synthetic-File_ID",
-            "HTTPS://drive.google.com/open?id=1synthetic-File_ID",
-        ] {
-            assert_eq!(named_by(link).unwrap(), Some((Place::Google, FILE.into())), "{link}");
-        }
-        const PAGE: &str = "59833787-2cf9-4fdf-8782-e53db20768a5";
-        for link in [
-            "https://www.notion.so/club/Plan-for-May-598337872cf94fdf8782e53db20768a5?pvs=4",
-            "https://app.notion.com/598337872CF94FDF8782E53DB20768A5",
-            "https://notion.so/59833787-2cf9-4fdf-8782-e53db20768a5/",
-            "https://www.notion.so/00000000000000000000000000000000?v=1&p=598337872cf94fdf8782e53db20768a5",
-        ] {
-            assert_eq!(named_by(link).unwrap(), Some((Place::Notion, PAGE.into())), "{link}");
-        }
-        for title in ["Plan", "Plan: https://notion.so", "", "ü"] {
-            assert_eq!(named_by(title).unwrap(), None, "{title}");
-        }
-    }
-
-    #[test]
-    fn any_other_link_is_refused() {
-        for link in [
-            "https://evil.example/document/d/1synthetic-File_ID",
-            "https://docs.google.com.evil.example/document/d/1synthetic-File_ID",
-            "https://docs.google.com@evil.example/document/d/1synthetic-File_ID",
-            "https://docs.google.com/document/d/e/2PACX-synthetic/pub",
-            "https://docs.google.com/document/d/a%27b%2F..%2Fsynthetic/edit",
-            "https://drive.google.com/drive/my-drive",
-            "https://www.notion.so/Plan",
-            "https://www.notion.so/üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü",
-            "https://",
-        ] {
-            assert_eq!(named_by(link).unwrap_err().kind(), ErrorKind::InvalidInput, "{link}");
-        }
-    }
-}
+mod tests;

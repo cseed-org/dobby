@@ -3,7 +3,6 @@
 use super::{
     Shared, Site, Visitor, ask_to_sign_in, failed,
     forms::Fields,
-    log::Names,
     names::Channels,
     page, pages, posted,
     sign_in::{same, sha256},
@@ -17,6 +16,7 @@ use axum::{
 };
 use dobby_app::{
     app::{ACCESS_POLICY, DEFAULT_TIME_ZONE, TIME_ZONE},
+    connectors::documents::{self, NOTION_PARENT},
     features::{
         confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::DigestPlan,
         onboarding::Welcome,
@@ -26,17 +26,12 @@ use dobby_app::{
 use dobby_core::{
     Error, ErrorKind, Result,
     access::{AccessLevel, AccessPolicy},
-    ids::{ChannelId, RoleId, UserId},
+    ids::{ChannelId, RoleId},
     ports::discord::RoleInfo,
 };
 use dobby_store::{LastDigest, SettingChange};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
-use tokio::{task::JoinSet, time::timeout};
-
-const AUDIT_ENTRIES: u32 = 50;
+use std::collections::{BTreeMap, BTreeSet};
+use tokio::time::timeout;
 
 /// Everything that the page shows, as it is now.
 pub struct Current {
@@ -51,6 +46,8 @@ pub struct Current {
     pub late_events: Option<ChannelId>,
     pub approvals: Option<ChannelId>,
     pub relay: Option<ChannelId>,
+    /// The ID of the Notion page that new pages go under.
+    pub notion_page: Option<String>,
     pub zone: String,
     pub welcome: Welcome,
     /// What someone typed for it that was refused.
@@ -74,6 +71,7 @@ impl Current {
             late_events: settings.get(&LATE_EVENT_CHANNEL).await?,
             approvals: settings.get(&APPROVALS_CHANNEL).await?.flatten(),
             relay: site.app.dm_relay().await?,
+            notion_page: settings.get(&NOTION_PARENT).await?,
             zone: settings.get(&TIME_ZONE).await?.unwrap_or_else(|| DEFAULT_TIME_ZONE.into()),
             welcome: Welcome::read(&services.store).await?,
             typed: None,
@@ -90,6 +88,7 @@ impl Current {
             "approvals" => format!("{:?}", self.approvals),
             "relay" => format!("{:?}", self.relay),
             "welcome" => format!("{:?}", self.welcome),
+            "notion" => format!("{:?}", self.notion_page),
             _ => self.zone.clone(),
         };
         sha256(&[what, " ", &value]).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
@@ -106,7 +105,7 @@ impl Current {
 }
 
 /// Without `@everyone`.
-fn names_of(roles: Vec<RoleInfo>) -> BTreeMap<RoleId, String> {
+pub fn names_of(roles: Vec<RoleInfo>) -> BTreeMap<RoleId, String> {
     let names = roles.into_iter().map(|role| (role.id, role.name.into_exposed()));
     names.filter(|(_, name)| name != "@everyone").collect()
 }
@@ -118,7 +117,7 @@ fn not_admin() -> Response {
 
 /// Who may see `page` now, or what to answer instead. Whoever was an admin a while ago goes to the
 /// dashboard and back, which needs no click.
-async fn admin(
+pub async fn admin(
     site: &Site,
     headers: &HeaderMap,
     page: &str,
@@ -150,52 +149,6 @@ pub async fn show(State(site): Shared, headers: HeaderMap) -> Response {
         Ok(page(StatusCode::OK, pages::settings(&visitor, &current, None)))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
-}
-
-pub async fn audit(State(site): Shared, headers: HeaderMap) -> Response {
-    let shown = async {
-        let visitor = match admin(&site, &headers, "/audit").await? {
-            Ok(visitor) => visitor,
-            Err(instead) => return Ok(instead),
-        };
-        let entries = site.app.services.store.audit().latest(AUDIT_ENTRIES).await?;
-        let actors = entries.iter().filter_map(|entry| entry.actor).collect();
-        let (people, names) = tokio::join!(people(&site, actors), names(&site));
-        let zone = site.app.time_zone().await?;
-        Ok(page(StatusCode::OK, pages::audit(&visitor, &entries, &people, &names, &zone)))
-    };
-    shown.await.unwrap_or_else(|error| failed(&error))
-}
-
-/// Names from Discord, as many as come in time. The page shows an ID for the others.
-async fn people(site: &Site, ids: BTreeSet<UserId>) -> BTreeMap<UserId, String> {
-    let mut asked = JoinSet::new();
-    for id in ids {
-        let app = Arc::clone(&site.app);
-        asked.spawn(async move { app.services.discord.member(id).await });
-    }
-    let mut names = BTreeMap::new();
-    let _ = timeout(site.wait_for_names, async {
-        while let Some(answer) = asked.join_next().await {
-            if let Ok(Ok(Some(member))) = answer {
-                names.insert(member.user, member.display_name.into_exposed());
-            }
-        }
-    })
-    .await;
-    names
-}
-
-async fn names(site: &Site) -> Names {
-    let discord = &site.app.services.discord;
-    let (channels, roles) = tokio::join!(
-        timeout(site.wait_for_names, discord.channels()),
-        timeout(site.wait_for_names, discord.roles())
-    );
-    Names {
-        channels: Channels::new(channels.ok().and_then(Result::ok).unwrap_or_default()),
-        roles: names_of(roles.ok().and_then(Result::ok).unwrap_or_default()),
-    }
 }
 
 pub async fn save(
@@ -380,6 +333,13 @@ async fn change(
         "welcome" => match Typed::of(fields).welcome().changes() {
             Err(error) if error.kind() == ErrorKind::InvalidInput => Ok(Err(error.user_text())),
             changes => changes.map(Ok),
+        },
+        "notion" => match fields.get("page") {
+            "" => Ok(Ok(vec![SettingChange::clear(&NOTION_PARENT)])),
+            link => match documents::page_from_link(&site.app, link).await {
+                Ok(id) => Ok(Ok(vec![SettingChange::set(&NOTION_PARENT, &id)?])),
+                Err(error) => Ok(Err(error.user_text())),
+            },
         },
         "time-zone" => {
             let zone = fields.get("zone");

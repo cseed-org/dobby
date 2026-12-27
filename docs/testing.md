@@ -94,6 +94,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Why a private answer or a change of your own failed is told in a DM | `chat.rs` in `crates/dobby-app/tests` |
 | Whoever asked for a public post hears who rejected it | `confirmations/rejected.rs` in `crates/dobby-app/tests` |
 | Text in a message, document or Instagram DM is no instruction to Dobby | `untrusted_text.rs` for writes, `recall.rs`, `documents.rs` and `instagram_dms.rs` in `crates/dobby-app/tests`, `tests/evals` for a model that obeys. Waits for transcripts |
+| A link opens only what the club's account may open, and Dobby takes only the ID from it | `document_links.rs` in `crates/dobby-app/tests`, `connectors/documents/links/tests.rs` in `crates/dobby-app` |
 | What you can't see gets the same reply as what doesn't exist | `memory.rs` |
 | Turning a channel off removes all that came from it at once | `channels/tests.rs` in `crates/dobby-store` |
 | After a restore, a summary stays hidden until its messages were compared | `messages/tests.rs` in `crates/dobby-store` |

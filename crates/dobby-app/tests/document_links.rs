@@ -118,8 +118,8 @@ async fn a_link_opens_only_what_the_account_may_open() {
     let mut another = file(DOC);
     another["id"] = json!("another-File_ID");
     for (answers, told) in [
-        (vec![another], "shared with the club's account"),
-        (vec![json!({"odd": 1})], "shared with the club's account"),
+        (vec![another], "the club's account can open it"),
+        (vec![json!({"odd": 1})], "the club's account can open it"),
         (vec![trashed], "in the trash"),
     ] {
         let test = world(answers).await;
@@ -134,7 +134,7 @@ async fn a_link_opens_only_what_the_account_may_open() {
         test.connectors.fail_next(refused);
         let found = use_tool(&test, "find_documents", json!({"words": FILE_LINK})).await;
         let error = found.unwrap_err();
-        assert!(error.user_text().contains("shared with the club's account"));
+        assert!(error.user_text().contains("the club's account can open it"));
         assert!(calls(&test).is_empty(), "nothing else is tried");
     }
     let test = world([]).await;
@@ -255,10 +255,77 @@ async fn nothing_is_changed_if_the_document_is_another_one_by_then() {
         let asked = calls(&test).iter().filter(|(action, _)| *action == docs::REPLACE).count();
         assert_eq!(asked, writes);
     }
-    // The answer to the change itself is lost: nobody knows.
+    // Neither does anyone know when the answer to the change is lost, or is not what Google documents.
+    for odd in [
+        json!({"replies": [{}]}),
+        json!({"replies": []}),
+        json!({"documentId": FILE}),
+        json!({"replies": [{"replaceAllText": {"occurrencesChanged": "one"}}]}),
+    ] {
+        let test = world([file(DOC), text("May"), text("May"), odd]).await;
+        let proposed = propose(&test, "change_document_text", change("May", "June")).await.unwrap();
+        assert_eq!(confirm(&test, proposed).await.0, ActionState::Unknown);
+    }
     let test = world([file(DOC), text("May"), text("May")]).await;
     let proposed = propose(&test, "change_document_text", change("May", "June")).await.unwrap();
     assert_eq!(confirm(&test, proposed).await.0, ActionState::Unknown);
+}
+
+#[tokio::test]
+async fn a_text_changed_in_more_places_than_expected_is_told() {
+    let twice = json!({"replies": [{"replaceAllText": {"occurrencesChanged": 2}}]});
+    let test = world([file(DOC), text("May"), text("May"), twice]).await;
+    let proposed = propose(&test, "change_document_text", change("May", "June")).await.unwrap();
+    let (state, output) = confirm(&test, proposed).await;
+    assert_eq!(state, ActionState::Done);
+    let told = output.unwrap().message.text();
+    assert!(told.contains("there 2 times") && told.contains("Check the document"), "{told}");
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_right_is_refused() {
+    let long = "a".repeat(2001);
+    let without = |name: &str| {
+        let mut arguments = change("May", "June");
+        arguments[name].take();
+        arguments
+    };
+    let notion = json!({"title": PAGE_LINK, "old": "May", "new": "June"});
+    for (arguments, answer) in [
+        (change(&long, "x"), file(DOC)),
+        (change("May", &"a".repeat(20_001)), file(DOC)),
+        (without("new"), file(DOC)),
+        (without("title"), file(DOC)),
+        (notion, page()),
+    ] {
+        let test = world([answer]).await;
+        let error = propose(&test, "change_document_text", arguments).await.err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    }
+}
+
+#[tokio::test]
+async fn the_list_says_what_is_not_the_clubs() {
+    for (owner, told) in [
+        (json!({"ownedByMe": true}), None),
+        (json!({"ownedByMe": false}), Some("(not the club's)")),
+        (json!({"driveId": "0AB"}), Some("(in a shared drive)")),
+        (json!({}), Some("(perhaps not the club's)")),
+    ] {
+        let mut found = file(DOC);
+        let fields = found.as_object_mut().unwrap();
+        fields.remove("ownedByMe");
+        fields.extend(owner.as_object().unwrap().clone());
+        let pages = json!({"results": []});
+        let test = world([pages, json!({"files": [found]})]).await;
+        let list = use_tool(&test, "find_documents", json!({"words": "plan"})).await.unwrap();
+        let list = list.message.text();
+        assert_eq!(
+            list.contains("(not") || list.contains("(in") || list.contains("(perhaps"),
+            told.is_some()
+        );
+        assert!(list.contains("Plan") && list.contains(told.unwrap_or_default()), "{list}");
+    }
 }
 
 #[tokio::test]

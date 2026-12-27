@@ -91,7 +91,8 @@ impl WriteTool for Create {
                 } else {
                     let parent = app.services.store.settings().get(&NOTION_PARENT).await?;
                     let parent = parent.filter(|id| answer::is_id(id)).ok_or(invalid(
-                        "Name the Notion page to put it under. An admin can also choose a usual one.",
+                        "Name the Notion page to put it under. An admin can also choose a \
+                         usual one on Dobby's page.",
                     ))?;
                     card = card
                         .then(" It goes under the usual page. ")

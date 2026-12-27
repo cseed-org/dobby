@@ -10,6 +10,7 @@ mod edit;
 mod links;
 mod places;
 mod read;
+mod usual;
 
 use crate::{
     App, Feature, HelpEntry,
@@ -25,11 +26,13 @@ use dobby_core::{
     ports::model::ToolDefinition,
 };
 use dobby_store::Setting;
-use places::{Document, Place};
+pub use places::notion_address;
+use places::{Document, Owner, Place};
 use serde_json::{Value, json};
+pub use usual::page_from_link;
 
 /// The ID of the Notion page that new pages go under, unless someone names another.
-pub const NOTION_PARENT: Setting<String> = Setting::new("notion.parent_page");
+pub const NOTION_PARENT: Setting<String> = Setting::new("notion.parent_page").logged();
 
 pub struct Documents;
 
@@ -217,5 +220,13 @@ impl ReadTool for Find {
 }
 
 fn line(document: &Document) -> String {
-    format!("\n- {} ", document.title.replace(['\n', '\r'], " "))
+    let title = document.title.replace(['\n', '\r'], " ");
+    // Anyone can share a file with the club's address and fill it with words that people look for.
+    let whose = match document.owner {
+        Owner::Club => "",
+        Owner::SharedDrive => "(in a shared drive) ",
+        Owner::SomeoneElse => "(not the club's) ",
+        Owner::Unknown => "(perhaps not the club's) ",
+    };
+    format!("\n- {title} {whose}")
 }

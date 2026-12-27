@@ -9,6 +9,8 @@
     "crates/dobby-app/src/agent/limits.rs": 95,
     "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
+    "crates/dobby-app/src/connectors/documents/edit.rs": 95,
+    "crates/dobby-app/src/connectors/documents/links.rs": 95,
     "crates/dobby-app/src/connectors/posts/jpeg.rs": 95,
     "crates/dobby-app/src/connectors/posts/picture.rs": 95,
     "crates/dobby-app/src/connectors/relay/answers.rs": 95,
@@ -53,6 +55,7 @@
     "crates/dobby/src/discord/access.rs": 95,
     "crates/dobby/src/discord/client.rs": 95,
     "crates/dobby-store/src/sign_in.rs": 95,
+    "crates/dobby/src/web/audit.rs": 95,
     "crates/dobby/src/web/mod.rs": 95,
     "crates/dobby/src/web/settings.rs": 95,
     "crates/dobby/src/web/sign_in.rs": 95

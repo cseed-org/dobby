@@ -244,7 +244,7 @@ impl Place {
     }
 }
 
-const CANT_OPEN: &str = "Dobby can't open that link. Check that it is shared with the club's account, or \
+const CANT_OPEN: &str = "Dobby can't open that link. Check that the club's account can open it, or \
                          try again later.";
 
 /// The one document that someone named by its exact title or its link. A link says itself where it is.
@@ -279,11 +279,15 @@ impl Document {
     }
 }
 
+pub fn notion_address(id: &str) -> String {
+    format!("https://www.notion.so/{}", id.replace('-', ""))
+}
+
 /// Made from the ID, so an answer can't lead anywhere else.
 pub fn link(place: Place, id: &str) -> Result<Link> {
     let sites = ["www.notion.so", "drive.google.com"].map(str::to_owned);
     let url = match place {
-        Place::Notion => format!("https://www.notion.so/{}", id.replace('-', "")),
+        Place::Notion => notion_address(id),
         Place::Google => format!("https://drive.google.com/open?id={id}"),
     };
     LinkPolicy::new(sites).link("Open the document", &url)
