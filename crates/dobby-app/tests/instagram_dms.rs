@@ -383,7 +383,8 @@ async fn whoever_writes_in_the_thread_learns_whether_it_was_sent() {
     // The card with its buttons is only for the officer who wrote it.
     let dms = world.dms();
     assert!(dms.iter().all(|(person, ..)| *person == TestApp::OFFICER));
-    assert!(dms[0].1.contains("Sounds great") && !dms[0].1.contains("<@77>"), "{dms:?}");
+    let card: String = dms.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert!(card.contains("Sounds great") && !card.contains("<@77>"), "{dms:?}");
     assert!(dms.last().unwrap().2 >= 2, "{dms:?}");
     let told = world
         .write(thread, "Hi", |message| {
