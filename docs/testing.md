@@ -75,7 +75,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | An edited or deleted message is hidden at once, with all that came from it | `changes.rs` in `crates/dobby-store` |
 | Only channels that an admin turned on are remembered | `memory.rs` |
 | Messages are deleted after 90 days, without quotes left in summaries | `memory.rs` in `crates/dobby-app/tests`, `messages/tests.rs` in `crates/dobby-store` |
-| Answers use only channels that the person can see at that moment, also after they lost access | `memory.rs`. Waits for a test in the real program |
+| Answers use only channels that the person can see at that moment, also after they lost access | `remembered.rs`, `memory.rs` |
 | A deleted message leaves later answers | `conversations.rs` |
 | A deleted message leaves summaries and search, and does not come back | `messages/tests.rs` in `crates/dobby-store`, `memory.rs` |
 | Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs`, `conversations.rs` |
@@ -85,7 +85,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | DMs are only about the person's own reminders, requests and onboarding | `tasks.rs` for tasks. Waits for a test of requests and onboarding |
 | The digest uses only channels that all its readers can see | `tasks.rs`, `tasks/digest.rs` in `crates/dobby-app/tests` |
 | No audio or transcript is left after success, failure or a crash | Waits for meetings |
-| What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `memory.rs` for answers. Waits for a test in the real program |
+| What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `remembered.rs`, `memory.rs` for answers |
 | Instagram DMs never go to the model or into memory | Waits for a test in the real program |
 | A meeting that reads a channel that is not remembered keeps none of it | Waits for meetings |
 | What is kept for a time is gone after it | `memory.rs` and `tasks/offers.rs` in `crates/dobby-app/tests` for messages and tasks. Waits for a test of chats, actions and transcripts |
