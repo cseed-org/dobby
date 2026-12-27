@@ -3,11 +3,16 @@
 mod client;
 mod server;
 
+use dobby_app::dashboard::Shared;
 use dobby_core::{
     ids::UserId,
     ports::dashboard::{Choice, RequestOptions},
 };
-use dobby_testkit::{contract, fakes::FakeDashboard};
+use dobby_testkit::{
+    contract,
+    fakes::{FakeClock, FakeDashboard},
+};
+use std::sync::Arc;
 
 const OFFICER: UserId = UserId::new(100_000_000_000_000_001);
 const STRANGER: UserId = UserId::new(100_000_000_000_000_002);
@@ -36,4 +41,12 @@ async fn the_fake_keeps_the_contract() {
 async fn the_client_keeps_the_contract() {
     let server = server::start(fake()).await;
     contract::dashboard(&client::connect(&server.uri()), OFFICER, STRANGER).await;
+}
+
+/// Above all: what was just written is never hidden by an older answer.
+#[tokio::test]
+async fn the_cache_keeps_the_contract() {
+    let clock = FakeClock::at("2026-12-26T12:00:00Z".parse().unwrap());
+    let shared = Shared::new(Arc::new(fake()), Arc::new(clock));
+    contract::dashboard(&shared, OFFICER, STRANGER).await;
 }
