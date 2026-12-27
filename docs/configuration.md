@@ -19,6 +19,7 @@ In the container, everything is in the `data` volume, at `/data`:
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
 | `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access. Dobby doesn't start with only one of the two |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
+| `/tunnel/token` | Optional: the token of the Cloudflare Tunnel that runs beside Dobby. It has a volume of its own, because the tunnel must not see the rest |
 | `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page, and the public key that checks the dashboard's sign-in codes |
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |

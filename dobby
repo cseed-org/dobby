@@ -4,6 +4,7 @@
 set -eu
 
 IMAGE=ghcr.io/cseed-org/dobby
+PROFILE=COMPOSE_PROFILES=tunnel
 
 help() {
   cat <<'TEXT'
@@ -48,6 +49,33 @@ agree() {
   case $answer in [Yy] | [Yy][Ee][Ss]) ;; *) return 1 ;; esac
 }
 
+# Compose starts the tunnel only with its profile, which .env keeps. Only the program knows whether it has a
+# token: 3 is no, and anything else is no answer.
+use_tunnel() {
+  result=0
+  compose run --rm -T dobby has-tunnel </dev/null >/dev/null 2>&1 || result=$?
+  if [ "$result" -eq 0 ]; then
+    if ! grep -qsx "$PROFILE" .env; then
+      # A file that someone wrote may end in the middle of a line.
+      if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then echo >>.env; fi
+      echo "$PROFILE" >>.env
+    fi
+  elif [ "$result" -eq 3 ] && grep -qsx "$PROFILE" .env; then
+    compose rm --stop --force tunnel
+    others=$(grep -vx "$PROFILE" .env || true)
+    printf '%s' "${others:+$others
+}" >.env
+  fi
+}
+
+setup() {
+  ended=0
+  program setup "$@" || ended=$?
+  # Also when it stopped in the middle: what worked is saved.
+  use_tunnel
+  return "$ended"
+}
+
 # The image of this folder's version. A release builds it from the same commit as these files.
 pull() {
   image=$(compose config --images dobby)
@@ -55,7 +83,7 @@ pull() {
     "$IMAGE":*) ;;
     *) say "Not downloaded: DOBBY_IMAGE names an image of your own."; return ;;
   esac
-  compose pull dobby || return 1
+  compose pull || return 1
   built=$(docker_ image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") || return 1
   [ "$built" = "$(git rev-parse HEAD)" ] || {
     say "The image $image was not built from the files in this folder, so it isn't started."
@@ -110,7 +138,7 @@ uninstall() {
   say "This deletes Dobby, everything it knows, its keys and its backups in $(pwd)."
   say "To keep a backup, stop here and run: ./dobby backup - > ~/dobby-backup.sqlite3"
   agree "Delete all of it?" || { say "Nothing was deleted."; return 0; }
-  compose down --volumes --rmi all
+  compose --profile '*' down --volumes --rmi all
   say "Deleted. Docker stays, and so does this folder: delete it with rm -rf '$(pwd)'"
   say "Now take away its access: docs/install.md#uninstall"
 }
@@ -120,12 +148,14 @@ main() {
   command=${1:-help}
   [ $# -eq 0 ] || shift
   case $command in
-    setup | doctor | backup) program "$command" "$@" ;;
+    setup) setup "$@" ;;
+    doctor | backup) program "$command" "$@" ;;
     start) compose up -d ;;
     stop) compose stop ;;
-    restart) compose restart ;;
+    # Not `compose restart`: that would leave a new tunnel out.
+    restart) compose up -d --force-recreate ;;
     status) compose ps ;;
-    logs) compose logs --tail 100 "$@" dobby ;;
+    logs) compose logs --tail 100 "$@" ;;
     pull) pull ;;
     update) update "$@" ;;
     restore) restore "$@" ;;

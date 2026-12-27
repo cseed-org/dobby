@@ -176,6 +176,35 @@ robin 'dobby/dobby restore - <copy.sqlite3'
 robin 'dobby/dobby status'
 says "Up "
 
+say "a tunnel starts beside it when it has a token, and goes with it"
+in_the_tunnels_folder() {
+  docker run --rm --volume dobby_tunnel:/tunnel --entrypoint "" --user 10001:10001 debian:trixie sh -c "$1"
+}
+in_the_tunnels_folder 'umask 077; echo synthetic >/tunnel/token'
+printf 'OTHER=kept' >>/home/robin/dobby/.env
+# Nobody is there to answer, but it still looks for a token afterwards.
+refused 'dobby/dobby setup page'
+grep -qx COMPOSE_PROFILES=tunnel /home/robin/dobby/.env || fail "the tunnel is off"
+grep -qx OTHER=kept /home/robin/dobby/.env || fail "another setting is gone"
+robin 'dobby/dobby restart'
+# The real one reads the token as Dobby's user, and says that this isn't one.
+for _ in $(seq 30); do
+  docker logs dobby-tunnel-1 >/tmp/said 2>&1
+  if grep -q "token is not valid" /tmp/said; then break; fi
+  sleep 1
+done
+says "token is not valid"
+[ -z "$(docker port dobby-tunnel-1)" ] || fail "the tunnel opens a port"
+refused 'dobby/dobby doctor tunnel'
+says "The tunnel isn't running"
+in_the_tunnels_folder 'rm /tunnel/token'
+refused 'dobby/dobby setup page'
+if grep -q COMPOSE_PROFILES /home/robin/dobby/.env; then fail "the tunnel is still on"; fi
+grep -qx OTHER=kept /home/robin/dobby/.env || fail "another setting is gone"
+[ -z "$(docker ps --all --quiet --filter name=dobby-tunnel-1)" ] || fail "the tunnel is still there"
+robin 'dobby/dobby status'
+says "Up "
+
 say "an update that can't be downloaded changes nothing"
 sed -i '/DOBBY_IMAGE/d' /home/robin/.profile
 unset DOBBY_IMAGE
@@ -222,6 +251,7 @@ says "Nothing was deleted"
 docker volume inspect dobby_data >/dev/null
 types 'dobby/dobby uninstall' <<<y
 if docker volume inspect dobby_data >/dev/null 2>&1; then fail "the data is still there"; fi
+if docker volume inspect dobby_tunnel >/dev/null 2>&1; then fail "the tunnel's token is still there"; fi
 [ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=dobby)" ] || fail "a container is left"
 [ "$(docker inspect --format '{{.State.Running}}' neighbour)" = true ] || fail "the neighbour was stopped"
 

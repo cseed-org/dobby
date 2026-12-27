@@ -125,7 +125,7 @@ If Dobby was already running before `setup`, the last command changes nothing: r
 | Discord server | Which of the bot's servers is Dobby's. If it isn't in the right one yet, `setup` prints the link that adds it |
 | Language model | Its address and key, and which model if there are several. It tries [what Dobby needs from it](configuration.md#the-model). A model that is asleep can take a few minutes to answer |
 | Officer dashboard | Its address and Dobby's token, and the service token if it is behind Cloudflare Access |
-| Dobby's page | Its HTTPS address. Press Enter to do this later |
+| Dobby's page | Its HTTPS address, or `tunnel` to [run a Cloudflare Tunnel beside Dobby](#give-dobbys-page-an-address). Press Enter to do this later |
 | Composio, Luma | Their keys. Press Enter if you don't use them. Later, `setup composio` or `setup luma` can change or remove one |
 
 What you paste as a key or token stays hidden. `setup` writes them to files that only Dobby can read; [Configuration](configuration.md)
@@ -170,20 +170,28 @@ Choose an admin who
 ### Give Dobby's page an address
 
 Dobby listens on port 8080 of its own machine only. A tunnel or proxy gives it an HTTPS address. Never open Dobby's port to
-the internet without a proxy. If the dashboard uses a
-Cloudflare Tunnel, add a subdomain **of the same domain**, such as `dobby.example.org` next to `dashboard.example.org`: browsers
-then treat the two as one site, and the sign-in works inside the dashboard.
+the internet without a proxy. Use a subdomain **of the dashboard's domain**, such as `dobby.example.org` next to
+`dashboard.example.org`: browsers then treat the two as one site, and the sign-in works inside the dashboard.
 
-1. In Cloudflare's dashboard, open the tunnel and add a published application (a public hostname).
-2. Enter the subdomain and domain. As the service, choose HTTP and `localhost:8080` if the tunnel runs on Dobby's machine.
-   A tunnel that runs in a container can't reach that address: put it on Dobby's Docker network and use `dobby:8080`.
-3. Don't put Cloudflare Access in front of it. Officers sign in through the dashboard.
-4. Tell Dobby, and restart it:
+**With a Cloudflare Tunnel that runs beside Dobby.** Your domain has to be at Cloudflare. The dashboard's own tunnel stays as
+it is.
 
-   ```sh
-   ./dobby setup page
-   ./dobby restart
-   ```
+1. Run `./dobby setup page` and type `tunnel`.
+2. In [Cloudflare's dashboard](https://dash.cloudflare.com), open **Networking > Tunnels**, press **Create a tunnel**, name it
+   `dobby` and press **Create Tunnel**. Copy the command that Cloudflare shows, but don't run it. Paste it into `setup`, which
+   keeps only the token in it.
+3. On the tunnel's **Routes** tab, press **Add route**, then **Published application**. Choose the subdomain and the domain, and
+   enter `http://dobby:8080` as the **Service URL**. Don't put Cloudflare Access in front of it: officers sign in through the
+   dashboard.
+4. Give `setup` the address, and run `./dobby restart`.
+
+The tunnel is a small container that opens no port on your machine. The network has to let it out on port 7844.
+`./dobby doctor tunnel` says whether it is connected, and `./dobby doctor page` whether the page answers from outside. To stop
+using it, run `./dobby setup page` again and choose **Remove it**, and delete the tunnel at Cloudflare.
+
+**With a tunnel or proxy that you have.** Send the address to `http://localhost:8080` on Dobby's machine. One that runs in a
+container can't reach that: put it on Dobby's Docker network and use `http://dobby:8080`. Then run `./dobby setup page`, enter
+the address, and run `./dobby restart`.
 
 ## Check it
 
@@ -308,7 +316,8 @@ rm -rf dobby
 ```
 
 Then take away its access: delete the application in Discord's [Developer Portal](https://discord.com/developers/applications),
-have a dashboard admin revoke Dobby's token, and delete its Composio and Luma keys if it had any. If it had a page, remove its address from the tunnel.
+have a dashboard admin revoke Dobby's token, and delete its Composio and Luma keys if it had any. If it had a page, delete
+its tunnel, or its address in yours.
 
 ## Move from the Python version
 
