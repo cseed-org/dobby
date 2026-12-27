@@ -452,7 +452,6 @@ fn ask(
     let message = source.and_then(|source| world.messages.get(&source));
     if let Some(message) = message {
         event["message"] = json::message(world, message, false);
-        event["message"]["attachments"] = json!([]);
     }
     let interaction = Interaction {
         token,
