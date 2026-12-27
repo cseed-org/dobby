@@ -9,6 +9,7 @@ use super::{
         UNKNOWN_MESSAGE, VIEW, World, check_body, pings, refuse,
     },
 };
+use crate::server::lost;
 use axum::{
     body::{Body, Bytes},
     extract::State,
@@ -161,28 +162,6 @@ fn respond((status, body): Reply) -> Response {
     *response.status_mut() = StatusCode::from_u16(status).unwrap();
     response.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
     response
-}
-
-/// The connection ends in the middle of the answer.
-fn lost() -> Response {
-    let mut response = respond((200, Some(json!({}))));
-    response.headers_mut().insert(header::CONTENT_LENGTH, "2".parse().unwrap());
-    *response.body_mut() = Body::new(Broken);
-    response
-}
-
-struct Broken;
-
-impl axum::body::HttpBody for Broken {
-    type Data = Bytes;
-    type Error = std::io::Error;
-
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, std::io::Error>>> {
-        std::task::Poll::Ready(Some(Err(std::io::ErrorKind::ConnectionReset.into())))
-    }
 }
 
 fn rate_limited(seconds: f32, global: bool) -> Response {

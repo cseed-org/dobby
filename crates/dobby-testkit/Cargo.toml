@@ -22,6 +22,7 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
 
 [dev-dependencies]
 futures-util.workspace = true
+reqwest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 twilight-gateway.workspace = true
 twilight-http.workspace = true

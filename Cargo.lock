@@ -436,6 +436,7 @@ dependencies = [
  "futures-util",
  "http-body",
  "jiff",
+ "reqwest",
  "serde_json",
  "tempfile",
  "tokio",

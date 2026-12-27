@@ -16,6 +16,7 @@ mod world;
 
 pub use rest::{Failure, Request};
 
+use crate::server::{Server, wait_for};
 use axum::{Router, extract::State, extract::ws::WebSocketUpgrade, http::StatusCode};
 use dobby_core::{
     ids::{ChannelId, GuildId, MessageId, RoleId, UserId},
@@ -25,17 +26,13 @@ use gateway::Kick;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, PoisonError, mpsc},
-    thread,
-    time::{Duration, Instant},
+    sync::{Arc, Mutex, PoisonError},
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 use world::{
     Channel, DOBBY, EPHEMERAL, File, GUILD, HISTORY, LOADING, Overwrite, Person, Posted, VIEW,
     World,
 };
-
-const PATIENCE: Duration = Duration::from_secs(20);
 
 struct Shared {
     world: Mutex<World>,
@@ -57,7 +54,7 @@ impl Shared {
 
 pub struct SimulatedDiscord {
     shared: Arc<Shared>,
-    stop: Option<oneshot::Sender<()>>,
+    _server: Server,
 }
 
 /// A command, press or form that someone sent, to ask for its answer.
@@ -113,32 +110,17 @@ impl SimulatedDiscord {
 
     /// A server with its owner and Dobby, and no channels.
     pub fn start() -> Self {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let shared = Arc::new(Shared {
-            world: Mutex::new(World::new(address)),
-            changed: watch::Sender::new(0),
+        let mut started = None;
+        let server = Server::start(|address| {
+            let shared =
+                Shared { world: Mutex::new(World::new(address)), changed: watch::Sender::new(0) };
+            let shared = started.insert(Arc::new(shared));
+            Router::new()
+                .route("/", axum::routing::get(connect))
+                .fallback(rest::answer)
+                .with_state(Arc::clone(shared))
         });
-        let (stop, stopped) = oneshot::channel::<()>();
-        let (ready, is_ready) = mpsc::channel();
-        let routes = Router::new()
-            .route("/", axum::routing::get(connect))
-            .fallback(rest::answer)
-            .with_state(Arc::clone(&shared));
-        thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-            runtime.unwrap().block_on(async move {
-                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                ready.send(()).unwrap();
-                tokio::select! {
-                    ended = async { axum::serve(listener, routes).await } => ended.unwrap(),
-                    _ = stopped => {}
-                }
-            });
-        });
-        is_ready.recv().unwrap();
-        Self { shared, stop: Some(stop) }
+        Self { shared: started.unwrap(), _server: server }
     }
 
     /// For [`DobbyProcess::new`](crate::DobbyProcess::new). The token goes in `DISCORD_TOKEN_FILE`.
@@ -502,22 +484,12 @@ impl SimulatedDiscord {
     }
 
     fn wait_for<T>(&self, what: &str, look: impl Fn(&World) -> Option<T>) -> T {
-        let started = Instant::now();
-        loop {
-            if let Some(found) = self.look(&look) {
-                return found;
-            }
-            if started.elapsed() > PATIENCE {
-                let requests = self.requests();
-                let paths = requests.iter().map(|known| format!("{} {}", known.method, known.path));
-                let paths: Vec<_> = paths.collect();
-                panic!(
-                    "no {what} came. Requests: {paths:#?}. Unexpected: {:#?}",
-                    self.unexpected()
-                );
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(|| self.look(&look)).unwrap_or_else(|| {
+            let requests = self.requests();
+            let paths = requests.iter().map(|known| format!("{} {}", known.method, known.path));
+            let paths: Vec<_> = paths.collect();
+            panic!("no {what} came. Requests: {paths:#?}. Unexpected: {:#?}", self.unexpected());
+        })
     }
 }
 
@@ -562,14 +534,6 @@ impl SimulatedDiscord {
     /// Refuses clients that ask for one of these intents, as when they are not turned on.
     pub fn refuse_intents(&self, intents: u64) {
         self.change(|world| world.sessions.not_allowed = intents);
-    }
-}
-
-impl Drop for SimulatedDiscord {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
     }
 }
 
