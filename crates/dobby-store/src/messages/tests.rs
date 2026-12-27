@@ -235,6 +235,35 @@ async fn an_older_version_never_replaces_a_newer_one() {
 }
 
 #[tokio::test]
+async fn a_late_version_changes_nothing_about_a_mention_of_dobby() {
+    let (store, _folder) = remembering().await;
+    let mention = |message| PostedMessage { mentions_dobby: true, ..message };
+    // The page was read before the edit that added the mention, with the message known or not.
+    for id in [10, 11] {
+        if id == 10 {
+            store.messages().save(vec![message(id, "old")], at(20)).await.unwrap();
+        }
+        let asked = mention(edited(id, "old, @Dobby?", 30));
+        store.messages().edit(asked, at(30)).await.unwrap();
+        store.messages().save(vec![message(id, "old")], at(31)).await.unwrap();
+        assert!(words(&store).await.is_empty(), "{id}");
+        // Without the mention it is an ordinary message again.
+        store.messages().edit(edited(id, "new", 40), at(40)).await.unwrap();
+        assert_eq!(words(&store).await, ["new"]);
+        // A late one with the mention does not delete it.
+        let late = mention(edited(id, "old, @Dobby?", 30));
+        store.messages().save(vec![late], at(41)).await.unwrap();
+        assert_eq!(words(&store).await, ["new"]);
+        store.messages().delete(CHANNEL, vec![MessageId::new(id)], at(50)).await.unwrap();
+    }
+    let mentions = "SELECT 'one' FROM dobby_mentions";
+    assert_eq!(all(&store, mentions).await.len(), 2);
+    store.messages().save(vec![message(60, "last")], at(60)).await.unwrap();
+    store.messages().expire(at(61) + MESSAGES_KEPT).await.unwrap();
+    assert!(all(&store, mentions).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_change_sends_the_other_messages_of_a_topic_back_to_be_summarized() {
     let texts = [(1, "one"), (2, "two"), (3, "three")];
     for change in ["delete the cited", "delete the uncited", "edit", "preview"] {

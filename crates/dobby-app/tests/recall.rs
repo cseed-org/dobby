@@ -1,7 +1,9 @@
 //! Summaries, `/catchup` and answers, on the fakes and a real database.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use async_trait::async_trait;
 use dobby_app::{
+    App, Feature, Registry, Services, agent,
     command::Answer,
     jobs::{JobRunner, Runner},
     memory,
@@ -9,21 +11,27 @@ use dobby_app::{
     tool::Effect,
 };
 use dobby_core::{
-    ErrorKind,
+    ErrorKind, Result,
     access::AccessLevel,
     clock::Clock,
     ids::{ChannelId, GuildId, MessageId, UserId},
     output::Visibility,
     ports::{
         discord::{ChannelInfo, DiscordEvent, MessageRef, PostedMessage},
-        model::{ModelMessage, ModelReply},
+        model::{Model, ModelMessage, ModelReply, ModelRequest},
     },
     visibility::{ChannelAccess, Place},
 };
-use dobby_testkit::TestApp;
+use dobby_testkit::{TestApp, fakes::FakeModel};
 use jiff::SignedDuration;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
 use twilight_model::{
     application::interaction::application_command::{CommandDataOption, CommandOptionValue},
     id::Id,
@@ -36,7 +44,11 @@ const HOUR: SignedDuration = SignedDuration::from_hours(1);
 
 /// The officer can see both channels.
 async fn world() -> TestApp {
-    let test = TestApp::new(&memory::features()).await;
+    world_with(&memory::features()).await
+}
+
+async fn world_with(features: &[Box<dyn Feature>]) -> TestApp {
+    let test = TestApp::new(features).await;
     test.discord.edit(|state| {
         for id in [GENERAL, BOARD] {
             state.channels.push(ChannelInfo { id, name: "channel".into(), category: None });
@@ -68,6 +80,13 @@ async fn summarize(test: &TestApp) {
     while everyday.tick(&test.app).await.unwrap() {}
     test.clock.advance(HOUR);
     while everyday.tick(&test.app).await.unwrap() {}
+    let model = JobRunner::new(Runner::Model, Duration::ZERO).unwrap();
+    while model.tick(&test.app).await.unwrap() {}
+}
+
+/// Only the follow-up run that is due in a minute, long before the next hourly one.
+async fn a_minute_later(test: &TestApp) {
+    test.clock.advance(SignedDuration::from_mins(1));
     let model = JobRunner::new(Runner::Model, Duration::ZERO).unwrap();
     while model.tick(&test.app).await.unwrap() {}
 }
@@ -280,6 +299,82 @@ async fn a_conversation_whose_summary_was_cut_off_is_split() {
 }
 
 #[tokio::test]
+async fn a_backlog_is_summarized_without_waiting_for_the_next_hour() {
+    let test = world().await;
+    for id in 1..=41 {
+        post(&test, GENERAL, id, BUDGET).await;
+        test.clock.advance(HOUR);
+        test.model.will_say(budget());
+    }
+    summarize(&test).await;
+    assert_eq!(requests(&test), 40);
+    assert!(waits(&test).await);
+    a_minute_later(&test).await;
+    assert_eq!(requests(&test), 41);
+    assert!(!waits(&test).await);
+    a_minute_later(&test).await;
+    assert_eq!(requests(&test), 41, "nothing is left");
+}
+
+/// Gives no answer while it wakes up, for this many runs.
+struct Sleepy {
+    runs: AtomicU32,
+    model: Arc<FakeModel>,
+}
+
+#[async_trait]
+impl Model for Sleepy {
+    async fn complete(&self, request: &ModelRequest) -> Result<ModelReply> {
+        let is_awake = |runs: u32| runs.checked_sub(1);
+        if self.runs.fetch_update(Ordering::SeqCst, Ordering::SeqCst, is_awake).is_err() {
+            return self.model.complete(request).await;
+        }
+        // Past the time of the run, but not of its runner. Only here, because the database works in
+        // threads that simulated time does not wait for.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(280)).await;
+        tokio::time::resume();
+        std::future::pending().await
+    }
+}
+
+async fn asleep_for(runs: u32) -> TestApp {
+    let mut test = world().await;
+    let model = Sleepy { runs: AtomicU32::new(runs), model: Arc::clone(&test.model) };
+    let services = Services { model: Arc::new(model), ..test.app.services.clone() };
+    let registry = Registry::new(&memory::features()).unwrap();
+    test.app = Arc::new(App::new(services, registry));
+    test
+}
+
+#[tokio::test]
+async fn a_model_that_wakes_slowly_still_writes_the_summary() {
+    let test = asleep_for(2).await;
+    post(&test, GENERAL, 1, BUDGET).await;
+    test.model.will_say(budget());
+    summarize(&test).await;
+    a_minute_later(&test).await;
+    assert!(waits(&test).await);
+    a_minute_later(&test).await;
+    assert_eq!(requests(&test), 1);
+    assert!(command(&test, "catchup", vec![]).await.contains("It is tight."));
+}
+
+#[tokio::test]
+async fn a_model_that_never_wakes_is_left_alone_until_the_next_hour() {
+    let test = asleep_for(3).await;
+    two_conversations(&test).await;
+    summarize(&test).await;
+    a_minute_later(&test).await;
+    a_minute_later(&test).await;
+    test.model.will_say(budget());
+    a_minute_later(&test).await;
+    assert_eq!(requests(&test), 0, "three runs in a row are enough");
+    summarize(&test).await;
+    assert!(command(&test, "catchup", vec![]).await.contains("It is tight."));
+}
+
+#[tokio::test]
 async fn a_few_characters_are_not_worth_a_request() {
     let test = world().await;
     post(&test, GENERAL, 1, "ok").await;
@@ -309,6 +404,27 @@ async fn a_question_to_dobby_is_not_found_as_its_own_answer() {
     test.app.receive(DiscordEvent::Edited(edited)).await;
     assert!(ask().await.starts_with("I don't know. I found nothing about that"));
     assert_eq!(requests(&test), 0);
+}
+
+#[tokio::test]
+async fn chat_and_the_command_share_their_limit() {
+    let mut features = memory::features();
+    features.extend(agent::features());
+    let test = world_with(&features).await;
+    post(&test, GENERAL, 1, "The mixer moves to Friday at six").await;
+    // The model is away, but it was asked.
+    let chat = async |id| {
+        let message =
+            PostedMessage { mentions_dobby: true, ..TestApp::posted(id, "<@999> how are you?") };
+        test.app.receive(DiscordEvent::Posted(message)).await.unwrap().await.unwrap();
+        test.discord.edit(|state| state.sent.last().unwrap().message.text())
+    };
+    for id in 2..12 {
+        assert!(!chat(id).await.contains("a lot of questions"));
+        assert!(!ask(&test, "When is the mixer?").await.contains("a lot of questions"));
+    }
+    assert!(chat(12).await.contains("a lot of questions"));
+    assert!(ask(&test, "When is the mixer?").await.contains("a lot of questions"));
 }
 
 #[tokio::test]

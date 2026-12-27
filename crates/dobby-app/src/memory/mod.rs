@@ -91,21 +91,20 @@ impl Feature for Memory {
         let every = |hours: u32| When::Every(Schedule::Minutes { minutes: hours * 60 });
         let everyday = |name, when, handler| job(name, when, Runner::Everyday, handler);
         let recheck = |reach| Box::new(Recheck(reach));
+        let summaries = summarize::Summarize::default();
+        // The next run does what one could not.
+        let summarize = |name, when| JobSpec {
+            max_attempts: 1,
+            ..job(name, when, Runner::Model, Box::new(summaries.clone()))
+        };
         vec![
             everyday("memory_expire", every(1), Box::new(Expire)),
             everyday("memory_recheck_recent", every(24), recheck(compare::Reach::Kept)),
             everyday("memory_recheck", every(7 * 24), recheck(compare::Reach::Everything)),
             job(compare::JOB, When::OnDemand, Runner::Reading, Box::new(compare::Compare)),
-            JobSpec {
-                name: summarize::JOB,
-                // Together, so that the model's endpoint wakes less often.
-                when: every(1),
-                missed: MissedRun::RunOnce,
-                // The next run does what this one could not.
-                max_attempts: 1,
-                runner: Runner::Model,
-                handler: Box::new(summarize::Summarize::default()),
-            },
+            // Together, so that the model's endpoint wakes less often.
+            summarize(summarize::JOB, every(1)),
+            summarize(summarize::MORE, When::OnDemand),
         ]
     }
 }

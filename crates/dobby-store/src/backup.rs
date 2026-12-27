@@ -20,6 +20,7 @@ const COPIED: &[&str] = &[
     "digests",
     "dm_conversations",
     "dm_threads",
+    "dobby_mentions",
     "executions",
     "jobs",
     "meetings",

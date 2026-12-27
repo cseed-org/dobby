@@ -43,3 +43,10 @@ WHERE d.hidden_at IS NULL
 CREATE VIEW readable_decisions AS
 SELECT * FROM sound_decisions
 WHERE superseded_by IS NULL OR superseded_by IN (SELECT id FROM sound_decisions);
+
+-- Messages that mention Dobby since an edit, by the time of that edit. They are not remembered, and a page
+-- of history that was read before the edit must not bring the old words back.
+CREATE TABLE dobby_mentions (
+    message_id INTEGER PRIMARY KEY,
+    version INTEGER NOT NULL
+) STRICT;

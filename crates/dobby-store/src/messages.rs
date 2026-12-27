@@ -208,6 +208,7 @@ impl Messages<'_> {
                     "DELETE FROM topics WHERE hidden_at IS NOT NULL AND last_message_at <= ?1",
                     [before],
                 )?;
+                db.execute("DELETE FROM dobby_mentions WHERE version <= ?1", [before])?;
                 Ok(removed)
             })
             .await
@@ -299,16 +300,6 @@ fn put(db: &Connection, message: &PostedMessage, now: Timestamp) -> rusqlite::Re
         .query_row(params![id, channel, parent], |row| row.get(0))?;
     let content = message.content.expose();
     let fingerprint = Fingerprint::of(message);
-    // What people say to Dobby is no conversation of the club. A question would also be the best match
-    // for itself.
-    let is_to_dobby = message.in_dobbys_thread || message.mentions_dobby;
-    if !may || message.author_is_bot || message.is_system || is_to_dobby {
-        // It can have been stored before an edit added the mention.
-        db.prepare_cached("DELETE FROM messages WHERE id = ?1")?.execute([id])?;
-        // A meeting's decision can rest on a message of any channel.
-        removal::take_apart(db, message.at.message, Some(&fingerprint))?;
-        return Ok(false);
-    }
     let version = version(message);
     let stored: Option<(i64, bool)> = db
         .prepare_cached(
@@ -316,7 +307,26 @@ fn put(db: &Connection, message: &PostedMessage, now: Timestamp) -> rusqlite::Re
         )?
         .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    if stored.is_some_and(|(stored, _)| stored > version) {
+    let is_late = stored.is_some_and(|(stored, _)| stored > version)
+        || db
+            .prepare_cached("SELECT 1 FROM dobby_mentions WHERE message_id = ?1 AND version > ?2")?
+            .exists([id, version])?;
+    if may && is_late {
+        return Ok(false);
+    }
+    // What people say to Dobby is no conversation of the club. A question would also be the best match
+    // for itself.
+    let is_to_dobby = message.in_dobbys_thread || message.mentions_dobby;
+    if !may || message.author_is_bot || message.is_system || is_to_dobby {
+        // It can have been stored before an edit added the mention.
+        db.prepare_cached("DELETE FROM messages WHERE id = ?1")?.execute([id])?;
+        if may && message.mentions_dobby && message.edited_at.is_some() {
+            // A page of history that was read before the edit may still come.
+            db.prepare_cached("INSERT OR REPLACE INTO dobby_mentions VALUES (?1, ?2)")?
+                .execute([id, version])?;
+        }
+        // A meeting's decision can rest on a message of any channel.
+        removal::take_apart(db, message.at.message, Some(&fingerprint))?;
         return Ok(false);
     }
     let expires_at = message.sent_at + MESSAGES_KEPT;
