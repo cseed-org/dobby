@@ -30,8 +30,11 @@ uses three threads at most, and four for about one minute of speech.
   of time has done a mix of pieces from the whole meeting.
 - **Wrong words:** changed, added and missing words for each 100 that were said. Case, punctuation, "um" and the way
   numbers are written don't count. When people talk at once, the better of two orders counts.
-- **While the meeting runs:** the busiest minute, played at its real speed. For the whole meeting it is worked out.
+- **While the meeting runs:** the busiest minute, played at its real speed. For the whole meeting it is worked out. The
+  delay counts from the end of a piece, so the first words of a long one are up to 30 seconds older.
 - **Speakers:** speaking time that is wrong is the usual diarization error rate, without any tolerance.
+  When the number of people isn't given, a threshold decides. The library's 0.5 found 47 people instead of 4, and 0.9 was
+  the best of three tried on this same recording. With another meeting it can do worse.
 
 The workflow "Speech test" runs it on GitHub's ARM computers. Those are not a Pi: the errors carry over, the speed doesn't.
 

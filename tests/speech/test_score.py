@@ -31,8 +31,9 @@ class Score(unittest.TestCase):
         self.assertEqual((got["words"], got["errors"], got["alone"], got["alone_wrong"]), (4, 2, 2, 1))
 
     def test_pieces_wait_for_each_other(self):
-        self.assertAlmostEqual(score.longest_wait([(0, 10)], 0.5), 5.5)
-        self.assertAlmostEqual(score.longest_wait([(0, 10), (10, 20)], 2), 30.5)
+        self.assertAlmostEqual(score.longest_wait([(0, 10, 10)], 0.5), 5.5)
+        self.assertAlmostEqual(score.longest_wait([(0, 10, 10), (10, 20, 20)], 2), 30.5)
+        self.assertAlmostEqual(score.longest_wait([(0, 10, 15), (10, 15, 15)], 0.1), 6.5)
 
     def test_speakers_are_matched_whatever_they_are_called(self):
         words = [word(0, "a", length=1), word(1, "b", "B", length=1)]

@@ -246,7 +246,7 @@ def detector():
 
 
 def parts(start, samples, longest=30 * RATE):
-    """Cuts what is still longer than 30 seconds, where it is quietest in the last 5 of them."""
+    """The pieces that speech ending just now gives. Cuts what is still longer than 30 seconds, where it is quietest in the last 5 of them."""
     import numpy as np
 
     while len(samples) > longest:
@@ -262,9 +262,10 @@ def finished(vad):
 
     while not vad.empty():
         front = vad.front
-        found = front.start, np.array(front.samples, dtype=np.float32)
+        start, samples = front.start, np.array(front.samples, dtype=np.float32)
         vad.pop()
-        yield from parts(*found)
+        for at, part in parts(start, samples):
+            yield at, part, start + len(samples)
 
 
 def recogniser(name, threads):
@@ -318,14 +319,14 @@ def stage_pieces():
         found += finished(vad)
     vad.flush()
     found += finished(vad)
-    pieces = [(start / RATE, (start + len(part)) / RATE) for start, part in found]
+    pieces = [(at / RATE, (at + len(part)) / RATE, end / RATE) for at, part, end in found]
     tell(pieces=pieces, seconds=time.monotonic() - began)
 
 
 def stage_write(name, threads, pieces):
     samples, model = sound(), recogniser(name, int(threads))
     write(model, samples[: 3 * RATE])
-    for start, end in json.loads(pieces):
+    for start, end, _ in json.loads(pieces):
         text, seconds = write(model, samples[round(start * RATE) : round(end * RATE)])
         tell(start=start, end=end, seconds=seconds, text=text)
 
@@ -342,7 +343,7 @@ def stage_live():
 
     def writer():
         while (piece := waiting.get()) is not None:
-            start, part = piece
+            start, part, _ = piece
             write(model, part)
             tell(wait=time.monotonic() - began - (start + len(part)) / RATE)
 
@@ -364,27 +365,33 @@ def stage_speakers():
     import sherpa_onnx as so
 
     samples = sound()
-    for people in (-1, 4):
+    # Told how many people there are, it does better, and that needs no threshold. Steps of 2.5
+    # seconds take less than half the time of the usual 1, and were no worse here.
+    for people in (4, -1):
         config = so.OfflineSpeakerDiarizationConfig(
             segmentation=so.OfflineSpeakerSegmentationModelConfig(
                 pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(
-                    model=str(HOME / "segmentation" / "model.int8.onnx")
+                    model=str(HOME / "segmentation" / "model.int8.onnx"),
+                    window_shift_ratio=0.25,
                 ),
                 num_threads=3,
             ),
             embedding=so.SpeakerEmbeddingExtractorConfig(
                 model=str(HOME / "voices.onnx"), num_threads=3
             ),
-            clustering=so.FastClusteringConfig(num_clusters=people, threshold=0.5),
+            clustering=so.FastClusteringConfig(num_clusters=people, threshold=0.9),
         )
         maker = so.OfflineSpeakerDiarization(config)
-        began, told = time.monotonic(), 0.0
+        began, first, told = time.monotonic(), None, 0.0
 
         def progress(done, total):
-            nonlocal told
-            if time.monotonic() - told > 2:
-                told = time.monotonic()
-                tell(people=people, share=done / total, seconds=told - began)
+            # It is first called when the search for changes of speaker is over.
+            nonlocal first, told
+            now = time.monotonic()
+            first = first or now
+            if done and now - told > 2:
+                told = now
+                tell(people=people, guess=first - began + (now - first) * total / done)
             return 0
 
         found = maker.process(samples, callback=progress).sort_by_start_time()
@@ -536,7 +543,7 @@ def report_model(name, facts, pieces, words, lost, watch):
     wrong = 100 * (total["errors"] / max(1, total["words"]) * (1 - lost) + lost)
     return [
         f"{name}: 1 minute of speech takes " + ", ".join(notes),
-        f"  text comes at most {waits} after it was said (worked out)",
+        f"  text comes at most {waits} after its piece ended (worked out)",
         f"  wrong words in 100: {wrong:.0f}; where one person speaks alone, missed or wrong: "
         f"{hundred(total['alone_wrong'], total['alone'])}",
         f"  most memory {watch.most.get(name, 0)} MB; {len(every)} of {len(pieces)} pieces done",
@@ -547,14 +554,13 @@ def report_speakers(facts, words, watch):
     if not facts:
         return ["Speakers: not measured"]
     lines = [f"Speakers (3 threads, most memory {watch.most.get('speakers', 0)} MB):"]
-    for people, title in ((-1, "number of people not given"), (4, "told that there are 4")):
+    for people, title in ((4, "told that there are 4"), (-1, "number of people not given")):
         mine = [fact for fact in facts if fact["people"] == people]
         if not mine:
             continue
         last = mine[-1]
         if "found" not in last:
-            guess = last["seconds"] / max(0.01, last["share"])
-            lines.append(f"  {title}: not finished; the first part alone would take {guess:.0f} s")
+            lines.append(f"  {title}: not finished; it would take about {last['guess']:.0f} s")
             continue
         got = score.speakers(words, last["found"], LENGTH)
         lines.append(
@@ -581,8 +587,8 @@ def main():
         print(f"Stopped before measuring: {watch.why or 'no pieces were found'}.")
         return 3
     pieces = [tuple(piece) for piece in listened[0]["pieces"]]
-    speech = sum(end - start for start, end in pieces)
-    lost = [w for w in words if not any(start <= middle(w) < end for start, end in pieces)]
+    speech = sum(end - start for start, end, _ in pieces)
+    lost = [w for w in words if not any(start <= middle(w) < end for start, end, _ in pieces)]
     lost = sum(len(score.normal(w["text"])) for w in lost) / sum(
         len(score.normal(w["text"])) for w in words
     )
@@ -618,7 +624,7 @@ def main():
             if waits:
                 lines = [
                     "While the meeting runs (parakeet-v2, 3 threads, its busiest minute for real): "
-                    f"text at most {max(waits):.1f} s after it was said, {len(waits)} pieces"
+                    f"text at most {max(waits):.1f} s after its piece ended, {len(waits)} pieces"
                 ]
         print("\n".join(lines))
     if start_heat is None:

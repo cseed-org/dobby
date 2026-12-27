@@ -90,10 +90,11 @@ def compare(words, text):
 
 
 def longest_wait(pieces, seconds_per_second, silence=0.5):
-    """How long the text of a piece comes after its last word, if pieces wait for each other."""
+    """How long the text of a piece comes after its end, if pieces wait for each other. A piece is
+    (start, end, end of the speech it was cut from): only then, and after a silence, is it ready."""
     free = wait = 0.0
-    for start, end in sorted(pieces):
-        free = max(free, end + silence) + (end - start) * seconds_per_second
+    for start, end, heard in sorted(pieces):
+        free = max(free, heard + silence) + (end - start) * seconds_per_second
         wait = max(wait, free - end)
     return wait
 
