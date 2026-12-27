@@ -29,9 +29,11 @@ pub struct PatternRedactor {
     discord_ids: Regex,
     /// Thirteen digits or more, with at most one space or dash between two of them.
     card_digits: Regex,
-    /// Phone numbers with a country code or of ten digits, looked for everywhere.
-    phones: [Phones; 2],
-    /// Forms that also fit dates and amounts, looked for where neither stands.
+    /// With `+` and a country code. How long one is, is not known, so it can run into the next.
+    international_phones: Phones,
+    /// Ten digits.
+    phones: Phones,
+    /// Forms that also fit dates and amounts, looked for where neither stands, nor ten digits.
     loose_phones: [Phones; 3],
     /// Seven digits, see [`PHONE_WORDS`].
     short_phones: Phones,
@@ -75,10 +77,8 @@ impl PatternRedactor {
             emails: pattern(&emails.join("|"))?,
             discord_ids: pattern(&discord_ids.join("|"))?,
             card_digits: pattern(r"[0-9](?:[\p{Zs}\p{Pd}]?[0-9]){12,}")?,
-            phones: [
-                Phones::new(&format!(r"\+{GAP}\d(?:{GAP}\d){{6,14}}"))?,
-                Phones::new(&format!(r"(?:1{GAP})?\d{{3}}{GAP}\d{{3}}{GAP}\d{{4}}"))?,
-            ],
+            international_phones: Phones::new(&format!(r"\+{GAP}\d(?:{GAP}\d){{6,14}}"))?,
+            phones: Phones::new(&format!(r"(?:1{GAP})?\d{{3}}{GAP}\d{{3}}{GAP}\d{{4}}"))?,
             loose_phones: [
                 Phones::new(&format!(r"0\d(?:{GAP}\d){{7,10}}"))?,
                 Phones::new(r"[2-9]\d{2}[.\p{Pd}]\d{4}")?,
@@ -100,11 +100,12 @@ impl PatternRedactor {
                 found.add(card.start() + range.start..card.start() + range.end, PrivateKind::Card);
             }
         }
-        for form in &self.phones {
-            let phones: Vec<_> = form.find(&text).collect();
-            without_dates = blank(&without_dates, phones.iter().cloned());
-            phones.into_iter().for_each(|phone| found.add(phone, PrivateKind::Phone));
+        for phone in self.international_phones.find(&text) {
+            found.add(phone, PrivateKind::Phone);
         }
+        let phones: Vec<_> = self.phones.find(&text).collect();
+        without_dates = blank(&without_dates, phones.iter().cloned());
+        phones.into_iter().for_each(|phone| found.add(phone, PrivateKind::Phone));
         let rest =
             blank(&without_dates, self.amounts.find_iter(&without_dates).map(|it| it.range()));
         for phone in self.loose_phones.iter().flat_map(|form| form.find(&rest)) {
