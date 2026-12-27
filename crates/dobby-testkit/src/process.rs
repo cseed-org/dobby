@@ -216,6 +216,6 @@ mod tests {
         // Lists these tests and ends, without a report.
         let short = Command::new(program).arg("--list").stdout(Stdio::null()).spawn();
         process.running = Some(short.unwrap());
-        process.wait_until_idle(1);
+        process.wait_until_idle(1, 0);
     }
 }
