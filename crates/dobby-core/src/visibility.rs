@@ -47,6 +47,13 @@ impl VisibleChannels {
         Self(access.into_iter().filter(|(_, access)| access.can_read()).map(|(id, _)| id).collect())
     }
 
+    /// Without all others.
+    #[must_use]
+    pub fn only(mut self, channels: &[ChannelId]) -> Self {
+        self.0.retain(|id| channels.contains(id));
+        self
+    }
+
     pub fn contains(&self, channel: ChannelId) -> bool {
         self.0.contains(&channel)
     }

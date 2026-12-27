@@ -38,3 +38,12 @@ fn only_readable_channels_are_kept() {
     assert!(visible.contains(ChannelId::new(1)));
     assert_eq!(visible.iter().count(), 1);
 }
+
+#[test]
+fn narrowing_never_adds_a_channel() {
+    let access =
+        ChannelAccess { view_channel: true, read_message_history: true, place: Place::Channel };
+    let [one, two, other] = [1, 2, 3].map(ChannelId::new);
+    let visible = VisibleChannels::from_access([(one, access), (two, access)]);
+    assert_eq!(visible.only(&[two, other]).iter().collect::<Vec<_>>(), [two]);
+}

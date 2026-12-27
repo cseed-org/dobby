@@ -4,7 +4,10 @@
 //! History pages and retried edits can be older than what Dobby heard since. Every message goes
 //! through [`put`], which refuses what was deleted and keeps the newer version.
 
+mod find;
 mod removal;
+
+pub use find::{Quiet, StoredMessage, Unsummarized};
 
 use crate::{Reindex, Store, channels, from_db, to_db, to_ms};
 use dobby_core::{
@@ -41,8 +44,9 @@ fn version(message: &PostedMessage) -> i64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnownMessage {
     pub id: MessageId,
-    pub fingerprint: Fingerprint,
-    /// Its words are stored. If not, only a summary or decision points to it, or it had none.
+    /// `None` if only a task came from it.
+    pub fingerprint: Option<Fingerprint>,
+    /// Its words are stored. If not, only something made from it points to it, or it had none.
     pub has_words: bool,
 }
 
@@ -63,6 +67,21 @@ impl Messages<'_> {
                          WHERE channel_id IS NOT NULL",
                 )?
                 .query_map([], |row| place(row, 0))?
+                .collect()
+            })
+            .await
+    }
+
+    /// Channels and threads with messages that a task came from, remembered or not. For comparing with
+    /// Discord only: it is not known which of them are threads.
+    pub async fn places_of_tasks(self) -> Result<Vec<ChannelId>> {
+        self.0
+            .read("listing the places of tasks", |db| {
+                db.prepare_cached(
+                    "SELECT DISTINCT channel_id FROM tasks WHERE channel_id IS NOT NULL
+                         AND id IN (SELECT task_id FROM task_sources)",
+                )?
+                .query_map([], |row| Ok(ChannelId::new(from_db(row.get(0)?))))?
                 .collect()
             })
             .await
@@ -96,13 +115,15 @@ impl Messages<'_> {
                          AND NOT EXISTS (SELECT 1 FROM claim_sources WHERE message_id = u.message_id)
                          AND NOT EXISTS (
                              SELECT 1 FROM decision_sources WHERE message_id = u.message_id
-                         )",
+                         )
+                         AND NOT EXISTS (SELECT 1 FROM task_sources WHERE message_id = u.message_id)",
                     [],
                 )?;
                 db.prepare_cached(
                     "SELECT channel_id, coalesce(
                          (SELECT max(parent_id) FROM topics WHERE channel_id = u.channel_id),
-                         (SELECT max(parent_id) FROM decisions WHERE channel_id = u.channel_id)
+                         (SELECT max(parent_id) FROM decisions WHERE channel_id = u.channel_id),
+                         (SELECT max(parent_id) FROM messages WHERE channel_id = u.channel_id)
                      ) FROM (SELECT DISTINCT channel_id FROM unchecked_messages) AS u",
                 )?
                 .query_map([], |row| place(row, 0))?
@@ -187,6 +208,7 @@ impl Messages<'_> {
                     "DELETE FROM topics WHERE hidden_at IS NOT NULL AND last_message_at <= ?1",
                     [before],
                 )?;
+                db.execute("DELETE FROM dobby_mentions WHERE version <= ?1", [before])?;
                 Ok(removed)
             })
             .await
@@ -221,12 +243,18 @@ impl Messages<'_> {
                              WHERE d.channel_id = ?1 AND s.message_id > ?2
                              ORDER BY s.message_id LIMIT ?3
                          )
+                         UNION ALL SELECT * FROM (
+                             SELECT s.message_id, NULL, 0 FROM task_sources AS s
+                                 JOIN tasks AS t ON t.id = s.task_id
+                             WHERE t.channel_id = ?1 AND s.message_id > ?2
+                             ORDER BY s.message_id LIMIT ?3
+                         )
                      ) GROUP BY id, content_hash ORDER BY id LIMIT ?3",
                 )?
                 .query_map(params![to_db(channel.get()), to_db(after.get()), limit], |row| {
                     Ok(KnownMessage {
                         id: MessageId::new(from_db(row.get(0)?)),
-                        fingerprint: Fingerprint(row.get(1)?),
+                        fingerprint: row.get::<_, Option<_>>(1)?.map(Fingerprint),
                         has_words: row.get(2)?,
                     })
                 })?
@@ -272,11 +300,6 @@ fn put(db: &Connection, message: &PostedMessage, now: Timestamp) -> rusqlite::Re
         .query_row(params![id, channel, parent], |row| row.get(0))?;
     let content = message.content.expose();
     let fingerprint = Fingerprint::of(message);
-    if !may || message.author_is_bot || message.is_system {
-        // A meeting's decision can rest on a message of any channel.
-        removal::take_apart(db, message.at.message, Some(&fingerprint))?;
-        return Ok(false);
-    }
     let version = version(message);
     let stored: Option<(i64, bool)> = db
         .prepare_cached(
@@ -284,7 +307,26 @@ fn put(db: &Connection, message: &PostedMessage, now: Timestamp) -> rusqlite::Re
         )?
         .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    if stored.is_some_and(|(stored, _)| stored > version) {
+    let is_late = stored.is_some_and(|(stored, _)| stored > version)
+        || db
+            .prepare_cached("SELECT 1 FROM dobby_mentions WHERE message_id = ?1 AND version > ?2")?
+            .exists([id, version])?;
+    if may && is_late {
+        return Ok(false);
+    }
+    // What people say to Dobby is no conversation of the club. A question would also be the best match
+    // for itself.
+    let is_to_dobby = message.in_dobbys_thread || message.mentions_dobby;
+    if !may || message.author_is_bot || message.is_system || is_to_dobby {
+        // It can have been stored before an edit added the mention.
+        db.prepare_cached("DELETE FROM messages WHERE id = ?1")?.execute([id])?;
+        if may && message.mentions_dobby && message.edited_at.is_some() {
+            // A page of history that was read before the edit may still come.
+            db.prepare_cached("INSERT OR REPLACE INTO dobby_mentions VALUES (?1, ?2)")?
+                .execute([id, version])?;
+        }
+        // A meeting's decision can rest on a message of any channel.
+        removal::take_apart(db, message.at.message, Some(&fingerprint))?;
         return Ok(false);
     }
     let expires_at = message.sent_at + MESSAGES_KEPT;

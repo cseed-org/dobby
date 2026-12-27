@@ -1,5 +1,6 @@
 use crate::{
     Registry,
+    agent::Questions,
     events::Turn,
     jobs::{Answer, Answering},
 };
@@ -57,6 +58,8 @@ pub struct App {
     pub(crate) answering: Arc<Answering>,
     /// Held while a card is sent, so that the parts of two cards never mix.
     pub(crate) sending_card: Arc<tokio::sync::Mutex<()>>,
+    /// How much was asked, in chat and with `/ask` together.
+    pub(crate) questions: Arc<Questions>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -89,6 +92,7 @@ impl App {
             hiding: Arc::default(),
             answering: Arc::default(),
             sending_card: Arc::default(),
+            questions: Arc::default(),
         }
     }
 
@@ -113,6 +117,12 @@ impl App {
     pub async fn only_officers_see(&self, channel: ChannelId) -> Result<bool> {
         let policy = self.services.store.settings().get(&ACCESS_POLICY).await?.unwrap_or_default();
         self.services.discord.seen_only_by(channel, &policy.officers()).await
+    }
+
+    /// Whether Dobby can post in a channel of the server, also files, and read it again later. For a
+    /// page where someone chooses a channel. It may change afterwards.
+    pub async fn can_write_in(&self, channel: ChannelId) -> Result<bool> {
+        self.services.discord.can_write(channel).await
     }
 
     /// The person's level now. Pass the roles if Discord just sent them, as it does with a command
