@@ -68,7 +68,7 @@ impl Messages<'_> {
     pub async fn turn_off(self, channel: ChannelId, by: UserId, now: Timestamp) -> Result<()> {
         self.0
             .purge("turning a channel's memory off", move |db| {
-                if removal::forget_channel(db, channel, false)? {
+                if removal::forget_channel(db, channel, false, now)? {
                     audit::insert(db, now, Some(by), "memory.off", &channel.to_string(), "done")?;
                 }
                 Ok(())
@@ -156,7 +156,7 @@ impl Messages<'_> {
                     "INSERT OR IGNORE INTO deleted_channels VALUES (?1, ?2)",
                     params![to_db(channel.get()), to_ms(now)],
                 )?;
-                removal::forget_channel(db, channel, true).map(drop)
+                removal::forget_channel(db, channel, true, now).map(drop)
             })
             .await
     }

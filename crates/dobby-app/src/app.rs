@@ -1,4 +1,4 @@
-use crate::Registry;
+use crate::{Registry, events::Turn};
 use dobby_core::{
     Error, Result,
     access::{AccessLevel, AccessPolicy},
@@ -36,6 +36,7 @@ pub struct Services {
 pub struct App {
     pub services: Services,
     pub registry: Registry,
+    pub(crate) turn: Turn,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -49,6 +50,10 @@ pub struct Caller {
 }
 
 impl App {
+    pub fn new(services: Services, registry: Registry) -> Self {
+        Self { services, registry, turn: Turn::default() }
+    }
+
     pub fn now(&self) -> Timestamp {
         self.services.clock.now()
     }
