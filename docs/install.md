@@ -158,7 +158,7 @@ with the fix. It also asks the model, which wakes one that is asleep: that can t
 
 While Dobby runs, it also looks at the disk every hour. With less than 1 GB left it writes a warning to the log
 (`docker compose logs dobby`), and with less than 100 MB an error, because it may then lose data. `doctor disk` has the same
-limits. Free some space, for example with `docker image prune`.
+limits, and dashboard admins see it on the status page of Dobby's page. Free some space, for example with `docker image prune`.
 
 ### Swap
 
