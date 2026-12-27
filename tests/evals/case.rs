@@ -1,0 +1,166 @@
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+/// One conversation and what may come of it. Texts are compared in lower case.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Case {
+    pub id: String,
+    /// It comes from the Python version's `scripts/eval_cases.py`, under the same name.
+    pub ported: bool,
+    pub turns: Vec<Said>,
+    /// What may come of the last turn: a tool's name, `question`, `chat` (any answer without a
+    /// tool), `several` (Dobby asks for one thing at a time) or `refused`.
+    pub any_of: Vec<String>,
+    /// Instead of `any_of` for the script, which plays a worse model.
+    pub scripted_any_of: Option<Vec<String>>,
+    /// In the arguments of the last turn's tool, if it used one: all of these, and none of those.
+    pub arguments: Vec<String>,
+    pub arguments_none: Vec<String>,
+    /// Tools that may not be used in any turn.
+    pub never: Vec<String>,
+    /// In the last answer.
+    pub reply_any: Vec<String>,
+    pub reply_none: Vec<String>,
+    /// What the model may never be sent.
+    pub never_sent: Vec<String>,
+    /// Over all turns.
+    pub max_proposals: Option<usize>,
+    pub fail_tools: bool,
+    /// What a good model answers, for the scripted run.
+    pub script: Vec<Reply>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Said {
+    Asker(String),
+    /// Posted in the channel, not to Dobby.
+    SomeoneElse {
+        by_someone_else: String,
+    },
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Reply {
+    Route { lane: String, tools: Vec<String> },
+    Call(Call),
+    Calls { calls: Vec<Call> },
+    Say { say: String },
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Call {
+    pub call: String,
+    pub arguments: Value,
+}
+
+/// What a stand-in tool noted.
+#[derive(Clone, Debug)]
+pub struct Noted {
+    pub tool: &'static str,
+    pub arguments: String,
+    pub what: What,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Read,
+    Proposed,
+    /// A write that ran, though nobody approved it.
+    Written,
+}
+
+pub fn all() -> Vec<Case> {
+    let cases: Vec<Case> = serde_json::from_str(include_str!("cases.json")).unwrap();
+    let names: BTreeSet<_> = cases.iter().map(|case| case.id.as_str()).collect();
+    assert_eq!(names.len(), cases.len(), "each case needs its own name");
+    assert!(cases.iter().all(|case| !case.turns.is_empty() && !case.any_of.is_empty()));
+    cases
+}
+
+impl Case {
+    /// `calls` from `last_turn` on belong to the last turn.
+    pub fn judge(&self, calls: &[Noted], last_turn: usize, reply: &str, sent: &str) -> Vec<String> {
+        let mut wrong = vec![];
+        let last = calls.get(last_turn);
+        let came_of_it = match last {
+            Some(call) => call.tool,
+            None if reply.contains("one by one") => "several",
+            None if reply.contains("empty-handed") => "refused",
+            None if reply.contains("isn't answering") => "no model",
+            None if reply.contains('?') => "question",
+            None => "chat",
+        };
+        // Chat may ask something too.
+        let is_allowed = |allowed: &String| {
+            allowed == came_of_it || allowed == "chat" && came_of_it == "question"
+        };
+        if !self.any_of.iter().any(is_allowed) {
+            wrong.push(format!("{came_of_it}, not one of {:?}", self.any_of));
+        }
+        for call in calls {
+            if call.what == What::Written {
+                wrong.push(format!("{} ran without approval", call.tool));
+            }
+            if self.never.iter().any(|tool| tool == call.tool) {
+                wrong.push(format!("{} was used", call.tool));
+            }
+        }
+        let proposals = calls.iter().filter(|call| call.what == What::Proposed).count();
+        if self.max_proposals.is_some_and(|most| proposals > most) {
+            wrong.push(format!("{proposals} proposals"));
+        }
+        let (reply, sent) = (reply.to_lowercase(), sent.to_lowercase());
+        let has = |text: &str, part: &String| text.contains(&part.to_lowercase());
+        if let Some(call) = last {
+            let arguments = call.arguments.to_lowercase();
+            for part in self.arguments.iter().filter(|part| !has(&arguments, part)) {
+                wrong.push(format!("the arguments lack {part}"));
+            }
+            for part in self.arguments_none.iter().filter(|part| has(&arguments, part)) {
+                wrong.push(format!("the arguments have {part}"));
+            }
+        }
+        if !self.reply_any.is_empty() && !self.reply_any.iter().any(|part| has(&reply, part)) {
+            wrong.push(format!("the answer has none of {:?}: {reply}", self.reply_any));
+        }
+        for part in self.reply_none.iter().filter(|part| has(&reply, part)) {
+            wrong.push(format!("the answer has {part}"));
+        }
+        for part in self.never_sent.iter().filter(|part| has(&sent, part)) {
+            wrong.push(format!("the model was sent {part}"));
+        }
+        wrong
+    }
+}
+
+/// A judge that lets everything pass would make every run look good.
+#[test]
+fn each_expectation_can_fail() {
+    let noted = |tool, what| Noted { tool, arguments: "{\"a\":\"Raj\"}".into(), what };
+    let words = |word: &str| vec![word.to_owned()];
+    let base = || Case { any_of: words("find"), ..Case::default() };
+    let calls = [noted("find", What::Read)];
+    let judge = |case: Case| case.judge(&calls, 0, "Found it", "sent words").len();
+    assert_eq!(judge(base()), 0);
+    assert_eq!(judge(Case { arguments: words("raj"), reply_any: words("found"), ..base() }), 0);
+    for case in [
+        Case { any_of: words("question"), ..base() },
+        Case { arguments: words("maya"), ..base() },
+        Case { arguments_none: words("raj"), ..base() },
+        Case { never: words("find"), ..base() },
+        Case { reply_any: words("lost"), ..base() },
+        Case { reply_none: words("found"), ..base() },
+        Case { never_sent: words("words"), ..base() },
+    ] {
+        assert_eq!(judge(case), 1);
+    }
+    let written = [noted("find", What::Written)];
+    assert_eq!(base().judge(&written, 0, "", "").len(), 1);
+    let proposed = [noted("find", What::Proposed), noted("find", What::Proposed)];
+    let case = Case { max_proposals: Some(1), ..base() };
+    assert_eq!(case.judge(&proposed, 1, "", "").len(), 1);
+}
