@@ -165,7 +165,8 @@ In writing, with `/meeting start` in a channel or thread:
   those messages.
 - The notes name who wrote something in the meeting, and when it was.
 - The notes are shown only where the meeting was, so whoever can read that channel or thread can read them. If not only
-  officers can, an event is called what people called it there.
+  officers can, an event is called what people called it there, and the name of one that isn't published yet is left out,
+  also when Dobby says that it notes a meeting.
 - **Once the notes are shown, they stay.** If you delete or edit a message after that, delete the notes or ask an officer to.
 - If the notes can't be made within 24 hours, Dobby gives up, says so there, and keeps nothing of the text.
 - Dobby takes no notes where Instagram DMs arrive.

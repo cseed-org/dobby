@@ -1,6 +1,6 @@
 //! The state of meetings and their notes. Never audio, a transcript or what people wrote.
 
-use crate::{Store, from_db, from_ms, messages, to_db, to_ms};
+use crate::{NewJob, Store, from_db, from_ms, jobs, messages, to_db, to_ms};
 use dobby_core::{
     Result, Sensitive,
     ids::{ChannelId, MeetingId, MessageId, UserId},
@@ -48,6 +48,15 @@ const COLUMNS: &str = "id, organizer_id, channel_id, parent_id, title, target, s
 impl Meetings<'_> {
     /// Adds an open meeting. `None` if one is open in that channel or thread.
     pub async fn open(self, new: NewMeeting) -> Result<Option<MeetingId>> {
+        self.open_with(new, |_| None).await
+    }
+
+    /// The same, together with the job that ends it: so no crash leaves one that never ends.
+    pub async fn open_with(
+        self,
+        new: NewMeeting,
+        end: impl FnOnce(MeetingId) -> Option<NewJob> + Send + 'static,
+    ) -> Result<Option<MeetingId>> {
         self.0
             .write("opening a meeting", move |db| {
                 let target = new.target.as_ref().map(serde_json::to_string).transpose();
@@ -68,7 +77,14 @@ impl Meetings<'_> {
                         to_ms(new.ends_at),
                     ],
                 )?;
-                Ok((added > 0).then(|| MeetingId::new(db.last_insert_rowid())))
+                if added == 0 {
+                    return Ok(None);
+                }
+                let id = MeetingId::new(db.last_insert_rowid());
+                if let Some(job) = end(id) {
+                    jobs::insert(db, &job)?;
+                }
+                Ok(Some(id))
             })
             .await
     }

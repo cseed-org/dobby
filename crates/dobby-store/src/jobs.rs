@@ -252,7 +252,7 @@ impl Jobs<'_> {
     }
 }
 
-fn insert(db: &Connection, job: &NewJob) -> rusqlite::Result<bool> {
+pub(crate) fn insert(db: &Connection, job: &NewJob) -> rusqlite::Result<bool> {
     let added = db
         .prepare_cached(
             "INSERT INTO jobs (name, schedule_key, occurrence, payload, run_at, max_attempts)

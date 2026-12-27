@@ -184,7 +184,12 @@ impl WriteNotes {
             // The full name of a draft event is for officers.
             let may_name = app.only_officers_see(place.id).await?;
             let transcript = &progress.transcript;
-            notes::message(&written, about.as_ref(), transcript, place, &links, may_name)
+            let is_public = match &meeting.target {
+                Some(target) => may_name || about::is_public(app, meeting.organizer, target).await,
+                None => true,
+            };
+            let about = about.as_ref().filter(|_| is_public);
+            notes::message(&written, about, transcript, place, &links, may_name)
         };
         // Shown twice, should Dobby stop right here, is better than never.
         app.services.discord.send(Destination::Channel(place.id), &message).await?;

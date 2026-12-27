@@ -35,6 +35,17 @@ pub async fn topics(app: &App, officer: UserId) -> Result<Vec<Topic>> {
     Ok(events.chain(projects).map(|(target, name)| Topic { target, name }).collect())
 }
 
+/// Whether its name may be said where others than officers read: not that of an event that isn't published yet.
+/// In doubt no.
+pub async fn is_public(app: &App, officer: UserId, target: &NoteTarget) -> bool {
+    let NoteTarget::Event(id) = target else { return true };
+    let event = app.services.dashboard.event(Reader::Officer(officer), id).await;
+    let event =
+        event.inspect_err(|error| tracing::warn!(%error, "an event stays without its name"));
+    let status = event.ok().flatten().map(|event| event.status);
+    matches!(status, Some(EventStatus::Published | EventStatus::Completed))
+}
+
 /// Words that are in no name, or in any.
 const EMPTY_WORDS: [&str; 8] = ["the", "a", "an", "our", "this", "event", "project", "meeting"];
 
