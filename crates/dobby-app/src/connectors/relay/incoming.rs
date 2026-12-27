@@ -81,17 +81,16 @@ async fn changed(app: &App, since: Timestamp) -> Result<Vec<Conversation>> {
         "platform": "instagram", "fields": "id,updated_time", "limit": CONVERSATIONS,
     });
     for _ in 0..MAX_PAGES {
-        let answer =
-            app.call_service(Service::Instagram, instagram::CONVERSATIONS, arguments.clone()).await?;
+        let answer = app
+            .call_service(Service::Instagram, instagram::CONVERSATIONS, arguments.clone())
+            .await?;
         let page = answer::list(&answer, &["data"]).ok_or_else(unreadable)?;
         let mut all_new = !page.is_empty();
         for item in page {
             let (id, changed_at) = (id(&item["id"])?, time(&item["updated_time"])?);
             let is_new = changed_at >= floor
                 && match dms.conversation(&id).await? {
-                    Some(known) => {
-                        changed_at > known.changed_at || changed_at > app.now() - RECENT
-                    }
+                    Some(known) => changed_at > known.changed_at || changed_at > app.now() - RECENT,
                     None => true,
                 };
             if is_new {
@@ -186,18 +185,23 @@ async fn post(
     let is_name = !dm.name.is_empty()
         && dm.name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_'));
     let who = if is_name { format!("@{}", dm.name) } else { "someone".to_owned() };
-    let mut message = Message::default();
-    if gap {
-        message = message.then("Earlier messages may be missing here. Open Instagram to see them.\n");
-    }
-    let time = dm.at.to_zoned(app.time_zone().await?).strftime("%b %-d, %-I:%M %p");
-    message = message.then(format!("{who} on Instagram, {time}:"));
-    message = if dm.text.trim().is_empty() {
-        message.then("\n(a picture, reaction or something else without text: open Instagram to see it)")
-    } else {
-        message.exact(&dm.text)
+    let time = dm.at.to_zoned_datetime(app.time_zone().await?).strftime("%b %-d, %-I:%M %p");
+    let heading = format!("{who} on Instagram, {time}:");
+    let after = |start: Message| {
+        let start = if gap {
+            start.then("Earlier messages may be missing here. Open Instagram to see them.\n")
+        } else {
+            start
+        };
+        let message = start.then(&heading);
+        if dm.text.trim().is_empty() {
+            message.then("\n(a picture, a reaction or something else: open Instagram to see it)")
+        } else {
+            message.exact(&dm.text)
+        }
     };
     if let Some(thread) = thread {
+        let message = after(Message::default());
         match app.services.discord.send(Destination::Channel(thread), &message).await {
             Ok(_) => return Ok(thread),
             // Someone deleted the thread.
@@ -210,7 +214,7 @@ async fn post(
     app.services.store.dms().open_thread(conversation, thread, app.now()).await?;
     let hint = "Officers: write your answer here. Dobby shows it to you first and sends it only \
                 when you confirm. `/dm close` ends this without an answer.\n\n";
-    let message = Message::new(hint).append(message);
+    let message = after(Message::new(hint));
     app.services.discord.send(Destination::Channel(thread), &message).await?;
     Ok(thread)
 }

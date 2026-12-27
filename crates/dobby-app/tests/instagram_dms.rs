@@ -1,0 +1,414 @@
+//! The Instagram DM relay: nothing lost, nothing repeated, nothing sent unasked, no text kept.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use dobby_app::{
+    actions::Proposed,
+    command::Answer,
+    connectors::{self, actions::instagram},
+    jobs::{JobRunner, Runner},
+    router::{Plan, Request, RequestKind},
+};
+use dobby_core::{
+    ErrorKind, Result,
+    access::AccessLevel,
+    action::ActionState,
+    ids::{ChannelId, GuildId, RoleId, UserId},
+    output::Message,
+    ports::{
+        connectors::{ConnectionStatus, Service},
+        discord::{Attachment, Destination, DiscordEvent},
+    },
+};
+use dobby_store::Approval;
+use dobby_testkit::TestApp;
+use jiff::SignedDuration;
+use serde_json::{Value, json};
+use std::time::Duration;
+use twilight_model::application::interaction::application_command::{
+    CommandDataOption, CommandOptionValue,
+};
+
+const RELAY: ChannelId = ChannelId::new(900);
+const HELLO: &str = "Can we collab? See https://example.org";
+
+struct World {
+    test: TestApp,
+    runner: JobRunner,
+}
+
+/// The relay is on since noon.
+async fn world() -> World {
+    let test = TestApp::new(&connectors::features()).await;
+    test.connectors.edit(|state| {
+        state.statuses.insert(Service::Instagram, ConnectionStatus::Connected);
+    });
+    test.app.set_dm_relay(Some(RELAY), TestApp::OFFICER).await.unwrap();
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    while runner.tick(&test.app).await.unwrap() {}
+    World { test, runner }
+}
+
+/// A conversation as Instagram lists it. `time` is a time of the test's day.
+fn conversation(id: &str, time: &str) -> Value {
+    json!({"id": id, "updated_time": format!("2026-12-26T{time}+0000")})
+}
+
+fn dm(id: &str, time: &str, from: &str, text: &str) -> Value {
+    json!({
+        "id": id, "created_time": format!("2026-12-26T{time}+0000"),
+        "from": {"id": format!("id-{from}"), "username": from}, "message": text,
+    })
+}
+
+fn list(items: Vec<Value>) -> Value {
+    json!({"data": items})
+}
+
+fn account() -> Value {
+    json!({"id": "900", "user_id": "id-example_club", "username": "example_club"})
+}
+
+impl World {
+    /// Moves the clock to the next poll, with these answers from Instagram.
+    async fn poll(&self, answers: Vec<Value>) {
+        self.test.connectors.edit(|state| state.answers = answers.into());
+        self.test.clock.advance(SignedDuration::from_mins(2));
+        while self.runner.tick(&self.test.app).await.unwrap() {}
+    }
+
+    /// The usual poll: one conversation, whose messages come newest first.
+    async fn poll_one(&self, changed: &str, messages: Vec<Value>) {
+        let conversations = list(vec![conversation("c1", changed)]);
+        self.poll(vec![conversations, account(), list(messages)]).await;
+    }
+
+    /// What was posted, by where, as text.
+    fn posts(&self) -> Vec<(ChannelId, String)> {
+        self.test.discord.edit(|state| {
+            let text = state.sent.iter().map(|sent| match sent.to {
+                Destination::Channel(channel) => (channel, sent.message.text()),
+                Destination::Person(_) => panic!("a DM"),
+            });
+            text.collect()
+        })
+    }
+
+    fn shown(&self, text: &str) -> usize {
+        self.posts().iter().filter(|(_, post)| post.contains(text)).count()
+    }
+
+    fn threads(&self) -> Vec<ChannelId> {
+        self.test.discord.edit(|state| state.threads.keys().copied().collect())
+    }
+
+    fn is_archived(&self, thread: ChannelId) -> bool {
+        self.test.discord.edit(|state| state.threads[&thread].1.is_some())
+    }
+
+    fn sent_to_instagram(&self) -> Vec<Value> {
+        self.test.connectors.edit(|state| {
+            let sent = state.calls.iter().filter(|call| call.action == instagram::SEND);
+            sent.map(|call| call.arguments.clone()).collect()
+        })
+    }
+
+    /// One DM from maya, in its thread.
+    async fn with_thread() -> (Self, ChannelId) {
+        let world = world().await;
+        world.poll_one("12:01:00", vec![dm("m1", "12:01:00", "maya", HELLO)]).await;
+        let thread = world.threads()[0];
+        (world, thread)
+    }
+
+    async fn propose(&self, thread: ChannelId, text: &str) -> Result<Proposed> {
+        let mut caller = TestApp::caller(AccessLevel::Officer);
+        caller.channel = thread;
+        self.test.app.propose("reply_to_instagram_dm", caller, json!({"text": text})).await
+    }
+
+    async fn confirm(&self, proposed: Proposed) -> (ActionState, String) {
+        let (action, app) = (proposed.action, &self.test.app);
+        let actions = app.services.store.actions();
+        let approval = actions
+            .approve(action.id, action.nonce, TestApp::OFFICER, AccessLevel::Officer, app.now())
+            .await;
+        let Approval::Claimed(claimed) = approval.unwrap() else { panic!() };
+        let (state, output) = app.execute(claimed).await;
+        let text = output.map_or_else(|error| error.user_text().into(), |o| o.message.text());
+        (state, text)
+    }
+
+    fn answer_with(&self, answer: Value) {
+        self.test.connectors.edit(|state| state.answers = [answer].into());
+    }
+
+    async fn close(&self, channel: ChannelId, user: UserId, roles: &[RoleId]) -> Message {
+        let close = CommandDataOption {
+            name: "close".into(),
+            value: CommandOptionValue::SubCommand(vec![]),
+        };
+        let request = Request {
+            user,
+            roles: Some(roles.iter().copied().collect()),
+            channel,
+            guild: Some(GuildId::new(9)),
+            kind: RequestKind::Command { name: "dm".into(), options: vec![close], resolved: None },
+        };
+        match self.test.app.plan(request).await {
+            Plan::Reply(_, run) => match run.run(&self.test.app).await {
+                Answer::Message(message) | Answer::Private(message) => message,
+            },
+            Plan::Refuse(message) => message,
+            Plan::Update(_) => panic!(),
+        }
+    }
+
+    /// Someone writes in the thread. Returns what Dobby answers there.
+    async fn write(
+        &self,
+        thread: ChannelId,
+        text: &str,
+        change: impl FnOnce(&mut dobby_core::ports::discord::PostedMessage),
+    ) -> Option<String> {
+        let before = self.posts().len();
+        let mut message = TestApp::posted(500, text);
+        (message.at.channel, message.parent) = (thread, Some(RELAY));
+        change(&mut message);
+        let work = self.test.app.receive(DiscordEvent::Posted(message)).await;
+        work.unwrap().await.unwrap();
+        let posts = self.posts().split_off(before);
+        (!posts.is_empty()).then(|| posts.into_iter().map(|(_, text)| text).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_new_dm_opens_a_thread_and_the_next_one_uses_it() {
+    let (world, thread) = World::with_thread().await;
+    assert_eq!(world.test.discord.edit(|state| state.threads[&thread].0), RELAY);
+    assert_eq!((world.shown("@maya"), world.shown(HELLO)), (1, 1));
+    let second = dm("m2", "12:03:00", "maya", "Are you there?");
+    let first = dm("m1", "12:01:00", "maya", HELLO);
+    world.poll_one("12:03:00", vec![second.clone(), first.clone()]).await;
+    // Read again, because it is recent, but shown once.
+    world.poll_one("12:03:00", vec![second, first]).await;
+    assert_eq!(world.threads().len(), 1);
+    assert_eq!((world.shown("Are you there?"), world.shown(HELLO)), (1, 1));
+    assert!(world.posts().iter().all(|(channel, _)| *channel == thread));
+}
+
+#[tokio::test]
+async fn the_old_inbox_and_our_own_messages_are_not_passed_on() {
+    let world = world().await;
+    world.poll(vec![list(vec![conversation("c1", "09:00:00")])]).await;
+    assert_eq!(world.posts().len(), 0);
+    let messages = vec![
+        dm("m3", "12:03:00", "example_club", "Thanks!"),
+        dm("m2", "12:02:00", "maya", "Back again"),
+        dm("m1", "09:00:00", "maya", "Last week"),
+    ];
+    world.poll_one("12:03:00", messages).await;
+    assert_eq!(world.shown("Back again"), 1);
+    assert_eq!((world.shown("Thanks!"), world.shown("Last week")), (0, 0));
+}
+
+#[tokio::test]
+async fn it_is_off_until_a_channel_is_chosen_and_starts_afresh_when_turned_on_again() {
+    let test = TestApp::new(&connectors::features()).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let _ = runner.tick(&test.app).await.unwrap();
+    test.clock.advance(SignedDuration::from_mins(2));
+    while runner.tick(&test.app).await.unwrap() {}
+    assert_eq!(test.connectors.edit(|state| state.calls.len()), 0);
+    assert_eq!(test.app.dm_relay().await.unwrap(), None);
+
+    let (world, _) = World::with_thread().await;
+    let app = &world.test.app;
+    assert_eq!(app.dm_relay().await.unwrap(), Some(RELAY));
+    app.set_dm_relay(None, TestApp::OFFICER).await.unwrap();
+    let missed = dm("m2", "12:03:00", "maya", "While off");
+    world.poll_one("12:03:00", vec![missed.clone()]).await;
+    app.set_dm_relay(Some(RELAY), TestApp::OFFICER).await.unwrap();
+    world.poll_one("12:05:00", vec![dm("m3", "12:05:00", "maya", "Now on"), missed]).await;
+    assert_eq!((world.shown("While off"), world.shown("Now on")), (0, 1));
+}
+
+#[tokio::test]
+async fn a_failure_loses_nothing_and_repeats_nothing() {
+    let world = world().await;
+    // Instagram does not answer.
+    world.poll(vec![]).await;
+    let messages =
+        || vec![dm("m2", "12:02:00", "maya", "Two"), dm("m1", "12:01:00", "maya", "One")];
+    // Discord fails at the second message.
+    world.poll_one("12:02:00", messages()[1..].to_vec()).await;
+    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::Unavailable));
+    world.poll_one("12:02:00", messages()).await;
+    assert_eq!((world.shown("One"), world.shown("Two")), (1, 0));
+    world.poll_one("12:02:00", messages()).await;
+    assert_eq!((world.shown("One"), world.shown("Two")), (1, 1));
+    assert_eq!(world.threads().len(), 1);
+}
+
+#[tokio::test]
+async fn one_bad_conversation_does_not_stop_the_others() {
+    let world = world().await;
+    let conversations = list(vec![conversation("c1", "12:01:00"), conversation("c2", "12:01:00")]);
+    let good = list(vec![dm("m1", "12:01:00", "maya", "Hi")]);
+    world.poll(vec![conversations, account(), json!({"odd": 1}), good]).await;
+    assert_eq!(world.shown("Hi"), 1);
+    // Without knowing who the club is, its own messages would look like somebody else's.
+    let conversations = list(vec![conversation("c3", "12:03:00")]);
+    let good = list(vec![dm("m5", "12:03:00", "maya", "Later")]);
+    world.poll(vec![conversations, json!({}), good]).await;
+    assert_eq!(world.shown("Later"), 0);
+}
+
+#[tokio::test]
+async fn a_long_absence_is_mentioned_and_a_picture_too() {
+    let world = world().await;
+    let mut messages: Vec<Value> =
+        (0..20).map(|n| dm(&format!("m{n}"), "12:01:00", "maya", "Hi")).collect();
+    messages[0]["message"] = json!("");
+    world.poll_one("12:01:00", messages).await;
+    assert_eq!(world.shown("Earlier messages may be missing"), 1);
+    assert_eq!(world.shown("something else: open Instagram"), 1);
+}
+
+#[tokio::test]
+async fn a_deleted_thread_is_replaced() {
+    let (world, thread) = World::with_thread().await;
+    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::NotFound));
+    world.poll_one("12:03:00", vec![dm("m2", "12:03:00", "maya", "Hello?")]).await;
+    assert_eq!((world.threads().len(), world.shown("Hello?")), (2, 1));
+    let error = world.propose(thread, "Hi").await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict);
+}
+
+#[tokio::test]
+async fn a_confirmed_answer_is_sent_exactly_and_ends_the_thread() {
+    let (world, thread) = World::with_thread().await;
+    let text = "Yes!  See you *Friday* @everyone";
+    let proposed = world.propose(thread, text).await.unwrap();
+    assert!(proposed.card.text().contains(text));
+    assert_eq!(world.sent_to_instagram().len(), 0);
+    world.answer_with(json!({"message_id": "m9"}));
+    let (state, told) = world.confirm(proposed).await;
+    assert_eq!(state, ActionState::Done);
+    assert!(told.contains("Sent on Instagram") && told.contains("closed"), "{told}");
+    assert_eq!(world.sent_to_instagram(), [json!({"recipient_id": "id-maya", "text": text})]);
+    // A little later, as the card is still being changed.
+    assert!(!world.is_archived(thread));
+    world.poll(vec![list(vec![])]).await;
+    assert!(world.is_archived(thread));
+
+    let ours = dm("m9", "12:03:00", "example_club", text);
+    let again = dm("m10", "12:05:00", "maya", "Great");
+    world.poll_one("12:05:00", vec![again, ours]).await;
+    assert_eq!((world.threads().len(), world.shown("Great")), (2, 1));
+}
+
+#[tokio::test]
+async fn a_lost_answer_is_unknown_and_the_thread_stays_open() {
+    let (world, thread) = World::with_thread().await;
+    let proposed = world.propose(thread, "Hi").await.unwrap();
+    world.test.connectors.edit(|state| state.answers.clear());
+    assert_eq!(world.confirm(proposed).await.0, ActionState::Unknown);
+    assert_eq!(world.sent_to_instagram().len(), 1);
+    assert!(world.propose(thread, "Hi").await.is_ok());
+}
+
+#[tokio::test]
+async fn two_officers_do_not_both_answer_and_a_newer_message_keeps_it_open() {
+    let (world, thread) = World::with_thread().await;
+    let (first, second) =
+        (world.propose(thread, "One").await.unwrap(), world.propose(thread, "Two").await.unwrap());
+    world.answer_with(json!({"message_id": "m9"}));
+    assert_eq!(world.confirm(first).await.0, ActionState::Done);
+    let (state, told) = world.confirm(second).await;
+    assert_eq!((state, told.as_str()), (ActionState::Failed, "This conversation is closed."));
+    assert_eq!(world.sent_to_instagram().len(), 1);
+
+    let (world, thread) = World::with_thread().await;
+    let proposed = world.propose(thread, "One").await.unwrap();
+    world.poll_one("12:03:00", vec![dm("m2", "12:03:00", "maya", "Wait")]).await;
+    world.answer_with(json!({"message_id": "m9"}));
+    let (state, told) = world.confirm(proposed).await;
+    assert_eq!(state, ActionState::Done);
+    assert!(told.contains("stays open"), "{told}");
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_work_is_refused() {
+    let (world, thread) = World::with_thread().await;
+    let long = "a".repeat(1001);
+    for text in [" ", &long, "Ask <@123>", "Nice <:cat:123>"] {
+        let error = world.propose(thread, text).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{text}");
+    }
+    let elsewhere = world.propose(TestApp::CHANNEL, "Hi").await.unwrap_err();
+    assert_eq!(elsewhere.kind(), ErrorKind::InvalidInput);
+    let proposed = world.propose(thread, "Hi").await.unwrap();
+    // The card still works, but Instagram's day is over.
+    world.test.clock.advance(SignedDuration::from_mins(24 * 60 - 1));
+    assert_eq!(world.confirm(proposed).await.0, ActionState::Failed);
+    assert!(world.propose(thread, "Hi").await.unwrap_err().user_text().contains("24 hours"));
+    assert_eq!(world.sent_to_instagram().len(), 0);
+}
+
+#[tokio::test]
+async fn whoever_writes_in_the_thread_learns_whether_it_was_sent() {
+    let (world, thread) = World::with_thread().await;
+    let shown = world.write(thread, "<@77> Sounds great", |m| m.mentions_dobby = true).await;
+    let shown = shown.unwrap();
+    assert!(shown.contains("Sounds great") && !shown.contains("<@77>"), "{shown}");
+    let told = world
+        .write(thread, "Hi", |message| {
+            message.author = TestApp::STRANGER;
+            message.author_roles = Some([].into());
+        })
+        .await;
+    assert!(told.unwrap().contains("Nothing was sent. Only officers"));
+    let file = Attachment {
+        name: "a.png".into(),
+        url: "https://cdn.example.com/a.png".into(),
+        content_type: None,
+        bytes: 1,
+    };
+    let told = world.write(thread, "Look", |message| message.attachments.push(file)).await;
+    assert!(told.unwrap().contains("Nothing was sent. Dobby can send only text"));
+    world.close(thread, TestApp::OFFICER, &[TestApp::OFFICER_ROLE]).await;
+    let told = world.write(thread, "Too late", |_| {}).await;
+    assert!(told.unwrap().contains("Nothing was sent. This conversation is closed."));
+    assert_eq!(world.write(ChannelId::new(901), "Another thread", |_| {}).await, None);
+    assert_eq!(world.sent_to_instagram().len(), 0);
+}
+
+#[tokio::test]
+async fn an_officer_can_close_a_thread_without_an_answer() {
+    let (world, thread) = World::with_thread().await;
+    let officer = &[TestApp::OFFICER_ROLE];
+    let refused = world.close(thread, TestApp::STRANGER, &[]).await.text();
+    assert!(refused.contains("don't have access"), "{refused}");
+    let elsewhere = world.close(TestApp::CHANNEL, TestApp::OFFICER, officer).await.text();
+    assert!(elsewhere.contains("in the thread of an Instagram DM"), "{elsewhere}");
+    let closed = world.close(thread, TestApp::OFFICER, officer).await.text();
+    assert!(closed.contains("Closed without an answer"), "{closed}");
+    let again = world.close(thread, TestApp::OFFICER, officer).await.text();
+    assert!(again.contains("already closed"), "{again}");
+    world.poll(vec![list(vec![])]).await;
+    assert!(world.is_archived(thread));
+}
+
+#[tokio::test]
+async fn what_outsiders_write_is_not_kept_and_not_given_to_the_model() {
+    let (world, _) = World::with_thread().await;
+    assert_eq!(world.shown(HELLO), 1);
+    assert_eq!(world.test.model.edit(|state| state.requests.len()), 0);
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("copy.db");
+    world.test.app.services.store.backup(&copy).await.unwrap();
+    let bytes = std::fs::read(copy).unwrap();
+    let holds = |text: &str| bytes.windows(text.len()).any(|part| part == text.as_bytes());
+    assert!(holds("id-maya"), "the copy has the relay's table");
+    assert!(!holds("collab") && !holds("Instagram DM: @"));
+}

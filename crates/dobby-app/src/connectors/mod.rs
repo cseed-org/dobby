@@ -11,13 +11,19 @@ pub mod relay;
 
 use crate::{App, Feature};
 use dobby_core::{
-    ErrorKind, Result,
+    Result,
     ports::connectors::{ConnectorCall, Service},
 };
 use serde_json::Value;
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    vec![Box::new(posts::Posts), Box::new(documents::Documents), Box::new(luma::Luma), Box::new(relay::Relay)]
+    vec![
+        Box::new(posts::Posts),
+        Box::new(documents::Documents),
+        Box::new(luma::Luma),
+        Box::new(relay::Relay),
+        Box::new(health::Health),
+    ]
 }
 
 impl App {
@@ -31,15 +37,13 @@ impl App {
     ) -> Result<Value> {
         let call = ConnectorCall { service, action, arguments };
         let result = self.services.connectors.call(&call).await;
-        // These are about the request, and the service did its part.
-        let worked = match &result {
-            Ok(_) => true,
-            Err(error) => matches!(
-                error.kind(),
-                ErrorKind::InvalidInput | ErrorKind::NotFound | ErrorKind::Conflict
-            ),
-        };
-        let counted = self.services.store.connector_health().count(service, worked, self.now());
+        if actions::effect(service, action).is_none() {
+            return result;
+        }
+        // Every call without a result is a failure. Composio often doesn't tell whether the request
+        // or the service was at fault, so the count doesn't claim to know.
+        let health = self.services.store.connector_health();
+        let counted = health.count(service, result.is_ok(), self.now());
         if let Err(error) = counted.await {
             tracing::warn!(%error, "a call to a service was not counted");
         }

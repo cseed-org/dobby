@@ -69,7 +69,8 @@ impl App {
         let now = self.now();
         let payload = json!({"thread": thread.to_string()});
         let at = now + SignedDuration::from_mins(1);
-        if let Err(error) = self.add_job(ARCHIVE, format!("thread:{thread}"), now, at, payload).await
+        if let Err(error) =
+            self.add_job(ARCHIVE, format!("thread:{thread}"), now, at, payload).await
         {
             tracing::warn!(%error, "a finished thread will stay open in Discord");
         }

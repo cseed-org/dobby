@@ -6,8 +6,6 @@ use jiff::Timestamp;
 use rusqlite::params;
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
-/// A little more than the page shows.
-const KEEP_HOURS: i64 = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HealthHour {
@@ -28,7 +26,7 @@ fn start_of_hour(time: Timestamp) -> i64 {
 }
 
 impl ConnectorHealth<'_> {
-    /// Counts one call, and forgets hours that nobody asks about any more.
+    /// Counts one call.
     pub async fn count(self, service: Service, worked: bool, now: Timestamp) -> Result<()> {
         let hour = start_of_hour(now);
         self.0
@@ -44,8 +42,16 @@ impl ConnectorHealth<'_> {
                          last_failed_at = coalesce(excluded.last_failed_at, last_failed_at)",
                 )?
                 .execute(params![service.as_str(), hour, worked, to_ms(now)])?;
-                db.prepare_cached("DELETE FROM connector_health WHERE hour < ?1")?
-                    .execute([hour - KEEP_HOURS * HOUR_MS])?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Forgets the hours before the one `time` is in.
+    pub async fn forget_before(self, time: Timestamp) -> Result<()> {
+        self.0
+            .write("forgetting how services did", move |db| {
+                db.execute("DELETE FROM connector_health WHERE hour < ?1", [start_of_hour(time)])?;
                 Ok(())
             })
             .await
@@ -114,7 +120,7 @@ mod tests {
         assert_eq!(since(3700).await.unwrap(), [first, luma, second]);
         assert_eq!(since(7200).await.unwrap(), [luma, second]);
 
-        count(Service::Notion, true, 3600 * 50).await.unwrap();
-        assert_eq!(since(0).await.unwrap().len(), 3, "the oldest hour is gone");
+        store.connector_health().forget_before(at(7300)).await.unwrap();
+        assert_eq!(since(0).await.unwrap(), [luma, second]);
     }
 }

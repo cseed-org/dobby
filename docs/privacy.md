@@ -26,13 +26,13 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
-| Messages passed on by the Instagram DM relay, if an admin turns it on; it is off by default | **To fill in** (connections stage) |
+| For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
 | Meeting audio | In memory only, until the notes are made |
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
 | Meeting notes | In the officer dashboard |
 | Log of actions | Who did what and when, never the content |
-| Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for two days |
+| Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. No messages and no search index of them. They stay until an admin deletes them |
 
 **To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
@@ -43,7 +43,6 @@ Dobby uses a language model on the club's Modal endpoint. Modal is a hosted serv
 
 - your question or request, and the messages or summaries needed to answer it;
 - messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
-- DMs from people outside the club, if the Instagram relay is on;
 - text from Notion or Drive, when your request needs it;
 - the text of a meeting transcript, when Dobby writes the notes.
 
@@ -63,7 +62,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 - **The officer dashboard** gets meeting notes, requests with their receipts, and approved changes.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
-  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord.
+  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
+  go to the model.
 
 ## Who can see what
 

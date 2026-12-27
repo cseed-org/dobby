@@ -1,4 +1,6 @@
-use super::{QUICK, TIME_LIMIT, address, expired, not_connected, nothing_changed, secret_header};
+use super::{
+    QUICK, TIME_LIMIT, address, expired, is_refused, not_connected, nothing_changed, secret_header,
+};
 use crate::{connectors::actions::Effect, http::Http};
 use dobby_core::{
     Error, ErrorKind, Result, SecretString,
@@ -107,7 +109,16 @@ impl Composio {
                 "version": version,
                 "arguments": call.arguments,
             }));
-        let done: Execution = Http::json(CONTEXT, request).await?;
+        let done: Execution = Http::json(CONTEXT, request).await.map_err(|error| {
+            // Composio passes on what the service behind it did. Even a refusal, such as "too much"
+            // or "too many", can come after that service made the change.
+            let is_refusal = matches!(error.kind(), ErrorKind::NotConfigured | ErrorKind::NotFound);
+            if effect == Effect::Reads || is_refusal {
+                error
+            } else {
+                error.with_kind(ErrorKind::Unsure)
+            }
+        })?;
         if done.successful {
             return Ok(done.data);
         }
@@ -136,7 +147,11 @@ impl Composio {
                 .request(Method::GET, url.as_str())
                 .timeout(QUICK)
                 .header("x-api-key", self.key.clone());
-            let page: Accounts = Http::json(CONTEXT, request).await?;
+            let page: Accounts = match Http::json(CONTEXT, request).await {
+                // Composio refuses the key itself. Only a new one helps.
+                Err(error) if is_refused(&error) => return Ok(Usable::Expired),
+                page => page?,
+            };
             for account in page.items {
                 if account.toolkit.slug != toolkit
                     || account.is_disabled

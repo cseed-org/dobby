@@ -52,7 +52,11 @@ pub async fn discord(port: &dyn Discord, channel: ChannelId, closed: UserId, str
     let thread = port.create_thread(channel, "Synthetic thread").await.unwrap();
     assert_ne!(thread, channel);
     port.send(Destination::Channel(thread), &Message::new("hi")).await.unwrap();
+    let known = [ChannelPlace { id: thread, parent: Some(channel) }];
+    assert_eq!(port.threads(channel, Timestamp::MAX).await.unwrap(), known, "it is open");
+    assert_eq!(port.threads(thread, Timestamp::UNIX_EPOCH).await.unwrap(), []);
     port.archive_thread(thread).await.unwrap();
+    assert_eq!(port.threads(channel, Timestamp::UNIX_EPOCH).await.unwrap(), known);
 }
 
 /// The model first answers "pong", then calls the tool `lookup`, then stops at its limit, and then is

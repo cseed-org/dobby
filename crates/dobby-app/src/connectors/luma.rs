@@ -86,7 +86,7 @@ impl Event {
     fn day(&self, zone: &TimeZone) -> String {
         self.starts.map_or_else(
             || "no date".to_owned(),
-            |starts| starts.to_zoned(zone.clone()).strftime("%B %-d, %Y").to_string(),
+            |starts| starts.to_zoned_datetime(zone.clone()).strftime("%B %-d, %Y").to_string(),
         )
     }
 }
