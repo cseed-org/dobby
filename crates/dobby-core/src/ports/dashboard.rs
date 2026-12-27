@@ -42,6 +42,8 @@ pub trait Dashboard: Send + Sync {
     async fn projects(&self, reader: Reader) -> Result<Vec<Project>>;
 
     /// What is on the club's calendar from `from` until before `to`, at most 366 days.
+    /// Events and programs are in it as well, told by [`Meeting::source_kind`]. Leave those out where
+    /// [`events`](Self::events) or [`programs`](Self::programs) are shown too, or each appears twice.
     async fn calendar(&self, reader: Reader, from: Date, to: Date) -> Result<Vec<Meeting>>;
 
     /// Changes an event that is still as in `seen`; `ErrorKind::Conflict` if not.
