@@ -89,7 +89,7 @@ impl SimulatedDashboard {
         let world = Arc::new(Mutex::new(World {
             now: "2026-12-26T12:00:00Z".parse().unwrap(),
             saves: 0,
-            zone: TimeZone::get(dates::CLUB_ZONE).unwrap(),
+            zone: dates::club_zone(),
             token_works: true,
             scopes: SCOPES.to_vec(),
             needs_access: false,
@@ -127,7 +127,7 @@ impl SimulatedDashboard {
     }
 
     /// The time zone that the officers chose, in place of the club's `America/Los_Angeles`. It decides
-    /// on which day an event is and what today is.
+    /// on which day an event is and what today is, except for a request that names no officer.
     pub fn set_zone(&self, name: &str) {
         lock(&self.world).zone = TimeZone::get(name).unwrap();
     }
@@ -144,7 +144,8 @@ impl SimulatedDashboard {
     }
 
     /// From now on the token lacks this scope, such as `dobby:requests`. Without `dobby:write` and
-    /// `dobby:requests` it is as when the person who made the token is no longer an admin.
+    /// `dobby:requests` it is as when the person who made the token is no longer an admin but may still
+    /// manage tokens. If they may not, no request works: that is [`revoke_token`](Self::revoke_token).
     pub fn remove_scope(&self, scope: &str) {
         let mut world = lock(&self.world);
         assert!(world.scopes.contains(&scope), "the token has no scope {scope}");
