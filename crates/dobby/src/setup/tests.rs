@@ -370,3 +370,20 @@ async fn an_optional_value_can_be_kept_or_removed() {
     club.setup(Some(Step::Page), &["3"]).await.0.unwrap();
     assert_eq!(club.config().site.url, None);
 }
+
+#[tokio::test]
+async fn it_finds_out_how_to_ask_a_model_that_thinks_or_refuses_the_switch() {
+    for (lacks, thinking) in [("switch", Thinking::Never), ("silence", Thinking::On)] {
+        let club = Club::new().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(move |request: &wiremock::Request| model_answers(request, lacks))
+            .with_priority(1)
+            .mount(&club.services)
+            .await;
+        let uri = club.services.uri();
+        let (ended, said) = club.setup(Some(Step::Model), &[&uri, "synthetic-model"]).await;
+        ended.unwrap();
+        assert!(!said.contains("Save it anyway"), "{said}");
+        assert_eq!(club.config().model.thinking, thinking);
+    }
+}

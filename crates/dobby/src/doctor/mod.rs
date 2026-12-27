@@ -280,7 +280,7 @@ async fn model(config: &Config, live: &Live) -> Finding {
         Ok(_) => return broken("it answers, but doesn't have the chosen model", NOT_SET_UP),
         Err(problem) => return from_problem(&problem),
     }
-    match live.try_model(address, key, name).await {
+    match live.try_model(address, key, name, config.model.thinking).await {
         Ok(()) => Finding::Good("answers, with tools and in the form Dobby needs".into()),
         Err(problem) => from_problem(&problem),
     }

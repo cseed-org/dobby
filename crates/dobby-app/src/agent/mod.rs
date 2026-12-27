@@ -6,6 +6,7 @@ mod check;
 mod client;
 mod extract;
 mod lanes;
+mod limits;
 mod redactor;
 
 use crate::{App, Feature};
@@ -16,7 +17,7 @@ use dobby_core::{
 };
 
 pub use check::{ModelCheck, try_model};
-pub use client::ModelClient;
+pub use client::{ModelClient, Thinking};
 pub use extract::{Extraction, extract};
 pub use redactor::PatternRedactor;
 

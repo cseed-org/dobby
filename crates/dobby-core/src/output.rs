@@ -39,6 +39,8 @@ enum Piece {
     /// Already made harmless by [`exact_text`].
     Exact(String),
     Cite(usize, Url),
+    /// What follows is in another message.
+    Apart,
 }
 
 impl Message {
@@ -91,6 +93,31 @@ impl Message {
         self
     }
 
+    /// What follows goes in a message of its own. An edit of the last message then leaves the rest
+    /// as it is.
+    #[must_use]
+    pub fn apart(mut self) -> Self {
+        self.body.push(Piece::Apart);
+        self
+    }
+
+    /// Everything of the other message, after what is there.
+    #[must_use]
+    pub fn append(mut self, other: Self) -> Self {
+        for piece in other.body {
+            self = match piece {
+                Piece::Text(text) => self.then(text),
+                Piece::Cite(_, url) => self.cite(Link { label: String::new(), url }),
+                piece @ (Piece::Exact(_) | Piece::Apart) => {
+                    self.body.push(piece);
+                    self
+                }
+            };
+        }
+        self.links.extend(other.links);
+        other.buttons.into_iter().fold(self, Self::button)
+    }
+
     /// Links that follow the text, one a line.
     #[must_use]
     pub fn link(mut self, link: Link) -> Self {
@@ -129,6 +156,7 @@ impl Message {
         for piece in &self.body {
             match piece {
                 Piece::Cite(..) => parts.add(piece.clone()),
+                Piece::Apart => parts.end(),
                 Piece::Text(text) => {
                     for text in cuts(text, MAX_MESSAGE_CHARS) {
                         parts.add(Piece::Text(text.into()));
@@ -199,6 +227,7 @@ impl Piece {
             Self::Text(text) => text.clone(),
             Self::Exact(text) => format!("{FENCE}{text}{FENCE}"),
             Self::Cite(number, url) => format!(" [{number}](<{url}>)"),
+            Self::Apart => "\n".into(),
         }
     }
 }
@@ -365,6 +394,11 @@ impl fmt::Display for ButtonId {
     }
 }
 
+/// Whether a reader would miss something in the text, such as a character without width.
+pub fn has_invisible(text: &str) -> bool {
+    reveal_invisible(text) != text
+}
+
 /// Shows characters a reader cannot see, apart from those that are part of an ordinary emoji.
 fn reveal_invisible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -442,7 +476,7 @@ fn next_url(text: &str) -> Option<usize> {
     [scheme, bare].into_iter().flatten().min()
 }
 
-fn shorten(text: &str, limit: usize) -> String {
+pub(crate) fn shorten(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
     }
@@ -575,6 +609,26 @@ mod tests {
     }
 
     #[test]
+    fn what_is_apart_is_in_the_last_message_with_the_buttons() {
+        let id = ButtonId::new("actions", "approve", "4").unwrap();
+        let status = Message::new("Approve?").button(Button::new(id, "Yes", ButtonStyle::Success));
+        for card in [Message::new("Move it to May"), Message::new("Post").exact("Text")] {
+            let parts = card.clone().apart().append(status.clone()).split();
+            assert_eq!(parts.last(), Some(&status));
+            assert_eq!(parts[..parts.len() - 1], card.split());
+        }
+    }
+
+    #[test]
+    fn appending_keeps_the_rules_for_links() {
+        let half = Message::new("https:/").append(Message::new("/evil.example"));
+        assert_eq!(half.text(), "(link removed)");
+        let both = Message::new("a").cite(source(1)).append(Message::new("b").cite(source(2)));
+        assert!(both.text().contains("b [2](<https://discord.com/channels/1/2/2>)"));
+        assert!(both.link(source(3)).append(Message::default().link(source(4))).links.len() == 2);
+    }
+
+    #[test]
     fn no_part_is_blank() {
         let texts =
             |message: &Message| message.split().iter().map(Message::text).collect::<Vec<_>>();
@@ -596,6 +650,7 @@ mod tests {
     #[test]
     fn hidden_characters_are_shown() {
         assert_eq!(reveal_invisible("pay\u{200B} Al\u{202E}\nok"), "pay[U+200B] Al[U+202E]\nok");
+        assert!(has_invisible("pay\u{200B}") && !has_invisible("Zoë 🎉"));
     }
 
     #[test]

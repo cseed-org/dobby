@@ -75,7 +75,7 @@ docker compose up -d
 | --- | --- |
 | Discord bot | The bot's token. It shows where to click to get one, and waits until **Message Content Intent** is on |
 | Discord server | Which of the bot's servers is Dobby's. If it isn't in the right one yet, `setup` prints the link that adds it |
-| Language model | Its address and key, and which model if there are several. It tries [what Dobby needs from it](configuration.md#the-model-server). A model that is asleep can take a few minutes to answer |
+| Language model | Its address and key, and which model if there are several. It tries [what Dobby needs from it](configuration.md#the-model). A model that is asleep can take a few minutes to answer |
 | Officer dashboard | Its address and Dobby's token, and the service token if it is behind Cloudflare Access |
 | Dobby's page | Its HTTPS address. Press Enter to do this later |
 | Composio, Luma | Their keys. Press Enter if you don't use them. Later, `setup composio` or `setup luma` can change or remove one |
@@ -195,7 +195,8 @@ Don't add `-v` to the second command: that would delete the old database. Instal
 Your connections in Composio can stay. Use a key of the same Composio project, then look at `COMPOSIO_ENTITY_ID` in the old
 `.env`:
 
-- If it is `dobby` or missing, your Notion, Instagram and LinkedIn connections keep working.
+- If it is `dobby`, empty or missing, your Notion, Instagram and LinkedIn connections keep working. One that has expired,
+  as Notion's may have, needs a new sign-in.
 - If it is something else, connect them again for the user ID `dobby`.
 
 Connect Google Drive and Google Docs in any case: the Python version had neither.

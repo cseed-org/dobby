@@ -13,6 +13,7 @@ use crate::{
     lock,
 };
 use console::Console;
+use dobby_app::agent::Thinking;
 use dobby_core::{Error, ErrorKind, ExposeSecret, Result, SecretString};
 use files::SettingEdit;
 use live::{Access, Checked, Live, Problem};
@@ -420,14 +421,25 @@ impl Setup<'_, '_> {
                 Err(_) => continue,
             };
             // The person here can seldom change the endpoint, so what it lacks doesn't stop them.
-            if answers
-                && let Err(problem) = self.live.try_model(&address, &key, &name).await
-                && !self.keeps_anyway(&problem)?
-            {
-                continue;
-            }
-            let settings =
-                [("model", "base_url", Some(&*address)), ("model", "name", Some(&*name))];
+            let thinking = if answers {
+                match self.live.fit_model(&address, &key, &name).await {
+                    Ok(thinking) => thinking,
+                    Err(problem) if self.keeps_anyway(&problem)? => Thinking::Off,
+                    Err(_) => continue,
+                }
+            } else {
+                Thinking::Off
+            };
+            let thinking = match thinking {
+                Thinking::Off => None,
+                Thinking::On => Some("on"),
+                Thinking::Never => Some("never"),
+            };
+            let settings = [
+                ("model", "base_url", Some(&*address)),
+                ("model", "name", Some(&*name)),
+                ("model", "thinking", thinking),
+            ];
             self.save(&[(MODEL_API_KEY, &key)], &settings)?;
             return self.console.say(&format!("Saved: Dobby uses \"{name}\"."));
         }

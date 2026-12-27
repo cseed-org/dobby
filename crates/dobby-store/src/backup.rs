@@ -1,7 +1,7 @@
-use crate::{DbContext, Store, connection, file_error, migrations, to_ms};
+use crate::{DbContext, Setting, Store, connection, file_error, migrations, to_ms};
 use dobby_core::{Error, ErrorKind, Result};
 use jiff::Timestamp;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 const BACKING_UP: &str = "backing up the database";
@@ -16,6 +16,9 @@ const COPIED: &[&str] = &[
     "decision_sources",
     "decisions",
     "deleted_messages",
+    "digests",
+    "dm_conversations",
+    "dm_threads",
     "executions",
     "jobs",
     "meetings",
@@ -23,6 +26,8 @@ const COPIED: &[&str] = &[
     "message_changes",
     "pending_actions",
     "settings",
+    "task_offers",
+    "task_people",
     "task_sources",
     "tasks",
     "topics",
@@ -34,6 +39,10 @@ const LEFT_OUT: &[&str] = &["messages"];
 
 /// In `settings` of a backup, until Dobby starts on it for the first time.
 pub(crate) const RESTORED: &str = "restored_from_backup";
+
+/// When Dobby last started on a restored backup. What it sent between the backup and then is not in the
+/// database, so whatever sends something by itself must ask.
+pub const RESTORED_AT: Setting<Timestamp> = Setting::new("restored_at");
 
 impl Store {
     /// Copies the database to a new file while Dobby runs, without the messages people wrote and
@@ -70,6 +79,11 @@ impl Store {
             if db.execute("DELETE FROM settings WHERE key = ?1", [RESTORED])? == 0 {
                 return Ok(0);
             }
+            db.execute(
+                "INSERT OR REPLACE INTO settings (key, value, updated_at)
+                 VALUES (?1, json_quote(?2), ?3)",
+                params![RESTORED_AT.key, now.to_string(), to_ms(now)],
+            )?;
             db.execute(
                 "UPDATE jobs SET state = 'skipped', finished_at = ?1
                  WHERE state = 'pending' AND run_at <= ?1 AND max_attempts = 1",
@@ -122,7 +136,7 @@ fn fill(target: &mut Connection, from: &str) -> rusqlite::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{COPIED, LEFT_OUT};
+    use super::{COPIED, LEFT_OUT, RESTORED_AT};
     use crate::{
         JobNames, LeaseOwner, NewJob, Setting, Store,
         testing::{at, store},
@@ -194,6 +208,8 @@ mod tests {
             assert_eq!(press.await.unwrap_err().kind(), ErrorKind::NotFound);
         }
         assert_eq!(restored.finish_restore(at(50)).await.unwrap(), 1);
+        assert_eq!(restored.settings().get(&RESTORED_AT).await.unwrap(), Some(at(50)));
+        assert_eq!(store.settings().get(&RESTORED_AT).await.unwrap(), None);
         assert_eq!(restored.finish_restore(at(95)).await.unwrap(), 0, "only the first time");
         assert_eq!(store.finish_restore(at(50)).await.unwrap(), 0, "not in the live database");
         let owner = LeaseOwner::new().unwrap();

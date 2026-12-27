@@ -17,6 +17,7 @@ dobby-core.workspace = true
 dobby-store.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
+reqwest.workspace = true
 rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,6 +25,8 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sig
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+twilight-gateway.workspace = true
+twilight-http.workspace = true
 twilight-model.workspace = true
 url.workspace = true
 
@@ -32,6 +35,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 dobby-testkit.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 twilight-interactions.workspace = true
 wiremock.workspace = true

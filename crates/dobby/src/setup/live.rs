@@ -4,11 +4,11 @@
 use crate::config::Config;
 use axum::http::Method;
 use dobby_app::{
-    agent::{self, ModelCheck, ModelClient},
+    agent::{self, ModelCheck, ModelClient, Thinking},
     http::Http,
 };
 use dobby_core::{
-    ErrorKind, ExposeSecret, Result, SecretString,
+    Error, ErrorKind, ExposeSecret, Result, SecretString,
     ids::{ChannelId, GuildId},
 };
 use serde_json::Value;
@@ -202,41 +202,73 @@ impl Live {
     }
 
     /// Whether the model does all that Dobby asks of it, tried with Dobby's own client.
-    pub async fn try_model(&self, address: &str, key: &SecretString, name: &str) -> Checked<()> {
-        let client = ModelClient::new(address, name, key.clone(), ModelClient::TIME_LIMIT)
-            .map_err(|_| no_model())?;
-        let found = agent::try_model(&client).await.map_err(|error| match error.kind() {
-            ErrorKind::Timeout => asleep(),
-            ErrorKind::RateLimited => failing(MODEL, 429),
-            ErrorKind::NotConfigured => unsure(
-                "The model endpoint lists its models, but refuses the chosen one or the key",
-                "Ask whoever runs the endpoint, and run setup model again.",
-            ),
-            _ => unsure(
-                "The model lists its name, but gives no answer",
-                "Try again in a few minutes. If it stays, ask whoever runs it.",
-            ),
-        })?;
-        match found {
-            ModelCheck::Ready => Ok(()),
-            ModelCheck::Refused => Err(unsure(
-                "The model server refuses even a plain question",
-                "Ask whoever runs it to look at the server's log.",
-            )),
-            ModelCheck::NoTools => Err(unsure(
-                "The model answers, but can't use tools",
-                "Ask whoever runs it to turn on automatic tool choice (vLLM: --enable-auto-tool-choice \
-                 and --tool-call-parser): docs/configuration.md#the-model-server",
-            )),
-            ModelCheck::NoJson => Err(unsure(
-                "The model answers, but not in the form that Dobby asks for",
-                "Ask whoever runs it for a server that supports response_format with a JSON schema.",
-            )),
-            ModelCheck::CutOff => Err(unsure(
-                "The model thinks for so long that its answer is cut off",
-                "Ask whoever runs it to turn thinking off, or use another model.",
-            )),
+    pub async fn try_model(
+        &self,
+        address: &str,
+        key: &SecretString,
+        name: &str,
+        thinking: Thinking,
+    ) -> Checked<()> {
+        let client =
+            ModelClient::new(address, name, key.clone(), thinking, ModelClient::TIME_LIMIT)
+                .map_err(|_| no_model())?;
+        match agent::try_model(&client).await.map_err(|error| no_answer(&error))? {
+            ModelCheck::Ready => {}
+            ModelCheck::Refused if thinking == Thinking::Off => return Err(refuses_the_switch()),
+            ModelCheck::Refused => {
+                return Err(unsure(
+                    "The model server refuses even a plain question",
+                    "Ask whoever runs it to look at the server's log.",
+                ));
+            }
+            ModelCheck::NoTools => {
+                return Err(unsure(
+                    "The model answers, but can't use tools",
+                    "Ask whoever runs it to turn on automatic tool choice (vLLM: \
+                     --enable-auto-tool-choice and --tool-call-parser): \
+                     docs/configuration.md#the-model",
+                ));
+            }
+            ModelCheck::NoJson => {
+                return Err(unsure(
+                    "The model answers, but not in the form that Dobby asks for",
+                    "Ask whoever runs it for a server that supports response_format with a JSON \
+                     schema.",
+                ));
+            }
+            ModelCheck::CutOff if thinking == Thinking::On => {
+                return Err(unsure(
+                    "The model thinks for so long that its answer is cut off",
+                    "Ask whoever runs it to turn thinking off, or use another model.",
+                ));
+            }
+            ModelCheck::CutOff => return Err(thinks()),
         }
+        match client.thinks_unasked().await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(thinks()),
+            Err(error) => Err(no_answer(&error)),
+        }
+    }
+
+    /// The first way to ask that works with this model.
+    pub async fn fit_model(
+        &self,
+        address: &str,
+        key: &SecretString,
+        name: &str,
+    ) -> Checked<Thinking> {
+        let Err(problem) = self.try_model(address, key, name, Thinking::Off).await else {
+            return Ok(Thinking::Off);
+        };
+        let other = if problem == refuses_the_switch() {
+            Thinking::Never
+        } else if problem == thinks() {
+            Thinking::On
+        } else {
+            return Err(problem);
+        };
+        self.try_model(address, key, name, other).await.map(|()| other)
     }
 
     /// Tries Dobby's token with each of its three permissions. Changes nothing.
@@ -430,6 +462,35 @@ async fn ask(
         )
     })?;
     Ok(Answer { status, body: serde_json::from_slice(&bytes).ok() })
+}
+
+fn no_answer(error: &Error) -> Problem {
+    match error.kind() {
+        ErrorKind::Timeout => asleep(),
+        ErrorKind::RateLimited => failing(MODEL, 429),
+        ErrorKind::NotConfigured => unsure(
+            "The model endpoint lists its models, but refuses the chosen one or the key",
+            "Ask whoever runs the endpoint, and run setup model again.",
+        ),
+        _ => unsure(
+            "The model is listed, but gives no answer",
+            "Try again in a few minutes. If it stays, ask whoever runs it.",
+        ),
+    }
+}
+
+fn refuses_the_switch() -> Problem {
+    unsure(
+        "The model server refuses even a plain question. It may not know the switch for thinking",
+        "Run setup model: it sets model.thinking = never in dobby.toml if that cures it.",
+    )
+}
+
+fn thinks() -> Problem {
+    unsure(
+        "The model thinks before it answers, although dobby.toml says that it doesn't",
+        "Run setup model: it sets model.thinking = on in dobby.toml if that cures it.",
+    )
 }
 
 fn asleep() -> Problem {

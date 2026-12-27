@@ -112,3 +112,29 @@ async fn tasks_stay_without_their_sources_and_an_older_decision_stays_replaced()
     assert_eq!(count(&store, "SELECT sum(id) FROM readable_decisions").await, 3);
     assert!(store.audit().latest(10).await.unwrap().is_empty(), "nothing was turned off");
 }
+
+#[tokio::test]
+async fn what_nobody_accepted_goes_also_from_a_thread_whose_messages_are_gone() {
+    let (store, _folder) = store();
+    store
+        .write("filling the test database", |db| {
+            // Channel 70 is a thread in 7. Its messages are not kept any more. The last two tasks were
+            // typed in channel 7, and come from another channel.
+            db.execute_batch(
+                "INSERT INTO tasks (id, title, created_by, owner_id, state, channel_id, parent_id,
+                     created_at, updated_at)
+                 VALUES (1, 'a', 1, 2, 'offered', 70, 7, 0, 0), (2, 'b', 1, 2, 'accepted', 70, 7, 0, 0),
+                        (4, 'c', 1, 2, 'declined', 7, NULL, 0, 0), (8, 'd', 1, 2, 'offered', 7, NULL, 0, 0),
+                        (16, 'e', 1, 2, 'offered', 8, NULL, 0, 0);
+                 INSERT INTO task_sources VALUES (1, 1, x'00'), (2, 1, x'00'), (4, 2, x'00'),
+                        (16, 3, x'00');",
+            )
+        })
+        .await
+        .unwrap();
+    store.channels().forget([ChannelId::new(7)].into(), ADMIN, at(9)).await.unwrap();
+    assert_eq!(count(&store, "SELECT sum(id) FROM tasks").await, 2 + 8 + 16);
+    assert_eq!(count(&store, "SELECT sum(task_id) FROM task_sources").await, 16);
+    let with_a_place = "SELECT sum(id) FROM tasks WHERE channel_id IS NOT NULL";
+    assert_eq!(count(&store, with_a_place).await, 8 + 16, "the accepted one is in no digest now");
+}

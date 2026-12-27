@@ -1,7 +1,10 @@
 //! Settings from a TOML file, and secrets from files named by `*_FILE` variables. Errors name the
 //! setting or line, never a value.
 
-use dobby_app::clock::{FileClock, SystemClock};
+use dobby_app::{
+    agent::Thinking,
+    clock::{FileClock, SystemClock},
+};
 use dobby_core::{SecretString, clock::Clock, ids::GuildId};
 use serde::Deserialize;
 use std::{
@@ -68,6 +71,8 @@ pub struct ModelConfig {
     /// Of the OpenAI-compatible API, for example `https://model.example.org/v1`.
     pub base_url: Option<String>,
     pub name: Option<String>,
+    /// `off`, `on` or `never`, see `docs/configuration.md`.
+    pub thinking: Thinking,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -256,6 +261,9 @@ mod tests {
         let config = Config::parse("[discord]\nguild_id = \"42\"\n").unwrap();
         assert_eq!(config.discord.guild_id, Some(GuildId::new(42)));
         assert_eq!(config.database(), Path::new("/data").join("dobby.sqlite3"));
+        assert_eq!(config.model.thinking, Thinking::Off);
+        let config = Config::parse("[model]\nthinking = \"never\"").unwrap();
+        assert_eq!(config.model.thinking, Thinking::Never);
     }
 
     #[test]

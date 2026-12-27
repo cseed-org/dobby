@@ -20,6 +20,9 @@ async fn server(place: &str, status: u16, body: Value) -> (MockServer, Live) {
 /// A model that does what it is asked, or can't do one of the things.
 pub fn model_answers(request: &wiremock::Request, lacks: &str) -> ResponseTemplate {
     let body: Value = request.body_json().unwrap();
+    if lacks == "switch" && body.get("chat_template_kwargs").is_some() {
+        return ResponseTemplate::new(400).set_body_json(json!({}));
+    }
     let asked = ["tools", "response_format"].into_iter().find(|part| body.get(part).is_some());
     let message = match asked {
         Some(part) if part == lacks => json!({"content": "Sure!"}),
@@ -27,6 +30,7 @@ pub fn model_answers(request: &wiremock::Request, lacks: &str) -> ResponseTempla
             {"id": "1", "function": {"name": "check", "arguments": "{}"}}
         ]}),
         Some(_) => json!({"content": "{\"ready\": true}"}),
+        None if lacks == "silence" => json!({"content": "ready", "reasoning": "Hmm."}),
         None => json!({"content": "ready"}),
     };
     ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": message}]}))
@@ -201,6 +205,8 @@ async fn a_model_that_lacks_something_is_told_what() {
         ("nothing", None),
         ("tools", Some("--enable-auto-tool-choice")),
         ("response_format", Some("response_format")),
+        ("switch", Some("model.thinking = never")),
+        ("silence", Some("model.thinking = on")),
     ] {
         let mock = MockServer::start().await;
         Mock::given(method("POST"))
@@ -210,19 +216,27 @@ async fn a_model_that_lacks_something_is_told_what() {
             .mount(&mock)
             .await;
         let live = Live::new(&Config::default()).unwrap();
-        let found = live.try_model(&format!("{}/v1", mock.uri()), &secret(), "small").await;
+        let found =
+            live.try_model(&format!("{}/v1", mock.uri()), &secret(), "small", Thinking::Off).await;
         match says {
             None => found.unwrap(),
             Some(says) => assert!(found.unwrap_err().fix.contains(says)),
         }
     }
-    for (status, says) in [(400, "plain question"), (401, "or the key"), (503, "gives no answer")] {
+    // Without any choice in it, a 200 is no answer either.
+    for (status, says) in [
+        (200, "gives no answer"),
+        (400, "plain question"),
+        (401, "or the key"),
+        (503, "gives no answer"),
+    ] {
         let mock = MockServer::start().await;
-        let refusal = json!({"error": {"message": "synthetic-secret"}});
+        let refusal = json!({"choices": [], "error": {"message": "synthetic-secret"}});
         let answer = ResponseTemplate::new(status).set_body_json(refusal);
         Mock::given(method("POST")).respond_with(answer).mount(&mock).await;
         let live = Live::new(&Config::default()).unwrap();
-        let problem = live.try_model(&mock.uri(), &secret(), "small").await.unwrap_err();
+        let problem = live.try_model(&mock.uri(), &secret(), "small", Thinking::Off).await;
+        let problem = problem.unwrap_err();
         assert!(problem.what.contains(says) && !problem.refused, "{problem:?}");
         assert!(!problem.what.contains("synthetic"));
     }

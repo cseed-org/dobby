@@ -23,10 +23,13 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages were deleted | Only their IDs, so that a restored summary can be checked |
 | Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
-| Tasks, reminders and requests, with their receipts | Until removed |
+| Tasks: a title of at most 80 characters, who proposed it, whom it was offered to and what they answered, its dates, event and channel | Until its owner deletes it with `/task remove`, or whoever proposed it does while nobody has it. Finished and declined ones: 30 days |
+| Who offered a deleted task to whom, without its title | About a day, for the daily limit |
+| Whether you turned Dobby's DMs about tasks off, or your DMs were closed, the day of your last reminder, and when you were last asked to take a task | Until removed |
+| Requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
-| Messages passed on by the Instagram DM relay, if an admin turns it on; it is off by default | **To fill in** (connections stage) |
+| For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
 | Meeting audio | In memory only, until the notes are made |
 | Meeting transcript | Until the notes are made, or 24 hours if that fails |
@@ -34,7 +37,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
 | Log of actions | Who did what and when, never the content |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
-| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
+| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
 
 **To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
 
@@ -44,9 +47,9 @@ Dobby uses a language model on the club's Modal endpoint. Modal is a hosted serv
 
 - your question or request, and the messages or summaries needed to answer it;
 - when you mention Dobby or write it a DM: that message, and your own last exchanges with it there, at most six from the
-  last 30 minutes. Nobody else's messages go along. What a tool answered is left out: the model only learns which tool it was;
+  last 30 minutes. If you delete or edit one of those messages, it is left out, and so is every answer made from it. Nobody
+  else's messages go along. What a tool answered is left out: the model only learns which tool it was;
 - messages from remembered channels, when Dobby summarizes them, and the messages of a `/meeting`;
-- DMs from people outside the club, if the Instagram relay is on;
 - text from Notion or Drive, when your request needs it;
 - the text of a meeting transcript, when Dobby writes the notes.
 
@@ -72,7 +75,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 - **The officer dashboard** gets meeting notes, requests with their receipts, and approved changes.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
-  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord.
+  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
+  go to the model.
 
 ## Who can see what
 
@@ -80,6 +84,11 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   private threads you aren't in.
 - Summaries are made per channel. They are combined only for one answer, after that check.
 - `/catchup` replies only to you. DMs are only about your own reminders, requests and onboarding.
+- Officers can propose a task to another officer. The DM shows who proposed it and the task's title, date and event, nothing
+  else they wrote. One person can offer another at most 5 tasks a day, also if they delete some. Nobody gets more than one
+  such DM in 3 hours, and nobody is asked again about a task they declined.
+- Whoever proposed a task sees whether you answered, what you said, and whether Dobby can DM you.
+- If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
@@ -101,6 +110,10 @@ This describes how Dobby works. It is not legal advice.
 - **Delete:** the message leaves search, and summaries and decisions that used it are hidden at once. They are rebuilt if
   their other messages are still kept. Otherwise the parts that used it are removed.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
+- **Tasks:** one that was found in the message and that nobody accepted yet is deleted, also after an edit,
+  and when an admin turns off its channel. An accepted task
+  stays with its owner, but no longer points to the message and is left out of the weekly digest. **Its title stays too, and
+  can repeat what the message said**, until the owner deletes the task. DMs that Dobby already sent are not changed.
 - **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
   restore, Dobby reads recent messages from Discord again and checks the summaries against the deletions it knows of.
   This check comes with the memory stage.
@@ -115,9 +128,9 @@ This describes how Dobby works. It is not legal advice.
 ## Have your data removed
 
 1. **Your messages:** delete them in Discord. Dobby follows, as above.
-2. **Reminders:** mute them in the DM.
+2. **Reminders:** press **Stop these DMs** in the DM, or use `/task reminders`. Delete a task with `/task remove`.
 3. **Your calendar email:** remove it with `/email`.
-4. **Anything else**, such as a summary, a task or meeting notes about you: ask a CSEED officer. Don't use a public GitHub
+4. **Anything else**, such as a summary or meeting notes about you, or a task after you left: ask a CSEED officer. Don't use a public GitHub
    issue.
 
 If Dobby shows something it shouldn't, tell an officer and follow [SECURITY.md](../SECURITY.md).
