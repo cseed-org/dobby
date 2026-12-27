@@ -1,20 +1,27 @@
 use crate::config::Config;
 use async_trait::async_trait;
+use dobby_app::agent::ModelClient;
 use dobby_core::{
-    Error, Result,
+    Error, ErrorKind, Result,
     ports::model::{Model, ModelReply, ModelRequest},
 };
 use std::sync::Arc;
 
-pub fn connect(_: &Config) -> Result<Arc<dyn Model>> {
-    Ok(Arc::new(NotBuilt))
+/// Without its address, name or key, Dobby runs and says that the model isn't set up.
+pub fn connect(config: &Config) -> Result<Arc<dyn Model>> {
+    let key = config.secrets.get("MODEL_API_KEY_FILE");
+    let (Some(url), Some(name), Some(key)) = (&config.model.base_url, &config.model.name, key)
+    else {
+        return Ok(Arc::new(NotSetUp));
+    };
+    Ok(Arc::new(ModelClient::new(url, name, key.clone(), ModelClient::TIME_LIMIT)?))
 }
 
-struct NotBuilt;
+struct NotSetUp;
 
 #[async_trait]
-impl Model for NotBuilt {
+impl Model for NotSetUp {
     async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
-        Err(Error::not_built("the model connection"))
+        Err(Error::new(ErrorKind::NotConfigured, "asking the model"))
     }
 }

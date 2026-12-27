@@ -94,6 +94,10 @@ fn seven_digits_are_a_phone_number_beside_a_word_for_it() {
         ("call me: 5550123", "call me: PHONE"),
         ("555 0123 is my cell", "PHONE is my cell"),
         ("Texting 555 0123, 555 0199", "Texting PHONE, PHONE"),
+        ("txt me 5550123", "txt me PHONE"),
+        ("ph: 5550123", "ph: PHONE"),
+        ("WhatsApp 5550123", "WhatsApp PHONE"),
+        ("contact: 555 0123", "contact: PHONE"),
         ("order 5550123, seats 555 0123", "order 5550123, seats 555 0123"),
         (
             "a phone was left in the room that we booked under 5550123",
@@ -178,6 +182,9 @@ fn ordinary_text_stays_as_it_is() {
         "Thanks.So nice... see @robin and #general",
         "2026-01-05 - 2026-01-09, 2026-01-05 2026-01-09",
         "01-05-2026 10:30, 08-01-2026 10am, 25.12.2026 0900",
+        // Each fits only one order of month and day.
+        "01-25-2026 0900",
+        "25.01.2026 0900",
         "demo @ 5.30, $5 @ 1.50, dinner (at) 5.30",
         "budget $500-1000, $1,500-2000, € 500-1000, 100-2000 people",
         "120\n350\n4000",

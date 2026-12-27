@@ -21,7 +21,8 @@ pub struct ModelRequest {
 }
 
 /// A request holds only [`RedactedText`] and what the model itself wrote, so unredacted text cannot
-/// be sent by mistake.
+/// be sent by mistake. The schemas are free JSON: they are made in code, never from data. Only
+/// `dobby-app`'s `agent` makes requests (tested).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelMessage {
     System(RedactedText),
