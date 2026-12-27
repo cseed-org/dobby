@@ -1,7 +1,7 @@
 //! Deleting tasks, and what follows when the messages they came from change. Always with
 //! `Store::purge`, so that no copy of a title is left in the files.
 
-use super::{KEEP_CLOSED, Tasks, no_such_task, record};
+use super::{DAY, KEEP_CLOSED, Tasks, no_such_task, record};
 use crate::{Reindex, to_db, to_ms};
 use dobby_core::{
     Result, Sensitive,
@@ -56,7 +56,8 @@ impl Tasks<'_> {
         title.map(Sensitive::from).ok_or(no_such_task(CONTEXT))
     }
 
-    /// Deletes tasks that were finished or declined 30 days ago.
+    /// Deletes tasks that were finished or declined 30 days ago, and what is left of the offers of
+    /// deleted tasks once it no longer counts for the limit of a day.
     pub async fn tidy(self, now: Timestamp) -> Result<()> {
         const OLD: &str = "state IN ('done', 'declined', 'cancelled') AND updated_at <= ?1";
         const CONTEXT: &str = "deleting old tasks";
@@ -70,7 +71,15 @@ impl Tasks<'_> {
                 .purge(CONTEXT, Reindex::Soon, move |db| db.execute(&delete, [before]).map(drop))
                 .await?;
         }
-        Ok(())
+        self.0
+            .write(CONTEXT, move |db| {
+                db.execute(
+                    "DELETE FROM task_offers WHERE task_id IS NULL AND created_at <= ?1",
+                    [to_ms(now - DAY)],
+                )
+                .map(drop)
+            })
+            .await
     }
 
     /// These messages were edited or deleted. What nobody accepted goes with them. A task that someone

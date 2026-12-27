@@ -106,8 +106,9 @@ impl ModelClient {
             .request(Method::POST, self.url.as_str())
             .bearer_auth(self.key.expose_secret())
             .json(&body(&self.name, self.thinking, request));
+        let waiting = Waiting(Some(&self.pause));
         let answer = Http::bytes(CONTEXT, body, MAX_ANSWER_BYTES).await;
-        self.pause.note(answer.as_ref().err().map(Error::kind));
+        waiting.end(answer.as_ref().err().map(Error::kind));
         serde_json::from_slice(&answer.map_err(as_a_question)?)
             .map_err(|error| Error::new(ErrorKind::Unavailable, CONTEXT).caused_by(error))
     }
@@ -115,11 +116,15 @@ impl ModelClient {
 
 #[async_trait]
 impl Model for ModelClient {
+    fn ready(&self) -> Result<()> {
+        self.pause.check()
+    }
+
     /// Tries once. A job is tried again by its runner, and a person can ask again.
     async fn complete(&self, request: &ModelRequest) -> Result<ModelReply> {
         self.pause.check()?;
         let started = Instant::now();
-        let reply = read(self.ask(request).await?, self.thinking)?;
+        let reply = read(self.ask(request).await?, self.thinking);
         let TokenUse { input, output } = reply.tokens;
         let seconds = started.elapsed().as_secs();
         tracing::info!(input, output, seconds, cut_off = reply.cut_off, "the model answered");
@@ -175,6 +180,26 @@ impl Pause {
                 }
             }
             _ => *failures = Failures::default(),
+        }
+    }
+}
+
+/// A request without an answer yet. Whoever asked may stop waiting before the client's own limit and
+/// drop it. That counts as a timeout: otherwise an endpoint that hangs would never be left alone.
+struct Waiting<'a>(Option<&'a Pause>);
+
+impl Waiting<'_> {
+    fn end(mut self, failure: Option<ErrorKind>) {
+        if let Some(pause) = self.0.take() {
+            pause.note(failure);
+        }
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Some(pause) = self.0.take() {
+            pause.note(Some(ErrorKind::Timeout));
         }
     }
 }
@@ -285,9 +310,12 @@ struct Usage {
     completion_tokens: u32,
 }
 
-fn read(completion: Completion, thinking: Thinking) -> Result<ModelReply> {
-    let empty = || Error::new(ErrorKind::Unavailable, "asking the model: the answer is empty");
-    let choice = completion.choices.into_iter().next().ok_or_else(empty)?;
+/// An empty answer is an answer too. As an error it would look as if the model were away, and a job
+/// would wait for it to come back.
+fn read(completion: Completion, thinking: Thinking) -> ModelReply {
+    let Some(choice) = completion.choices.into_iter().next() else {
+        return ModelReply::default();
+    };
     let cut_off = choice.is_cut_off();
     let content = choice.message.content.unwrap_or_default();
     let is_thought = cut_off && thinking == Thinking::On && !content.contains("</think>");
@@ -297,16 +325,12 @@ fn read(completion: Completion, thinking: Thinking) -> Result<ModelReply> {
         ModelToolCall { id: call.id, name: call.function.name, arguments }
     });
     let usage = completion.usage.unwrap_or_default();
-    let reply = ModelReply {
+    ModelReply {
         text: FromModel::received(content),
         tool_calls: tool_calls.collect(),
         cut_off,
         tokens: TokenUse { input: usage.prompt_tokens, output: usage.completion_tokens },
-    };
-    if reply.text.as_str().is_empty() && reply.tool_calls.is_empty() && !reply.cut_off {
-        return Err(empty());
     }
-    Ok(reply)
 }
 
 /// Some models think aloud first, and not every server takes that out of the answer. Often the
