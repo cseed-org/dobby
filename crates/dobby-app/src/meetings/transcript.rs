@@ -9,6 +9,7 @@ use dobby_core::{
 };
 use dobby_store::{Fingerprint, meetings::Meeting};
 use jiff::Timestamp;
+use std::ops::Range;
 
 /// More than people write in three hours. The rest is a gap.
 const MAX_MESSAGES: usize = 1500;
@@ -27,10 +28,12 @@ pub struct Piece {
     pub source: Option<(MessageId, Fingerprint)>,
 }
 
-/// Nothing is known of what was said from `from` on, until the next piece or the end.
+/// What was said from `from` on is not in the notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gap {
     pub from: Timestamp,
+    /// `None` if nothing after it is.
+    pub until: Option<Timestamp>,
 }
 
 /// In order. A piece is named by its index.
@@ -42,7 +45,7 @@ pub struct Transcript {
 
 impl Transcript {
     /// Ranges of pieces that each fit in one request.
-    pub fn chunks(&self) -> Vec<std::ops::Range<usize>> {
+    pub fn chunks(&self) -> Vec<Range<usize>> {
         let (mut chunks, mut start, mut used) = (Vec::new(), 0, 0);
         for (index, piece) in self.pieces.iter().enumerate() {
             let size = size(piece);
@@ -58,10 +61,42 @@ impl Transcript {
         chunks
     }
 
+    /// Two parts of about the same size, if there is more than one piece.
+    pub fn halves(&self, part: &Range<usize>) -> Option<[Range<usize>; 2]> {
+        if part.len() < 2 {
+            return None;
+        }
+        let whole: usize = self.pieces[part.clone()].iter().map(size).sum();
+        let mut used = 0;
+        let middle = part.clone().find(|index| {
+            used += size(&self.pieces[*index]);
+            2 * used >= whole
+        })?;
+        let middle = (middle + 1).min(part.end - 1);
+        Some([part.start..middle, middle..part.end])
+    }
+
+    /// For a part that can't be read.
+    pub fn gap(&self, part: &Range<usize>) -> Option<Gap> {
+        let pieces = self.pieces.get(part.clone())?;
+        Some(Gap { from: pieces.first()?.at, until: Some(pieces.last()?.at) })
+    }
+
+    /// Who said something, in the order in which they first did.
+    pub fn speakers(&self) -> Vec<&Sensitive> {
+        let mut speakers = Vec::new();
+        for speaker in self.pieces.iter().filter_map(|piece| piece.speaker.as_ref()) {
+            if !speakers.contains(&speaker) {
+                speakers.push(speaker);
+            }
+        }
+        speakers
+    }
+
     /// Leaves out what is too much for the model, and notes that something is missing.
     fn shorten(mut self) -> Self {
         if let Some(rest) = self.chunks().get(MAX_CHUNKS) {
-            self.gaps.push(Gap { from: self.pieces[rest.start].at });
+            self.gaps.push(Gap { from: self.pieces[rest.start].at, until: None });
             self.pieces.truncate(rest.start);
         }
         self
@@ -94,7 +129,7 @@ pub async fn read(app: &App, meeting: &Meeting) -> Result<Transcript> {
                 continue;
             }
             if count == MAX_MESSAGES {
-                transcript.gaps.push(Gap { from: message.sent_at });
+                transcript.gaps.push(Gap { from: message.sent_at, until: None });
                 break 'pages;
             }
             count += 1;

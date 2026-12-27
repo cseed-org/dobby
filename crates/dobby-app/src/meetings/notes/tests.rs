@@ -22,6 +22,7 @@ fn notes(items: Vec<Item>) -> Notes {
         people: vec![],
         summary: None,
         sections: vec![section(items)],
+        gaps: vec![],
     }
 }
 
@@ -77,7 +78,7 @@ fn written(summary: &str, sources: Vec<usize>, lines: &[(usize, &str)]) -> Writt
 fn the_model_only_words_what_was_found() {
     let group = notes(vec![
         item(Kind::Point, Status::Decided, "The gym is closed until June"),
-        item(Kind::Decision, Status::Proposed, "Spend 200 dollars on pizza"),
+        item(Kind::Decision, Status::Decided, "Spend 200 dollars on pizza"),
     ]);
     let answer = written(
         "Pizza for 200 may come.",
@@ -86,7 +87,7 @@ fn the_model_only_words_what_was_found() {
     );
     let good = apply(&group, answer);
     assert_eq!(good.summary.as_deref(), Some("Pizza for 200 may come."));
-    assert_eq!(shown(&good), "Pizza for 200 may come.\n**Decisions**\n- Proposed: Pizza for 200");
+    assert_eq!(shown(&good), "Pizza for 200 may come.\n**Decisions**\n- Pizza for 200");
 
     // Another amount: what was found is shown instead.
     for (summary, sources) in [
@@ -97,7 +98,7 @@ fn the_model_only_words_what_was_found() {
         (&*"word ".repeat(MAX_SUMMARY_WORDS + 1), vec![2]),
     ] {
         let bad = apply(&group, written(summary, sources, &[(2, "Pizza for 300")]));
-        assert_eq!(shown(&bad), "**Decisions**\n- Proposed: Spend 200 dollars on pizza");
+        assert_eq!(shown(&bad), "**Decisions**\n- Spend 200 dollars on pizza");
     }
 }
 
@@ -180,4 +181,116 @@ fn what_nobody_named_belongs_to_what_the_meeting_is_about() {
     let items: Vec<_> = groups.iter().flat_map(|it| &it.items).collect();
     assert_eq!(items.len(), 20);
     assert!(items.iter().all(|item| item.about.len() == 1), "each still knows its own");
+}
+
+#[test]
+fn what_the_model_has_no_line_for_is_never_lost_in_silence() {
+    let found = notes(vec![
+        item(Kind::Decision, Status::Decided, "Meet at 6"),
+        item(Kind::Task, Status::Decided, "Book the room"),
+        item(Kind::Change, Status::Decided, "It costs 200"),
+        item(Kind::Point, Status::Decided, "The gym is closed"),
+    ]);
+    let all =
+        "**Decisions**\n- Meet at 6\n**What changed**\n- It costs 200\n**Tasks**\n- Book the room";
+    // Nothing, only what isn't shown, and only what doesn't exist.
+    for lines in [&[][..], &[(4, "The gym is closed")], &[(9, "None")]] {
+        assert_eq!(shown(&apply(&found, written("", vec![], lines))), all);
+    }
+    let some = apply(&found, written("", vec![], &[(1, "At 6")]));
+    assert_eq!(shown(&some), "**Decisions**\n- At 6\nAnd 2 more, left out to stay short.");
+
+    let mut two = found.clone();
+    two.sections.push(section(vec![item(Kind::Decision, Status::Decided, "Invite alumni")]));
+    let one = apply(&two, written("", vec![], &[(5, "Invite alumni")]));
+    assert_eq!(shown(&one), "And 3 more, left out to stay short.\n**Decisions**\n- Invite alumni");
+}
+
+#[test]
+fn a_summary_holds_only_what_is_decided() {
+    for (status, is_said) in
+        [(Status::Decided, true), (Status::Proposed, false), (Status::Unclear, false)]
+    {
+        let found = notes(vec![
+            item(Kind::Decision, Status::Decided, "The fair is in May"),
+            item(Kind::Decision, status, "The fair starts at 6"),
+        ]);
+        let lines = [(1, "Fair in May"), (2, "Fair at 6")];
+        let notes = apply(&found, written("The fair starts at 6.", vec![1, 2], &lines));
+        assert_eq!(notes.summary.is_some(), is_said, "{status:?}");
+    }
+}
+
+#[test]
+fn a_wording_never_turns_the_meaning_around() {
+    for (text, turned) in [
+        ("Don't book the gym", "Book the gym"),
+        ("Don\u{2019}t book the gym", "Book the gym"),
+        ("We do not book the gym", "We book the gym"),
+        ("Nobody books the gym", "Robin books the gym"),
+        ("Hold it without music", "Hold it with music"),
+        ("Book the gym for Friday", "Don't book the gym"),
+    ] {
+        let found = notes(vec![item(Kind::Decision, Status::Decided, text)]);
+        let said = apply(&found, written(turned, vec![1], &[(1, turned)]));
+        assert_eq!((&*said.sections[0].items[0].text, said.summary), (text, None));
+    }
+    let found = notes(vec![item(Kind::Decision, Status::Decided, "We don't book the old gym")]);
+    let said = apply(&found, written("", vec![], &[(1, "Never book the old gym")]));
+    assert_eq!(said.sections[0].items[0].text, "Never book the old gym");
+}
+
+#[test]
+fn numbers_are_compared_whole() {
+    for (text, proof) in [
+        ("It costs 1200", "it costs 1,200"),
+        ("It costs 1,200,000", "it costs 1200000"),
+        ("Starts at 6:30", "starts at 6.30, ok?"),
+        ("Starts at 6", "it starts at 6:00."),
+        ("On 4/11", "it is on 4/11."),
+        ("At 6, 7 or 8", "8,7 no, 8, 7 or 6"),
+    ] {
+        assert!(has_numbers_of(text, proof), "{text} | {proof}");
+    }
+    for (text, proof) in [
+        ("It costs 200", "it costs 1,200"),
+        ("It costs 1", "it costs 1,200"),
+        ("Starts at 6", "starts at 6:30"),
+        ("Starts at 30", "starts at 6:30"),
+        ("It costs 50", "it costs 12.50"),
+        ("On 11", "on 4/11"),
+        ("It costs 12,00", "it costs 1200"),
+    ] {
+        assert!(!has_numbers_of(text, proof), "{text} | {proof}");
+    }
+}
+
+#[test]
+fn a_name_in_the_text_is_that_of_its_writer_or_was_said() {
+    let names =
+        ["Raj Patel", "Sam Lee", "Sam Fox", "Will", "The Boss", "maya"].map(Sensitive::from);
+    let everyone: Vec<&Sensitive> = names.iter().collect();
+    let sam = [&names[1]];
+    let is_wrong = |text: &str, proof: &str| names_another(text, proof, &sam, &everyone);
+    for text in [
+        "Raj books it",
+        "Raj Patel books it",
+        "raj's room",
+        "Maya books it",
+        "Sam Fox books it",
+        "Will books it",
+    ] {
+        assert!(is_wrong(text, "someone should book it"), "{text}");
+    }
+    for text in [
+        "Sam books it",
+        "Sam Lee books it",
+        "The room gets booked",
+        "Someone will book it",
+        "Rajasthan",
+    ] {
+        assert!(!is_wrong(text, "i book it"), "{text}");
+    }
+    assert!(!is_wrong("Raj Patel books it", "raj, can you book it?"));
+    assert!(is_wrong("The Boss books it", "someone should book it"));
 }

@@ -248,6 +248,69 @@ async fn what_is_not_proven_is_left_out() {
 }
 
 #[tokio::test]
+async fn what_was_found_is_shown_even_if_the_model_then_writes_nothing() {
+    let test = world().await;
+    held(&test, None, &[("Sam", LAWN), ("Robin", ROOM)]).await;
+    end(&test).await;
+    found(
+        &test,
+        &[
+            item("decision", "proposed", "The mixer is on the lawn", None, 1, LAWN),
+            item("task", "decided", "Book the room", None, 2, ROOM),
+        ],
+    );
+    test.model.will_say(json!({"summary": {"text": "", "sources": []}, "lines": []}).to_string());
+    write(&test).await;
+    let text = last(&test);
+    assert!(text.contains("- Proposed: The mixer is on the lawn"), "{text}");
+    assert!(text.ends_with("- Book the room") && !text.contains("nothing was decided"), "{text}");
+    // The model hears what is open.
+    let asked = requests(&test).remove(1);
+    assert!(asked.contains("only proposed decision") && asked.contains("decided task"), "{asked}");
+}
+
+#[tokio::test]
+async fn nobody_gets_a_task_that_only_the_model_gave_them() {
+    let test = world().await;
+    let said = [
+        ("Sam", "someone should book the room"),
+        ("Raj", "hi all"),
+        ("Maya", "I'll order the pizza"),
+    ];
+    held(&test, None, &said).await;
+    end(&test).await;
+    let items = [
+        item("task", "decided", "Raj books the room", None, 1, said[0].1),
+        item("task", "decided", "Someone books the room", None, 1, said[0].1),
+        item("task", "decided", "Maya orders the pizza", None, 3, said[2].1),
+    ];
+    found(&test, &items);
+    written(&test, "", &[(1, "Someone books the room"), (2, "Maya orders the pizza")]);
+    write(&test).await;
+    let text = last(&test);
+    assert!(text.ends_with("- Someone books the room\n- Maya orders the pizza"), "{text}");
+}
+
+#[tokio::test]
+async fn a_channel_that_becomes_the_one_for_instagram_messages_gets_no_notes() {
+    for is_read_before in [false, true] {
+        let test = world().await;
+        held(&test, None, &[("Sam", LAWN)]).await;
+        end(&test).await;
+        if is_read_before {
+            found(&test, &[item("decision", "decided", "It is on the lawn", None, 1, LAWN)]);
+            // The model is away for the second step.
+            write(&test).await;
+        }
+        let (asked, sent) = (requests(&test).len(), test.messages_sent());
+        test.app.set_dm_relay(Some(HERE.id), TestApp::OFFICER).await.unwrap();
+        later(&test, 5).await;
+        assert_eq!((requests(&test).len(), test.messages_sent()), (asked, sent));
+        assert!(!is_waiting(&test).await);
+    }
+}
+
+#[tokio::test]
 async fn notes_that_are_too_long_are_asked_for_once_more_and_then_cut() {
     let test = world().await;
     held(&test, None, &[("Sam", LAWN)]).await;
