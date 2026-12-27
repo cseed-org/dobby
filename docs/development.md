@@ -33,6 +33,9 @@ when a simulated setting is on.
 - `tests/evals/cases.json` has the behavior cases, the Python version's among them: what people write, which tools may and
   may not be used, and what the answer needs. In CI a script plays the model, which checks the cases and what must hold
   whatever a model says.
+- The cases get the program's own tools, by name, description and schema, and the real meeting tools also read each request.
+  What the Python version could do and Dobby can't yet is in `GAPS` in `tests/evals/tools.rs`. Its cases have to fail until it
+  is built. Then the test asks you to take the gap off the list, which has to be empty for 1.0.
 - Against the real model the results vary. Run a failed case again before you call it a regression.
 
 To try Dobby in Discord, use your own test server and a separate bot token, never the club's.
