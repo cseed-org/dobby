@@ -4,9 +4,20 @@ use dobby_core::ids::{MessageId, UserId};
 use dobby_testkit::{Simulation, dashboard::SimulatedDashboard, discord::Post};
 use serde_json::{Value, json};
 
-/// Some words of the request, and the answer of whoever decided about it.
-const PRIVATE: [&str; 7] =
-    ["Zanzibar", "Quokka House", "12.34", "41.58", "Ocelot", "narwhal", "wombats"];
+/// Some words of the request, its amounts as typed, as shown and in cents, and the comment of whoever
+/// decided. No amount is short enough to be part of a time in the log by chance.
+const PRIVATE: [&str; 10] = [
+    "Zanzibar",
+    "Quokka House",
+    "4321.09",
+    "4,321.09",
+    "12,967.83",
+    "432109",
+    "1296783",
+    "Ocelot",
+    "narwhal",
+    "wombats",
+];
 
 /// Answers each question about a purchase, until Dobby asks for receipts.
 fn answer_questions(club: &mut Simulation, person: UserId) {
@@ -16,7 +27,7 @@ fn answer_questions(club: &mut Simulation, person: UserId) {
         ("What do you want to buy", "Zanzibar pizza"),
         ("Which shop", "Quokka House"),
         ("How many", "3"),
-        ("What does one cost", "12.34"),
+        ("What does one cost", "4321.09"),
         ("Tax and shipping", "4.56"),
         ("Which kind of cost", "1"),
         ("Which fund", "1"),
@@ -60,7 +71,7 @@ fn a_purchase_never_reaches_the_model_a_channel_or_the_log() {
     answer_questions(&mut club, sam);
     send_receipt(&mut club, sam);
     club.say(sam, dm, "done");
-    club.discord.wait_for_message(dm, "Total: $41.58");
+    club.discord.wait_for_message(dm, "Total: $12,967.83");
     let card = club.discord.wait_for_message(dm, "Shall I?");
     assert_eq!(dashboard.purchases(), [""; 0], "not before Sam said yes");
     club.discord.press(sam, card.at.message, "Approve");
@@ -101,7 +112,8 @@ fn a_purchase_never_reaches_the_model_a_channel_or_the_log() {
     for word in PRIVATE {
         assert!(!sent.contains(word), "{word} was sent to the model: {sent}");
         assert!(!others.contains(word) && !elsewhere.contains(word), "{word} left the DM");
-        assert!(!log.contains(word), "{word} is in the log");
+        let line = log.lines().find(|line| line.contains(word));
+        assert_eq!(line, None, "{word} is in the log");
     }
     let unexpected = [club.discord.unexpected(), club.model.unexpected(), dashboard.unexpected()];
     assert_eq!(unexpected.concat(), [""; 0]);
