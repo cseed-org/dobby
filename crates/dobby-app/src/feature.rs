@@ -48,7 +48,7 @@ pub trait Feature: Send + Sync {
 #[async_trait]
 pub trait EventListener: Send + Sync {
     /// After an error, an edit, a deletion or `Reconnected` is heard again later, by every listener:
-    /// handle a repeat. Of two texts of a message, the one with the later `edited_at` counts.
+    /// handle a repeat. After an error with a posted message, `Reconnected` is heard. Of two texts of a message, the one with the later `edited_at` counts.
     async fn hear(&self, app: &App, event: &DiscordEvent) -> Result<()>;
 }
 
