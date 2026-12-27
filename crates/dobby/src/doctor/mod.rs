@@ -8,9 +8,9 @@ use crate::{
         COMPOSIO_API_KEY, Config, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET, DASHBOARD_TOKEN,
         DISCORD_TOKEN, LUMA_API_KEY, MODEL_API_KEY, SECRET_FILES,
     },
-    setup::live::{Access, Live, Problem},
+    setup::live::{Access, Live, Outsiders, Problem},
 };
-use dobby_app::features::confirmations::APPROVALS_CHANNEL;
+use dobby_app::{app::ACCESS_POLICY, features::confirmations::APPROVALS_CHANNEL};
 use dobby_core::{Result, SecretString};
 use dobby_store::Store;
 use std::path::Path;
@@ -61,7 +61,9 @@ impl Check {
             }
             Self::Dashboard => "the officer dashboard accepts Dobby and can open its page",
             Self::Page => "Dobby's page answers at its public address",
-            Self::Approvals => "a channel is chosen where a second officer approves posts",
+            Self::Approvals => {
+                "a channel is chosen where a second officer approves posts, and one can be for officers only"
+            }
             Self::Composio => "the Composio key, if there is one",
             Self::Luma => "the Luma key, if there is one",
         }
@@ -119,7 +121,7 @@ pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
         Check::Model => model(config, live).await,
         Check::Dashboard => dashboard(config, live).await,
         Check::Page => page(config, live).await,
-        Check::Approvals => approvals(config),
+        Check::Approvals => approvals(config, live).await,
         Check::Composio => {
             let Some(key) = config.secrets.get(COMPOSIO_API_KEY) else {
                 return Finding::Unused("no key, so no Notion, Drive, Instagram or LinkedIn");
@@ -200,10 +202,32 @@ async fn database(config: &Config) -> Finding {
     }
 }
 
-fn approvals(config: &Config) -> Finding {
+async fn approvals(config: &Config, live: &Live) -> Finding {
     let file = config.database();
-    let chosen =
-        if file.exists() { Store::setting_in(&file, &APPROVALS_CHANNEL) } else { Ok(None) };
+    let (chosen, policy) = if file.exists() {
+        (Store::setting_in(&file, &APPROVALS_CHANNEL), Store::setting_in(&file, &ACCESS_POLICY))
+    } else {
+        (Ok(None), Ok(None))
+    };
+    // Before anyone is an officer there is nothing to compare, and the Discord check names what is
+    // missing for asking.
+    if let Ok(Some(policy)) = policy
+        && let officers = policy.officers()
+        && !officers.is_empty()
+        && let (Some(token), Some(guild)) =
+            (config.secrets.get(DISCORD_TOKEN), config.discord.guild_id)
+    {
+        match live.outsiders(token, guild, &officers).await {
+            Ok(Outsiders { owner: false, administrators: false }) => {}
+            Ok(outsiders) => return not_all_officers(outsiders),
+            Err(_) => {
+                return warning(
+                    "Dobby can't tell who sees every channel",
+                    "docker compose run --rm dobby doctor discord",
+                );
+            }
+        }
+    }
     match chosen {
         Ok(Some(Some(_))) => Finding::Good("a channel is chosen".into()),
         Ok(_) => warning(
@@ -215,6 +239,25 @@ fn approvals(config: &Config) -> Finding {
             "docker compose run --rm dobby doctor database",
         ),
     }
+}
+
+/// Names nobody, and no role.
+fn not_all_officers(outsiders: Outsiders) -> Finding {
+    const OWNER: &str = "the server's owner has no officer role";
+    const ADMINISTRATORS: &str = "a role with the Administrator permission isn't an officer role";
+    const FOR_OWNER: &str = "give the owner an officer role in Discord";
+    const FOR_ADMINISTRATORS: &str = "take the permission from that role, or make it Officer or higher on Dobby's page, which gives \
+         everyone who has it officer access in Dobby";
+    let (who, fix) = match outsiders {
+        Outsiders { owner: true, administrators: true } => (
+            format!("{OWNER}, and {ADMINISTRATORS}"),
+            format!("{FOR_OWNER}. For the other, {FOR_ADMINISTRATORS}"),
+        ),
+        Outsiders { owner: true, .. } => (OWNER.to_owned(), FOR_OWNER.to_owned()),
+        Outsiders { .. } => (ADMINISTRATORS.to_owned(), FOR_ADMINISTRATORS.to_owned()),
+    };
+    let what = format!("{who}. They see every channel, so none counts as for officers only");
+    warning(&what, &fix)
 }
 
 /// In bytes. `None` when the system doesn't tell.
