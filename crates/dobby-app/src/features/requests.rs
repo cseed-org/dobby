@@ -148,7 +148,14 @@ struct StartArguments {
 impl ReadTool for Requests {
     async fn run(&self, app: &App, call: ToolCall) -> Result<ToolOutput> {
         let StartArguments { kind } = submit::parse(call.arguments.0)?;
-        start(app, call.caller, kind).await.map(Into::into)
+        start(app, call.caller, kind).await?;
+        // The same for everyone: others may read it.
+        Ok(Message::new("Let's do that in our DM. The first question is there.").into())
+    }
+
+    /// The questions are in the DM already.
+    fn visibility(&self) -> Visibility {
+        Visibility::Public
     }
 }
 

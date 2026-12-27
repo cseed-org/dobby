@@ -23,8 +23,11 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages were deleted | Only their IDs, so that a restored summary can be checked |
 | Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
-| Tasks, reminders and requests, with their receipts | Until removed |
-| The calendar email you give with `/email` | Until you remove it |
+| Tasks and reminders | Until removed |
+| A purchase or design request that you are filling in: your answers, and the funds, cost accounts and events you can choose from | Until you send or cancel it, or a day after your last answer. Never in a backup |
+| A receipt | Never on the machine. Dobby keeps the file's name and size and where it is in your DM, and reads it from Discord when you add it and when you approve the request |
+| Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the last status Dobby told you about, and for requests your Discord ID. No text. Until removed |
+| The email your calendar invitations go to | In the officer dashboard only. Dobby can't read or change it yet |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it |
 | Messages passed on by the Instagram DM relay, if an admin turns it on; it is off by default | **To fill in** (connections stage) |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
@@ -62,7 +65,8 @@ with a rare ending and without a `/`, and anything split over two lines.
 **Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
 
-**To fill in** (requests stage): whether any part of a request's receipt is sent.
+No part of a receipt is sent to the model, and neither are your answers to the questions of `/request`: code reads them. What
+you wrote before the questions began, such as "I need to buy pizza", was an ordinary message to Dobby.
 
 **To fill in** (before release): what Modal and the model server log or keep.
 
