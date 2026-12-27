@@ -15,7 +15,7 @@ Dobby runs as one container. You download a ready-made image, for a Raspberry Pi
 | A Raspberry Pi 5 with 64-bit Raspberry Pi OS, or another 64-bit Linux machine | It must stay on and have internet access |
 | A Discord account that has **Manage Server** in the club's server | `setup` explains how to make the bot's account, and prints the link that adds it to the server |
 | The address and key of a model endpoint | The club's language model runs on [Modal](https://modal.com), a hosting service; ask a maintainer. Any other OpenAI-compatible endpoint works too |
-| The address of the [officer dashboard](https://github.com/cseed-org/officer-dashboard) and a token for Dobby | A dashboard admin creates the token, with all three `dobby` permissions and no end date. If the dashboard is behind Cloudflare Access, also ask for the client ID and secret of its service token |
+| The address of the [officer dashboard](https://github.com/cseed-org/officer-dashboard) and a token for Dobby | A dashboard admin creates the token, with all three `dobby` permissions and no end date: see [who should do it](#who-creates-the-dashboard-token). If the dashboard is behind Cloudflare Access, also ask for the client ID and secret of its service token |
 | Optional: a [Composio](https://composio.dev) key and a Luma key | Only for the [connections](configuration.md#connections) that use them. You can add them later |
 
 Dobby's page, where admins choose its settings and officers record meetings, needs an HTTPS address of its own. Without one
@@ -103,6 +103,14 @@ Create Public Threads and Manage Threads. Keep the bot out of a channel by remov
 Then open **Dobby** in the officer dashboard's sidebar. Choose the channels Dobby may remember and where the weekly digest
 goes. Until you choose a channel, Dobby remembers none. [Configuration](configuration.md) covers the rest. In Discord,
 `/help` lists what you can ask.
+
+### Who creates the dashboard token
+
+Choose an admin who
+
+- **stays in the club:** the token stops working when they are no longer an admin.
+- **doesn't usually approve purchases, and isn't the club's only owner:** whoever created the token can't approve or settle
+  purchases that are made through Dobby.
 
 ### Give Dobby's page an address
 
