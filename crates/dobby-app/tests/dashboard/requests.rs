@@ -251,7 +251,8 @@ async fn nobody_can_send_someone_elses_file() {
         },
         "receipts": [{"channel": "1", "message": "30", "name": "receipt.pdf", "bytes": PDF.len()}]
     });
-    let refused = world.test.app.ask_approval("submit_purchase_request", caller, arguments, vec![]).await;
+    let refused =
+        world.test.app.ask_approval("submit_purchase_request", caller, arguments, vec![]).await;
     assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotFound);
 }
 
