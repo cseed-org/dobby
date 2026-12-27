@@ -94,7 +94,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 - Whoever proposed a task sees whether you answered, what you said, and whether Dobby can DM you.
 - If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see. The chat of a voice
-  channel is left out, unless the digest is posted in that channel.
+  channel is left out, unless the digest is posted in that channel. It names the club's events only if everyone who can see
+  its channel is an officer, except where someone wrote one into a task's title.
   It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
   with `/task`, or at a meeting recorded in person is not in it.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.

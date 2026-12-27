@@ -14,7 +14,7 @@ use dobby_core::{
         discord::{ChannelPlace, DiscordEvent, MessageRef},
     },
 };
-use dobby_store::Store;
+use dobby_store::{Fingerprint, Store};
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
@@ -514,7 +514,7 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
         owner,
         due: Some("2026-12-30".parse().unwrap()),
         event: None,
-        sources: vec![(MessageId::new(11), vec![1])],
+        sources: vec![(MessageId::new(11), Fingerprint::of(&TestApp::posted(11, "")))],
     };
     let found = || MeetingTasks {
         meeting,
