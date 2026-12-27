@@ -196,12 +196,9 @@ async fn events_are_left_out_where_someone_who_is_no_officer_reads() {
 
 #[tokio::test]
 async fn long_texts_and_line_breaks_stay_one_short_line() {
-    let long = "Marigold ".repeat(100);
+    let long: &str = "Marigold ".repeat(100).leak();
     let fixture = Fixture {
-        decisions: vec![
-            (TestApp::CHANNEL, "Mixer\n\n# Late\r\n- May 9"),
-            (TestApp::CHANNEL, long.leak()),
-        ],
+        decisions: vec![(TestApp::CHANNEL, "Mixer\n\n# Late\r\n- May 9"), (TestApp::CHANNEL, long)],
         events: vec![("Demo\n**day**", "2027-01-02T02:00:00Z")],
         ..Fixture::default()
     };
