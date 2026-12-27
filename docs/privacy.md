@@ -86,8 +86,11 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   seconds at most.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
-  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
-  go to the model.
+  wait for approval. For a picture, Composio and Instagram get the address of the file on the approved card. Whoever has that
+  address can open the picture for about a day. Dobby first removes what a photo says about itself, such as the place, the
+  device, the time, small previews and comments. How it is turned and its colour profile stay. The file you attached stays in
+  Discord as you sent it. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They
+  never go to the model.
 
 ## Who can see what
 
@@ -105,6 +108,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   its channel is an officer, except where someone wrote one into a task's title.
   It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
   with `/task`, or at a meeting recorded in person is not in it.
+- **Documents:** any officer can find, and ask about, every document that the club's Notion and Google accounts can open,
+  also one that wasn't shared with that officer. Notion and Google tell Dobby only what the club's accounts may see.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings
