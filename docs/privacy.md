@@ -74,7 +74,9 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 ## Other services
 
 - **Discord** carries every message to and from Dobby.
-- **The officer dashboard** gets meeting notes, requests with their receipts, and approved changes.
+- **The officer dashboard** gets meeting notes, requests with their receipts, and approved changes. Each comes with the
+  Discord ID of the officer who asked or confirmed. Dobby holds the dashboard's answers in memory and reuses them for 30
+  seconds at most.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
   wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
