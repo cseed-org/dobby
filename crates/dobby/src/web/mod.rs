@@ -24,7 +24,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use dobby_app::App;
+use dobby_app::{App, app::ACCESS_POLICY};
 use dobby_core::{
     Error, ErrorKind, Result,
     ids::{GuildId, UserId},
@@ -264,10 +264,11 @@ async fn signed_in(State(site): Shared, RawQuery(query): RawQuery, headers: Head
 }
 
 async fn finish_sign_in(site: &Site, query: &Fields, headers: &HeaderMap) -> Result<Response> {
-    let refused = |text| page(StatusCode::FORBIDDEN, pages::sign_in_problem(text));
+    let kept = cookie(headers, SIGNING_IN).and_then(|value| value.split_once('.'));
+    let back = way_back(kept.map_or("/", |(_, back)| back));
+    let refused = |text| page(StatusCode::FORBIDDEN, pages::sign_in_problem(text, &back));
     // Asking the dashboard again without a cookie would go around in circles.
-    let Some((token, back)) = cookie(headers, SIGNING_IN).and_then(|value| value.split_once('.'))
-    else {
+    let Some((token, _)) = kept else {
         return Ok(refused("Your browser didn't keep Dobby's cookie. Open Dobby in its own tab."));
     };
     let state = Token::parse(token).map(|token| token.state());
@@ -306,7 +307,7 @@ async fn finish_sign_in(site: &Site, query: &Fields, headers: &HeaderMap) -> Res
     }
     let life = SESSION_LIFE.as_secs();
     Ok(go(
-        &way_back(back),
+        &back,
         &[
             format!("{SESSION}={}; {COOKIE}; Max-Age={life}", token.expose()),
             format!("{SIGNING_IN}=; {COOKIE}; Max-Age=0"),
@@ -316,11 +317,13 @@ async fn finish_sign_in(site: &Site, query: &Fields, headers: &HeaderMap) -> Res
 
 async fn sign_out(State(site): Shared, headers: HeaderMap, body: Body) -> Response {
     let ended = async {
-        match posted(&site, &headers, body).await? {
+        match posted(&site, &headers, body, "/").await? {
             Ok((visitor, _)) => {
                 site.app.services.store.sign_in().sign_out(visitor.token.hash()).await?;
-                let mut response =
-                    page(StatusCode::OK, pages::sign_in_problem("You are signed out of Dobby."));
+                let mut response = page(
+                    StatusCode::OK,
+                    pages::sign_in_problem("You are signed out of Dobby.", "/"),
+                );
                 if let Ok(gone) = HeaderValue::from_str(&format!("{SESSION}=; {COOKIE}; Max-Age=0"))
                 {
                     response.headers_mut().append(header::SET_COOKIE, gone);
@@ -334,13 +337,14 @@ async fn sign_out(State(site): Shared, headers: HeaderMap, body: Body) -> Respon
 }
 
 /// Who sent a form, and what is in it. A form from anywhere but Dobby's own page is refused. Only the
-/// form of someone who is signed in is read at all.
+/// form of someone who is signed in is read at all. `back` is where the form was.
 async fn posted(
     site: &Site,
     headers: &HeaderMap,
     body: Body,
+    back: &str,
 ) -> Result<std::result::Result<(Visitor, Fields), Response>> {
-    let refused = |status, text| Ok(Err(page(status, pages::sign_in_problem(text))));
+    let refused = |status, text| Ok(Err(page(status, pages::sign_in_problem(text, back))));
     let from = headers.get(header::ORIGIN).and_then(|origin| origin.to_str().ok());
     if from != Some(site.checker.origin.as_str()) {
         return refused(StatusCode::FORBIDDEN, "That didn't come from Dobby's page.");
@@ -374,7 +378,18 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         // Only admins can do something about it.
         let is_admin = visitor.session.admin_until.is_some();
         let shortage = if is_admin { (site.space)().shortage() } else { None };
-        let shown = pages::home(&visitor, shortage.as_deref(), discord.is_ok(), &health?, &zone);
+        let policy = site.app.services.store.settings().get(&ACCESS_POLICY).await?;
+        let roles = discord.ok().map(settings::names_of);
+        let nobody_may =
+            is_admin && settings::nobody_may(&policy.unwrap_or_default(), roles.as_ref());
+        let shown = pages::home(
+            &visitor,
+            nobody_may,
+            shortage.as_deref(),
+            roles.is_some(),
+            &health?,
+            &zone,
+        );
         Ok(page(StatusCode::OK, shown))
     };
     shown.await.unwrap_or_else(|error| failed(&error))

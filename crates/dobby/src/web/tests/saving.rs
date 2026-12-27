@@ -7,7 +7,7 @@ use std::time::Instant;
 
 /// The key and the version in one form of a settings page.
 fn form(page: &str, what: &str) -> (String, String) {
-    let form = page.split_once(&format!("action=\"/settings/{what}\"")).unwrap().1;
+    let form = page.split_once(&format!("action=\"/settings/{what}#")).unwrap().1;
     (hidden(form, "key"), hidden(form, "was"))
 }
 
