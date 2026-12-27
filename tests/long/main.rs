@@ -2,7 +2,7 @@
 //!
 //! By hand, on Linux: `LONG_SEED=7 LONG_STEPS=200 cargo test -p dobby --test long -- --ignored`.
 #![cfg(unix)]
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::print_stdout)]
 
 use dobby_core::ids::{ChannelId, MessageId, UserId};
 use dobby_testkit::{Simulation, model::Answer};
