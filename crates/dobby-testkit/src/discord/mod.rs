@@ -8,6 +8,7 @@
 //! What it leaves out: sharding, voice, compression, and rate limits other than those a test asks
 //! for. `unexpected` lists what a client did that Discord would refuse or this one does not know.
 
+mod files;
 mod gateway;
 mod interactions;
 mod json;
@@ -17,7 +18,11 @@ mod world;
 pub use rest::{Failure, Request};
 
 use crate::server::{Server, wait_for};
-use axum::{Router, extract::State, extract::ws::WebSocketUpgrade, http::StatusCode};
+use axum::{
+    Router,
+    extract::{DefaultBodyLimit, State, ws::WebSocketUpgrade},
+    http::StatusCode,
+};
 use dobby_core::{
     ids::{ChannelId, GuildId, MessageId, RoleId, UserId},
     ports::discord::MessageRef,
@@ -118,6 +123,8 @@ impl SimulatedDiscord {
             Router::new()
                 .route("/", axum::routing::get(connect))
                 .fallback(rest::answer)
+                // `files` has Discord's own limit.
+                .layer(DefaultBodyLimit::disable())
                 .with_state(Arc::clone(shared))
         });
         Self { shared: started.unwrap(), _server: server }
@@ -441,6 +448,15 @@ impl SimulatedDiscord {
         self.wait_for("an answer", |world| {
             let first = world.interactions[&asked.0].answers.first()?;
             world.messages.get(first).map(seen)
+        })
+    }
+
+    /// The files of a message, by name.
+    pub fn files(&self, message: MessageId) -> BTreeMap<String, Vec<u8>> {
+        self.look(|world| {
+            let files = world.messages.get(&message.get()).map(|known| &known.files);
+            let files = files.into_iter().flatten().map(|id| &world.files[id]);
+            files.map(|file| (file.name.clone(), file.bytes.clone())).collect()
         })
     }
 

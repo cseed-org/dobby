@@ -2,7 +2,7 @@
 //! listed as unexpected.
 
 use super::{
-    Shared, gateway, interactions, json,
+    Shared, files, gateway, interactions, json,
     world::{
         APPLICATION, Channel, DM, DOBBY, GUILD, HISTORY, MAKE_PRIVATE_THREADS, MAKE_PUBLIC_THREADS,
         MISSING_ACCESS, MISSING_PERMISSIONS, PRIVATE_THREAD, PUBLIC_THREAD, Posted, Refusal,
@@ -66,9 +66,9 @@ pub struct Rules {
     nonces: BTreeMap<String, (u64, Timestamp)>,
 }
 
-/// Refusals that only a mistake of Dobby's can cause: an invalid or empty body, a second first
-/// answer, and an answer that comes too late.
-const MISTAKES: [u32; 5] = [50035, 50006, 40060, 10062, 50027];
+/// Refusals that only a mistake of Dobby's can cause: an invalid, empty or too large body, a second
+/// first answer, and an answer that comes too late.
+const MISTAKES: [u32; 6] = [40005, 50035, 50006, 40060, 10062, 50027];
 /// How long Discord remembers a nonce: "the past few minutes".
 const NONCE_TIME: SignedDuration = SignedDuration::from_mins(5);
 
@@ -135,25 +135,25 @@ pub async fn answer(
 ) -> Response {
     let path = uri.path().replace("%40", "@");
     if let Some(file) = path.strip_prefix("/attachments/") {
-        let id = file.split('/').next().and_then(|id| id.parse().ok());
-        let known = shared.look(|world| Some(world.files.get(&id?)?.bytes.clone()));
+        let query = uri.query().unwrap_or_default();
+        let known = shared.look(|world| files::download(world, file, query));
         return known
             .map_or_else(|| respond((404, None)), |bytes| Response::new(Body::from(bytes)));
     }
     let Some(path) = path.strip_prefix("/api/v10") else { return respond((404, None)) };
-    let parsed = if body.is_empty() { Ok(Value::Null) } else { serde_json::from_slice(&body) };
-    let request = Request {
-        method: method.to_string(),
-        path: path.to_owned(),
-        body: parsed.as_ref().cloned().unwrap_or_default(),
-    };
+    let kind = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
+    let parsed = files::read(kind.unwrap_or_default(), &body);
+    let is_readable = parsed.is_some();
+    let (json, uploads) = parsed.unwrap_or_default();
+    let mut request = Request { method: method.to_string(), path: path.to_owned(), body: json };
     let token = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
     let expected = format!("Bot {}", super::SimulatedDiscord::TOKEN);
     let is_dobby = token == Some(expected.as_str());
     let failure = shared.change(|world| {
         world.rules.requests.push(request.clone());
-        if parsed.is_err() {
-            let what = format!("{} {}: the body is not JSON", request.method, request.path);
+        if !is_readable {
+            let what =
+                format!("{} {}: the body is neither JSON nor a form", request.method, request.path);
             world.rules.unexpected.push(what);
         }
         world.rules.failure(&request)
@@ -168,7 +168,8 @@ pub async fn answer(
     }
     let query = uri.query().unwrap_or_default();
     let reply = shared.change(|world| {
-        let reply = route(world, &request, query, is_dobby);
+        let reply = files::keep(world, body.len(), &mut request.body, uploads);
+        let reply = reply.and_then(|()| route(world, &request, query, is_dobby));
         reply.unwrap_or_else(|refusal| {
             world.rules.note_refusal(&request, &refusal);
             (refusal.status, Some(json!({"message": refusal.message, "code": refusal.code})))
@@ -476,14 +477,15 @@ fn send(world: &mut World, channel: u64, body: &Value) -> Result<Reply, Refusal>
         return Ok(found(json::message(world, &world.messages[id], false)));
     }
     let reply_to = reply_to.filter(is_there);
-    let id = world.post(Posted { reply_to, ..written(body, channel) });
+    let files = files::of_message(body, &[])?;
+    let id = world.post(Posted { reply_to, files, ..written(body, channel) });
     if let Some(nonce) = nonce {
         world.rules.nonces.insert(nonce, (id, now));
     }
     Ok(found(json::message(world, &world.messages[&id], false)))
 }
 
-/// Dobby's message from a request's body, not posted yet.
+/// Dobby's message from a request's body, not posted yet and without its files.
 pub fn written(body: &Value, channel: u64) -> Posted {
     let content = body["content"].as_str().unwrap_or_default().to_owned();
     Posted {
@@ -516,11 +518,13 @@ pub fn edit(world: &mut World, id: u64, body: &Value) -> Result<Reply, Refusal> 
     let content = if body.get("content").is_some() { new.content } else { old.content.clone() };
     let components =
         if body.get("components").is_some() { new.components } else { old.components.clone() };
-    check_body(&json!({"content": content, "components": components}))?;
+    let files = files::of_message(body, &old.files)?;
+    check_body(&json!({"content": content, "components": components, "files": files}))?;
     let now = world.now;
     world.change_message(id, |message| {
         message.content = content;
         message.components = components;
+        message.files = files;
         message.edited = Some(now);
         message.flags &= !super::world::LOADING;
         message.pings.extend(new.pings);

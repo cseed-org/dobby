@@ -41,6 +41,8 @@ assert!(discord.unexpected().is_empty());
   `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered all it heard. Dobby
   never hears messages that Discord wrote itself, or what was posted while it was off: post an ordinary message afterwards
   and wait for that one. For a command, a button or a form, wait for its `answer`.
+- **Files:** `files(message)` has what Dobby uploaded. As in Discord, a file's address ends after a day: read the message again
+  to get a new one.
 - **`unexpected()`** lists what only a mistake of Dobby's can cause, such as a message that is too long or a second answer to
   a command. End each test with a check that it is empty. Does the test provoke such a refusal? Announce it with
   `expect_refusal(code)`. What people can cause, such as closed DMs or missing permissions, is not in it.
