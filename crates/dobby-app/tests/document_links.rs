@@ -1,4 +1,4 @@
-//! Documents named by their link, a text changed inside a Google Doc, and the usual Notion page.
+//! Documents named by their link, and a text changed inside a Google Doc.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use dobby_app::{
@@ -6,7 +6,6 @@ use dobby_app::{
     connectors::{
         self,
         actions::{docs, drive, notion},
-        documents::{NOTION_PARENT, notion_page, usual_parent},
     },
     tool::ToolOutput,
 };
@@ -263,23 +262,15 @@ async fn nothing_is_changed_if_the_document_is_another_one_by_then() {
 }
 
 #[tokio::test]
-async fn the_usual_notion_page_is_checked() {
-    let test = world([page(), page()]).await;
-    assert!(usual_parent(&test.app).await.unwrap().is_none());
-    let chosen = notion_page(&test.app, PAGE_LINK).await.unwrap();
-    assert_eq!((chosen.id.as_str(), chosen.title.as_str()), (PAGE, "Plan"));
-    let settings = test.app.services.store.settings();
-    settings.set(&NOTION_PARENT, &chosen.id, None, test.app.now()).await.unwrap();
-    assert_eq!(usual_parent(&test.app).await.unwrap().unwrap().id, PAGE);
-
-    // It is gone now.
-    test.connectors.fail_next(ErrorKind::NotFound);
-    let note = json!({"place": "notion", "title": "Picnic", "text": "Hi", "parent": null});
-    let error = propose(&test, "create_document", note).await.err().unwrap();
-    assert!(error.user_text().contains("can't open the usual Notion page"));
-    assert!(calls(&test).iter().all(|(action, _)| *action == notion::PAGE));
+async fn a_new_notion_page_goes_under_the_linked_one() {
+    let note = |parent: &str| json!({"place": "notion", "title": "Picnic", "text": "Hi", "parent": parent});
+    let test = world([page(), json!({"id": "p9"})]).await;
+    let proposed = propose(&test, "create_document", note(PAGE_LINK)).await.unwrap();
+    assert!(proposed.card.text().contains("Plan"));
+    assert_eq!(confirm(&test, proposed).await.0, ActionState::Done);
+    assert_eq!(calls(&test).last().unwrap().1["parent_id"], PAGE);
 
     let test = world([file(DOC)]).await;
-    let error = notion_page(&test.app, FILE_LINK).await.err().unwrap();
+    let error = propose(&test, "create_document", note(FILE_LINK)).await.err().unwrap();
     assert!(error.user_text().contains("link to Google"));
 }

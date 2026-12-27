@@ -142,7 +142,7 @@ async fn a_notion_page_needs_a_parent_and_is_made_as_shown() {
     let arguments = json!({
         "place": "notion", "title": "Picnic", "text": "Bring *cake*", "parent": null,
     });
-    let test = world(NOTION, [page(PARENT, "Notes"), json!({"id": "p9"})]).await;
+    let test = world(NOTION, [json!({"id": "p9"})]).await;
     let error = propose(&test, "create_document", arguments.clone()).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
 
@@ -150,9 +150,7 @@ async fn a_notion_page_needs_a_parent_and_is_made_as_shown() {
     settings.set(&NOTION_PARENT, &PARENT.to_owned(), None, test.app.now()).await.unwrap();
     let proposed = propose(&test, "create_document", arguments).await.unwrap();
     let card = proposed.card.text();
-    for shown in ["Picnic", "Bring *cake*", "the usual page", "Notes"] {
-        assert!(card.contains(shown), "{card}");
-    }
+    assert!(card.contains("Picnic") && card.contains("Bring *cake*"), "{card}");
     let (state, output) = confirm(&test, proposed).await;
     assert_eq!(state, ActionState::Done);
     assert!(output.unwrap().message.text().contains("https://www.notion.so/p9"));

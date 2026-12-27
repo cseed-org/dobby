@@ -25,8 +25,7 @@ use dobby_core::{
     ports::model::ToolDefinition,
 };
 use dobby_store::Setting;
-pub use places::Document;
-use places::{Place, document};
+use places::{Document, Place};
 use serde_json::{Value, json};
 
 /// The ID of the Notion page that new pages go under, unless someone names another.
@@ -165,33 +164,6 @@ fn invalid(told: &'static str) -> Error {
 /// An argument's text. Empty is the same as missing.
 fn argument<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     arguments[name].as_str().map(str::trim).filter(|text| !text.is_empty())
-}
-
-/// The one Notion page with this exact title or link. The error says what to do.
-///
-/// The page's settings use it to check the usual page, and then save its ID as [`NOTION_PARENT`].
-pub async fn notion_page(app: &App, name: &str) -> Result<Document> {
-    let page = document(app, Place::Notion, name).await?;
-    if page.place == Place::Notion {
-        Ok(page)
-    } else {
-        Err(invalid("That is a link to Google. Give a page in Notion."))
-    }
-}
-
-/// The page that an admin chose for new pages, if there is one and it still exists.
-pub async fn usual_parent(app: &App) -> Result<Option<Document>> {
-    let Some(id) = app.services.store.settings().get(&NOTION_PARENT).await? else {
-        return Ok(None);
-    };
-    let page = Place::Notion.open(app, &id).await.map_err(|error| match error.kind() {
-        ErrorKind::NotFound | ErrorKind::Unavailable | ErrorKind::InvalidInput => error.told(
-            "Dobby can't open the usual Notion page. It may be deleted or no longer shared with Dobby. \
-             Name another page, or have an admin choose one.",
-        ),
-        _ => error,
-    })?;
-    Ok(Some(page))
 }
 
 struct Find;

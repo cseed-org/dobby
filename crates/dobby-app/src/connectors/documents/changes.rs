@@ -1,7 +1,6 @@
 use super::{
-    CONTEXT, argument, invalid,
+    CONTEXT, NOTION_PARENT, argument, invalid,
     places::{Document, Kind, Place, document, link},
-    usual_parent,
 };
 use crate::{
     App,
@@ -81,17 +80,24 @@ impl WriteTool for Create {
             Place::Google => card = card.then("Google Doc?"),
             Place::Notion => {
                 card = card.then("Notion page?");
-                let parent = if let Some(parent) = argument(arguments, "parent") {
-                    card = card.then(" It goes under this page: ");
-                    super::notion_page(app, parent).await?
+                if let Some(parent) = argument(arguments, "parent") {
+                    let parent = document(app, Place::Notion, parent).await?;
+                    if parent.place != Place::Notion {
+                        return Err(invalid("That is a link to Google. Give a page in Notion."));
+                    }
+                    card = card.then(" It goes under this page: ").cite(parent.link()?);
+                    card = card.exact(&parent.title);
+                    parameters["parent"] = json!(parent.id);
                 } else {
-                    card = card.then(" It goes under the usual page: ");
-                    usual_parent(app).await?.ok_or(invalid(
+                    let parent = app.services.store.settings().get(&NOTION_PARENT).await?;
+                    let parent = parent.filter(|id| answer::is_id(id)).ok_or(invalid(
                         "Name the Notion page to put it under. An admin can also choose a usual one.",
-                    ))?
-                };
-                card = card.cite(parent.link()?).exact(&parent.title);
-                parameters["parent"] = json!(parent.id);
+                    ))?;
+                    card = card
+                        .then(" It goes under the usual page. ")
+                        .cite(link(Place::Notion, &parent)?);
+                    parameters["parent"] = json!(parent);
+                }
             }
         }
         let card = card.then("\nTitle:").exact(title).then("Text:").exact(text);
