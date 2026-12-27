@@ -671,6 +671,29 @@ async fn finished_notes_outlast_an_hour_without_the_dashboard_and_a_restart() {
     assert!(!is_waiting(&test).await && unsent(&test).await.is_none());
 }
 
+/// Its maker left, or it was revoked or expired: a 401 or a 403.
+#[tokio::test]
+async fn finished_notes_wait_for_a_new_token() {
+    for refused in [ErrorKind::NotConfigured, ErrorKind::NotAllowed] {
+        let test = world().await;
+        finished(&test, Some(refused)).await;
+        let kept = unsent(&test).await.expect("they are kept");
+        // More often than any failure of the notes themselves may happen.
+        for _ in 0..20 {
+            later(&test, 60).await;
+        }
+        assert!(is_waiting(&test).await, "{refused:?}");
+        assert_eq!(unsent(&test).await.as_ref(), Some(&kept));
+        // Dobby starts again with a new token.
+        test.dashboard.edit(|state| state.meeting_notes_fail = None);
+        later_in(&restarted(&test), &test, 60).await;
+        assert_eq!(result(&test), kept.result);
+        let key = (TestApp::OFFICER, kept.key);
+        assert!(test.dashboard.edit(|state| state.keys.contains_key(&key)), "with the same key");
+        assert!(!is_waiting(&test).await && unsent(&test).await.is_none());
+    }
+}
+
 #[tokio::test]
 async fn an_answer_that_got_lost_files_nothing_twice() {
     let test = world().await;

@@ -468,6 +468,10 @@ async fn an_end_of_meeting_notes_is_told_from_a_failure() {
         (conflict(json!({"reason": "added_later"})), ErrorKind::Conflict),
         (refusal(400, "bad_request"), ErrorKind::InvalidInput),
         (refusal(503, "unavailable"), ErrorKind::Unavailable),
+        // Dobby's token was refused: that says nothing about the meeting.
+        (refusal(401, "unauthorized"), ErrorKind::NotConfigured),
+        (refusal(403, "forbidden"), ErrorKind::NotAllowed),
+        (ResponseTemplate::new(403), ErrorKind::NotConfigured),
     ] {
         let (_server, client) = answering(answer, 1).await;
         let error = client.file_meeting_result(FILING, "n1", &result()).await.unwrap_err();
