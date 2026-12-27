@@ -30,7 +30,8 @@ pub fn run(config: &Config) -> Result<()> {
 async fn serve(config: &Config) -> Result<()> {
     // Before anything else, so a signal during startup is not lost.
     let signal = stop_signal()?;
-    let _lock = DataLock::take(&config.data_dir)?;
+    let lock = DataLock::take(&config.data_dir)?;
+    lock.note_settings(config)?;
     if let Err(error) = Store::remove_unfinished_restore(&config.database()) {
         tracing::error!(%error, "a restore was stopped halfway, and its copy is still there");
     }

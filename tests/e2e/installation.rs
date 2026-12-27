@@ -68,9 +68,23 @@ fn doctor_works_when_the_settings_are_broken_and_does_one_check_alone() {
     assert_eq!(said(&one).lines().count(), 1);
     let all = dobby.command(&["doctor"]);
     assert!(!all.status.success(), "nothing is set up yet");
-    assert_eq!(said(&all).lines().count(), 12);
+    assert_eq!(said(&all).lines().count(), 13);
     let list = dobby.command(&["doctor", "--list"]);
-    assert_eq!(said(&list).lines().count(), 12);
+    assert_eq!(said(&list).lines().count(), 13);
+}
+
+#[test]
+fn doctor_sees_that_dobby_runs_with_the_settings_from_before() {
+    let mut dobby = dobby("");
+    dobby.start();
+    let running = || dobby.command(&["doctor", "running"]);
+    assert!(running().status.success(), "{}", said(&running()));
+    let output = feed(&dobby, &["setup", "page"], b"dobby.example.org\n");
+    assert!(said(&output).contains("docker compose restart"), "{}", said(&output));
+    let found = running();
+    assert!(!found.status.success());
+    assert!(said(&found).contains("docker compose restart"), "{}", said(&found));
+    assert!(dobby.stop().success());
 }
 
 #[test]

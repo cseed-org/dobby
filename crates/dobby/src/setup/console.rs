@@ -51,6 +51,12 @@ impl<'a> Console<'a> {
         Ok(matches!(&*answer.to_lowercase(), "y" | "yes"))
     }
 
+    /// For what is nearly always right: Enter is yes.
+    pub fn confirm(&mut self, question: &str) -> Result<bool> {
+        let answer = self.ask(&format!("{question} [Y/n]"))?;
+        Ok(matches!(&*answer.to_lowercase(), "" | "y" | "yes"))
+    }
+
     /// The index of what they chose, or `None` for Enter if that is allowed.
     pub fn choose(
         &mut self,

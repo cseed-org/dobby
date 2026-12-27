@@ -183,9 +183,12 @@ async fn it_waits_until_the_bot_reads_messages_and_is_in_a_server() {
     assert!(said.contains("Message Content Intent is still off"), "{said}");
 
     club.first("/api/v10/users/@me/guilds", 200, json!([])).await;
-    let (ended, said) = club.setup(Some(Step::Server), &["", "y"]).await;
+    club.first("/api/v10/users/@me/guilds", 200, json!([])).await;
+    // Enter each time: when the bot was added, and for "this is the server".
+    let (ended, said) = club.setup(Some(Step::Server), &["", "", ""]).await;
     ended.unwrap();
     assert!(said.contains(&live::invite(42)), "{said}");
+    assert_eq!(said.matches("isn't in any server yet").count(), 1, "{said}");
     assert!(said.contains("\"Club\""));
 
     let two = json!([
@@ -331,12 +334,42 @@ async fn a_wrong_model_key_is_not_called_a_wrong_address() {
     club.first("/v1/models", 401, json!({})).await;
     let uri = club.services.uri();
     // An address can be corrected before its key is given.
-    let lines = ["https://typo.example.org", "", &*uri, "synthetic-wrong", &uri, "synthetic-model"];
+    let lines = ["https://typo.example.org", "", &*uri, "synthetic-wrong", "synthetic-model"];
     let (ended, said) = club.setup(Some(Step::Model), &lines).await;
     ended.unwrap();
     assert!(said.contains("doesn't accept the key"), "{said}");
     assert!(!said.contains("no OpenAI-compatible model"), "{said}");
     assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("synthetic-model"));
+}
+
+#[tokio::test]
+async fn after_a_wrong_dashboard_token_only_the_token_is_asked_for_again() {
+    let club = Club::new().await;
+    let uri = club.services.uri();
+    let wrong = json!({"error": {"code": "unauthorized"}});
+    club.first("/api/agent/dobby/officers", 401, wrong).await;
+    let access = [&*uri, "y", "synthetic-id", "synthetic-access"];
+    let lines = [&access[..], &["synthetic-wrong", "synthetic-dashboard"]].concat();
+    let (ended, said) = club.setup(Some(Step::Dashboard), &lines).await;
+    ended.unwrap();
+    assert!(said.contains("doesn't accept Dobby's token"), "{said}");
+    assert_eq!(club.secret(DASHBOARD_TOKEN).as_deref(), Some("synthetic-dashboard"));
+    assert_eq!(club.secret(DASHBOARD_ACCESS_ID).as_deref(), Some("synthetic-id"));
+    assert_eq!(club.config().dashboard.url.as_deref(), Some(&*uri));
+
+    // The address may be the wrong one after all.
+    let forbidden = json!({"error": {"code": "forbidden"}});
+    club.first("/api/agent/dobby/officers", 403, forbidden).await;
+    let lines = [&*uri, "n", "synthetic-wrong", "", &uri, "n", "synthetic-other"];
+    club.setup(Some(Step::Dashboard), &lines).await.0.unwrap();
+    assert_eq!(club.secret(DASHBOARD_TOKEN).as_deref(), Some("synthetic-other"));
+
+    // Anything else in front of it: the address is asked for again.
+    club.first("/api/agent/dobby/officers", 302, json!({})).await;
+    let lines = [&*uri, "n", "synthetic-token", &uri, "n", "synthetic-token"];
+    let (ended, said) = club.setup(Some(Step::Dashboard), &lines).await;
+    ended.unwrap();
+    assert!(said.contains("Check the address"), "{said}");
 }
 
 #[tokio::test]
