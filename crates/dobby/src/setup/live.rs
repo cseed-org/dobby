@@ -2,6 +2,7 @@
 //! a secret nor an address.
 
 use crate::config::Config;
+use axum::http::Method;
 use dobby_app::http::Http;
 use dobby_core::{
     ExposeSecret, Result, SecretString,
@@ -18,13 +19,16 @@ const MODEL_TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// What Dobby does in a server, and nothing more.
-const PERMISSIONS: [(u64, &str); 5] = [
+const PERMISSIONS: [(u64, &str); 6] = [
     (1 << 10, "View Channels"),
     (1 << 11, "Send Messages"),
+    (1 << 38, "Send Messages in Threads"),
     (1 << 16, "Read Message History"),
     (1 << 35, "Create Public Threads"),
-    (1 << 38, "Send Messages in Threads"),
+    (1 << 34, "Manage Threads"),
 ];
+/// Names the officer that a request to the dashboard is for.
+const OFFICER: &str = "X-Dobby-Officer";
 const ADMINISTRATOR: u64 = 1 << 3;
 /// For bots in a hundred servers or more, and for all others.
 const MESSAGE_CONTENT: u64 = (1 << 18) | (1 << 19);
@@ -71,6 +75,14 @@ pub struct Access {
     pub secret: SecretString,
 }
 
+/// What the dashboard lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Officers {
+    pub active: usize,
+    /// Every permission of the token works. `false` if no officer could be used to try them.
+    pub tried_all: bool,
+}
+
 pub struct Live {
     http: Http,
     model: Http,
@@ -86,6 +98,11 @@ struct Answer {
 }
 
 impl Answer {
+    /// Of the dashboard's own errors.
+    fn code(&self) -> Option<&str> {
+        self.body.as_ref()?["error"]["code"].as_str()
+    }
+
     fn list(&self, name: &str) -> Option<&Vec<Value>> {
         self.body.as_ref()?.get(name)?.as_array()
     }
@@ -182,19 +199,42 @@ impl Live {
         }
     }
 
-    /// How many active officers the dashboard lists. That they are listed shows that the token works.
+    /// Tries Dobby's token with each of its three permissions. Changes nothing.
     pub async fn officers(
         &self,
         address: &str,
         access: Option<&Access>,
         token: &SecretString,
-    ) -> Checked<usize> {
+    ) -> Checked<Officers> {
         let answer = self.dashboard(address, access, token, "officers").await?;
         if answer.status == 404 {
             return Err(no_dashboard());
         }
         let officers = answer.list("officers").ok_or_else(no_dashboard)?;
-        Ok(officers.iter().filter(|officer| officer["active"] != false).count())
+        let active = officers.iter().filter(|officer| officer["active"] != false);
+        let mut found = Officers { active: active.clone().count(), tried_all: false };
+        // The other two permissions work only for a named officer who finished setting up there.
+        for officer in active.filter_map(|officer| officer["discordId"].as_str()).take(20) {
+            let headers = [(OFFICER, officer)];
+            let ask = |method, path| self.ask_dashboard(address, access, token, method, path, &headers);
+            let options = ask(Method::GET, "request-options").await?;
+            match (options.status, options.code()) {
+                (200, _) => {}
+                (403, Some("onboarding_required")) => continue,
+                (403, Some(_)) => return Err(lacks("dobby:requests")),
+                _ => return Err(judge(&options).err().unwrap_or_else(no_dashboard)),
+            }
+            // Nothing can come of this: every change needs an Idempotency-Key, and a meeting a
+            // title. The dashboard looks at the permission first.
+            let meeting = ask(Method::POST, "meetings").await?;
+            match (meeting.status, meeting.code()) {
+                (400, Some(_)) => found.tried_all = true,
+                (403, Some(_)) => return Err(lacks("dobby:write")),
+                _ => return Err(judge(&meeting).err().unwrap_or_else(no_dashboard)),
+            }
+            break;
+        }
+        Ok(found)
     }
 
     /// The key that checks the dashboard's sign-in codes. `None` from a dashboard without Dobby's page.
@@ -225,32 +265,29 @@ impl Live {
         token: &SecretString,
         path: &str,
     ) -> Checked<Answer> {
+        let answer = self.ask_dashboard(address, access, token, Method::GET, path, &[]).await?;
+        judge(&answer)?;
+        Ok(answer)
+    }
+
+    async fn ask_dashboard(
+        &self,
+        address: &str,
+        access: Option<&Access>,
+        token: &SecretString,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Checked<Answer> {
         let url = format!("{address}/api/agent/dobby/{path}");
         let bearer = format!("Bearer {}", token.expose_secret());
-        let mut headers = vec![("Authorization", &*bearer)];
+        let mut headers = headers.to_vec();
+        headers.push(("Authorization", &bearer));
         if let Some(access) = access {
             headers.push(("CF-Access-Client-Id", access.id.expose_secret()));
             headers.push(("CF-Access-Client-Secret", access.secret.expose_secret()));
         }
-        let answer = get(&self.http, "The dashboard", &url, &headers).await?;
-        // The dashboard's own errors look like this. Without it, Cloudflare Access answered.
-        let is_its_own = answer.body.as_ref().is_some_and(|body| body["error"]["code"].is_string());
-        match answer.status {
-            200 | 404 => Ok(answer),
-            401 if is_its_own => Err(refused(
-                "The dashboard doesn't accept Dobby's token",
-                "Ask a dashboard admin whether the token was revoked, and for a new one.",
-            )),
-            403 if is_its_own => Err(refused(
-                "The dashboard token lacks a permission",
-                "Ask a dashboard admin for a token with all three dobby permissions, made by an admin.",
-            )),
-            300..=399 | 401 | 403 => Err(refused(
-                "Cloudflare Access stopped Dobby on the way to the dashboard",
-                "Check the service token's client ID and secret, and that it may use /api/agent.",
-            )),
-            status => Err(failing("The dashboard", status)),
-        }
+        ask(&self.http, "The dashboard", method, &url, &headers).await
     }
 
     pub async fn composio(&self, key: &SecretString) -> Checked<()> {
@@ -293,8 +330,49 @@ impl Live {
     }
 }
 
+/// What went wrong, unless the dashboard answered with 200 or 404.
+fn judge(answer: &Answer) -> Checked<()> {
+    match answer.status {
+        200 | 404 => Ok(()),
+        // Without the dashboard's own kind of error, Cloudflare Access answered.
+        401 if answer.code().is_some() => Err(refused(
+            "The dashboard doesn't accept Dobby's token",
+            "Ask a dashboard admin whether the token was revoked, and for a new one.",
+        )),
+        403 if answer.code().is_some() => Err(lacks("dobby:read")),
+        300..=399 | 401 | 403 => Err(refused(
+            "Cloudflare Access stopped Dobby on the way to the dashboard",
+            "Check the service token's client ID and secret, and that it may use /api/agent.",
+        )),
+        status => Err(failing("The dashboard", status)),
+    }
+}
+
+fn lacks(permission: &str) -> Problem {
+    refused(
+        format!(
+            "Dobby's token may not use {permission}, or whoever made the token is no longer an admin"
+        ),
+        "Ask a dashboard admin for a token with all three dobby permissions, and give it to setup.",
+    )
+}
+
 async fn get(http: &Http, service: &str, url: &str, headers: &[(&str, &str)]) -> Checked<Answer> {
-    let (status, bytes) = http.look(CHECKING, url, headers, MAX_BYTES).await.map_err(|_| {
+    ask(http, service, Method::GET, url, headers).await
+}
+
+async fn ask(
+    http: &Http,
+    service: &str,
+    method: Method,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Checked<Answer> {
+    let mut request = http.request(method, url);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let (status, bytes) = Http::look(CHECKING, request, MAX_BYTES).await.map_err(|_| {
         unsure(
             format!("{service} doesn't answer"),
             "Check the address and this machine's internet connection, then try again.",

@@ -120,7 +120,7 @@ fn fail(error: &dyn std::fmt::Display) -> ExitCode {
 
 fn setup(file: Option<&Path>, step: Option<Step>) -> ExitCode {
     let file = file.unwrap_or(Path::new(DEFAULT_FILE));
-    let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout());
+    let (mut input, mut output) = (std::io::BufReader::new(std::io::stdin()), std::io::stdout());
     let is_terminal = std::io::stdin().is_terminal();
     let mut console = Console::new(&mut input, &mut output, is_terminal);
     report(run::block_on(setup::run(file, step, &mut console)).flatten())

@@ -338,7 +338,11 @@ impl Setup<'_, '_> {
             let found = self.live.officers(&address, access.as_ref(), &token).await;
             let key = match found {
                 Ok(officers) => {
-                    self.console.say(&format!("Works: it lists {officers} active officers."))?;
+                    let active = officers.active;
+                    self.console.say(&format!("Works: it lists {active} active officers."))?;
+                    if !officers.tried_all {
+                        self.console.say(NO_OFFICER_TO_TRY)?;
+                    }
                     self.live.sign_in_key(&address, access.as_ref(), &token).await
                 }
                 Err(problem) if self.keeps_anyway(&problem)? => Ok(None),
