@@ -22,6 +22,7 @@ pub fn run(config: &Config, file: Option<PathBuf>) -> Result<()> {
              docker compose up -d",
         ));
     }
+    let writing = lock::writing_backup(&config.data_dir)?;
     let to_output = file.as_deref() == Some(Path::new("-"));
     let is_named = file.is_some();
     let file = match file {
@@ -42,8 +43,9 @@ pub fn run(config: &Config, file: Option<PathBuf>) -> Result<()> {
     } else {
         eprintln!("Saved {}", file.display());
     }
+    drop(writing);
     if !is_named {
-        remove_old(config, None)?;
+        remove_old(config, &[&file])?;
     }
     eprintln!(
         "It holds no messages, but summaries, decisions, tasks, the action log, and the exact\n\
@@ -87,13 +89,18 @@ pub fn names(config: &Config, end: &str) -> Vec<String> {
     names
 }
 
-/// Keeps the newest ones, and `also`. Half a backup, which Ctrl+C leaves, goes too.
-pub fn remove_old(config: &Config, also: Option<&OsStr>) -> Result<()> {
+/// Keeps the newest ones, and those in `keep`: with a clock that went back, the one just made has the
+/// oldest name. Half a backup, which Ctrl+C leaves, goes too.
+pub fn remove_old(config: &Config, keep: &[&Path]) -> Result<()> {
     let mut old = names(config, ".sqlite3");
     old.retain(|name| time(name).is_some());
     old.truncate(old.len().saturating_sub(KEPT));
-    old.extend(names(config, ".sqlite3.part"));
-    for name in old.iter().filter(|name| also != Some(OsStr::new(name))) {
+    let alone = lock::no_backup_is_written(&config.data_dir);
+    if alone.is_some() {
+        old.extend(names(config, ".sqlite3.part"));
+    }
+    let is_kept = |name: &str| keep.iter().any(|file| file.file_name() == Some(OsStr::new(name)));
+    for name in old.iter().filter(|name| !is_kept(name)) {
         std::fs::remove_file(folder(config).join(name))
             .map_err(|error| Error::internal("removing an old backup").caused_by(error))?;
         eprintln!("Removed the old backup {name}");

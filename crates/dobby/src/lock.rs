@@ -32,6 +32,24 @@ impl DataLock {
     }
 }
 
+/// Held by whoever writes a backup, so that nobody takes the half of it for a leftover. Several can
+/// have it at once.
+pub fn writing_backup(data_dir: &Path) -> Result<File> {
+    let failed = |error| Error::internal("locking the backups").caused_by(error);
+    let file = backups(data_dir).map_err(failed)?;
+    file.lock_shared().map_err(failed)?;
+    Ok(file)
+}
+
+/// `None` while someone writes a backup. Nobody starts one until it is dropped.
+pub fn no_backup_is_written(data_dir: &Path) -> Option<File> {
+    backups(data_dir).ok().filter(|file| file.try_lock().is_ok())
+}
+
+fn backups(data_dir: &Path) -> std::io::Result<File> {
+    File::options().create(true).append(true).open(data_dir.join("backup.lock"))
+}
+
 pub fn is_running(data_dir: &Path) -> bool {
     DataLock::take(data_dir).is_err_and(|error| error.kind() == ErrorKind::Conflict)
 }

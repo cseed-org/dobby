@@ -3,7 +3,7 @@
 use crate::{DbContext, Store, backup::RESTORED, connection, file_error, migrations};
 use dobby_core::{Error, ErrorKind, Result, ids::ChannelId};
 use jiff::Timestamp;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::{
     collections::BTreeSet,
     io::Read,
@@ -39,6 +39,23 @@ impl Store {
             .and_then(|mut find| find.exists([RESTORED]))
             .context(CHECKING)?;
         Ok(Checked { is_backup })
+    }
+
+    /// Whether SQLite itself says that this file is broken. Any other trouble, such as a full disk, a
+    /// lock or a newer schema, says nothing about the data.
+    pub fn is_damaged(path: &Path) -> bool {
+        let checked =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|db| {
+                db.busy_timeout(std::time::Duration::from_secs(5))?;
+                db.pragma_query_value(None, "quick_check", |row| row.get::<_, String>(0))
+            });
+        match checked {
+            Ok(state) => state != "ok",
+            Err(error) => matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+            ),
+        }
     }
 
     /// Whether an older Dobby made this database, so that opening it would change it.

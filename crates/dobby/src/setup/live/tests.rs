@@ -20,17 +20,17 @@ async fn server(place: &str, status: u16, body: Value) -> (MockServer, Live) {
 /// A model that does what it is asked, or can't do one of the things.
 pub fn model_answers(request: &wiremock::Request, lacks: &str) -> ResponseTemplate {
     let body: Value = request.body_json().unwrap();
-    if lacks == "switch" && body.get("chat_template_kwargs").is_some() {
+    if lacks.contains("switch") && body.get("chat_template_kwargs").is_some() {
         return ResponseTemplate::new(400).set_body_json(json!({}));
     }
     let asked = ["tools", "response_format"].into_iter().find(|part| body.get(part).is_some());
     let message = match asked {
-        Some(part) if part == lacks => json!({"content": "Sure!"}),
+        Some(part) if lacks.contains(part) => json!({"content": "Sure!"}),
         Some("tools") => json!({"tool_calls": [
             {"id": "1", "function": {"name": "check", "arguments": "{}"}}
         ]}),
         Some(_) => json!({"content": "{\"ready\": true}"}),
-        None if lacks == "silence" => json!({"content": "ready", "reasoning": "Hmm."}),
+        None if lacks.contains("silence") => json!({"content": "ready", "reasoning": "Hmm."}),
         None => json!({"content": "ready"}),
     };
     ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": message}]}))

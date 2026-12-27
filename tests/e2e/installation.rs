@@ -2,8 +2,8 @@
 
 use dobby_app::app::TIME_ZONE;
 use dobby_core::ids::{ChannelId, UserId};
-use dobby_store::{NewJob, Store};
-use dobby_testkit::DobbyProcess;
+use dobby_store::{Fingerprint, NewJob, Store};
+use dobby_testkit::{DobbyProcess, TestApp};
 use std::{
     io::Write,
     process::{Command, Output, Stdio},
@@ -273,4 +273,95 @@ fn a_restore_that_was_stopped_leaves_nothing_after_the_next_start() {
     dobby.start();
     assert!(left.iter().all(|name| !dobby.folder().join(name).exists()));
     assert!(dobby.stop().success());
+}
+
+#[test]
+fn with_a_clock_that_went_back_the_new_backup_stays() {
+    let dobby = dobby("");
+    set_zone(&dobby, "Europe/Vienna");
+    let folder = dobby.folder().join("backups");
+    let backup = dobby.command(&["backup", "-"]).stdout;
+    let later = |day: u32| format!("dobby-2027010{day}-120000.sqlite3");
+    for day in 1..=5 {
+        std::fs::write(folder.join(later(day)), &backup).unwrap();
+    }
+    assert!(dobby.command(&["backup"]).status.success());
+    assert!(folder.join("dobby-20261226-120000.sqlite3").exists());
+
+    // The same for the copy of what was there before a restore.
+    dobby.set_time("2026-12-26T13:00:00Z");
+    let restored = dobby.command(&["restore", &later(1)]);
+    assert!(restored.status.success(), "{}", said(&restored));
+    assert!(folder.join("dobby-20261226-130000.sqlite3").exists());
+    assert!((1..=5).all(|day| folder.join(later(day)).exists()));
+}
+
+#[test]
+fn a_backup_that_another_command_is_writing_is_left_alone() {
+    let dobby = dobby("");
+    set_zone(&dobby, "Europe/Vienna");
+    let folder = dobby.folder().join("backups");
+    std::fs::create_dir_all(&folder).unwrap();
+    let half = folder.join("dobby-20261226-110000.sqlite3.part");
+    std::fs::write(&half, "half of it").unwrap();
+    let writing = std::fs::File::create(dobby.folder().join("backup.lock")).unwrap();
+    writing.lock_shared().unwrap();
+    assert!(dobby.command(&["backup"]).status.success(), "two at once are fine");
+    assert!(half.exists());
+    drop(writing);
+    dobby.set_time("2026-12-26T13:00:00Z");
+    assert!(dobby.command(&["backup"]).status.success());
+    assert!(!half.exists());
+}
+
+#[test]
+fn restore_gives_up_the_current_data_only_when_it_is_damaged() {
+    let dobby = dobby("");
+    set_zone(&dobby, "Europe/Vienna");
+    assert!(dobby.command(&["backup"]).status.success());
+    let restore = ["restore", "dobby-20261226-120000.sqlite3"];
+    let whole = std::fs::read(dobby.database()).unwrap();
+    let mut newer = whole.clone();
+    // Where SQLite keeps the number of the schema.
+    newer[60..64].copy_from_slice(&[0, 0, 1, 0]);
+    std::fs::write(dobby.database(), newer).unwrap();
+    let refused = dobby.command(&restore);
+    assert!(!refused.status.success());
+    let text = said(&refused);
+    assert!(text.contains("newer Dobby") && !text.contains("--discard-current"), "{text}");
+
+    let damaged = "not a database ".repeat(500);
+    std::fs::write(dobby.database(), &damaged).unwrap();
+    let refused = dobby.command(&restore);
+    assert!(!refused.status.success() && said(&refused).contains("--discard-current"));
+    assert_eq!(std::fs::read(dobby.database()).unwrap(), damaged.as_bytes());
+    let restored = dobby.command(&[restore[0], "--discard-current", restore[1]]);
+    assert!(restored.status.success(), "{}", said(&restored));
+    assert_eq!(zone(&dobby).as_deref(), Some("Europe/Vienna"));
+}
+
+#[test]
+fn after_a_restore_summaries_wait_until_their_messages_were_compared() {
+    let mut dobby = dobby("");
+    let now = "2026-12-26T12:00:00Z".parse().unwrap();
+    let unchecked = |dobby: &DobbyProcess| {
+        with_store(dobby, async |store| store.messages().unchecked_places().await.unwrap().len())
+    };
+    with_store(&dobby, async |store| {
+        let channel = TestApp::CHANNEL;
+        store.channels().remember([channel].into(), UserId::new(1), now).await.unwrap();
+        let message = TestApp::posted(1, "made up");
+        let source = (message.at.message, Fingerprint::of(&message));
+        store.messages().save(vec![message], now).await.unwrap();
+        store.add_summary_from(channel, vec![source]).await.unwrap();
+    });
+    assert!(dobby.command(&["backup"]).status.success());
+    dobby.set_time("2026-12-26T13:00:00Z");
+    let restored = dobby.command(&["restore", "dobby-20261226-120000.sqlite3"]);
+    assert!(restored.status.success(), "{}", said(&restored));
+    assert_eq!(unchecked(&dobby), 0, "or this test shows nothing");
+    dobby.start();
+    assert!(dobby.stop().success());
+    // What people deleted since the backup would show again without this.
+    assert_eq!(unchecked(&dobby), 1);
 }
