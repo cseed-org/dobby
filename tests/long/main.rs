@@ -122,14 +122,16 @@ impl Club {
         for person in self.officers {
             let mut seen = discord.seen_by(person, discord.dm(person));
             seen.reverse();
-            let open = seen.iter().find_map(|message| {
+            let open = seen.iter().enumerate().find_map(|(at, message)| {
                 let mut labels = message.buttons.iter();
-                Some((message, labels.find(|label| label.starts_with("Accept"))?))
+                Some((at, message, labels.find(|label| label.starts_with("Accept"))?))
             });
-            if let Some((message, label)) = open {
+            if let Some((at, message, label)) = open {
                 let (_, number) = label.split_once(' ').unwrap();
                 let task = format!("{number} **");
-                let (_, title) = message.text.split_once(&task).unwrap();
+                // A long list comes in several messages, with the buttons on the last.
+                let mut parts = seen[at..].iter().map(|part| part.text.split_once(&task));
+                let (_, title) = parts.find_map(|part| part).unwrap();
                 let (title, _) = title.split_once("**").unwrap();
                 self.waiting.remove(title);
                 let pressed = discord.press(person, message.at.message, label);
