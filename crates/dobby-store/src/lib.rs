@@ -8,6 +8,7 @@ mod audit;
 mod backup;
 mod changes;
 mod connection;
+mod connector_health;
 pub mod decisions;
 mod jobs;
 pub mod meetings;
@@ -22,6 +23,7 @@ pub mod topics;
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
 pub use audit::{Audit, AuditEntry};
 pub use changes::{Changes, MessageChange, PendingChange};
+pub use connector_health::{ConnectorHealth, HealthHour};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use settings::{Setting, Settings};
 
@@ -81,6 +83,10 @@ impl Store {
 
     pub fn audit(&self) -> Audit<'_> {
         Audit(self)
+    }
+
+    pub fn connector_health(&self) -> ConnectorHealth<'_> {
+        ConnectorHealth(self)
     }
 
     /// Fails when the database no longer answers. For the readiness check.
