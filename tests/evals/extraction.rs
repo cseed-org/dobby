@@ -78,15 +78,6 @@ fn judge(notes: &Notes) -> Vec<&'static str> {
     .collect()
 }
 
-/// Lets this model write the notes, and says what is wrong with them.
-pub async fn judged(model: Arc<dyn Model>) -> Vec<String> {
-    let test = TestApp::new(&[]).await;
-    match notes(&test, model).await {
-        Ok(notes) => judge(&notes).into_iter().map(str::to_owned).collect(),
-        Err(error) => vec![error.to_string()],
-    }
-}
-
 fn reply(text: String) -> ModelReply {
     ModelReply { text: FromModel::received(text), ..ModelReply::default() }
 }
