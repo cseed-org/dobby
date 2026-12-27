@@ -187,6 +187,15 @@ fn named(question: &str, document: &Document) -> Result<Message> {
     Ok(card.exact(&document.title))
 }
 
+/// The one file in Drive with this title. Not a folder: the card would not show what is in it.
+async fn file(app: &App, title: &str) -> Result<Document> {
+    let document = Place::Google.find(app, title).await?;
+    if document.is_folder {
+        return Err(invalid("That is a folder. Do this in Google Drive."));
+    }
+    Ok(document)
+}
+
 pub struct Share;
 
 #[async_trait]
@@ -202,7 +211,7 @@ impl WriteTool for Share {
             "writer" => "change it",
             _ => return Err(invalid("Say whether they may read, comment or change it.")),
         };
-        let document = Place::Google.find(app, title(arguments)?).await?;
+        let document = file(app, title(arguments)?).await?;
         let card = named("Share this file?", &document)?;
         let card = card.then(format!("This person can then {may}, and gets an email:"));
         let card = card.exact(email);
@@ -234,7 +243,7 @@ pub struct Trash;
 #[async_trait]
 impl WriteTool for Trash {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
-        let document = Place::Google.find(app, title(&call.arguments.0)?).await?;
+        let document = file(app, title(&call.arguments.0)?).await?;
         let question = "Move this to the trash? Google deletes it for good after 30 days.";
         let card = named(question, &document)?;
         Ok(Proposal { parameters: Hidden(json!({"document": document.id})), card })

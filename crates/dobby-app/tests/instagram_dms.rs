@@ -412,3 +412,42 @@ async fn what_outsiders_write_is_not_kept_and_not_given_to_the_model() {
     assert!(holds("id-maya"), "the copy has the relay's table");
     assert!(!holds("collab") && !holds("Instagram DM: @"));
 }
+
+#[tokio::test]
+async fn what_a_run_did_not_reach_is_passed_on_by_the_next_one() {
+    let world = world().await;
+    let entry = |n: u32| conversation(&format!("c{n}"), &format!("12:00:{n:02}"));
+    let page = |from: u32, to: u32| (from..=to).rev().map(entry).collect::<Vec<_>>();
+    let messages = |n: u32| {
+        let time = format!("12:00:{n:02}");
+        list(vec![dm(&format!("m{n}"), &time, &format!("p{n}"), &format!("Hello {n}."))])
+    };
+    let mut first = list(page(6, 25));
+    first["paging"] = json!({"next": "more", "cursors": {"after": "two"}});
+    // Instagram stops answering after ten of the 25.
+    let mut answers = vec![first, list(page(1, 5)), account()];
+    answers.extend((1..=10).map(messages));
+    world.poll(answers).await;
+    let mut answers = vec![list(page(6, 25)), account()];
+    answers.extend((11..=25).map(messages));
+    world.poll(answers).await;
+    for n in 1..=25 {
+        assert_eq!(world.shown(&format!("Hello {n}.")), 1, "{n}");
+    }
+}
+
+#[tokio::test]
+async fn a_relay_that_is_off_sends_nothing_and_still_forgets() {
+    let (world, thread) = World::with_thread().await;
+    let proposed = world.propose(thread, "Hi").await.unwrap();
+    world.test.app.set_dm_relay(None, TestApp::OFFICER).await.unwrap();
+    assert_eq!(world.confirm(proposed).await.0, ActionState::Failed);
+    let told = world.write(thread, "Hi", |_| {}).await.unwrap();
+    assert!(told.contains("Nothing was sent. The Instagram relay is off"), "{told}");
+    assert_eq!(world.sent_to_instagram().len(), 0);
+    let dms = world.test.app.services.store.dms();
+    assert!(dms.conversation("c1").await.unwrap().is_some());
+    world.test.clock.advance(SignedDuration::from_hours(91 * 24));
+    world.poll(vec![]).await;
+    assert_eq!(dms.conversation("c1").await.unwrap(), None);
+}

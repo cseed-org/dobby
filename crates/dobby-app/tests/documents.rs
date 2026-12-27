@@ -211,3 +211,17 @@ async fn a_file_goes_to_the_trash_only_once_confirmed() {
     let refused = test.app.propose("trash_document", member, json!({"title": "Plan"})).await;
     assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotAllowed);
 }
+
+#[tokio::test]
+async fn a_folder_is_neither_shared_nor_trashed() {
+    let folder = || files(&[("d1", "Sponsors", "application/vnd.google-apps.folder")]);
+    let share = json!({"title": "Sponsors", "email": "ada@example.org", "role": "writer"});
+    for (tool, arguments) in
+        [("trash_document", json!({"title": "Sponsors"})), ("share_document", share)]
+    {
+        let test = world(GOOGLE, [folder()]).await;
+        let error = propose(&test, tool, arguments).await.unwrap_err();
+        assert!(error.user_text().contains("That is a folder"), "{tool}");
+        assert_eq!(last_call(&test).0, drive::FIND);
+    }
+}

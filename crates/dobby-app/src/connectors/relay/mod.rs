@@ -148,10 +148,11 @@ struct Poll;
 #[async_trait]
 impl JobHandler for Poll {
     async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
+        // Also while it is off: what is stored about people still has to go.
+        app.services.store.dms().tidy(app.now()).await?;
         let Some(relay) = app.services.store.settings().get(&SETTING).await?.flatten() else {
             return Ok(());
         };
-        app.services.store.dms().tidy(app.now()).await?;
         let work = tokio::time::timeout(TIME_LIMIT, incoming::pass_on(app, relay));
         work.await.unwrap_or(Err(Error::new(ErrorKind::Timeout, "passing on Instagram DMs")))
     }

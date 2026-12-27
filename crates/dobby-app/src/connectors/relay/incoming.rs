@@ -62,7 +62,9 @@ pub(super) async fn pass_on(app: &App, relay: RelayTo) -> Result<()> {
         return Err(unreadable());
     }
     let mut result = Ok(());
-    for conversation in conversations {
+    // The oldest first: what a time limit leaves for next time is then in front of all that is known,
+    // where `changed` looks.
+    for conversation in conversations.into_iter().rev() {
         // One that fails is tried again next time and does not stop the others.
         if let Err(error) = pass_on_one(app, relay, &conversation, &ours).await {
             tracing::warn!(%error, "an Instagram conversation was not passed on");

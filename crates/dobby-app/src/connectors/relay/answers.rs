@@ -40,6 +40,13 @@ async fn answerable(app: &App, thread: ChannelId) -> Result<(DmThread, String)> 
     if !known.is_open {
         return Err(refuse(ErrorKind::Conflict, "This conversation is closed."));
     }
+    if app.dm_relay().await?.is_none() {
+        // Dobby would not notice that they wrote again.
+        return Err(refuse(
+            ErrorKind::Conflict,
+            "The Instagram relay is off, so Dobby can't answer.",
+        ));
+    }
     let (Some(person), Some(at)) = (known.participant.clone(), known.last_inbound_at) else {
         return Err(refuse(ErrorKind::Conflict, "Dobby doesn't know who to answer here."));
     };

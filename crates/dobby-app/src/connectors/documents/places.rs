@@ -19,6 +19,7 @@ const SHOWN: usize = 10;
 /// Enough to notice that a title is not unique.
 const LOOKED_AT: usize = 50;
 const GOOGLE_DOC: &str = "application/vnd.google-apps.document";
+const FOLDER: &str = "application/vnd.google-apps.folder";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -32,6 +33,8 @@ pub struct Document {
     pub title: String,
     /// A Google Doc, not another kind of file. Always true in Notion.
     pub has_text: bool,
+    /// Whatever happens to a folder happens to everything in it.
+    pub is_folder: bool,
 }
 
 impl Place {
@@ -116,7 +119,8 @@ impl Place {
         };
         let title: String = title;
         let title = if title.trim().is_empty() { "Untitled".to_owned() } else { title };
-        Some(Document { place: self, id, title, has_text })
+        let is_folder = self == Self::Google && item["mimeType"] == FOLDER;
+        Some(Document { place: self, id, title, has_text, is_folder })
     }
 }
 
