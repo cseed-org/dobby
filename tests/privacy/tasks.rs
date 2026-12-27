@@ -2,26 +2,28 @@
 //! else's tasks, and the digest tells only what all its readers can see.
 
 use dobby_app::{
+    command::Answer,
     features,
-    features::{
-        digest::DigestPlan,
-        tasks::{MeetingTasks, NotedTask, Outcome, propose_from_notes},
-    },
+    features::digest::DigestPlan,
     jobs::{JobRunner, Runner},
+    router::{Plan, Request, RequestKind},
 };
 use dobby_core::{
     clock::Clock,
-    ids::{ChannelId, MessageId, UserId},
-    ports::discord::{ChannelInfo, ChannelPlace, Destination, Member, MessageRef, PostedMessage},
+    ids::{ChannelId, GuildId, MessageId, UserId},
+    output::Visibility,
+    ports::discord::{ChannelInfo, Destination, Member, MessageRef, PostedMessage},
     schedule::Weekday,
     visibility::{ChannelAccess, Place},
 };
-use dobby_store::{
-    DecisionStatus, Fingerprint, NewClaim, NewDecision, NewTopic, meetings::NewMeeting,
-};
+use dobby_store::{DecisionStatus, Fingerprint, NewClaim, NewDecision, NewTopic};
 use dobby_testkit::TestApp;
 use jiff::{ToSpan, civil::time};
 use std::time::Duration;
+use twilight_model::{
+    application::interaction::application_command::{CommandDataOption, CommandOptionValue},
+    id::Id,
+};
 
 const SECRET: ChannelId = ChannelId::new(31);
 const READER: UserId = UserId::new(5);
@@ -64,30 +66,35 @@ async fn a_task_reaches_its_owner_and_no_one_else() {
     work(&test).await;
 
     let organizer = TestApp::OFFICER;
-    let place = ChannelPlace { id: SECRET, parent: None };
-    let (title, target, now) = ("Weekly".into(), None, app.now());
-    let (started_at, ends_at) = (now, now);
-    let weekly = NewMeeting { organizer, place: Some(place), title, target, started_at, ends_at };
-    let meeting = store.meetings().open(weekly);
-    let noted = |title: &str, owner| NotedTask {
-        title: title.into(),
-        owner: Some(owner),
-        due: Some("2026-12-29".parse().unwrap()),
-        event: None,
-        sources: vec![],
+    let add = async |title: &str, owner: UserId| {
+        let option = |name: &str, value| CommandDataOption { name: name.into(), value };
+        let text = |text: &str| CommandOptionValue::String(text.into());
+        let options = vec![
+            option("title", text(title)),
+            option("due", text("2026-12-29")),
+            option("owner", CommandOptionValue::User(Id::new(owner.get()))),
+        ];
+        let options = vec![option("new", CommandOptionValue::SubCommand(options))];
+        let request = Request {
+            user: organizer,
+            roles: Some([TestApp::OFFICER_ROLE].into()),
+            channel: SECRET,
+            parent: None,
+            guild: Some(GuildId::new(9)),
+            kind: RequestKind::Command { name: "task".into(), options, resolved: None },
+        };
+        let Plan::Reply(Visibility::Private, run) = app.plan(request).await else {
+            panic!("the reply is not private")
+        };
+        match run.run(app).await {
+            Answer::Message(message) | Answer::Private(message) => message.text(),
+            Answer::Handled => panic!("a command always replies"),
+        }
     };
-    let found = MeetingTasks {
-        meeting: meeting.await.unwrap().unwrap(),
-        organizer,
-        place: Some(ChannelPlace { id: SECRET, parent: Some(SECRET) }),
-        remembered_since: None,
-        tasks: vec![noted("zanzibar", organizer), noted("quokka", TestApp::STRANGER)],
-    };
-    let outcomes = propose_from_notes(app, found).await.unwrap();
-    assert!(matches!(outcomes[..], [Outcome::Offered(_), Outcome::Refused(_)]));
-    let waiting = store.tasks().list(organizer, app.now()).await.unwrap().waiting;
-    let today = "2026-12-26".parse().unwrap();
-    store.tasks().answer(waiting[0].key, organizer, true, today, app.now()).await.unwrap();
+    let own = add("zanzibar", organizer).await;
+    assert!(own.starts_with("Yours: #1 **zanzibar**"), "{own}");
+    let refused = add("quokka", TestApp::STRANGER).await;
+    assert!(refused.contains("Only officers can have tasks."), "{refused}");
 
     for _ in 0..24 * 5 {
         test.clock.set(test.clock.now() + 1.hour());

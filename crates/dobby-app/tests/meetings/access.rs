@@ -179,6 +179,12 @@ async fn a_draft_that_was_asked_for_openly_is_restricted_when_the_channel_closes
     assert!(!first.restricted);
     later(&test, 5).await;
     assert_eq!(asked().await, first, "nothing changed");
+    // Nobody can tell now. The draft may be there already, so it waits.
+    let known = test.dashboard.edit(|state| state.meeting_notes.len());
+    test.dashboard.fail_next(ErrorKind::Unavailable);
+    later(&test, 5).await;
+    assert_eq!(asked().await, first, "no second draft");
+    assert_eq!(test.dashboard.edit(|state| state.meeting_notes.len()), known);
     // An officer who can't read there.
     let other = FakeDashboard::officer("2", UserId::new(102));
     test.dashboard.edit(|state| state.officers.push(other));

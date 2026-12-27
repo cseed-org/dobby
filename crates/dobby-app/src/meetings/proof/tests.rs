@@ -136,8 +136,41 @@ fn a_quote_is_read_with_its_whole_sentence() {
         ),
         ("Not that. Book it. Ok", "that. book", "Not that. Book it."),
         ("Not here. Ok", "elsewhere", "Not here. Ok"),
+        ("book the gym? no, too expensive", "book the gym", "book the gym? no, too expensive"),
+        (
+            "We will not ask Dr. Lee to book the gym",
+            "Lee to book the gym",
+            "We will not ask Dr. Lee to book the gym",
+        ),
+        (
+            "Not on Fri. or Sept. 4 (vs. 5) book it. Ok",
+            "book it",
+            "Not on Fri. or Sept. 4 (vs. 5) book it.",
+        ),
     ] {
         assert_eq!(sentences(text, quote), whole, "{text}");
+    }
+}
+
+#[test]
+fn what_stands_under_a_heading_is_read_with_it() {
+    let heading = "We are not doing these this year:";
+    for (text, quote, whole) in [
+        ("{}\n- book the gym\n- rent the hall", "book the gym", "{} - book the gym"),
+        ("{}\n- book the gym\n- rent the hall", "rent the hall", "{} - rent the hall"),
+        ("{}\n\n- book the gym", "book the gym", "{} - book the gym"),
+        ("Ok. **{}**\n\nBook the gym. Bye", "book the gym", "**{}** Book the gym."),
+        ("{}\n- venues:\n  - book the gym", "book the gym", "{} - venues: - book the gym"),
+        // Another heading, and what stands beside one.
+        (
+            "{}\n- a bus\n\nThis we do:\n- book the gym",
+            "book the gym",
+            "This we do: - book the gym",
+        ),
+        ("- never:\n  - a bus\n- book the gym", "book the gym", "- book the gym"),
+    ] {
+        let [text, whole] = [text, whole].map(|it| it.replace("{}", heading));
+        assert_eq!(sentences(&text, quote), whole, "{text}");
     }
 }
 
@@ -172,12 +205,15 @@ fn weekdays_and_months_are_compared_like_numbers() {
         ("People may march, and they sat in the sun", "they can walk"),
         ("The second one is monthly", "it is"),
         ("They sat there", "on Sun"),
+        ("May need a bigger room", "we could need a bigger room"),
     ] {
         assert!(has_days_of(text, proof), "{text} | {proof}");
     }
     for (text, proof) in [
         ("It moves to Friday", "it moves to thursday"),
         ("On May 4", "on june 4"),
+        ("May 4 is the day", "june 4 is the day"),
+        ("Moves to May", "it moves"),
         ("In december", "later"),
     ] {
         assert!(!has_days_of(text, proof), "{text} | {proof}");

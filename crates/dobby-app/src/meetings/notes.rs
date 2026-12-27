@@ -293,6 +293,19 @@ fn check(
     let writers: Vec<_> =
         cited.iter().filter_map(|index| pieces[*index].speaker.as_ref()).collect();
     let everyone: Vec<_> = speakers.iter().map(|(name, _)| *name).collect();
+    let short = |text: Option<String>| {
+        let text = one_line(&text?);
+        (!text.is_empty() && text.chars().count() <= MAX_NAME_CHARS).then_some(text)
+    };
+    // It can have been named much earlier than what is said about it.
+    let named = |about: &String| {
+        pieces.iter().any(|piece| has_words(&normal(piece.text.expose()), &normal(about)))
+    };
+    let about = item.about.into_iter().filter_map(|name| short(Some(name)).filter(named));
+    let about: Vec<String> = about.collect();
+    // Somebody can be called April, and an event the March mixer.
+    let names = writers.iter().map(|name| name.expose()).chain(about.iter().map(String::as_str));
+    let days = std::iter::once(&*proof).chain(names).collect::<Vec<_>>().join("\n");
     // The model may quote "book the gym" from "don't book the gym".
     let said: Vec<_> =
         item.sources.iter().filter_map(|quote| sentence(sources, pieces, quote)).collect();
@@ -301,8 +314,7 @@ fn check(
         // It may say the opposite. Their own words can't.
         in_their_words(&said, speakers)
     } else if has_numbers_of(&text, &proof)
-        // Somebody can be called April.
-        && has_days_of(&text, &writers.iter().fold(proof.clone(), |all, it| all + " " + it.expose()))
+        && has_days_of(&text, &days)
         && !names_another(&text, &proof, &writers, &everyone)
     {
         (text, false)
@@ -312,10 +324,6 @@ fn check(
     // The "not" can be in what is missing.
     let status = if is_cut { Status::Unclear } else { item.status };
     let is_task = item.kind == Kind::Task;
-    let short = |text: Option<String>| {
-        let text = one_line(&text?);
-        (!text.is_empty() && text.chars().count() <= MAX_NAME_CHARS).then_some(text)
-    };
     let is_named =
         |text: &Option<String>| text.as_deref().is_some_and(|it| !one_line(it).is_empty());
     let (has_owner, has_due) = (is_named(&item.owner), is_named(&item.due));
@@ -331,12 +339,7 @@ fn check(
     let mut unsure = Vec::new();
     unsure.extend((is_task && has_owner && owner.is_none()).then_some("owner"));
     unsure.extend((is_task && has_due && due.is_none()).then_some("date"));
-    // It can have been named much earlier than what is said about it.
-    let named = |about: &String| {
-        pieces.iter().any(|piece| has_words(&normal(piece.text.expose()), &normal(about)))
-    };
-    let about = item.about.into_iter().filter_map(|name| short(Some(name)).filter(named));
-    let about = about.map(|name| About { called: Some(name), topic: None }).collect();
+    let about = about.into_iter().map(|name| About { called: Some(name), topic: None }).collect();
     let pieces = cited.into_iter().map(|index| start + index).collect();
     Some(Item { kind: item.kind, status, text, is_quoted, about, owner, due, unsure, pieces })
 }

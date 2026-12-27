@@ -1,7 +1,5 @@
 //! Tasks: `/task`, offering one to someone, and answering. A task counts only once its owner accepted
 //! it, and that is also what allows reminders about it, see [`reminders`](super::reminders).
-//!
-//! The meetings lane proposes what it found in notes with [`propose_from_notes`].
 
 mod buttons;
 mod offers;
@@ -9,7 +7,6 @@ mod propose;
 mod rules;
 pub(super) mod text;
 
-pub use propose::{MeetingTasks, NotedTask, Outcome, propose_from_notes};
 pub(super) use rules::read_date;
 pub use rules::{NameMatch, match_name};
 pub(crate) use text::plain;
