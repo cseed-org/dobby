@@ -246,8 +246,8 @@ fn not_all_officers(outsiders: Outsiders) -> Finding {
     const OWNER: &str = "the server's owner has no officer role";
     const ADMINISTRATORS: &str = "a role with the Administrator permission isn't an officer role";
     const FOR_OWNER: &str = "give the owner an officer role in Discord";
-    const FOR_ADMINISTRATORS: &str =
-        "make that role Officer or higher on Dobby's page, or take the permission from it";
+    const FOR_ADMINISTRATORS: &str = "take the permission from that role, or make it Officer or higher on Dobby's page, which gives \
+         everyone who has it officer access in Dobby";
     let (who, fix) = match outsiders {
         Outsiders { owner: true, administrators: true } => (
             format!("{OWNER}, and {ADMINISTRATORS}"),

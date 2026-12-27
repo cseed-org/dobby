@@ -118,9 +118,9 @@ impl App {
             && !self.only_officers_see(channel).await?
         {
             return Err(Error::new(ErrorKind::NotAllowed, "choosing the approvals channel").told(
-                "Not everyone who can read that channel is an officer. Choose one for officers only. If it \
-                 is one, check the server's owner and administrators: they see every channel, so they need \
-                 an officer role too.",
+                "Not everyone who can read that channel is an officer. Choose one for officers only. The \
+                 server's owner and administrators see every channel: the owner needs an officer role, and \
+                 each role with Administrator must itself be an officer role.",
             ));
         }
         if let Some(channel) = channel

@@ -253,6 +253,8 @@ async fn it_says_which_kind_of_person_sees_every_channel_without_being_an_office
         for kind in [owner, administrators] {
             assert_eq!(line.contains(kind), says.contains(&kind), "{line}");
         }
+        let warned = line.contains("gives everyone who has it officer access");
+        assert_eq!(warned, says.contains(&administrators), "{line}");
         assert!(!line.to_lowercase().contains("synthetic") && !line.contains("77"), "{line}");
     }
 }

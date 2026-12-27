@@ -278,8 +278,9 @@ fn roles(current: &Current) -> Markup {
             }
         }
         p class="quiet" {
-            "Give the server's owner an officer role, and make each role with the Administrator permission Officer \
-             or higher. They see every channel, so otherwise none counts as for officers only."
+            "The server's owner and administrators see every channel. For any channel to count as for officers \
+             only, give the owner an officer role. Take the Administrator permission from each role that isn't \
+             for officers, or make the role Officer or higher: everyone who has it then gets officer access."
         }
     }
 }
