@@ -73,7 +73,7 @@ impl DashboardState {
             return Err(refuse(ErrorKind::InvalidInput));
         }
         match self.keys.get(&(by.officer(), by.key().to_owned())) {
-            Some((known, id)) if known == what || !id.is_empty() => Ok(Some(id.clone())),
+            Some((known, id)) if known == what => Ok(Some(id.clone())),
             Some(_) => Err(refuse(ErrorKind::Conflict)),
             None => Ok(None),
         }
