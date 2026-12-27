@@ -8,6 +8,11 @@ use serde_json::Value;
 /// The club's OpenAI-compatible model endpoint.
 #[async_trait]
 pub trait Model: Send + Sync {
+    /// Fails with the reason if [`complete`](Self::complete) would send nothing now.
+    fn ready(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// One completion. The endpoint sleeps when idle, so the first call can take minutes; callers
     /// show something useful meanwhile. `ErrorKind::Unavailable` means the model can't be used now.
     async fn complete(&self, request: &ModelRequest) -> Result<ModelReply>;
@@ -63,6 +68,7 @@ pub struct ToolDefinition {
 /// `RedactionScope`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelReply {
+    /// Empty if the model said nothing: it is awake, but that answer is no use.
     pub text: FromModel,
     pub tool_calls: Vec<ModelToolCall>,
     /// The answer stopped at `max_tokens`.
