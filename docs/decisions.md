@@ -96,7 +96,26 @@ The rule doesn't cover:
 **Chosen:** process memory that can't be swapped, instead of a memory-backed folder.
 
 - Raspberry Pi OS moves idle memory to disk by default, and that includes such a folder.
+- The speech libraries make copies of the audio that Dobby can't find, so the process locks all of its memory. It overwrites
+  its own copies when they are done, and the system clears the rest when the process ends, after each recording.
 - `doctor` fails when swap is on a disk.
+
+## Speech to text: Parakeet through sherpa-onnx, inside Dobby
+
+**Chosen:** `dobby-transcribe`, a program of our own with sherpa-onnx, Silero VAD and NVIDIA's Parakeet TDT 0.6b v2 in its int8
+form. No separate transcription server.
+
+- Measured on the club's Raspberry Pi 5 with ten minutes of a public meeting and one microphone on the table: v2 takes 9 seconds
+  for a minute of speech with two threads, uses 1.3 GB, and gets 28 of 100 words wrong. Where one person speaks alone it is 10.
+- v3 gets 2 to 3 words fewer wrong in a quiet room, but invents 16 to 21 words a minute when only a crowd in the background
+  talks. v2 invents 3 to 7. They look like real sentences, so v2 is the default. This was measured on GitHub's computers.
+- Moonshine base and Whisper base get more than 40 of 100 words wrong.
+- In a loud crowd (5 dB below the speaker) half of the words are wrong with either. Removing the noise first makes it worse.
+- A third thread saves one second in nine, and the officer dashboard runs on the same computer. So it gets two.
+- Telling speakers apart took 12 seconds for each minute and gave 22 of 100 words to the wrong person or nobody. Left out.
+- Silero alone doesn't end a stretch while people talk on, and hardly ever in a crowd, so Dobby's own code makes the cuts.
+
+**Reopen when** (proposed) a much better model runs at this speed on a Raspberry Pi.
 
 ## The organizer announces the recording
 

@@ -10,6 +10,7 @@ mod budget;
 mod deliver;
 mod notes;
 mod proof;
+pub mod transcriber;
 mod transcript;
 mod work;
 

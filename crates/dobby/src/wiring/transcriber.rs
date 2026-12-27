@@ -1,20 +1,14 @@
 use crate::config::Config;
-use async_trait::async_trait;
-use dobby_core::{
-    Error, Result,
-    ports::transcriber::{Transcriber, TranscriptionSession},
-};
+use dobby_app::meetings::transcriber::{Limits, ProcessTranscriber};
+use dobby_core::{Error, ErrorKind, Result, ports::transcriber::Transcriber};
 use std::sync::Arc;
 
-pub fn connect(_: &Config) -> Result<Arc<dyn Transcriber>> {
-    Ok(Arc::new(NotBuilt))
-}
-
-struct NotBuilt;
-
-#[async_trait]
-impl Transcriber for NotBuilt {
-    async fn start(&self) -> Result<Box<dyn TranscriptionSession>> {
-        Err(Error::not_built("speech to text"))
-    }
+/// Starts nothing yet: without the model, starting a recording says so.
+pub fn connect(config: &Config) -> Result<Arc<dyn Transcriber>> {
+    let dobby = std::env::current_exe().map_err(|error| {
+        Error::new(ErrorKind::Internal, "finding dobby-transcribe").caused_by(error)
+    })?;
+    let program = dobby.with_file_name("dobby-transcribe");
+    let model = config.data_dir.join("speech");
+    Ok(Arc::new(ProcessTranscriber::new(program, model, Limits::default())))
 }

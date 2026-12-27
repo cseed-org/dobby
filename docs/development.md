@@ -38,6 +38,21 @@ when a simulated setting is on.
   is built. Then the test asks you to take the gap off the list, which has to be empty for 1.0.
 - [Testing](testing.md#try-the-real-model) says how to try the cases on the real model, or to talk to it in the terminal.
 
+### Speech to text
+
+`dobby-transcribe` has the speech libraries only with its feature `speech`. Everything else is tested with a made-up model,
+`crates/dobby-transcribe/examples/pretend.rs`. For the real one you need Linux, a C++ compiler, 1.5 GB of free memory and about
+1.2 GB of disk:
+
+```sh
+scripts/speech.sh /tmp/speech
+export SHERPA_ONNX_ARCHIVE_DIR=/tmp/speech/libs DOBBY_SPEECH_MODEL=/tmp/speech/model
+sudo prlimit --memlock=unlimited:unlimited --pid $$
+cargo test -p dobby-transcribe --features speech --test speech
+```
+
+To update sherpa-onnx, change its version and checksums in `Cargo.toml`, `Dockerfile` and `scripts/speech.sh`.
+
 To try Dobby in Discord, use your own test server and a separate bot token, never the club's.
 
 ## Workflows

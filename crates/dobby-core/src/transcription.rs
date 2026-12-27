@@ -2,25 +2,42 @@
 //!
 //! On stdin: one line of JSON, a [`Start`], then audio frames. A frame is its length in bytes
 //! (`u32`, little-endian) and that many bytes of 16 kHz mono signed 16-bit little-endian samples. A
-//! frame of length 0 ends the recording. On stdout: one [`Event`] per line, ending with `done` or
-//! `failed`. Transcript text goes nowhere else: stderr holds only fixed messages.
+//! frame of length 0 ends the recording, and [`STILL_HERE`] in place of a length only says that Dobby
+//! lives: without a frame for [`MAX_QUIET`] the process ends. On stdout: one [`Event`] per line, ending
+//! with `done` or `failed`. Text goes nowhere else, and stderr is closed.
 
 use crate::{Error, ErrorKind, Result, Sensitive};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const SAMPLE_RATE: u32 = 16_000;
 /// 30 seconds, the longest piece the speech model takes.
 pub const MAX_FRAME_BYTES: usize = 30 * SAMPLE_RATE as usize * 2;
+pub const STILL_HERE: u32 = u32::MAX;
+pub const MAX_QUIET: Duration = Duration::from_mins(5);
+/// The files in the folder of the model. All but the last are Parakeet's.
+pub const MODEL_FILES: [&str; 6] = [
+    "encoder.int8.onnx",
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+    "encoder.int8.weights",
+    "silero_vad.onnx",
+];
+/// The text is late when it lacks more than this much of what was heard.
+const LATE_MS: u64 = 3 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {
     pub version: u32,
+    /// The folder with [`MODEL_FILES`].
+    pub model: String,
 }
 
-impl Default for Start {
-    fn default() -> Self {
-        Self { version: PROTOCOL_VERSION }
+impl Start {
+    pub fn new(model: impl Into<String>) -> Self {
+        Self { version: PROTOCOL_VERSION, model: model.into() }
     }
 }
 
@@ -30,6 +47,12 @@ pub enum Event {
     /// The model is loaded; audio may follow.
     Ready,
     Segment(Segment),
+    /// Comes at least once for each frame of audio. All that was said before `done_ms` has been sent,
+    /// and all audio before `heard_ms` has been looked at.
+    Progress {
+        done_ms: u64,
+        heard_ms: u64,
+    },
     Done,
     Failed {
         reason: FailureReason,
@@ -45,12 +68,53 @@ pub struct Segment {
     pub text: Sensitive,
 }
 
+/// A part of the transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Passage {
+    Speech(Segment),
+    /// Nobody knows what was said here: it was not recorded, or its audio was lost.
+    Gap {
+        start_ms: u64,
+        end_ms: u64,
+    },
+}
+
+impl Passage {
+    pub fn start_ms(&self) -> u64 {
+        match self {
+            Self::Speech(segment) => segment.start_ms,
+            Self::Gap { start_ms, .. } => *start_ms,
+        }
+    }
+}
+
+/// How far the text of a recording is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// What is new since the last time, in order.
+    pub passages: Vec<Passage>,
+    /// Everything before this moment is text.
+    pub done_ms: u64,
+    pub heard_ms: u64,
+}
+
+impl Progress {
+    /// Whether the text is minutes late. Nothing is lost then, it only takes longer.
+    pub fn is_behind(&self) -> bool {
+        self.heard_ms.saturating_sub(self.done_ms) > LATE_MS
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureReason {
     NotBuilt,
     BadInput,
     ModelMissing,
+    /// The system doesn't let the process keep its memory off the disk.
+    MemoryNotLocked,
+    /// The process used more memory than it may, or the computer has none left.
+    MemoryFull,
     Internal,
 }
 
@@ -100,6 +164,8 @@ mod tests {
         assert_eq!(line, r#"{"event":"segment","start_ms":0,"end_ms":900,"text":"two\nlines"}"#);
         assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
         assert!(!format!("{event:?}").contains("lines"));
+        let progress = serde_json::to_string(&Event::Progress { done_ms: 5, heard_ms: 6 }).unwrap();
+        assert_eq!(progress, r#"{"event":"progress","done_ms":5,"heard_ms":6}"#);
         let failed = Event::Failed { reason: FailureReason::NotBuilt };
         assert_eq!(
             serde_json::to_string(&failed).unwrap(),
@@ -112,6 +178,14 @@ mod tests {
         assert_eq!(frame_length(frame_header(&[0; 4]).unwrap()).unwrap(), 4);
         assert_eq!(frame_length([0; 4]).unwrap(), 0);
         assert!(frame_header(&[0; 3]).is_err());
-        assert!(frame_length(u32::MAX.to_le_bytes()).is_err());
+        assert!(frame_length(STILL_HERE.to_le_bytes()).is_err());
+    }
+
+    #[test]
+    fn the_text_is_behind_when_it_lacks_minutes() {
+        let at = |done_ms, heard_ms| Progress { done_ms, heard_ms, ..Progress::default() };
+        assert!(!at(0, LATE_MS).is_behind());
+        assert!(at(0, LATE_MS + 1).is_behind());
+        assert!(!at(5, 0).is_behind());
     }
 }

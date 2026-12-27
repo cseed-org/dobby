@@ -84,7 +84,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Dobby sends no DM by itself from 21:00 to 9:00, and offers a task only once | `tasks.rs` in `tests/e2e` |
 | DMs are only about the person's own reminders, requests and onboarding | `tasks.rs`, `dashboard.rs`, and `dashboard.rs` in `tests/e2e` |
 | The digest uses only channels that all its readers can see | `tasks.rs`, `weekly.rs` in `tests/e2e`, `tasks/digest.rs` in `crates/dobby-app/tests` |
-| No audio or transcript is left after success, failure or a crash | Waits for meetings |
+| No audio or transcript is left after success, failure or a crash | For the audio in the speech process: the CI job `speech`, with `read_only.sh` and `no_dump.sh` in `crates/dobby-transcribe/tests`. The rest waits for meetings |
 | What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `remembered.rs`, `memory.rs` for answers |
 | Instagram DMs never go to the model or into memory | `instagram_dms/main.rs` in `crates/dobby-app/tests` |
 | A meeting is noted only after its channel was told, and ends by itself | `meetings/main.rs` in `crates/dobby-app/tests` |

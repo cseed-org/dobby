@@ -21,6 +21,7 @@ use dobby_core::{
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
     redaction::RedactedText,
+    transcription::Passage,
 };
 use jiff::{Timestamp, civil};
 use serde_json::{Value, json};
@@ -404,9 +405,15 @@ async fn requests(port: &dyn Dashboard, there: &OnDashboard) {
     assert_eq!(port.design(officer, "someone-elses").await.unwrap(), None);
 }
 
-/// Silence is accepted and makes no text.
+/// Silence is accepted and makes no text, and what was not recorded is a gap.
 pub async fn transcriber(port: &dyn Transcriber) {
     let mut session = port.start().await.unwrap();
     session.push(&[0; 16_000]).await.unwrap();
-    assert_eq!(session.finish().await.unwrap(), []);
+    session.gap(2000).await.unwrap();
+    session.push(&[0; 16_000]).await.unwrap();
+    let news = session.heard().await.unwrap();
+    assert_eq!(news.heard_ms, 4000);
+    assert!(news.done_ms <= news.heard_ms && !news.is_behind());
+    let all = [news.passages, session.finish().await.unwrap()].concat();
+    assert_eq!(all, [Passage::Gap { start_ms: 1000, end_ms: 3000 }]);
 }
