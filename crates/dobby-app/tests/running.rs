@@ -202,6 +202,8 @@ async fn work_for_the_model_does_not_hold_up_the_rest_and_the_idle_report_waits_
     assert!(!model.tick(&test.app).await.unwrap());
     assert!(!file.exists(), "the slow job may have added a quick one");
     assert!(!everyday.tick(&test.app).await.unwrap());
+    assert!(!file.exists(), "looking may have added a job for the model");
+    assert!(!model.tick(&test.app).await.unwrap());
     assert_eq!(std::fs::read_to_string(file).unwrap(), format!("1 {now}"));
     assert_eq!(std::fs::read_to_string(moving).unwrap(), "the test's");
     assert_eq!(test.messages_sent(), 2);
@@ -219,9 +221,15 @@ async fn each_idle_report_needs_a_new_look_by_both_runners() {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         text.split(' ').next().unwrap().parse().unwrap_or(0)
     };
-    for (runner, expected) in
-        [(&everyday, 0), (&model, 1), (&model, 1), (&model, 1), (&everyday, 2), (&everyday, 2)]
-    {
+    for (runner, expected) in [
+        (&model, 0),
+        (&everyday, 0),
+        (&everyday, 0),
+        (&model, 1),
+        (&model, 1),
+        (&everyday, 1),
+        (&model, 2),
+    ] {
         assert!(!runner.tick(&test.app).await.unwrap());
         assert_eq!(reports(), expected);
     }
@@ -268,12 +276,13 @@ async fn the_idle_report_waits_for_a_job_that_a_retried_deletion_added() {
     test.clock.advance(SignedDuration::from_mins(2));
 
     assert!(!model.tick(&test.app).await.unwrap(), "nothing to do yet");
-    assert!(!everyday.tick(&test.app).await.unwrap(), "it has only tried the deletion again");
-    assert!(!file.exists(), "there is a job for the model now");
+    assert!(!everyday.tick(&test.app).await.unwrap(), "it only tried the deletion again");
+    assert!(!file.exists(), "that added a job for the model");
     assert!(model.tick(&test.app).await.unwrap());
     assert_eq!(test.messages_sent(), 1);
-    assert!(!model.tick(&test.app).await.unwrap());
     assert!(!everyday.tick(&test.app).await.unwrap());
+    assert!(!file.exists());
+    assert!(!model.tick(&test.app).await.unwrap());
     assert!(file.exists());
 }
 

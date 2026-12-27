@@ -38,9 +38,8 @@ impl App {
         Some(tokio::spawn(async move { app.converse(message).await }))
     }
 
-    /// Tries the edits and deletions again that a listener could not handle. Calls `heard` after each
-    /// one the listeners were told of, because they may have added jobs.
-    pub(crate) async fn retry_changes(&self, heard: impl Fn() + Send + Sync) -> Result<()> {
+    /// Tries the edits and deletions again that a listener could not handle.
+    pub(crate) async fn retry_changes(&self) -> Result<()> {
         while let Some(pending) = self.services.store.changes().retry(self.now()).await? {
             let event = match pending.change {
                 MessageChange::ChannelDeleted(channel) => DiscordEvent::ChannelDeleted { channel },
@@ -55,9 +54,7 @@ impl App {
                     }
                 },
             };
-            let all_handled = self.hear(&event).await;
-            heard();
-            if all_handled {
+            if self.hear(&event).await {
                 self.finish(&[pending]).await;
             }
         }
