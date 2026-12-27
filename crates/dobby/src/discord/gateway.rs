@@ -77,7 +77,7 @@ enum Heard {
     NewSession,
     Posted(Box<Message>, UserId),
     Edited(Box<Message>, UserId),
-    Gone(DiscordEvent),
+    Gone(Box<DiscordEvent>),
 }
 
 async fn connect(
@@ -159,24 +159,24 @@ async fn connect(
                 Heard::Edited(Box::new(message.0), me)
             }
             Event::MessageDelete(gone) if is_ours(guild(gone.guild_id)) => {
-                Heard::Gone(DiscordEvent::Deleted {
+                Heard::Gone(Box::new(DiscordEvent::Deleted {
                     channel: ChannelId::new(gone.channel_id.get()),
                     messages: vec![MessageId::new(gone.id.get())],
-                })
+                }))
             }
             Event::MessageDeleteBulk(gone) if is_ours(guild(gone.guild_id)) => {
-                Heard::Gone(DiscordEvent::Deleted {
+                Heard::Gone(Box::new(DiscordEvent::Deleted {
                     channel: ChannelId::new(gone.channel_id.get()),
                     messages: gone.ids.iter().map(|id| MessageId::new(id.get())).collect(),
-                })
+                }))
             }
             Event::ChannelDelete(channel) if is_ours(guild(channel.guild_id)) => {
                 let channel = ChannelId::new(channel.id.get());
-                Heard::Gone(DiscordEvent::ChannelDeleted { channel })
+                Heard::Gone(Box::new(DiscordEvent::ChannelDeleted { channel }))
             }
             Event::ThreadDelete(thread) if is_ours(Some(thread.guild_id.get())) => {
                 let channel = ChannelId::new(thread.id.get());
-                Heard::Gone(DiscordEvent::ChannelDeleted { channel })
+                Heard::Gone(Box::new(DiscordEvent::ChannelDeleted { channel }))
             }
             _ => continue,
         };
@@ -253,7 +253,7 @@ async fn handle(
     while let Some(next) = heard.recv().await {
         let event = match next {
             Heard::NewSession => DiscordEvent::Reconnected,
-            Heard::Gone(event) => event,
+            Heard::Gone(event) => *event,
             Heard::Posted(message, me) => match posted(&connection.rest, &message, me).await {
                 Some(event) => event,
                 None => continue,
