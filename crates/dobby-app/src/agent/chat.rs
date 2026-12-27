@@ -486,18 +486,21 @@ fn claims_a_change(text: &str) -> bool {
     ];
     const BY: [&str; 9] = ["dobby", "dobby's", "i", "i've", "he", "been", "is", "are", "now"];
     let is_change = |word: &String| CHANGES.contains(&word.as_str());
-    text.replace('’', "'").to_lowercase().split(['.', '!', '?', '\n', ':', ';']).any(|sentence| {
-        let words: Vec<String> = sentence
-            .split(|letter: char| !letter.is_alphanumeric() && letter != '\'')
-            .filter(|word| !word.is_empty())
-            .map(str::to_owned)
-            .collect();
-        // "Done", "All done", "Officer meeting deleted".
-        let is_short = words.len() <= 5 && words.last().is_some_and(is_change);
-        let by =
-            |at: usize| words[at.saturating_sub(4)..at].iter().any(|it| BY.contains(&it.as_str()));
-        is_short || words.iter().enumerate().any(|(at, word)| is_change(word) && by(at))
-    })
+    text.replace('’', "'").to_lowercase().split(['.', ',', '!', '?', '\n', ':', ';']).any(
+        |sentence| {
+            let words: Vec<String> = sentence
+                .split(|letter: char| !letter.is_alphanumeric() && letter != '\'')
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned)
+                .collect();
+            // "Done", "All done", "Officer meeting deleted".
+            let is_short = words.len() <= 5 && words.last().is_some_and(is_change);
+            let by = |at: usize| {
+                words[at.saturating_sub(4)..at].iter().any(|it| BY.contains(&it.as_str()))
+            };
+            is_short || words.iter().enumerate().any(|(at, word)| is_change(word) && by(at))
+        },
+    )
 }
 
 /// What they wrote, without a mention at its start, which called Dobby. Other mentions

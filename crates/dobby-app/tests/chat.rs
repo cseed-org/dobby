@@ -438,14 +438,18 @@ async fn private_values_come_back_and_invented_ones_do_not() {
     assert!(chat.ask(3, "talk on").await.contains("empty-handed"));
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     #[derive(Default)]
-    struct Slow(tokio::sync::Notify);
+    struct Slow {
+        asked: tokio::sync::Notify,
+        answer: tokio::sync::Notify,
+    }
     #[async_trait]
     impl Model for Slow {
         async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
-            self.0.notified().await;
+            self.asked.notify_one();
+            self.answer.notified().await;
             Ok(says("Awake now."))
         }
     }
@@ -455,13 +459,19 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     let registry = Registry::new(&agent::features()).unwrap();
     let app = Arc::new(App::new(services, registry));
     let first = app.receive(DiscordEvent::Posted(mention(1, "hi"))).await.unwrap();
+    // Time stands still only for this step. Otherwise it would run ahead whenever everything waits for
+    // the database, past the limit for the whole answer.
+    model.asked.notified().await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::time::resume();
     while test.messages_sent() == 0 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
     }
     for id in [2, 3] {
         app.receive(DiscordEvent::Posted(mention(id, "hi?"))).await.unwrap().await.unwrap();
     }
-    model.0.notify_one();
+    model.answer.notify_one();
     first.await.unwrap();
     let sent = test
         .discord
