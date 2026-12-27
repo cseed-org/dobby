@@ -52,9 +52,6 @@ Or read a file of the machine with `-`:
 ./dobby restore - < dobby-backup.sqlite3
 ```
 
-If the connection breaks while `restore` asks something, it can go on waiting, and Dobby doesn't start meanwhile. Find its
-container with `docker ps` and end it with `docker stop` and its name.
-
 Dobby backs up what is there now before it replaces it. On a new machine, run `setup` first, then restore.
 
 A backup can hold channels that an admin turned off since. `restore` lists them. With a file from `/data/backups` it asks whether

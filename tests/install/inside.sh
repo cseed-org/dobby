@@ -76,6 +76,11 @@ chmod +x /tmp/32bit/dpkg
 refused "PATH=/tmp/32bit:\$PATH $INSTALL --yes"
 says "64-bit"
 
+# The power went while something was installed, and apt refuses everything until that is finished.
+touch /var/lib/dpkg/updates/0001
+if apt-get install -y -q git >/tmp/said 2>&1; then fail "apt doesn't mind"; fi
+says "dpkg --configure -a"
+
 say "broken off while it gets Docker"
 mkdir /tmp/broken
 # Everything but Docker's key arrives.
@@ -322,6 +327,8 @@ says "#go-back-a-version"
 runs 99.0.0
 refused 'dobby/dobby update'
 says "99.0.0 already"
+if /home/robin/dobby/dobby start >/tmp/said 2>&1; then fail "root may use Robin's files"; fi
+says "Use the login that installed Dobby"
 # Broken off after the files changed: the old one still runs.
 git -C /home/robin/dobby checkout --quiet "v$VERSION"
 robin 'dobby/dobby start'
@@ -329,9 +336,12 @@ runs "$VERSION"
 git -C /home/robin/dobby checkout --quiet v99.0.0
 refused 'dobby/dobby update'
 runs 99.0.0
+says "it was $VERSION."
+says "#go-back-a-version"
 
 say "uninstall asks, and leaves nothing of Dobby and all of the rest"
-docker run --detach --name neighbour --volume neighbour:/data "$IMAGE" >/dev/null
+# A tunnel of someone's own, on Dobby's network.
+docker run --detach --name neighbour --volume neighbour:/data --network dobby_default "$IMAGE" >/dev/null
 types 'dobby/dobby uninstall' <<<n
 says "Nothing was deleted"
 says "umask 077"
@@ -340,6 +350,8 @@ types 'dobby/dobby uninstall' <<<y
 if docker volume inspect dobby_data >/dev/null 2>&1; then fail "the data is still there"; fi
 if docker volume inspect dobby_tunnel >/dev/null 2>&1; then fail "the tunnel's token is still there"; fi
 [ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=dobby)" ] || fail "a container is left"
+says "docker network rm dobby_default"
+says "Deleted."
 [ "$(docker inspect --format '{{.State.Running}}' neighbour)" = true ] || fail "the neighbour was stopped"
 
 say "all of it works"

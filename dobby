@@ -92,6 +92,11 @@ is_from() {
     commit=$(git rev-parse "$2^{commit}") && [ "$built" = "$commit" ]
 }
 
+can_read_the_files() {
+  git rev-parse HEAD >/dev/null ||
+    fail "Git doesn't open this folder for this login. Use the login that installed Dobby, or sudo."
+}
+
 pull() {
   image=$(image_of "$1") && [ -n "$image" ] || return 1
   case $image in
@@ -109,6 +114,7 @@ pull() {
 ready() {
   image=$(image_of HEAD) && [ -n "$image" ] || exit 1
   case $image in "$IMAGE":*) ;; *) return 0 ;; esac
+  can_read_the_files
   is_from "$image" HEAD || pull HEAD || exit 1
 }
 
@@ -122,7 +128,18 @@ newest() {
     grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
 }
 
+# Starts the version of the files. What it was before, and its backup, are for the way back.
+start_new() {
+  if compose up -d && program doctor; then return; fi
+  if [ "$1" != "$version" ]; then
+    say "If Dobby worked before and doesn't now: it was $1${2:+, and its backup is $2}."
+    say "The way back: docs/install.md#go-back-a-version"
+  fi
+  return 1
+}
+
 update() {
+  can_read_the_files
   before=$(git describe --tags --exact-match 2>/dev/null) ||
     fail "this folder isn't at a release: update it with git."
   [ -z "$(git status --porcelain --untracked-files=no)" ] ||
@@ -135,8 +152,10 @@ update() {
     # An update that was broken off may have left the old one running.
     say "The files are $version already. Looking whether Dobby is too:"
     pull HEAD || fail "nothing was changed."
-    compose up -d
-    program doctor
+    container=$(compose ps --all --quiet dobby)
+    runs=$version
+    [ -z "$container" ] || runs=$(docker_ inspect --format '{{.Config.Image}}' "$container")
+    start_new "${runs##*:}" ""
     return
   fi
   last=$(printf '%s\n%s\n' "${before#v}" "$version" | sort -V | tail -n 1)
@@ -151,11 +170,7 @@ update() {
   say "$said"
   backup=$(printf '%s\n' "$said" | sed -n 's|.*Saved .*/\(dobby-[0-9-]*\.sqlite3\).*|\1|p')
   git checkout --quiet "v$version"
-  if ! compose up -d || ! program doctor; then
-    say "If Dobby worked before and doesn't now: it was ${before#v}, and its backup is $backup."
-    say "The way back: docs/install.md#go-back-a-version"
-    return 1
-  fi
+  start_new "${before#v}" "$backup"
 }
 
 restore() {
@@ -202,6 +217,10 @@ uninstall() {
   say "To keep a backup, stop here and run: (umask 077; ./dobby backup - > ~/dobby-backup.sqlite3)"
   agree "Delete all of it?" || { say "Nothing was deleted."; return 0; }
   compose --profile '*' down --volumes --rmi all
+  if [ -n "$(docker_ network ls --quiet --filter label=com.docker.compose.project=dobby)" ]; then
+    say "Its network dobby_default is still there, because another container uses it, such as a tunnel's."
+    say "Take that container off it, then run: docker network rm dobby_default"
+  fi
   say "Deleted. Docker stays, and so does this folder: delete it with rm -rf '$(pwd)'"
   say "Now take away its access: docs/install.md#uninstall"
 }
