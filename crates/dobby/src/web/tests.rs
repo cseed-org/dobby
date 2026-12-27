@@ -392,7 +392,8 @@ fn the_last_digest_says_how_it_ended_in_the_clubs_time() {
 async fn a_channel_that_others_than_officers_read_is_refused_for_what_only_officers_may_see() {
     let mut browser = Browser::new().await;
     browser.sign_in(true).await;
-    // Before anyone is an officer, no channel is only for officers.
+    // While nobody is an officer, no channel is only for officers.
+    browser.save("roles", &[("role-50", "Member"), ("role-51", "Member")]).await;
     let refused = browser.save("approvals", &[("channel", "8")]).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     browser.save("roles", &[("role-50", "Officer"), ("role-51", "Member")]).await;
