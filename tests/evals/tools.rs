@@ -29,9 +29,7 @@ use std::{
 /// with a reason. A case names its gap, and has to fail until the gap is closed. Then take the gap
 /// out here and in the case. Dobby 1.0 may have none, which a test holds.
 pub const GAPS: &[(&str, &str)] = &[
-    ("list_meetings", "Show what is on the club calendar"),
     ("change_guests", "Add someone to a meeting that exists, or take them off"),
-    ("first_names", "Invite officers by first name, and name the choices when several have it"),
 ];
 
 pub type Calls = Arc<Mutex<Vec<Noted>>>;
