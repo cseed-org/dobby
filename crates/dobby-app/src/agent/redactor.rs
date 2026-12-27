@@ -20,7 +20,8 @@ const LAST_LABEL: &str = r"\p{L}[\p{L}\p{M}\p{N}-]+";
 const ENDINGS: &str = "com|org|net|edu|gov|io|co|app|dev|gg|ai|xyz|info|uk|us|ca|de|ee|me|ly|gle\
                        |link|site|online|tech|club|page";
 /// Seven digits without a dash are a phone number only when one of these is this near.
-const PHONE_WORDS: &str = "call|text|phone|cell|cellphone|number|mobile|tel|sms|dial|reach";
+const PHONE_WORDS: &str = "call|text|txt|phone|ph|cell|cellphone|number|mobile|tel|sms|whatsapp|dial\
+                           |reach|contact";
 const NEAR: usize = 30;
 
 pub struct PatternRedactor {

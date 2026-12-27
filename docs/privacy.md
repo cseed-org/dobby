@@ -55,7 +55,8 @@ the text are not replaced.**
 
 Dobby finds these values by their form, so some are sent as they are: seven-digit phone numbers without a dash and without a
 word such as "call" nearby, foreign ones without `+` or a leading 0, phone numbers with slashes, card numbers with a typing
-error, web addresses with a rare ending and nothing after it, and anything split over two lines.
+error or with anything but single spaces or dashes between the digits, a card's expiry date and security code, web addresses
+with a rare ending and without a `/`, and anything split over two lines.
 
 **Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
