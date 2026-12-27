@@ -4,6 +4,7 @@ use super::{
     names::Channels,
     pages::{DAYS, LEVELS},
 };
+use dobby_app::connectors::documents::notion_address;
 use dobby_core::{
     access::AccessPolicy,
     action::known_tool,
@@ -86,6 +87,7 @@ fn setting(entry: &AuditEntry, names: &Names) -> String {
         "instagram.dm_relay" => "Channel for Instagram messages",
         "onboarding_checklist" => "Steps for new officers",
         "onboarding_links" => "Links for new officers",
+        "notion.parent_page" => "Notion page for new notes",
         "memory.guild" => "Server with the channels Dobby remembers",
         other => other,
     };
@@ -101,6 +103,7 @@ fn setting(entry: &AuditEntry, names: &Names) -> String {
     let shown = |value: Option<&String>| -> String {
         let shown = match entry.subject.as_str() {
             "time_zone" => read(value),
+            "notion.parent_page" => read::<String>(value).map(|id| notion_address(&id)),
             "digest_schedule" => read(value).map(|schedule| time(&schedule)),
             "instagram.dm_relay" => read::<Value>(value)
                 .and_then(|relay| relay["channel"].as_str()?.parse().ok())
