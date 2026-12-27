@@ -156,7 +156,8 @@ impl fmt::Debug for Reply {
 
 fn note_accepted(status: StatusCode) {
     if status == StatusCode::SEE_OTHER {
-        ACCEPTED.with(|accepted| accepted.set(true));
+        // Outside `Http::send` there is nobody to tell: a request sent some other way must not panic.
+        let _ = ACCEPTED.try_with(|accepted| accepted.set(true));
     }
 }
 

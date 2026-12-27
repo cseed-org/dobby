@@ -1,0 +1,374 @@
+//! Talking to Dobby: mentions and DMs, through the router and the lanes, with a scripted model.
+#![allow(clippy::unwrap_used)]
+
+use async_trait::async_trait;
+use dobby_app::{
+    App, Feature, Registry, Services,
+    agent::{self, PatternRedactor},
+    command::{Answer, ButtonCall, ButtonHandler, ButtonSpec},
+    tool::{ApprovedCall, Effect, Proposal, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
+};
+use dobby_core::{
+    ErrorKind, Result,
+    access::AccessLevel,
+    action::ApprovalRule,
+    output::{Message, Visibility},
+    ports::{
+        discord::{Destination, DiscordEvent, PostedMessage},
+        model::{Model, ModelMessage, ModelReply, ModelRequest, ModelToolCall, ToolDefinition},
+    },
+    redaction::FromModel,
+};
+use dobby_testkit::TestApp;
+use jiff::SignedDuration;
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+
+/// Three tools: `budget` answers its asker, `events` everyone, and `book` changes something.
+struct Tools;
+
+struct Lookup(Visibility);
+struct Book;
+
+impl Feature for Tools {
+    fn name(&self) -> &'static str {
+        "tools"
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        let tool = |name, effect| ToolSpec {
+            definition: ToolDefinition { name, description: "Synthetic", parameters: json!({}) },
+            access: AccessLevel::Officer,
+            effect,
+        };
+        vec![
+            tool("budget", Effect::Read(Box::new(Lookup(Visibility::Private)))),
+            tool("events", Effect::Read(Box::new(Lookup(Visibility::Public)))),
+            tool("book", Effect::Write(ApprovalRule::Requester, Box::new(Book))),
+        ]
+    }
+}
+
+#[async_trait]
+impl ReadTool for Lookup {
+    async fn run(&self, _: &App, call: ToolCall) -> Result<ToolOutput> {
+        Ok(Message::new(format!("Found $4321 for {}", call.arguments.0["for"])).into())
+    }
+
+    fn visibility(&self) -> Visibility {
+        self.0
+    }
+}
+
+#[async_trait]
+impl WriteTool for Book {
+    async fn prepare(&self, _: &App, call: ToolCall) -> Result<Proposal> {
+        Ok(Proposal { parameters: call.arguments, card: Message::new("Book it?") })
+    }
+
+    fn target(&self, _: &Value) -> Result<String> {
+        Ok("room".into())
+    }
+
+    async fn run(&self, app: &App, _: ApprovedCall) -> Result<ToolOutput> {
+        let booked = Message::new("booked");
+        app.services.discord.send(Destination::Channel(TestApp::CHANNEL), &booked).await?;
+        Ok(booked.into())
+    }
+}
+
+/// Stands for the feature with the approval buttons.
+struct Confirmations;
+
+impl Feature for Confirmations {
+    fn name(&self) -> &'static str {
+        "confirmations"
+    }
+
+    fn buttons(&self) -> Option<ButtonSpec> {
+        Some(ButtonSpec { access: AccessLevel::Guest, handler: Box::new(Confirmations) })
+    }
+}
+
+#[async_trait]
+impl ButtonHandler for Confirmations {
+    async fn run(&self, _: &App, _: ButtonCall) -> Result<Answer> {
+        Err(ErrorKind::NotBuilt.into())
+    }
+}
+
+/// With the real redactor.
+struct Chat {
+    test: TestApp,
+    app: Arc<App>,
+}
+
+impl Chat {
+    async fn new(mut features: Vec<Box<dyn Feature>>) -> Self {
+        let test = TestApp::new(&[]).await;
+        features.extend(agent::features());
+        let redactor = Arc::new(PatternRedactor::new().unwrap());
+        let services = Services { redactor, ..test.app.services.clone() };
+        let registry = Registry::new(&features).unwrap();
+        Self { test, app: Arc::new(App::new(services, registry)) }
+    }
+
+    async fn with_tools() -> Self {
+        Self::new(vec![Box::new(Tools), Box::new(Confirmations)]).await
+    }
+
+    fn model_says(&self, replies: impl IntoIterator<Item = ModelReply>) {
+        self.test.model.edit(|state| state.replies.extend(replies));
+    }
+
+    /// Posts it, waits for the answer and returns what Dobby sent, and where.
+    async fn hear(&self, message: PostedMessage) -> Vec<(Destination, String)> {
+        let before = self.test.messages_sent();
+        self.test.discord.edit(|state| state.posted.push(message.clone()));
+        self.app.receive(DiscordEvent::Posted(message)).await.unwrap().await.unwrap();
+        let sent = self.test.discord.edit(|state| state.sent[before..].to_vec());
+        sent.into_iter().map(|sent| (sent.to, sent.message.text())).collect()
+    }
+
+    /// Dobby's one answer, which must be in the channel.
+    async fn ask(&self, id: u64, text: &str) -> String {
+        let mut sent = self.hear(mention(id, text)).await;
+        let (to, answer) = sent.pop().unwrap();
+        assert_eq!((to, sent.len()), (IN_CHANNEL, 0));
+        answer
+    }
+
+    /// All text the model got, a string for each request.
+    fn model_saw(&self) -> Vec<String> {
+        let text = |request: &ModelRequest| {
+            let text = |message: &ModelMessage| match message {
+                ModelMessage::System(text) | ModelMessage::User(text) => text.as_str().to_owned(),
+                _ => String::new(),
+            };
+            request.messages.iter().map(text).collect::<Vec<_>>().join("\n")
+        };
+        self.test.model.edit(|state| state.requests.iter().map(text).collect())
+    }
+}
+
+const IN_CHANNEL: Destination = Destination::Channel(TestApp::CHANNEL);
+const IN_DM: Destination = Destination::Person(TestApp::OFFICER);
+
+fn mention(id: u64, text: &str) -> PostedMessage {
+    PostedMessage { mentions_dobby: true, ..TestApp::posted(id, &format!("<@999> {text}")) }
+}
+
+fn dm(id: u64, text: &str) -> PostedMessage {
+    PostedMessage { guild: None, author_roles: None, ..TestApp::posted(id, text) }
+}
+
+fn says(text: &str) -> ModelReply {
+    ModelReply { text: FromModel::received(text), ..ModelReply::default() }
+}
+
+fn picks(lane: &str, tools: &[&str]) -> ModelReply {
+    says(&json!({"lane": lane, "tools": tools}).to_string())
+}
+
+fn calls(names: &[&str]) -> ModelReply {
+    let call = |name: &&str| ModelToolCall {
+        id: "call-1".into(),
+        name: (*name).into(),
+        arguments: FromModel::received(r#"{"for": "shirts"}"#),
+    };
+    ModelReply { tool_calls: names.iter().map(call).collect(), ..ModelReply::default() }
+}
+
+#[tokio::test]
+async fn small_talk_needs_one_question_and_knows_what_dobby_can_do() {
+    let chat = Chat::new(vec![]).await;
+    assert!(chat.ask(1, "").await.contains("Hello"));
+    assert!(chat.ask(2, &"long ".repeat(1000)).await.contains("too long"));
+    assert!(chat.model_saw().is_empty(), "neither needs the model");
+
+    chat.model_says([says("Dobby can chat! See https://example.org/made-up")]);
+    let answer = chat.ask(3, "what can you do?").await;
+    assert!(answer.starts_with("Dobby can chat!") && !answer.contains("example.org"), "{answer}");
+    let saw = chat.model_saw();
+    assert_eq!(saw.len(), 1);
+    assert!(saw[0].contains("Ask in your own words") && saw[0].contains("Saturday, 2026-12-26"));
+    assert!(saw[0].ends_with("what can you do?"), "without the mention: {}", saw[0]);
+}
+
+#[tokio::test]
+async fn strangers_and_other_messages_get_nothing_from_the_model() {
+    let chat = Chat::new(vec![]).await;
+    let stranger = PostedMessage {
+        author: TestApp::STRANGER,
+        author_roles: Some([].into()),
+        ..mention(1, "hi")
+    };
+    assert_eq!(chat.hear(stranger).await[0].1, ErrorKind::NotAllowed.user_text());
+    assert!(chat.hear(TestApp::posted(2, "not for Dobby")).await.is_empty());
+    assert!(chat.model_saw().is_empty());
+}
+
+#[tokio::test]
+async fn a_conversation_goes_on_with_only_the_askers_own_messages() {
+    let chat = Chat::new(vec![]).await;
+    chat.model_says(["Noted!", "October 3rd.", "Hm?", "What?"].map(says));
+    chat.ask(1, "our demo day is October 3rd").await;
+    let other = PostedMessage { author: TestApp::STRANGER, ..TestApp::posted(2, "planted words") };
+    chat.hear(other).await;
+    chat.ask(3, "when is demo day?").await;
+    let saw = chat.model_saw().pop().unwrap();
+    assert!(saw.contains("Them: our demo day is October 3rd\nDobby: Noted!"), "{saw}");
+    assert!(!saw.contains("planted"));
+
+    // A deleted question goes, with its answer. An edited one is read as it is now.
+    chat.test.discord.edit(|state| {
+        state.posted.retain(|message| message.at.message.get() != 1);
+        state.posted.last_mut().unwrap().content = "<@999> edited words".into();
+    });
+    chat.ask(4, "and now?").await;
+    let saw = chat.model_saw().pop().unwrap();
+    assert!(!saw.contains("our demo day") && !saw.contains("Noted!"), "{saw}");
+    assert!(saw.contains("Them: edited words\nDobby: October 3rd."), "{saw}");
+
+    chat.test.clock.advance(SignedDuration::from_mins(31));
+    chat.ask(5, "still there?").await;
+    assert!(!chat.model_saw().pop().unwrap().contains("Them:"));
+}
+
+#[tokio::test]
+async fn a_private_answer_goes_to_a_dm_and_none_goes_to_the_model() {
+    let chat = Chat::with_tools().await;
+    chat.model_says([picks("read", &["budget"]), calls(&["budget"])]);
+    let sent = chat.hear(mention(1, "how much is left for shirts?")).await;
+    assert_eq!((sent[0].0, &*sent[0].1), (IN_DM, "Found $4321 for \"shirts\""));
+    assert_eq!((sent[1].0, &*sent[1].1), (IN_CHANNEL, "Dobby has sent you the answer in a DM."));
+
+    chat.model_says([picks("read", &["events"]), calls(&["events"])]);
+    assert!(chat.ask(2, "any events?").await.contains("Found"));
+
+    chat.model_says([picks("chat", &[]), says("You asked about shirts.")]);
+    chat.ask(3, "what did I ask?").await;
+    let saw = chat.model_saw();
+    assert!(saw.last().unwrap().contains("(Dobby answered with the tool budget)"));
+    assert!(saw.iter().all(|text| !text.contains("4321")));
+
+    // In a DM the answer is private already.
+    chat.model_says([picks("read", &["budget"]), calls(&["budget"])]);
+    let sent = chat.hear(dm(4, "how much is left for shirts?")).await;
+    assert_eq!((sent.len(), sent[0].1.contains("4321")), (1, true));
+
+    chat.test.discord.edit(|state| state.closed_dms.insert(TestApp::OFFICER));
+    chat.model_says([picks("read", &["budget"]), calls(&["budget"])]);
+    let answer = chat.ask(5, "how much is left for shirts?").await;
+    assert!(answer.contains("Allow DMs") && !answer.contains("4321"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_change_is_only_proposed() {
+    let chat = Chat::with_tools().await;
+    chat.model_says([picks("change", &["book"]), calls(&["book"])]);
+    assert_eq!(chat.ask(1, "book the room").await, "Book it?");
+    // Without buttons nobody could approve it, so it is not even offered.
+    let chat = Chat::new(vec![Box::new(Tools)]).await;
+    chat.model_says([picks("change", &["book"]), calls(&["book"])]);
+    assert_eq!(chat.ask(1, "book the room").await, ErrorKind::NotBuilt.user_text());
+}
+
+#[tokio::test]
+async fn the_model_gets_only_the_tools_of_its_lane() {
+    let chat = Chat::with_tools().await;
+    // It names a tool that was not offered: refused, and nothing is proposed.
+    chat.model_says([picks("read", &["events", "book"]), calls(&["book"])]);
+    assert!(chat.ask(1, "any events?").await.contains("empty-handed"));
+    let offered = chat.test.model.edit(|state| state.requests[1].output.clone());
+    assert!(format!("{offered:?}").contains("events") && !format!("{offered:?}").contains("book"));
+
+    chat.model_says([picks("change", &["book"]), calls(&["book", "book"])]);
+    assert!(chat.ask(2, "book both rooms").await.contains("one by one"));
+    chat.model_says([picks("change", &["book"]), says("Which room?")]);
+    assert_eq!(chat.ask(3, "book it").await, "Which room?");
+    chat.model_says([picks("clarify", &[]), says("Which one do you mean?")]);
+    assert_eq!(chat.ask(4, "that thing").await, "Which one do you mean?");
+    assert!(chat.model_saw().pop().unwrap().contains("Ask one short question"));
+}
+
+#[tokio::test]
+async fn without_the_model_dobby_says_so_briefly() {
+    let chat = Chat::with_tools().await;
+    assert!(chat.ask(1, "hello?").await.contains("isn't answering"));
+    chat.test.model.fail_next(ErrorKind::NotConfigured);
+    assert_eq!(chat.ask(2, "hello?").await, ErrorKind::NotConfigured.user_text());
+    // Not JSON, twice.
+    chat.model_says([says("sure!"), says("{\"lane\": \"fly\", \"tools\": []}")]);
+    assert!(chat.ask(3, "hello?").await.contains("isn't answering"));
+    // Once is forgiven. Then an empty answer, and one that was cut off.
+    chat.model_says([says("sure!"), picks("chat", &[]), says(" ")]);
+    assert!(chat.ask(4, "hello?").await.contains("empty-handed"));
+    let long = ModelReply { cut_off: true, ..says("Once upon a time") };
+    chat.model_says([picks("chat", &[]), long]);
+    assert_eq!(chat.ask(5, "a story").await, "Once upon a time… (Dobby ran out of breath there.)");
+}
+
+#[tokio::test]
+async fn private_values_come_back_and_invented_ones_do_not() {
+    /// Repeats the last line it was sent.
+    struct Echo;
+    #[async_trait]
+    impl Model for Echo {
+        async fn complete(&self, request: &ModelRequest) -> Result<ModelReply> {
+            let Some(ModelMessage::User(text)) = request.messages.last() else {
+                return Err(ErrorKind::Internal.into());
+            };
+            assert!(!text.as_str().contains("robin@"));
+            Ok(says(text.as_str().lines().last().unwrap()))
+        }
+    }
+    let chat = Chat::new(vec![]).await;
+    let services = Services { model: Arc::new(Echo), ..chat.app.services.clone() };
+    let registry = Registry::new(&agent::features()).unwrap();
+    let echo = Chat { test: chat.test, app: Arc::new(App::new(services, registry)) };
+    assert_eq!(echo.ask(1, "write to robin@example.org").await, "write to robin@example.org");
+    // Their own link comes back as a link made by code.
+    let answer = echo.ask(2, "open https://example.org/form now").await;
+    assert_eq!(answer, "open  [1](<https://example.org/form>) now");
+
+    let chat = Chat::new(vec![]).await;
+    chat.model_says([says("Write to [[email:00000001:1]]")]);
+    assert!(chat.ask(1, "hi").await.contains("empty-handed"));
+    chat.model_says([says("A matrix: [[1, 2], [3, 4]]")]);
+    assert_eq!(chat.ask(2, "show a matrix").await, "A matrix: [[1, 2], [3, 4]]");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
+    #[derive(Default)]
+    struct Slow(tokio::sync::Notify);
+    #[async_trait]
+    impl Model for Slow {
+        async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
+            self.0.notified().await;
+            Ok(says("Awake now."))
+        }
+    }
+    let model = Arc::new(Slow::default());
+    let test = TestApp::new(&[]).await;
+    let services = Services { model: model.clone(), ..test.app.services.clone() };
+    let registry = Registry::new(&agent::features()).unwrap();
+    let app = Arc::new(App::new(services, registry));
+    let first = app.receive(DiscordEvent::Posted(mention(1, "hi"))).await.unwrap();
+    while test.messages_sent() == 0 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    for id in [2, 3] {
+        app.receive(DiscordEvent::Posted(mention(id, "hi?"))).await.unwrap().await.unwrap();
+    }
+    model.0.notify_one();
+    first.await.unwrap();
+    let sent = test
+        .discord
+        .edit(|state| state.sent.iter().map(|sent| sent.message.text()).collect::<Vec<_>>());
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert!(sent[0].contains("waking up"), "{sent:?}");
+    assert!(sent[1].contains("One moment") && sent[2].contains("One moment"), "{sent:?}");
+    assert_eq!(sent[3], "Awake now.");
+}
