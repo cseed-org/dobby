@@ -188,6 +188,28 @@ async fn only_officers_read_a_full_name_that_nobody_said() {
 }
 
 #[tokio::test]
+async fn the_name_of_a_draft_event_that_nobody_said_is_not_in_the_notes() {
+    let test = world().await;
+    test.dashboard.edit(|state| {
+        state.events[0].status = dobby_core::ports::dashboard::EventStatus::Draft;
+    });
+    held(&test, Some("Spring mixer"), &[("Sam", ROOM)]).await;
+    end(&test).await;
+    found(&test, &[item("task", "decided", "Book the room", None, 1, ROOM)]);
+    written(&test, "", &[(1, "Book the room")]);
+    write(&test).await;
+    let text = last(&test);
+    assert!(
+        text.starts_with("**Notes of this meeting**") && text.contains("Book the room"),
+        "{text}"
+    );
+    let all = test
+        .discord
+        .edit(|state| state.sent.iter().map(|sent| sent.message.text()).collect::<String>());
+    assert!(!all.contains("Spring mixer"), "{all}");
+}
+
+#[tokio::test]
 async fn what_is_not_proven_is_left_out() {
     let test = world().await;
     held(&test, Some("Spring mixer"), &[("Sam", LAWN), ("Robin", ROOM), ("Eve", "it costs 200")])

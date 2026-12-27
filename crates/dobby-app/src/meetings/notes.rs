@@ -546,7 +546,8 @@ fn line(item: &Item) -> String {
 }
 
 /// The notes as a message for the place where the meeting was. An event's full name is said only if
-/// `may_name`, or if people said it there.
+/// `may_name`, if people said it there, or if it is what the meeting is `about`: leave that out if its name
+/// may not be said.
 pub fn message(
     notes: &Notes,
     about: Option<&Topic>,
@@ -558,7 +559,9 @@ pub fn message(
     let was_said = |name: &str| {
         transcript.pieces.iter().any(|piece| has_words(&normal(piece.text.expose()), &normal(name)))
     };
-    let title = notes.title.as_ref().map(|title| format!(": {}", plain(title.expose())));
+    let title = notes.title.as_ref().map(|title| title.expose());
+    let title = title.filter(|title| about.is_some() || was_said(title));
+    let title = title.map(|title| format!(": {}", plain(title)));
     let people: Vec<String> = notes.people.iter().map(|name| plain(name.expose())).collect();
     let mut message = Message::new(format!(
         "**Notes of this meeting{}**\n-# <t:{}:f> to <t:{}:t>, with {}",
