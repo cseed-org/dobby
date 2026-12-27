@@ -162,8 +162,10 @@ impl World {
         let answers = Answers::new(filled.collect::<Vec<_>>());
         let id = form.id.to_string();
         let kind = RequestKind::Form { id, answers, message: Some(card.at) };
+        let before = self.sent().len();
         self.request(None, kind).await?;
-        Ok(self.card("Approve").0.message.text())
+        // A card is several messages, and only the last one has the buttons.
+        Ok(self.sent()[before..].iter().map(|sent| sent.message.text()).collect())
     }
 
     /// Approves the last card, and returns what is there afterwards.
