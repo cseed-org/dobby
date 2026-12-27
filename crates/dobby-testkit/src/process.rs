@@ -90,7 +90,7 @@ impl DobbyProcess {
     /// Waits until the program has heard this message or a later one since it started, and has
     /// answered every message it heard. Afterwards, an answer that isn't there doesn't come at this
     /// time. Work that failed can still be tried again after [`set_time`](Self::set_time).
-    /// Commands, buttons and forms are not counted: wait for their answer.
+    /// It waits for answers to commands, buttons and forms too, but only for those that Dobby has heard.
     pub fn wait_until_heard(&mut self, message: MessageId) {
         self.wait_until_idle(1, message.get());
     }

@@ -15,16 +15,20 @@ use twilight_model::{
             TextInput, TextInputStyle,
         },
     },
-    http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
+    http::{
+        attachment::Attachment,
+        interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
+    },
 };
 
-/// All parts are set even when empty, so an edit leaves nothing of the old message.
+/// All parts are set even when empty, so an edit leaves nothing of the old message but its files.
 pub struct Rendered {
     pub content: String,
     pub components: Vec<Component>,
     /// Nobody, always.
     pub allowed_mentions: AllowedMentions,
     pub flags: MessageFlags,
+    pub files: Vec<Attachment>,
 }
 
 /// Everything the message says, as one or more messages to send in this order. A reply or an edit
@@ -40,7 +44,14 @@ fn render_part(message: &Message) -> Rendered {
             components: buttons.iter().map(button).collect(),
         })
     };
+    // Their IDs only tell the files of one message apart.
+    let files = message.files().iter().zip(0..);
     Rendered {
+        files: files
+            .map(|(file, id)| {
+                Attachment::from_bytes(file.name().to_owned(), file.bytes().to_vec(), id)
+            })
+            .collect(),
         content: message.text(),
         components: message.buttons().chunks(5).map(row).collect(),
         allowed_mentions: AllowedMentions::default(),
@@ -120,7 +131,8 @@ pub fn first_response(plan: &Plan<'_>) -> InteractionResponse {
     let (kind, data) = match plan {
         Plan::Refuse(message) => {
             // Refusals are short, fixed sentences.
-            let Rendered { content, components, allowed_mentions, flags } = render_part(message);
+            let Rendered { content, components, allowed_mentions, flags, files: _ } =
+                render_part(message);
             let data = InteractionResponseData {
                 content: Some(content),
                 components: Some(components),

@@ -42,6 +42,11 @@ impl AccessPolicy {
         .find(|(granting, _)| !granting.is_disjoint(roles))
         .map_or(AccessLevel::Guest, |(_, level)| level)
     }
+
+    /// The roles that give at least officer access.
+    pub fn officers(&self) -> BTreeSet<RoleId> {
+        [&self.officer, &self.director, &self.leadership].into_iter().flatten().copied().collect()
+    }
 }
 
 #[cfg(test)]

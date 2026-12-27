@@ -18,10 +18,10 @@ use dobby_core::{
     },
     visibility::{ChannelAccess, Place, VisibleChannels},
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use reqwest::Method;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -44,6 +44,9 @@ const MAX_NAME_CHARS: usize = 100;
 const PAGE: u16 = 100;
 /// For a whole file.
 const DOWNLOAD: Duration = Duration::from_secs(60);
+/// How long Dobby goes on trusting that it may read a channel itself. A person's access is asked for
+/// every time.
+const OWN_ACCESS: SignedDuration = SignedDuration::from_mins(1);
 /// Where Discord keeps the files people attach.
 const FILE_HOSTS: [&str; 2] = ["cdn.discordapp.com", "media.discordapp.net"];
 
@@ -79,6 +82,14 @@ pub struct Rest {
     known: Mutex<HashMap<ChannelId, Known>>,
     /// The channels of people's DMs.
     dms: Mutex<HashMap<UserId, ChannelId>>,
+    /// What Dobby itself may do, for [`OWN_ACCESS`].
+    own: Mutex<Option<Arc<Own>>>,
+}
+
+struct Own {
+    asked_at: Timestamp,
+    server: Server,
+    dobby: Person,
 }
 
 fn id<T>(number: u64) -> Result<Id<T>> {
@@ -130,6 +141,7 @@ impl Rest {
             me: OnceCell::new(),
             known: Mutex::default(),
             dms: Mutex::default(),
+            own: Mutex::default(),
         })
     }
 
@@ -248,9 +260,44 @@ impl Rest {
         found(one("reading a member", asked).await)
     }
 
-    async fn can_read(&self, person: UserId, channel: ChannelId) -> Result<bool> {
-        let place = [ChannelPlace { id: channel, parent: None }];
-        self.visible_channels(person, &place).await.map(|visible| !visible.is_empty())
+    /// The server and someone in it, as they are now.
+    async fn server_and(&self, person: UserId) -> Result<Option<(Server, Person)>> {
+        let (server, member) = tokio::try_join!(self.server(), self.asked_member(person))?;
+        let Some(member) = member else { return Ok(None) };
+        let silenced_until = member.communication_disabled_until.map(time);
+        let person = Person {
+            user: person,
+            roles: member.roles.iter().map(|role| RoleId::new(role.get())).collect(),
+            is_silenced: silenced_until.is_some_and(|until| until > self.clock.now()),
+        };
+        Ok(Some((server, person)))
+    }
+
+    /// Whether Dobby itself, `me`, may read a channel. Every comparison ends with an empty page, so a
+    /// yes may be a minute old. A no is always asked for again.
+    async fn dobby_can_read(&self, me: UserId, channel: ChannelId) -> Result<bool> {
+        let now = self.clock.now();
+        let kept = lock(&self.own).clone();
+        let is_recent = |own: &Arc<Own>| {
+            let age = now.duration_since(own.asked_at);
+            age >= SignedDuration::ZERO && age < OWN_ACCESS
+        };
+        if let Some(own) = kept.filter(is_recent)
+            && self.own_reads(&own, channel).await?
+        {
+            return Ok(true);
+        }
+        let Some((server, dobby)) = self.server_and(me).await? else { return Ok(false) };
+        let own = Arc::new(Own { asked_at: now, server, dobby });
+        *lock(&self.own) = Some(Arc::clone(&own));
+        self.own_reads(&own, channel).await
+    }
+
+    async fn own_reads(&self, own: &Own, channel: ChannelId) -> Result<bool> {
+        let place = self.place(&own.server, channel, Some(own.dobby.user)).await?;
+        Ok(place.is_some_and(|(channel, place)| {
+            own.server.access(&own.dobby, channel, place).can_read()
+        }))
     }
 
     async fn dm(&self, person: UserId) -> Result<ChannelId> {
@@ -269,7 +316,8 @@ impl Rest {
             .content(&part.content)
             .components(&part.components)
             .allowed_mentions(Some(&part.allowed_mentions))
-            .flags(part.flags);
+            .flags(part.flags)
+            .attachments(&part.files);
         Ok(MessageId::new(one("sending a message", request).await?.id.get()))
     }
 
@@ -402,6 +450,9 @@ impl Discord for Rest {
             .components(Some(&part.components))
             .allowed_mentions(Some(&part.allowed_mentions))
             .flags(part.flags);
+        // Without new files, the old ones stay.
+        let request =
+            if part.files.is_empty() { request } else { request.attachments(&part.files) };
         send(context, request).await
     }
 
@@ -424,13 +475,8 @@ impl Discord for Rest {
         if among.is_empty() {
             return Ok(VisibleChannels::default());
         }
-        let (server, member) = tokio::try_join!(self.server(), self.asked_member(person))?;
-        let Some(member) = member else { return Ok(VisibleChannels::default()) };
-        let silenced_until = member.communication_disabled_until.map(time);
-        let person = Person {
-            user: person,
-            roles: member.roles.iter().map(|role| RoleId::new(role.get())).collect(),
-            is_silenced: silenced_until.is_some_and(|until| until > self.clock.now()),
+        let Some((server, person)) = self.server_and(person).await? else {
+            return Ok(VisibleChannels::default());
         };
         let places = self.places(&server, among, Some(person.user)).await?.into_iter();
         let access =
@@ -461,6 +507,27 @@ impl Discord for Rest {
         Ok(VisibleChannels::from_access(access))
     }
 
+    async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool> {
+        let server = self.server().await?;
+        let Some((channel, _)) = self.place(&server, channel, None).await? else {
+            return Ok(false);
+        };
+        let Some(viewers) = server.viewers(channel) else { return Ok(false) };
+        if !viewers.roles.is_subset(roles) {
+            return Ok(false);
+        }
+        for person in viewers.people {
+            // Someone who left sees nothing.
+            if let Some(member) = self.asked_member(person).await?
+                && !member.user.bot
+                && !member.roles.iter().any(|role| roles.contains(&RoleId::new(role.get())))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
         let asked = self.http.message(id(at.channel.get())?, id(at.message.get())?);
         let Some(message) = found(one("reading a message", asked).await)? else {
@@ -488,7 +555,8 @@ impl Discord for Rest {
         };
         let (known, me) = tokio::try_join!(self.known(channel), self.me())?;
         // Discord answers an empty list when Dobby may not read the history.
-        if messages.is_empty() && known.guild.is_some() && !self.can_read(me, channel).await? {
+        if messages.is_empty() && known.guild.is_some() && !self.dobby_can_read(me, channel).await?
+        {
             return Err(Error::new(ErrorKind::NotAllowed, context));
         }
         messages.sort_by_key(|message| message.id);
