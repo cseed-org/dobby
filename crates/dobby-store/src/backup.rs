@@ -50,6 +50,7 @@ const LEFT_OUT: &[&str] = &[
     "recording_text",
     "recordings",
     "sessions",
+    "unsent_notes",
     "used_sign_in_codes",
 ];
 

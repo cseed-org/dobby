@@ -12,7 +12,7 @@ async fn the_fake_keeps_the_contract() {
         state.meetings.insert((officer, "m0".into()), done);
         state.left.insert(left);
     });
-    contract::meeting_notes(&fake, (officer, other, left), "m1", "m0").await;
+    contract::recorder_notes(&fake, (officer, other, left), "m1", "m0").await;
     // A repeat with the same key is not told twice.
     assert_eq!(fake.edit(|state| state.progress.len()), 3);
 }

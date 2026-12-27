@@ -9,9 +9,10 @@ use dobby_core::{
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
-        Approved, Changes, Dashboard, Design, Event, EventChange, EventQuery, Meeting,
-        MeetingChange, Moment, NewDesign, NewMeeting, NewNote, NewPurchase, Officer, Program,
-        Project, ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision,
+        Approved, Changes, Dashboard, Design, Event, EventChange, EventQuery, Filing, Meeting,
+        MeetingChange, MeetingNote, MeetingResult, Moment, NewDesign, NewMeeting, NewMeetingNote,
+        NewPurchase, NoteAnswer, NoteEnd, NoteState, Officer, Program, Project, ProjectChange,
+        Purchase, Reader, Receipt, RequestOptions, Revision,
     },
 };
 use jiff::civil::Date;
@@ -31,6 +32,8 @@ const MAX_ANSWER: u64 = 10 * 1024 * 1024;
 const READ_TRIES: u32 = 3;
 const WRITE_TRIES: u32 = 3;
 const PAGE: &str = "100";
+/// Where the dashboard has meeting notes.
+const NOTES: &str = "meeting-notes";
 /// A thousand events are more than any question needs.
 const MAX_PAGES: usize = 10;
 /// No try of a write begins later than this after the first one: an approved action has two minutes.
@@ -132,6 +135,18 @@ impl<'a> Call<'a> {
         let (officer, key) = (Some(by.officer()), Some(by.into_key()));
         Self { context, method, path, query: vec![], officer, key, body }
     }
+
+    /// For the drafts of meeting notes, which need no approval.
+    fn filing(
+        context: &'static str,
+        method: Method,
+        path: &'a [&'a str],
+        by: Filing<'a>,
+        body: Body<'a>,
+    ) -> Self {
+        let (officer, key) = (Some(by.officer()), Some(Cow::Borrowed(by.key())));
+        Self { context, method, path, query: vec![], officer, key, body }
+    }
 }
 
 impl Client {
@@ -222,11 +237,15 @@ impl Client {
     }
 
     async fn write<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<T> {
+        read(&call, &self.write_reply(&call).await?)
+    }
+
+    async fn write_reply(&self, call: &Call<'_>) -> Result<Reply> {
         let start = Instant::now();
         for tries_left in (0..WRITE_TRIES).rev() {
-            let reply = self.send(&call).await?;
+            let reply = self.send(call).await?;
             if reply.status != StatusCode::TOO_MANY_REQUESTS {
-                return read(&call, &reply);
+                return Ok(reply);
             }
             let Some(wait) = next_wait(tries_left, start.elapsed(), reply.retry_after) else {
                 break;
@@ -256,6 +275,36 @@ struct Refusal {
 #[derive(Deserialize)]
 struct RefusalCode {
     code: String,
+    #[serde(default)]
+    details: Option<RefusalDetails>,
+}
+
+#[derive(Deserialize)]
+struct RefusalDetails {
+    /// Of a conflict over meeting notes. Other routes may have something else here.
+    #[serde(default)]
+    reason: Option<Value>,
+}
+
+/// What came of a call about meeting notes. The dashboard's own answers name a code; without one, a 404
+/// means that it has no such page.
+fn read_note(call: &Call<'_>, reply: &Reply) -> Result<NoteAnswer> {
+    let refusal = serde_json::from_slice::<Refusal>(&reply.body).ok().map(|refusal| refusal.error);
+    match (reply.status, refusal) {
+        (StatusCode::NOT_FOUND, Some(_)) => return Ok(NoteAnswer::Over(NoteEnd::Gone)),
+        (StatusCode::NOT_FOUND, None) => {
+            return Err(Error::not_built(call.context)
+                .code(404)
+                .told("The dashboard has no meeting notes yet. Ask an admin to update it."));
+        }
+        (StatusCode::CONFLICT, Some(RefusalCode { details: Some(details), .. })) => {
+            if let Some(Ok(end)) = details.reason.map(serde_json::from_value) {
+                return Ok(NoteAnswer::Over(end));
+            }
+        }
+        _ => {}
+    }
+    Ok(NoteAnswer::Now(Box::new(read::<NoteReply>(call, reply)?.meeting)))
 }
 
 fn read<T: DeserializeOwned>(call: &Call<'_>, reply: &Reply) -> Result<T> {
@@ -365,6 +414,7 @@ wrapped! {
     PurchaseAnswer { request: Purchase }
     DesignsAnswer { requests: Vec<Design> }
     DesignAnswer { request: Design }
+    NoteReply { meeting: MeetingNote }
 }
 
 #[derive(Deserialize)]
@@ -480,10 +530,40 @@ impl Dashboard for Client {
         Ok(self.write::<ProjectAnswer>(call).await?.project)
     }
 
-    /// The dashboard has no route for this yet: `POST /events/{id}/notes` and
-    /// `POST /projects/{id}/notes` are planned.
-    async fn add_note(&self, _: Approved<'_>, _: &NewNote) -> Result<()> {
-        Err(Error::not_built("adding a note on the dashboard"))
+    async fn meeting_note(&self, officer: UserId, id: &str) -> Result<NoteAnswer> {
+        let path = [NOTES, id];
+        let call = Call::read("reading meeting notes", &path, Reader::Officer(officer));
+        read_note(&call, &self.send(&call).await?)
+    }
+
+    async fn new_meeting_note(&self, by: Filing<'_>, new: &NewMeetingNote) -> Result<NoteAnswer> {
+        let context = "starting meeting notes";
+        let call = Call::filing(context, Method::POST, &[NOTES], by, json(context, new)?);
+        read_note(&call, &self.write_reply(&call).await?)
+    }
+
+    async fn set_note_state(
+        &self,
+        by: Filing<'_>,
+        id: &str,
+        state: &NoteState,
+    ) -> Result<NoteAnswer> {
+        let context = "saying how far meeting notes are";
+        let path = [NOTES, id, "state"];
+        let call = Call::filing(context, Method::PUT, &path, by, json(context, state)?);
+        read_note(&call, &self.write_reply(&call).await?)
+    }
+
+    async fn file_meeting_result(
+        &self,
+        by: Filing<'_>,
+        id: &str,
+        result: &MeetingResult,
+    ) -> Result<NoteAnswer> {
+        let context = "filing meeting notes";
+        let path = [NOTES, id, "result"];
+        let call = Call::filing(context, Method::PUT, &path, by, json(context, result)?);
+        read_note(&call, &self.write_reply(&call).await?)
     }
 
     async fn create_meeting(&self, by: Approved<'_>, new: &NewMeeting) -> Result<Meeting> {

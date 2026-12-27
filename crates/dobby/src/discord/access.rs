@@ -82,6 +82,14 @@ impl Server {
         }
     }
 
+    /// Whether someone with this role and no other can read a channel. Not for a role that is gone.
+    pub fn role_can_read(&self, role: RoleId, channel: ChannelId, place: Place) -> bool {
+        // Nobody has this ID, so no rule for a person fits.
+        let person =
+            Person { user: UserId::new(0), roles: BTreeSet::from([role]), is_silenced: false };
+        self.roles.contains_key(&role) && self.access(&person, channel, place).can_read()
+    }
+
     /// Whether someone can send messages and files in a channel, and read them again.
     pub fn can_write(&self, person: &Person, channel: ChannelId) -> bool {
         let Some(channel) = self.channels.get(&channel) else { return false };

@@ -1,17 +1,34 @@
 //! The notes: what is read for them, what they may say, and what happens when something goes wrong.
 
-use super::{HERE, start, stop, world};
-use dobby_app::jobs::{JobRunner, Runner};
+use super::{HERE, THREAD, meeting, start, stop};
+use dobby_app::{
+    app::ACCESS_POLICY,
+    jobs::{JobRunner, Runner},
+};
 use dobby_core::{
     ErrorKind,
+    access::AccessPolicy,
     clock::Clock,
-    ids::{MessageId, UserId},
-    ports::discord::{MessageRef, PostedMessage},
+    ids::{MessageId, RoleId, UserId},
+    ports::{
+        dashboard::{Certainty, MeetingResult, NoteItemKind, NoteStatus, Recording},
+        discord::{ChannelPlace, Destination, MessageRef, PostedMessage},
+    },
 };
-use dobby_testkit::TestApp;
+use dobby_testkit::{
+    TestApp,
+    fakes::{DashboardState, FakeDashboard, NoteHere},
+};
 use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::time::Duration;
+
+/// Whoever starts a meeting can read the channel.
+pub async fn world() -> TestApp {
+    let test = super::world().await;
+    test.close_channel();
+    test
+}
 
 pub fn say(test: &TestApp, id: u64, name: &str, text: &str) {
     // After Dobby's announcement, whose IDs begin at a million.
@@ -40,12 +57,12 @@ pub async fn end(test: &TestApp) {
 }
 
 /// What the model runner has to do now.
-async fn write(test: &TestApp) {
+pub async fn write(test: &TestApp) {
     let model = JobRunner::new(Runner::Model, Duration::ZERO).unwrap();
     while model.tick(&test.app).await.unwrap() {}
 }
 
-async fn later(test: &TestApp, minutes: i64) {
+pub async fn later(test: &TestApp, minutes: i64) {
     test.clock.advance(SignedDuration::from_mins(minutes));
     super::work(test).await;
     write(test).await;
@@ -75,16 +92,54 @@ pub fn written(test: &TestApp, summary: &str, lines: &[(usize, &str)]) {
     test.model.will_say(json!({"summary": summary, "lines": lines}).to_string());
 }
 
-/// The last message in the channel.
-pub fn last(test: &TestApp) -> String {
-    test.discord.edit(|state| state.sent.last().unwrap().message.text())
+/// All that Dobby sent to people in DMs.
+pub fn dms(test: &TestApp) -> Vec<String> {
+    test.discord.edit(|state| {
+        let dms = state.sent.iter().filter(|sent| sent.to == Destination::Person(TestApp::OFFICER));
+        dms.map(|sent| sent.message.text()).collect()
+    })
 }
 
-/// The line with the times of a meeting that just ended by itself.
-fn when(test: &TestApp) -> String {
-    let ended_at = test.clock.now() - SignedDuration::from_mins(5);
-    let started_at = ended_at - SignedDuration::from_hours(3);
-    format!("\n-# <t:{}:f> to <t:{}:t>", started_at.as_second(), ended_at.as_second())
+/// How many messages are in the channel.
+pub fn in_channel(test: &TestApp) -> usize {
+    test.discord.edit(|state| {
+        state.sent.iter().filter(|sent| sent.to == Destination::Channel(HERE.id)).count()
+    })
+}
+
+/// The last meeting on the dashboard.
+pub fn draft(test: &TestApp) -> NoteHere {
+    test.dashboard.edit(|state| state.meeting_notes.last().unwrap().clone())
+}
+
+pub fn change(test: &TestApp, change: impl FnOnce(&mut NoteHere)) {
+    test.dashboard.edit(|state| change(state.meeting_notes.last_mut().unwrap()));
+}
+
+pub fn result(test: &TestApp) -> MeetingResult {
+    draft(test).result.unwrap()
+}
+
+/// The notes on the dashboard, a line for each part.
+pub fn filed(test: &TestApp) -> Vec<String> {
+    let MeetingResult { summary, items, gaps, .. } = result(test);
+    let lines = items.into_iter().map(|item| {
+        let links = [item.event_ids, item.project_ids].concat().join("+");
+        let kind = match item.kind {
+            NoteItemKind::Decision => "decision",
+            NoteItemKind::Update => "update",
+            NoteItemKind::Task => "task",
+        };
+        let certainty = match item.certainty {
+            Certainty::Decided => "",
+            Certainty::Proposed => "proposed ",
+            Certainty::Unclear => "unclear ",
+        };
+        let more: String =
+            [item.owner, item.due].into_iter().flatten().map(|it| format!(", {it}")).collect();
+        format!("[{links}] {certainty}{kind}: {}{more}", item.text)
+    });
+    std::iter::once(summary).chain(lines).chain(gaps).collect()
 }
 
 /// What the model got, one text for each request.
@@ -112,11 +167,11 @@ async fn two_events_are_kept_apart_and_what_is_only_proposed_is_marked() {
     let test = world().await;
     test.dashboard.edit(|state| {
         state.events.truncate(1);
-        state.events.push(dobby_testkit::fakes::FakeDashboard::event("fair", "Career fair 2027"));
+        state.events.push(FakeDashboard::event("fair", "Career fair 2027"));
     });
     held(&test, None, &[("Sam", LAWN), ("Robin", FAIR), ("Robin", ROOM)]).await;
+    let started_at = test.clock.now() - SignedDuration::from_mins(5);
     end(&test).await;
-    assert!(last(&test).contains("The notes follow here"));
     let mut task =
         item("task", "decided", "Book the room", None, 3, "I will book the room by Friday");
     (task["owner"], task["due"]) = (json!("Robin"), json!("friday"));
@@ -124,29 +179,39 @@ async fn two_events_are_kept_apart_and_what_is_only_proposed_is_marked() {
         &test,
         &[
             item("decision", "decided", "The mixer is on the lawn", Some("the mixer"), 1, LAWN),
-            item("decision", "proposed", "Start at 6", Some("career fair"), 2, "could start at 6"),
+            item("change", "proposed", "Start at 6", Some("career fair"), 2, "could start at 6"),
             task,
         ],
     );
-    let lines = [(1, "On the lawn"), (2, "Start at 6"), (3, "Book the room")];
+    let lines = [(1, "The mixer: on the lawn"), (2, "Start at 6"), (3, "Book the room")];
     written(&test, "The mixer is on the lawn.", &lines);
     write(&test).await;
     assert_eq!(
-        last(&test),
-        format!(
-            "**Notes of this meeting**{}, with Sam, Robin\nThe mixer is on the lawn.\n\n__the mixer__\n\
-             **Decisions**\n- The mixer is on the lawn\n\n__career fair__\n**Decisions**\n- Proposed: Start at 6\n\n\
-             __Other__\n**Tasks**\n- Book the room (Robin, friday)",
-            when(&test)
-        )
+        filed(&test),
+        [
+            "The mixer is on the lawn.",
+            "[mixer] decision: The mixer: on the lawn",
+            "[fair] proposed update: career fair: Start at 6",
+            "[] task: Book the room, Robin, friday",
+        ]
     );
+    let NoteHere { officer, note, .. } = draft(&test);
+    let draft = note.draft.unwrap();
+    assert_eq!((officer, note.recording), (TestApp::OFFICER, Some(Recording::Done)));
+    assert_eq!(draft.title.expose(), "Meeting in Discord");
+    let ended_at = started_at + SignedDuration::from_hours(3);
+    assert_eq!((draft.starts_at, draft.ends_at), (Some(started_at), Some(ended_at)));
     assert!(!is_waiting(&test).await);
     let first = &requests(&test)[0];
     assert!(first.contains("Robin, Sat 2026-12-26 04:05"), "{first}");
     assert!(!first.contains("secret") && !first.contains("noting"), "{first}");
     assert!(!requests(&test).concat().contains("2027"), "the club's events are not sent");
 
-    test.close_channel();
+    // The channel heard only that it began and ended.
+    assert_eq!(in_channel(&test), 2);
+    let [dm] = &dms(&test)[..] else { panic!("one DM: {:?}", dms(&test)) };
+    assert!(dm.starts_with("**Your draft is ready.**") && !dm.contains("lawn"), "{dm}");
+    assert!(dm.contains(&note.url), "{dm}");
     let sent = test.messages_sent();
     later(&test, 120).await;
     assert_eq!(test.messages_sent(), sent, "once");
@@ -155,6 +220,10 @@ async fn two_events_are_kept_apart_and_what_is_only_proposed_is_marked() {
 #[tokio::test]
 async fn what_holds_for_two_events_is_said_once_with_both() {
     let test = world().await;
+    test.dashboard.edit(|state| {
+        state.events.truncate(1);
+        state.events.push(FakeDashboard::event("fair", "Career fair"));
+    });
     let said = "one banner is enough for the mixer and the career fair";
     held(&test, None, &[("Sam", said)]).await;
     end(&test).await;
@@ -163,49 +232,195 @@ async fn what_holds_for_two_events_is_said_once_with_both() {
     found(&test, &[both]);
     written(&test, "", &[(1, "One banner for both")]);
     write(&test).await;
-    let text = last(&test);
-    assert!(
-        text.ends_with(
-            "\n\n__the mixer, career fair__\n**Decisions**\n- the mixer and career fair: \
-             One banner is enough for both"
-        ),
-        "{text}"
-    );
+    let text = "the mixer and career fair: One banner is enough for both";
+    assert_eq!(filed(&test), [String::new(), format!("[mixer+fair] decision: {text}")]);
 }
 
 #[tokio::test]
-async fn only_officers_read_a_full_name_that_nobody_said() {
+async fn it_belongs_to_whoever_started_it_and_names_the_officers_who_wrote() {
+    let (test, robin) = (world().await, UserId::new(102));
+    test.dashboard.edit(|state| {
+        let mut gone = FakeDashboard::officer("3", UserId::new(103));
+        gone.active = false;
+        state.officers.extend([FakeDashboard::officer("2", robin), gone]);
+        state.officers.push(FakeDashboard::officer("4", UserId::new(104)));
+    });
+    // IDs 101 to 103 write: no officer, Robin, and someone who no longer is one.
+    held(&test, Some("Robot arm"), &[("Sam", LAWN), ("Robin", ROOM), ("Eve", FAIR)]).await;
+    end(&test).await;
+    found(&test, &[]);
+    write(&test).await;
+    assert_eq!(result(&test).attendee_ids, ["2"]);
+    let draft = draft(&test).note.draft.unwrap();
+    assert_eq!((draft.title.expose(), draft.event), ("Robot arm", None), "it is a project");
+
+    start(&test, Some("Spring mixer")).await;
+    stop(&test).await;
+    write(&test).await;
+    let draft = self::draft(&test).note.draft.unwrap();
+    assert_eq!(draft.event.unwrap().id, "mixer");
+}
+
+#[tokio::test]
+async fn only_a_channel_that_every_officer_can_read_is_not_restricted() {
     let test = world().await;
-    test.dashboard.edit(|state| state.events.truncate(1));
-    test.close_channel();
+    let restricted = async |place: ChannelPlace| {
+        meeting(&test.app, TestApp::OFFICER, place, "start", None).await;
+        meeting(&test.app, TestApp::OFFICER, place, "stop", None).await;
+        write(&test).await;
+        draft(&test).note.draft.unwrap().restricted
+    };
+    assert!(!restricted(HERE).await);
+    test.discord.edit(|state| state.threads.insert(THREAD.id, (HERE.id, None)));
+    assert!(!restricted(THREAD).await, "a public thread is like its channel");
+    // A private one, though every officer is in it.
+    test.discord.edit(|state| {
+        let access = state.access[&(TestApp::OFFICER, HERE.id)];
+        state.access.insert((TestApp::OFFICER, THREAD.id), access);
+    });
+    assert!(restricted(THREAD).await);
+    test.dashboard.edit(|state| {
+        state.officers.push(FakeDashboard::officer("2", UserId::new(102)));
+    });
+    assert!(restricted(HERE).await, "one officer can't");
+    test.dashboard.edit(|state| state.officers[1].discord_id = None);
+    assert!(!restricted(HERE).await, "without a linked account they don't count");
+    // Someone else with an officer role can't read it, though the dashboard doesn't know them.
+    let policy = AccessPolicy {
+        officer: [TestApp::OFFICER_ROLE].into(),
+        director: [RoleId::new(51)].into(),
+        ..AccessPolicy::default()
+    };
+    let settings = test.app.services.store.settings();
+    settings.set(&ACCESS_POLICY, &policy, None, test.clock.now()).await.unwrap();
+    assert!(restricted(HERE).await);
+}
+
+#[tokio::test]
+async fn a_dashboard_in_the_way_is_said_once_and_only_to_the_organizer() {
+    let test = world().await;
+    test.dashboard.edit(|state| state.meeting_notes_fail = Some(ErrorKind::NotBuilt));
     held(&test, None, &[("Sam", LAWN)]).await;
     end(&test).await;
-    found(&test, &[item("decision", "decided", "It is on the lawn", Some("the mixer"), 1, LAWN)]);
-    written(&test, "", &[(1, "On the lawn")]);
     write(&test).await;
-    assert!(
-        last(&test).contains("__Spring mixer__\n**Decisions**\n- the mixer: It is on the lawn"),
-        "{}",
-        last(&test)
-    );
+    later(&test, 5).await;
+    later(&test, 60).await;
+    assert!(is_waiting(&test).await);
+    assert!(requests(&test).is_empty(), "nothing is written for it before");
+    let [dm] = &dms(&test)[..] else { panic!("one DM: {:?}", dms(&test)) };
+    assert!(dm.contains("tries again for a day"), "{dm}");
+    test.dashboard.edit(|state| state.meeting_notes_fail = None);
+    found(&test, &[item("decision", "decided", "It is on the lawn", None, 1, LAWN)]);
+    written(&test, "", &[(1, "The mixer is on the lawn")]);
+    later(&test, 60).await;
+    assert_eq!(filed(&test)[1], "[] decision: The mixer is on the lawn");
+    assert_eq!((dms(&test).len(), in_channel(&test)), (2, 2));
 }
 
 #[tokio::test]
-async fn the_name_of_a_draft_event_that_nobody_said_is_not_in_the_notes() {
+async fn an_answer_that_got_lost_makes_no_second_draft() {
     let test = world().await;
+    held(&test, None, &[]).await;
+    stop(&test).await;
+    let meetings = test.app.services.store.meetings();
+    write(&test).await;
+    assert_eq!(result(&test).items, []);
+    // As if Dobby had stopped right after it asked: the same request again.
+    start(&test, None).await;
+    stop(&test).await;
+    let id = meetings.without_notes().await.unwrap()[0].id;
+    test.dashboard.edit(|state| state.meeting_notes_fail = Some(ErrorKind::NotBuilt));
+    write(&test).await;
+    let asked = meetings.without_notes().await.unwrap().remove(0);
+    let request = asked.request.expect("it is noted before it is sent");
+    assert_eq!((asked.id, asked.draft), (id, None));
+    test.dashboard.edit(|state| state.meeting_notes_fail = None);
+    later(&test, 5).await;
+    assert_eq!(draft(&test).note.draft.unwrap().restricted, request.restricted);
+    assert_eq!(test.dashboard.edit(|state| state.meeting_notes.len()), 2);
+}
+
+#[tokio::test]
+async fn an_officer_who_deleted_or_shared_the_draft_ends_it() {
+    for is_deleted in [true, false] {
+        let test = world().await;
+        held(&test, None, &[("Sam", LAWN)]).await;
+        end(&test).await;
+        // The model is away, so there is only the draft.
+        write(&test).await;
+        assert!(is_waiting(&test).await);
+        assert_eq!(draft(&test).note.recording, Some(Recording::Processing));
+        if is_deleted {
+            test.dashboard.edit(|state| state.meeting_notes.clear());
+        } else {
+            change(&test, |here| (here.note.status, here.note.draft) = (NoteStatus::Shared, None));
+        }
+        found(&test, &[]);
+        later(&test, 5).await;
+        assert!(!is_waiting(&test).await && dms(&test).is_empty(), "{:?}", dms(&test));
+        let has_notes = |state: &mut DashboardState| {
+            state.meeting_notes.iter().any(|here| here.result.is_some())
+        };
+        assert!(!test.dashboard.edit(has_notes));
+    }
+}
+
+#[tokio::test]
+async fn a_draft_that_is_gone_an_hour_later_costs_no_request() {
+    let test = world().await;
+    held(&test, None, &[("Sam", LAWN)]).await;
+    end(&test).await;
+    write(&test).await;
+    let asked = requests(&test).len();
+    test.dashboard.edit(|state| state.meeting_notes.clear());
+    later(&test, 60).await;
+    assert_eq!(requests(&test).len(), asked);
+    assert!(!is_waiting(&test).await && dms(&test).is_empty());
+}
+
+#[tokio::test]
+async fn a_meeting_can_be_about_a_project() {
+    let test = world().await;
+    held(&test, Some("Robot arm"), &[("Sam", LAWN)]).await;
+    end(&test).await;
+    found(&test, &[item("decision", "decided", "It is on the lawn", None, 1, LAWN)]);
+    // The model is away for the second step, so the draft is there alone.
+    write(&test).await;
+    assert!(draft(&test).note.draft.unwrap().event.is_none(), "a draft has no field for a project");
+    // An address that is none makes no link, and costs nobody the message.
+    change(&test, |here| here.note.url = "no address".into());
+    written(&test, "", &[(1, "Robot arm: on the lawn")]);
+    later(&test, 5).await;
+    assert_eq!(filed(&test)[1], "[robot] decision: Robot arm: on the lawn");
+    let [dm] = &dms(&test)[..] else { panic!("one DM: {:?}", dms(&test)) };
+    assert!(dm.starts_with("**Your draft is ready.**") && !dm.contains("no address"), "{dm}");
+}
+
+#[tokio::test]
+async fn someone_without_dms_still_gets_the_draft() {
+    let test = world().await;
+    test.discord.edit(|state| state.closed_dms.insert(TestApp::OFFICER));
+    held(&test, None, &[]).await;
+    assert!(stop(&test).await.contains("under Meeting Notes"));
+    write(&test).await;
+    assert_eq!(draft(&test).note.recording, Some(Recording::Done));
+    assert!(!is_waiting(&test).await && dms(&test).is_empty());
+    assert_eq!(in_channel(&test), 2);
+}
+
+#[tokio::test]
+async fn the_name_of_a_draft_event_is_only_on_the_dashboard() {
+    let test = super::world().await;
     test.dashboard.edit(|state| {
         state.events[0].status = dobby_core::ports::dashboard::EventStatus::Draft;
     });
     held(&test, Some("Spring mixer"), &[("Sam", ROOM)]).await;
     end(&test).await;
+    test.close_channel();
     found(&test, &[item("task", "decided", "Book the room", None, 1, ROOM)]);
     written(&test, "", &[(1, "Book the room")]);
     write(&test).await;
-    let text = last(&test);
-    assert!(
-        text.starts_with("**Notes of this meeting**") && text.contains("Book the room"),
-        "{text}"
-    );
+    assert_eq!(filed(&test), ["", "[mixer] task: Spring mixer: Book the room"]);
     let all = test
         .discord
         .edit(|state| state.sent.iter().map(|sent| sent.message.text()).collect::<String>());
@@ -241,12 +456,12 @@ async fn what_is_not_proven_is_left_out() {
     write(&test).await;
     // No "gala" was named, nor Ada, nor Monday.
     assert_eq!(
-        last(&test),
-        format!(
-            "**Notes of this meeting: Spring mixer**{}, with Sam, Robin, Eve\nThe room gets booked.\n\n\
-             __Spring mixer__\n**Tasks**\n- Book the room",
-            when(&test)
-        )
+        filed(&test),
+        [
+            "The room gets booked.",
+            "[mixer] task: Spring mixer: Book the room (owner and date not certain)",
+            "3 more could not be proven with what was said.",
+        ]
     );
 }
 
@@ -264,9 +479,9 @@ async fn what_was_found_is_shown_even_if_the_model_then_writes_nothing() {
     );
     test.model.will_say(json!({"summary": {"text": "", "sources": []}, "lines": []}).to_string());
     write(&test).await;
-    let text = last(&test);
-    assert!(text.contains("- Proposed: The mixer is on the lawn"), "{text}");
-    assert!(text.ends_with("- Book the room") && !text.contains("nothing was decided"), "{text}");
+    let lawn = "[] proposed decision: The mixer is on the lawn";
+    assert_eq!(filed(&test), ["", lawn, "[] task: Book the room"]);
+    assert!(!dms(&test).concat().contains("nothing"), "{:?}", dms(&test));
     // The model hears what is open.
     let asked = requests(&test).remove(1);
     assert!(asked.contains("only proposed decision") && asked.contains("decided task"), "{asked}");
@@ -290,8 +505,13 @@ async fn nobody_gets_a_task_that_only_the_model_gave_them() {
     found(&test, &items);
     written(&test, "", &[(1, "Someone books the room"), (2, "Maya orders the pizza")]);
     write(&test).await;
-    let text = last(&test);
-    assert!(text.ends_with("- Someone books the room\n- Maya orders the pizza"), "{text}");
+    let left = [
+        "",
+        "[] task: Someone books the room",
+        "[] task: Maya orders the pizza",
+        "1 more could not be proven with what was said.",
+    ];
+    assert_eq!(filed(&test), left);
 }
 
 #[tokio::test]
@@ -305,11 +525,14 @@ async fn a_channel_that_becomes_the_one_for_instagram_messages_gets_no_notes() {
             // The model is away for the second step.
             write(&test).await;
         }
-        let (asked, sent) = (requests(&test).len(), test.messages_sent());
+        let before = (requests(&test).len(), in_channel(&test));
         test.app.set_dm_relay(Some(HERE.id), TestApp::OFFICER).await.unwrap();
         later(&test, 5).await;
-        assert_eq!((requests(&test).len(), test.messages_sent()), (asked, sent));
+        assert_eq!((requests(&test).len(), in_channel(&test)), before);
         assert!(!is_waiting(&test).await);
+        assert!(dms(&test).last().unwrap().starts_with("Dobby couldn't make the notes"));
+        let drafts = test.dashboard.edit(|state| state.meeting_notes.clone());
+        assert!(drafts.iter().all(|draft| draft.result.is_none()));
     }
 }
 
@@ -328,12 +551,16 @@ async fn notes_that_are_too_long_are_asked_for_once_more_and_then_cut() {
     written(&test, "Much was said.", &lines);
     written(&test, "Much was said.", &lines);
     write(&test).await;
-    let text = last(&test);
     assert_eq!(requests(&test).len(), 3);
-    assert!(text.contains("left out to stay short."), "{text}");
-    let words = text.split_whitespace().filter(|word| word.contains(char::is_alphanumeric)).count();
-    // The title, the times, the people and the name of the section come on top.
-    assert!(words <= 120 + 12, "{words}");
+    let MeetingResult { summary, items, gaps, .. } = result(&test);
+    let [gap] = &gaps[..] else { panic!("one gap: {gaps:?}") };
+    assert_eq!(
+        *gap,
+        format!("Left out to keep the notes short, the least certain first: {}.", 12 - items.len())
+    );
+    let texts = items.iter().map(|item| &item.text).chain([&summary]);
+    let words: usize = texts.map(|text| text.split_whitespace().count()).sum();
+    assert!(items.len() > 3 && words <= 120, "{words}");
 }
 
 #[tokio::test]
@@ -343,18 +570,20 @@ async fn a_meeting_without_results_says_so_and_an_empty_one_asks_no_model() {
     end(&test).await;
     found(&test, &[]);
     write(&test).await;
-    assert!(last(&test).contains("nothing was decided"), "{}", last(&test));
+    assert!(dms(&test).last().unwrap().contains("found nothing to note"), "{:?}", dms(&test));
+    assert_eq!(filed(&test), [""]);
     assert_eq!(requests(&test).len(), 1);
 
     start(&test, None).await;
     stop(&test).await;
     write(&test).await;
-    assert!(last(&test).contains("nothing was decided"), "{}", last(&test));
+    assert!(dms(&test).last().unwrap().contains("found nothing to note"), "{:?}", dms(&test));
+    assert_eq!(filed(&test), [""]);
     assert_eq!(requests(&test).len(), 1);
 }
 
 #[tokio::test]
-async fn what_is_deleted_or_edited_before_the_notes_are_shown_is_not_in_them() {
+async fn what_is_deleted_or_edited_before_the_notes_are_filed_is_not_in_them() {
     let test = world().await;
     held(&test, None, &[("Sam", LAWN), ("Robin", ROOM)]).await;
     end(&test).await;
@@ -375,7 +604,7 @@ async fn what_is_deleted_or_edited_before_the_notes_are_shown_is_not_in_them() {
     );
     written(&test, "", &[(1, "In the gym")]);
     later(&test, 5).await;
-    assert!(last(&test).ends_with("- In the gym"), "{}", last(&test));
+    assert_eq!(filed(&test), ["", "[] decision: In the gym"]);
 }
 
 #[tokio::test]
@@ -389,13 +618,15 @@ async fn a_model_that_is_away_is_asked_again_and_only_for_what_is_missing() {
     later(&test, 5).await;
     assert_eq!(requests(&test).len(), 3, "the second step failed");
     written(&test, "", &[(1, "On the lawn")]);
-    // Discord is away as well when they are to be shown.
-    test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::Unavailable));
+    // The dashboard is away as well when they are to be filed.
+    test.dashboard.edit(|state| state.meeting_notes_fail = Some(ErrorKind::NotBuilt));
     later(&test, 5).await;
     assert!(is_waiting(&test).await);
+    assert!(dms(&test)[0].contains("tries again for a day"));
+    test.dashboard.edit(|state| state.meeting_notes_fail = None);
     later(&test, 5).await;
-    assert_eq!(requests(&test).len(), 4);
-    assert!(last(&test).ends_with("- On the lawn"), "{}", last(&test));
+    assert_eq!(requests(&test).len(), 4, "what is written is only sent again");
+    assert_eq!(filed(&test), ["", "[] decision: On the lawn"]);
 }
 
 #[tokio::test]
@@ -409,7 +640,11 @@ async fn after_a_day_dobby_gives_up_and_says_so() {
     assert!(is_waiting(&test).await);
     later(&test, 61).await;
     assert!(!is_waiting(&test).await);
-    assert!(last(&test).starts_with("Dobby couldn't write the notes"), "{}", last(&test));
+    assert!(dms(&test)[0].starts_with("Dobby couldn't make the notes"), "{:?}", dms(&test));
+    let NoteHere { note, reason, result, .. } = draft(&test);
+    assert_eq!((note.recording, result), (Some(Recording::Failed), None));
+    assert_eq!(reason, Some("Dobby couldn't write the notes."));
+    assert_eq!(in_channel(&test), 2);
     let asked = requests(&test).len();
     later(&test, 60).await;
     assert_eq!(requests(&test).len(), asked);
@@ -428,7 +663,7 @@ async fn answers_that_nobody_can_use_end_it_after_three_tries() {
     assert!(is_waiting(&test).await);
     later(&test, 5).await;
     assert!(!is_waiting(&test).await);
-    assert!(last(&test).starts_with("Dobby couldn't write the notes"), "{}", last(&test));
+    assert!(dms(&test)[0].starts_with("Dobby couldn't make the notes"), "{:?}", dms(&test));
 
     // If only the wording can't be used, what was found stands for itself.
     held(&test, None, &[]).await;
@@ -438,7 +673,7 @@ async fn answers_that_nobody_can_use_end_it_after_three_tries() {
     test.model.will_say("not JSON");
     test.model.will_say("{}");
     write(&test).await;
-    assert!(last(&test).ends_with("**Decisions**\n- The mixer is on the lawn"), "{}", last(&test));
+    assert_eq!(filed(&test), ["", "[] decision: The mixer is on the lawn"]);
 }
 
 #[tokio::test]
@@ -471,7 +706,7 @@ async fn as_much_as_three_hours_of_speech_is_read_whole_and_each_request_counts(
     }
     write(&test).await;
     assert_eq!(requests(&test).len(), 10);
-    assert!(!is_waiting(&test).await && !last(&test).contains("too long for Dobby"));
+    assert!(!is_waiting(&test).await && result(&test).gaps.is_empty());
     let meetings = test.app.services.store.meetings();
     let day = "2026-12-26".parse().unwrap();
     assert!(meetings.count_request(day, 11).await.unwrap(), "ten were counted");
@@ -486,28 +721,5 @@ async fn one_that_was_stopped_ends_at_dobbys_message() {
     say(&test, 9, "Eve", "this came after the end");
     write(&test).await;
     assert!(requests(&test).is_empty());
-    assert!(last(&test).contains("nothing was decided"));
-}
-
-#[tokio::test]
-async fn nothing_that_people_wrote_is_stored() {
-    let test = world().await;
-    held(&test, None, &[("Sam", "we agreed: the zanzibar plan is on")]).await;
-    let is_stored = async || {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("copy.sqlite3");
-        test.app.services.store.backup(&file).await.unwrap();
-        let live = test.app.services.store.messages();
-        let kept = live.known(HERE.id, MessageId::new(0), 10).await.unwrap();
-        let bytes = std::fs::read(&file).unwrap();
-        !kept.is_empty() || bytes.windows(8).any(|part| part == b"zanzibar")
-    };
-    end(&test).await;
-    let quote = "the zanzibar plan is on";
-    found(&test, &[item("decision", "decided", "The zanzibar plan is on", None, 1, quote)]);
-    write(&test).await;
-    assert!(is_waiting(&test).await && !is_stored().await, "while it waits");
-    written(&test, "", &[(1, "The zanzibar plan is on")]);
-    later(&test, 5).await;
-    assert!(last(&test).contains("zanzibar") && !is_stored().await);
+    assert_eq!(filed(&test), [""]);
 }

@@ -6,12 +6,15 @@ mod client;
 use dobby_app::dashboard::Shared;
 use dobby_core::{
     ids::UserId,
-    ports::dashboard::{Ref, RequestOptions},
+    ports::dashboard::{
+        Dashboard, Filing, MeetingResult, NewMeetingNote, NoteAnswer, NoteEnd, NoteStatus,
+        Recording, Ref, RequestOptions,
+    },
 };
 use dobby_testkit::{
     contract::{self, OnDashboard},
     dashboard::SimulatedDashboard,
-    fakes::{FakeClock, FakeDashboard},
+    fakes::{FakeClock, FakeDashboard, NoteHere},
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -54,6 +57,45 @@ fn on_the_fake() -> OnDashboard {
 #[tokio::test]
 async fn the_fake_keeps_the_contract() {
     contract::dashboard(&fake(), &on_the_fake()).await;
+    contract::meeting_notes(&fake(), &on_the_fake()).await;
+}
+
+#[tokio::test]
+async fn an_officer_who_goes_on_in_the_draft_ends_it_for_dobby() {
+    let fake = fake();
+    let by = |key| Filing::new(OFFICER, key);
+    let new = NewMeetingNote {
+        title: "Synthetic".into(),
+        starts_at: "2026-12-26T19:00:00Z".parse().unwrap(),
+        ends_at: None,
+        recording: Recording::Processing,
+        restricted: false,
+        attendee_ids: vec![],
+        event_id: None,
+    };
+    fake.new_meeting_note(by("synthetic-1"), &new).await.unwrap();
+    let change = |change: fn(&mut NoteHere)| {
+        fake.edit(|state| {
+            change(&mut state.meeting_notes[0]);
+            state.meeting_notes[0].note.id.clone()
+        })
+    };
+    let id = change(|here| here.note.draft.as_mut().unwrap().text_edited = true);
+    let result = |summary: &str| MeetingResult {
+        starts_at: None,
+        ends_at: None,
+        attendee_ids: vec![],
+        summary: summary.into(),
+        gaps: vec![],
+        items: vec![],
+    };
+    let first = fake.file_meeting_result(by("synthetic-2"), &id, &result("one")).await.unwrap();
+    assert!(matches!(first, NoteAnswer::Now(_)), "the first result is always taken");
+    let second = fake.file_meeting_result(by("synthetic-3"), &id, &result("two")).await.unwrap();
+    assert_eq!(second, NoteAnswer::Over(NoteEnd::Edited));
+    change(|here| (here.note.status, here.note.draft) = (NoteStatus::Shared, None));
+    let shared = fake.file_meeting_result(by("synthetic-4"), &id, &result("two")).await.unwrap();
+    assert_eq!(shared, NoteAnswer::Over(NoteEnd::NotDraft));
 }
 
 #[tokio::test]
@@ -81,4 +123,5 @@ async fn the_cache_keeps_the_contract() {
     let clock = FakeClock::at("2026-12-26T12:00:00Z".parse().unwrap());
     let shared = Shared::new(Arc::new(fake()), Arc::new(clock));
     contract::dashboard(&shared, &on_the_fake()).await;
+    contract::meeting_notes(&shared, &on_the_fake()).await;
 }
