@@ -228,7 +228,7 @@ async fn what_is_deleted_or_hidden_while_the_model_writes_is_not_shown() {
             test.model.will_say(if is_useful { said.to_string() } else { "nonsense".into() });
             let model = Meanwhile { test: test.clone(), event: Mutex::new(event.clone()) };
             let services = Services { model: Arc::new(model), ..test.app.services.clone() };
-            let app = App { services, registry: Registry::new(&memory::features()).unwrap() };
+            let app = App::new(services, Registry::new(&memory::features()).unwrap());
             let caller = TestApp::caller(AccessLevel::Officer);
             let question = json!({"question": "When is the zanzibar party?"});
             match app.read_with_tool(memory::ASK_TOOL, caller, question).await {
