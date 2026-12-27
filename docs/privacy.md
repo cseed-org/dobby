@@ -47,7 +47,8 @@ Dobby uses a language model on the club's Modal endpoint. Modal is a hosted serv
 - the text of a meeting transcript, when Dobby writes the notes.
 
 Before sending, Dobby replaces emails, phone numbers, Discord IDs and links with placeholders, and puts them back on the
-machine afterwards. **Names and everything else in the text are not replaced.**
+machine afterwards, only where the people who read the answer could already see them. It finds them by their form, so one
+written in an unusual way can be missed. **Names and everything else in the text are not replaced.**
 
 **Never sent to the model:** meeting audio, and the finance and member contact records that Dobby looks up in the officer
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
