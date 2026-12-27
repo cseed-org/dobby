@@ -8,7 +8,7 @@ use dobby_core::{
     ports::connectors::ConnectionStatus,
     schedule::Weekday,
 };
-use dobby_store::AuditEntry;
+use dobby_store::{AuditEntry, DigestEnd, LastDigest};
 use jiff::{Timestamp, tz::TimeZone};
 use maud::{DOCTYPE, Markup, html};
 use std::collections::BTreeMap;
@@ -239,6 +239,21 @@ fn memory(current: &Current) -> Markup {
     }
 }
 
+pub fn last_digest(last: &LastDigest, zone: &str) -> String {
+    let zone = TimeZone::get(zone).unwrap_or(TimeZone::UTC);
+    let day = last.due.to_zoned_datetime(zone).strftime("%a, %b %-d").to_string();
+    match last.end {
+        DigestEnd::Posted => format!("Last one: posted on {day}."),
+        DigestEnd::NotPosted => format!(
+            "Last one: could not be posted on {day}. Check that the channel is still there and that Dobby may \
+             write in it."
+        ),
+        DigestEnd::Unsure => format!(
+            "Last one: Discord didn't answer on {day}, so it may be missing. Dobby doesn't post it again."
+        ),
+    }
+}
+
 fn digest(current: &Current) -> Markup {
     let day = current.digest.map_or(Weekday::Monday, |plan| plan.day);
     let time = current.digest.map_or_else(|| "09:00".into(), |plan| clock(&plan));
@@ -255,6 +270,7 @@ fn digest(current: &Current) -> Markup {
                 }
             }
         }
+        @if let Some(last) = &current.last_digest { p class="quiet" { (last_digest(last, &current.zone)) } }
         label { "Time, in " (current.zone) input type="time" name="time" value=(time) required; }
     }
 }

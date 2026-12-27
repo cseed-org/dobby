@@ -20,7 +20,7 @@ use dobby_core::{
     access::{AccessLevel, AccessPolicy},
     ids::{ChannelId, RoleId, UserId},
 };
-use dobby_store::{Setting, SettingChange};
+use dobby_store::{LastDigest, Setting, SettingChange};
 use std::collections::{BTreeMap, BTreeSet};
 
 const AUDIT_ENTRIES: u32 = 50;
@@ -34,6 +34,7 @@ pub struct Current {
     pub policy: AccessPolicy,
     pub remembered: BTreeSet<ChannelId>,
     pub digest: Option<DigestPlan>,
+    pub last_digest: Option<LastDigest>,
     pub late_events: Option<ChannelId>,
     pub relay: Option<ChannelId>,
     pub zone: String,
@@ -57,6 +58,7 @@ impl Current {
             policy: settings.get(&ACCESS_POLICY).await?.unwrap_or_default(),
             remembered: services.store.channels().remembered().await?.into_keys().collect(),
             digest: DigestPlan::read(&services.store).await?,
+            last_digest: services.store.digests().last().await?,
             late_events: settings.get(&LATE_EVENT_CHANNEL).await?,
             relay: site.app.dm_relay().await?,
             zone: settings.get(&TIME_ZONE).await?.unwrap_or_else(|| DEFAULT_TIME_ZONE.into()),

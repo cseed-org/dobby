@@ -2,7 +2,7 @@
 //! refuse what Dobby asks of it.
 
 use dobby_core::{
-    ErrorKind, Result,
+    Error, ErrorKind, Result,
     ports::model::{Model, ModelMessage, ModelReply, ModelRequest, OutputFormat, ToolDefinition},
     redaction::RedactedText,
 };
@@ -37,6 +37,10 @@ pub async fn try_model(model: &dyn Model) -> Result<ModelCheck> {
     match ask(model, question, OutputFormat::Text).await? {
         None => return Ok(ModelCheck::Refused),
         Some(reply) if reply.cut_off => return Ok(ModelCheck::CutOff),
+        // The client takes this for an answer. Here it means that nothing can be said about the model.
+        Some(reply) if reply.text.as_str().is_empty() => {
+            return Err(Error::new(ErrorKind::Unavailable, "trying the model: an empty answer"));
+        }
         Some(_) => {}
     }
 
@@ -84,6 +88,3 @@ async fn ask(
         Err(error) => Err(error),
     }
 }
-
-#[cfg(test)]
-mod tests;

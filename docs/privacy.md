@@ -37,6 +37,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
 | Log of actions | Who did what and when, never the content |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
+| Who is signed in to Dobby's page | Their Discord ID, whether they are an admin, a fingerprint (hash) of their cookie, and the ID of the sign-in code. It counts for one hour, and is deleted when they sign out or at the next sign-in after that. Never in a backup |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
 
 **To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
@@ -90,6 +91,10 @@ dashboard. Code writes those answers. Amounts and other details that people writ
 - Whoever proposed a task sees whether you answered, what you said, and whether Dobby can DM you.
 - If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see.
+  It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
+  with `/task`, or at a meeting recorded in person is not in it.
+- On Dobby's page, officers see whether the connections work. Only dashboard admins see and change the settings: the names of all
+  channels that Dobby can see, also private ones, the server's roles, and the log of actions with names.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
 
 ## Meetings

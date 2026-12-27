@@ -11,6 +11,7 @@ use dobby_core::{
     ids::{ChannelId, RoleId, UserId},
     ports::discord::{ChannelInfo, RoleInfo},
 };
+use dobby_store::{DigestEnd, LastDigest};
 use dobby_testkit::TestApp;
 use tower::ServiceExt;
 
@@ -350,4 +351,18 @@ async fn an_old_page_does_not_overwrite_what_someone_else_changed() {
     let refused = browser.post("/settings/relay", &fields).await;
     assert_eq!(refused.status, StatusCode::CONFLICT);
     assert_eq!(browser.test.app.dm_relay().await.unwrap(), Some(ChannelId::new(8)));
+}
+
+#[test]
+fn the_last_digest_says_how_it_ended_in_the_clubs_time() {
+    // Still Sunday in Los Angeles.
+    let due = "2027-01-04T05:00:00Z".parse().unwrap();
+    for (end, says) in [
+        (DigestEnd::Posted, "posted on Sun, Jan 3."),
+        (DigestEnd::NotPosted, "could not be posted on Sun, Jan 3."),
+        (DigestEnd::Unsure, "Discord didn't answer on Sun, Jan 3"),
+    ] {
+        let text = pages::last_digest(&LastDigest { due, end }, "America/Los_Angeles");
+        assert!(text.contains(says), "{text}");
+    }
 }

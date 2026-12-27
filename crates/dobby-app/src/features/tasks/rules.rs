@@ -1,5 +1,6 @@
 //! What a task may say, and reading dates and names without guessing.
 
+use super::text::one_line;
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     output::{Message, has_invisible},
@@ -34,17 +35,13 @@ pub(super) fn title(text: &str) -> Result<Sensitive> {
 
 /// The title of an event on the dashboard, short enough for someone's DMs.
 pub(super) fn event_title(text: &str) -> Result<Sensitive> {
-    let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = one_line(text, MAX_TITLE_CHARS);
     if has_invisible(&title) {
         return Err(invalid(
             "That event's title has characters nobody can see. Leave the event out.",
         ));
     }
-    if title.chars().count() <= MAX_TITLE_CHARS {
-        return Ok(title.into());
-    }
-    let short: String = title.chars().take(MAX_TITLE_CHARS - 1).collect();
-    Ok(format!("{short}…").into())
+    Ok(title.into())
 }
 
 /// A date from today on. `3/4` is refused: it is March in one country and April in another.

@@ -448,7 +448,8 @@ impl Setup<'_, '_> {
     async fn dashboard(&mut self) -> Result<()> {
         self.console.say(
             "Dobby gets people, events and requests from the officer dashboard. A dashboard admin makes \
-             the token: one for Dobby, with all three dobby permissions and no end date.",
+             the token: one for Dobby, with all three dobby permissions and no end date. Best an admin who \
+             stays and doesn't approve purchases: they can't approve those made through Dobby.",
         )?;
         loop {
             let address = self.address("Dashboard address", false)?;
