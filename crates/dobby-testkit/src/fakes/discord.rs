@@ -278,6 +278,18 @@ impl Discord for FakeDiscord {
         })
     }
 
+    /// Knows only channels that a test listed, gave someone access to, or where something was sent.
+    async fn can_write(&self, channel: ChannelId) -> Result<bool> {
+        self.0.call(|state| {
+            let is_known = state.channels.iter().any(|known| known.id == channel)
+                || state.access.keys().any(|(_, known)| *known == channel)
+                || state.sent.iter().any(|sent| sent.at.channel == channel);
+            let is_closed =
+                state.unwritable.contains(&channel) || state.no_history.contains(&channel);
+            Ok(is_known && !is_closed)
+        })
+    }
+
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
         let (hold, answer) = self.0.call(|state| {
             if let Some(kind) = state.fail_next_read.take() {

@@ -76,7 +76,7 @@ move the digest to a later day of the same week, a second one is posted.
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
 | Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can see its channel is an officer. Drafts and events without a time are left out |
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
-| Channel for what a second officer has to approve, such as public posts | The channel where someone asked. Only a channel that nobody but officers can read can be chosen. If others can read it later, Dobby posts no card and says so |
+| Channel for what a second officer has to approve, such as public posts | The channel where someone asked. Only a channel that nobody but officers can read, and where Dobby can write, can be chosen. If others can read it later, Dobby posts no card and says so |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
 | Where Dobby says that something for an event is late | Nowhere |
 | Instagram DM relay | Off |

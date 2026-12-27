@@ -41,6 +41,10 @@ pub trait Discord: Send + Sync {
     /// administrators see every channel, so they count too; bots don't. In doubt the answer is no.
     async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool>;
 
+    /// Whether Dobby may send messages and files in this channel now, and read them again. Not for
+    /// threads. No if there is no such channel, or if it holds no messages, as a category.
+    async fn can_write(&self, channel: ChannelId) -> Result<bool>;
+
     /// The message as it is now, or `None` if it is gone.
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>>;
 
