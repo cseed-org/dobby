@@ -4,7 +4,6 @@ use crate::case::{Noted, What};
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature,
-    command::{Answer, ButtonCall, ButtonHandler, ButtonSpec},
     tool::{ApprovedCall, Effect, Proposal, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
@@ -156,25 +155,5 @@ impl WriteTool for StandIn {
     async fn run(&self, _: &App, call: ApprovedCall) -> Result<ToolOutput> {
         self.note(&call.parameters.0, What::Written);
         Ok(Message::new("done").into())
-    }
-}
-
-/// Stands for the approval buttons. Nobody presses them here.
-pub struct Buttons;
-
-impl Feature for Buttons {
-    fn name(&self) -> &'static str {
-        "confirmations"
-    }
-
-    fn buttons(&self) -> Option<ButtonSpec> {
-        Some(ButtonSpec { access: AccessLevel::Guest, handler: Box::new(Buttons) })
-    }
-}
-
-#[async_trait]
-impl ButtonHandler for Buttons {
-    async fn run(&self, _: &App, _: ButtonCall) -> Result<Answer> {
-        Err(ErrorKind::NotBuilt.into())
     }
 }

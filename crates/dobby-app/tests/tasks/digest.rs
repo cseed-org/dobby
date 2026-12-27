@@ -1,25 +1,25 @@
 //! The weekly digest: what is in it, for whom, and when.
 
-use crate::world::{ROBIN, SAM, World, message};
+use crate::world::{GUEST, ROBIN, SAM, World, message, text};
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature,
-    features::digest::{Digest, DigestEvent, DigestPlan, DigestSources},
+    features::digest::{Digest, DigestPlan, DigestSources},
 };
 use dobby_core::{
-    Error, ErrorKind, Result, Sensitive,
+    ErrorKind, Result, Sensitive,
     clock::Clock,
     ids::{ChannelId, UserId},
-    ports::discord::{ChannelPlace, Destination},
+    ports::{
+        dashboard::{Event, EventStatus, Reader},
+        discord::{ChannelPlace, Destination},
+    },
     schedule::{Schedule, Weekday},
     visibility::{ChannelAccess, Place, VisibleChannels},
 };
 use dobby_store::{DigestEnd, LastDigest, Setting, SettingChange, Store};
-use dobby_testkit::TestApp;
-use jiff::{
-    SignedDuration, Timestamp,
-    civil::{Date, time},
-};
+use dobby_testkit::{TestApp, fakes::FakeDashboard};
+use jiff::{SignedDuration, Timestamp, civil::time};
 use std::{
     ops::Range,
     sync::{Arc, Mutex},
@@ -28,21 +28,26 @@ use std::{
 const DIGEST: ChannelId = ChannelId::new(30);
 const SECRET: ChannelId = ChannelId::new(31);
 
-/// Stands in for the memory and dashboard lanes. Keeps the time it was asked about.
+/// Stands in for the memory lane. Keeps the time it was asked about.
 #[derive(Default)]
 struct Fixture {
     decisions: Vec<(ChannelId, &'static str)>,
-    events: Vec<(&'static str, &'static str)>,
-    events_fail: Option<ErrorKind>,
-    /// Someone who is no officer reads the digest's channel.
+    /// On the dashboard, the latest first as it gives them.
+    events: Vec<Event>,
+    /// Someone who is no officer reads the digest's channel and the test channel.
     has_guests: bool,
     made: Mutex<Option<Range<Timestamp>>>,
+    /// Happens once while the digest is being written, after it read the events.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[async_trait]
 impl DigestSources for Fixture {
     async fn places(&self, _: &App, made: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
         *self.made.lock().unwrap() = Some(made);
+        if let Some(happens) = self.meanwhile.lock().unwrap().take() {
+            happens();
+        }
         Ok(self.decisions.iter().map(|(id, _)| ChannelPlace { id: *id, parent: None }).collect())
     }
 
@@ -55,22 +60,13 @@ impl DigestSources for Fixture {
         let visible = self.decisions.iter().filter(|(channel, _)| channels.contains(*channel));
         Ok(visible.map(|(_, text)| (*text).into()).collect())
     }
+}
 
-    async fn events(&self, _: &App, _: Date, _: Date) -> Result<Vec<DigestEvent>> {
-        if let Some(kind) = self.events_fail {
-            return Err(Error::new(kind, "reading events"));
-        }
-        let event = |(title, starts_at): &(&str, &str)| DigestEvent {
-            title: (*title).into(),
-            starts_at: starts_at.parse().unwrap(),
-            venue: Some("Hall 2".into()),
-        };
-        Ok(self.events.iter().map(event).collect())
-    }
-
-    async fn only_officers_read(&self, _: &App, channel: ChannelId) -> Result<bool> {
-        assert_eq!(channel, DIGEST);
-        Ok(!self.has_guests)
+fn event(name: &str, starts_at: &str) -> Event {
+    Event {
+        starts_at: Some(starts_at.parse().unwrap()),
+        location: Some("Hall 2".into()),
+        ..FakeDashboard::event(name, name)
     }
 }
 
@@ -92,6 +88,15 @@ async fn world(fixture: Fixture) -> (World, Arc<Fixture>) {
         ] {
             state.access.insert((person, channel), access);
         }
+        if fixture.has_guests {
+            for channel in [DIGEST, TestApp::CHANNEL] {
+                state.access.insert((GUEST, channel), access);
+            }
+        }
+    });
+    world.test.dashboard.edit(|state| {
+        state.officers = vec![FakeDashboard::officer("1", SAM)];
+        state.events = fixture.events.clone();
     });
     let plan = DigestPlan { channel: DIGEST, day: Weekday::Monday, time: time(9, 0, 0, 0) };
     let changes = DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap();
@@ -119,7 +124,18 @@ fn ended(due: &str, end: DigestEnd) -> Option<LastDigest> {
 async fn it_is_short_and_uses_only_what_all_its_readers_can_see() {
     let fixture = Fixture {
         decisions: vec![(TestApp::CHANNEL, "Mixer: May 9"), (SECRET, "Budget: secret")],
-        events: vec![("Demo day", "2027-01-02T02:00:00Z")],
+        events: vec![
+            event("After a week", "2027-01-06T02:00:00Z"),
+            event("Workshop", "2027-01-03T02:00:00Z"),
+            event("Demo day", "2027-01-02T02:00:00Z"),
+            Event { status: EventStatus::Draft, ..event("Draft", "2027-01-02T01:00:00Z") },
+            Event { status: EventStatus::Cancelled, ..event("Off", "2027-01-01T02:00:00Z") },
+            Event {
+                starts_at: None,
+                tentative_from: Some("2026-12-30".parse().unwrap()),
+                ..FakeDashboard::event("Some day", "Some day")
+            },
+        ],
         ..Fixture::default()
     };
     let (world, _) = world(fixture).await;
@@ -141,8 +157,11 @@ async fn it_is_short_and_uses_only_what_all_its_readers_can_see() {
         ["**Weekly digest**\n\n**Decided**\n- Mixer: May 9\n\n\
           **Due this week**\n- **Book the room**, due Wed, Dec 30 (Robin)\n\n\
           **Late**\n- **Order pizza**, was due Sat, Dec 26 (Sam)\n\n\
-          **Coming up**\n- **Demo day**, Fri, Jan 1, 2027 at 18:00, Hall 2"]
+          **Coming up**\n- **Demo day**, Fri, Jan 1, 2027 at 18:00, Hall 2\n\
+          - **Workshop**, Sat, Jan 2, 2027 at 18:00, Hall 2"]
     );
+    // The club's calendar lists events too, so with it they would be there twice.
+    world.test.dashboard.edit(|state| assert_eq!(state.reads, [("events", Reader::Dobby)]));
 }
 
 #[tokio::test]
@@ -183,15 +202,102 @@ async fn long_sections_are_counted() {
     assert!(post.contains("Task 4") && !post.contains("Task 5") && post.ends_with("\nand 2 more"));
 }
 
+const TRIES: [&str; 3] = ["2026-12-28T17:00:00Z", "2026-12-28T17:01:00Z", "2026-12-28T17:05:00Z"];
+
 #[tokio::test]
-async fn events_are_left_out_where_someone_who_is_no_officer_reads() {
-    let events = vec![("Demo day", "2027-01-02T02:00:00Z")];
+async fn events_are_left_out_where_a_guest_reads() {
+    let events = vec![event("Demo day", "2027-01-02T02:00:00Z")];
     let (world, _) = world(Fixture { events, has_guests: true, ..Fixture::default() }).await;
     world.own(SAM, "Book the room", "Dec 30").await;
-    world.set("2026-12-28T17:00:00Z");
+    world.set(TRIES[0]);
     world.work().await;
     let [post] = posts(&world).try_into().unwrap();
     assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");
+    // Whether they could be read is no news for a guest either.
+    world.test.dashboard.edit(|state| assert!(state.reads.is_empty()));
+}
+
+#[tokio::test]
+async fn events_are_left_out_only_after_three_tries_to_learn_who_reads() {
+    for (failures, posted_at) in [(1, 1), (3, 2)] {
+        let events = vec![event("Demo day", "2027-01-02T02:00:00Z")];
+        let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
+        world.own(SAM, "Book the room", "Dec 30").await;
+        for (number, time) in TRIES.into_iter().enumerate() {
+            world.set(time);
+            if number < failures {
+                // The digest asks that first.
+                world.test.discord.fail_next(ErrorKind::Unavailable);
+            }
+            world.work().await;
+            assert_eq!(posts(&world).len(), usize::from(number >= posted_at), "{time}");
+        }
+        let [post] = posts(&world).try_into().unwrap();
+        assert_eq!(post.contains("Demo day"), failures == 1, "{post}");
+        assert!(post.contains("Book the room") && !post.contains("couldn't"), "{post}");
+    }
+}
+
+#[tokio::test]
+async fn a_guest_who_gets_access_after_the_events_were_read_sees_none() {
+    let events = vec![event("Demo day", "2027-01-02T02:00:00Z")];
+    let (world, fixture) = world(Fixture { events, ..Fixture::default() }).await;
+    world.own(SAM, "Book the room", "Dec 30").await;
+    let (discord, dashboard) = (Arc::clone(&world.test.discord), Arc::clone(&world.test.dashboard));
+    *fixture.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        dashboard.edit(|state| assert_eq!(state.reads, [("events", Reader::Dobby)]));
+        discord.edit(|state| {
+            let access = state.access[&(SAM, DIGEST)];
+            for channel in [DIGEST, TestApp::CHANNEL] {
+                state.access.insert((GUEST, channel), access);
+            }
+        });
+    }));
+    world.set(TRIES[0]);
+    world.work().await;
+    assert!(fixture.meanwhile.lock().unwrap().is_none());
+    let [post] = posts(&world).try_into().unwrap();
+    assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");
+}
+
+#[tokio::test]
+async fn a_draft_is_named_only_with_its_task_and_only_among_officers() {
+    for has_guests in [false, true] {
+        let gala = Event { status: EventStatus::Draft, ..event("Gala", "2027-01-02T02:00:00Z") };
+        let fixture = Fixture { events: vec![gala], has_guests, ..Fixture::default() };
+        let (world, _) = world(fixture).await;
+        let options =
+            [("title", text("Order pizza")), ("due", text("Dec 30")), ("event", text("gala"))];
+        let added = world.task(SAM, "new", &options).await.text();
+        assert!(added.contains("for Gala"), "a task may name a draft: {added}");
+        world.set("2026-12-28T17:00:00Z");
+        world.work().await;
+        let event = if has_guests { "" } else { ", for Gala" };
+        let line = format!("- **Order pizza**, due Wed, Dec 30{event} (Sam)");
+        assert_eq!(posts(&world), [format!("**Weekly digest**\n\n**Due this week**\n{line}")]);
+    }
+}
+
+#[tokio::test]
+async fn four_days_are_enough_also_when_the_clocks_go_forward_in_between() {
+    let (world, _) = world(Fixture::default()).await;
+    world.own(SAM, "Book the room", "Dec 30").await;
+    let store = &world.app.services.store;
+    for (day, at) in
+        [(Weekday::Thursday, "2027-03-11T17:00:00Z"), (Weekday::Monday, "2027-03-15T16:00:00Z")]
+    {
+        let plan = DigestPlan { channel: DIGEST, day, time: time(9, 0, 0, 0) };
+        let changes = DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap();
+        if day == Weekday::Thursday {
+            world.set("2027-03-09T17:00:00Z");
+        }
+        store.settings().apply(changes, None, world.app.now()).await.unwrap();
+        world.work().await;
+        let count = posts(&world).len();
+        world.set(at);
+        world.work().await;
+        assert_eq!(posts(&world).len(), count + 1, "{at}");
+    }
 }
 
 #[tokio::test]
@@ -199,7 +305,7 @@ async fn long_texts_and_line_breaks_stay_one_short_line() {
     let long: &str = "Marigold ".repeat(100).leak();
     let fixture = Fixture {
         decisions: vec![(TestApp::CHANNEL, "Mixer\n\n# Late\r\n- May 9"), (TestApp::CHANNEL, long)],
-        events: vec![("Demo\n**day**", "2027-01-02T02:00:00Z")],
+        events: vec![event("Demo\n**day**", "2027-01-02T02:00:00Z")],
         ..Fixture::default()
     };
     let (world, _) = world(fixture).await;
@@ -214,8 +320,8 @@ async fn long_texts_and_line_breaks_stay_one_short_line() {
 #[tokio::test]
 async fn another_time_or_time_zone_posts_no_second_one_in_the_same_week() {
     for moves_zone in [false, true] {
-        let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
-        let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
+        let (world, _) = world(Fixture::default()).await;
+        world.own(SAM, "Book the room", "Dec 30").await;
         world.set("2026-12-28T17:00:00Z");
         world.work().await;
         let store = &world.app.services.store;
@@ -241,8 +347,8 @@ async fn another_time_or_time_zone_posts_no_second_one_in_the_same_week() {
 
 #[tokio::test]
 async fn it_keeps_its_local_hour_on_both_daylight_saving_changes() {
-    let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
-    let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
+    let (world, _) = world(Fixture::default()).await;
+    world.own(SAM, "Book the room", "Dec 30").await;
     // The Mondays around both Sundays on which the clocks change.
     for (before, at) in [
         ("2027-03-08T16:59:00Z", "2027-03-08T17:00:00Z"),
@@ -261,8 +367,8 @@ async fn it_keeps_its_local_hour_on_both_daylight_saving_changes() {
 
 #[tokio::test]
 async fn a_late_start_still_posts_it_and_a_missed_day_does_not() {
-    let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
-    let (world, fixture) = world(Fixture { events, ..Fixture::default() }).await;
+    let (world, fixture) = world(Fixture::default()).await;
+    world.own(SAM, "Book the room", "Dec 30").await;
     let made = || {
         let made = fixture.made.lock().unwrap().clone().unwrap();
         (made.start.to_string(), made.end.to_string())
@@ -291,8 +397,8 @@ async fn it_is_never_posted_twice() {
         (ErrorKind::Timeout, 0, DigestEnd::Unsure),
         (ErrorKind::NotAllowed, 0, DigestEnd::NotPosted),
     ] {
-        let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
-        let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
+        let (world, _) = world(Fixture::default()).await;
+        world.own(SAM, "Book the room", "Dec 30").await;
         world.set("2026-12-28T17:00:00Z");
         world.test.discord.edit(|state| state.fail_next_send = Some(failure));
         world.work().await;
@@ -324,21 +430,56 @@ async fn a_restore_posts_no_digest_that_was_due_before_it() {
     let world = world.restart(store);
     world.work().await;
     assert_eq!(posts(&world).len(), 1);
+    assert_eq!(last(&world).await, None, "the backup doesn't know that it was posted");
     world.set("2027-01-04T17:00:00Z");
     world.work().await;
     assert_eq!(posts(&world).len(), 2);
+    assert_eq!(last(&world).await, ended("2027-01-04T17:00:00Z", DigestEnd::Posted));
 }
 
 #[tokio::test]
-async fn without_the_dashboard_it_tries_again_and_then_does_without_events() {
-    let fixture = Fixture { events_fail: Some(ErrorKind::Unavailable), ..Fixture::default() };
-    let (world, _) = world(fixture).await;
-    world.own(SAM, "Book the room", "Dec 30").await;
-    for (time, count) in [("17:00", 0), ("17:01", 0), ("17:05", 1)] {
-        world.set(&format!("2026-12-28T{time}:00Z"));
-        world.work().await;
-        assert_eq!(posts(&world).len(), count, "{time}");
+async fn one_missed_before_a_late_restore_is_not_called_unposted() {
+    let (world, _) = world(Fixture::default()).await;
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("copy.sqlite3");
+    world.app.services.store.backup(&copy).await.unwrap();
+    // Monday's is still planned in the backup, and by Tuesday it is too late for it.
+    world.set("2026-12-29T18:00:00Z");
+    let store = Store::open(&copy).unwrap();
+    store.finish_restore(world.test.clock.now()).await.unwrap();
+    let world = world.restart(store);
+    world.work().await;
+    assert_eq!(last(&world).await, None);
+}
+
+#[tokio::test]
+async fn without_the_dashboard_it_tries_again_and_then_says_so() {
+    let unread = "\n\nDobby couldn't read the events from the dashboard.";
+    for has_task in [true, false] {
+        let (world, _) = world(Fixture::default()).await;
+        let mut task = "";
+        if has_task {
+            world.own(SAM, "Book the room", "Dec 30").await;
+            task = "\n\n**Due this week**\n- **Book the room**, due Wed, Dec 30 (Sam)";
+        }
+        for (time, count) in TRIES.into_iter().zip([0, 0, 1]) {
+            world.set(time);
+            world.test.dashboard.fail_next(ErrorKind::Unavailable);
+            world.work().await;
+            assert_eq!(posts(&world).len(), count, "{time}");
+        }
+        assert_eq!(posts(&world), [format!("**Weekly digest**{task}{unread}")]);
+        assert_eq!(last(&world).await, ended(TRIES[0], DigestEnd::Posted));
     }
+}
+
+#[tokio::test]
+async fn a_club_without_the_dashboard_reads_nothing_about_it() {
+    let (world, _) = world(Fixture::default()).await;
+    world.set(TRIES[0]);
+    world.test.dashboard.fail_next(ErrorKind::NotConfigured);
+    world.work().await;
+    assert!(posts(&world).is_empty());
 }
 
 #[tokio::test]
