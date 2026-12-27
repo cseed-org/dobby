@@ -9,7 +9,7 @@ use dobby_app::{
     command::{CommandCall, CommandHandler, CommandSpec},
     feature::EventListener,
     features::{confirmations, help},
-    jobs::{JobRunner, Runner},
+    jobs::{IdleReport, JobRunner, Runner},
     tool::{ApprovedCall, Effect, Proposal, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
@@ -35,7 +35,7 @@ use twilight_model::channel::Attachment;
 #[derive(Clone)]
 struct Posts(Arc<Mutex<Vec<String>>>, Arc<Semaphore>);
 
-/// Hearing this message takes until the test adds a permit.
+/// Hearing this message, or running a command with it, takes until the test adds a permit.
 const SLOW: &str = "takes long";
 
 /// Post something.
@@ -87,6 +87,9 @@ impl CommandHandler for Posts {
     async fn run(&self, app: &App, call: CommandCall) -> Result<Message> {
         let caller = call.caller;
         let text = call.options::<PostCommand>()?.text;
+        if text == SLOW {
+            drop(self.1.acquire().await);
+        }
         app.ask_approval("post", caller, json!({"text": text}), vec![]).await
     }
 }
@@ -374,5 +377,43 @@ async fn a_deletion_is_hidden_on_arrival_while_an_earlier_message_is_still_heard
     assert!(is_listed && !heard(posts), "it waits for its turn, hidden");
     posts.1.add_permits(1);
     posts.wait_for("deleted: 1", 1).await;
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dobby_is_not_idle_while_it_answers_a_command() {
+    let running = running().await;
+    let Running { discord, posts, sam, channel, app, .. } = &running;
+    posts.wait_for("compare", 1).await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("clock.idle");
+    let report = Some(Arc::new(IdleReport::new(file.clone())));
+    let runner = |kind| JobRunner::new(kind, Duration::ZERO).unwrap().reporting(report.clone());
+    let (everyday, model) = (runner(Runner::Everyday), runner(Runner::Model));
+    let look = async || {
+        for runner in [&everyday, &model, &everyday, &model] {
+            while runner.tick(app).await.unwrap() {}
+        }
+    };
+    let asked = discord.command(*sam, *channel, "post", &json!({"text": SLOW}));
+    let is_tried = || discord.requests().iter().any(|known| known.path.ends_with("/callback"));
+    for _ in 0..400 {
+        if is_tried() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    look().await;
+    assert!(is_tried() && !file.exists(), "the command still runs");
+    posts.1.add_permits(1);
+    discord.answer(asked);
+    for _ in 0..200 {
+        look().await;
+        if file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(file.exists());
     running.end().await;
 }

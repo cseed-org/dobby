@@ -1,4 +1,8 @@
-use crate::{Registry, events::Turn, jobs::Answering};
+use crate::{
+    Registry,
+    events::Turn,
+    jobs::{Answer, Answering},
+};
 use dobby_core::{
     Error, ErrorKind, Result,
     access::{AccessLevel, AccessPolicy},
@@ -73,6 +77,12 @@ impl App {
             hiding: Arc::default(),
             answering: Arc::default(),
         }
+    }
+
+    /// Counts a command, button or form as unanswered until the result is dropped. The connection calls
+    /// this when one arrives.
+    pub fn begin_answer(&self) -> Answer {
+        self.answering.begin_request()
     }
 
     pub fn now(&self) -> Timestamp {
