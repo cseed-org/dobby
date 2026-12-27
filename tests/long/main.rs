@@ -6,10 +6,11 @@
 
 use dobby_core::ids::{ChannelId, MessageId, UserId};
 use dobby_testkit::{Simulation, model::Answer};
-use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, civil::Date};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+const ZONE: &str = "America/Los_Angeles";
 const ANSWER: &str = "Half of the members.";
 
 fn setting(name: &str, otherwise: u64) -> u64 {
@@ -34,10 +35,10 @@ struct Club {
     officers: [UserId; 2],
     member: UserId,
     channel: ChannelId,
-    /// Titles of the tasks that Dobby said it offers, and when.
-    offered: Vec<(String, Timestamp)>,
-    /// Titles of the tasks that someone accepted, and when.
-    accepted: BTreeMap<String, Timestamp>,
+    /// Titles of the tasks that Dobby said it offers.
+    offered: Vec<String>,
+    /// Those whose DM did not come yet and that nobody accepted, and by when it has to be there.
+    waiting: BTreeMap<String, Timestamp>,
     /// DMs as they were when they came. Buttons change them later.
     dms: Vec<String>,
     known: BTreeSet<MessageId>,
@@ -55,19 +56,8 @@ impl Club {
         simulation.discord.wait_for_command("task");
         let now = Simulation::START.parse().unwrap();
         let (offered, dms, known) = (vec![], vec![], BTreeSet::new());
-        let (accepted, reminders) = (BTreeMap::new(), BTreeMap::new());
-        Self {
-            simulation,
-            now,
-            officers,
-            member,
-            channel,
-            offered,
-            accepted,
-            dms,
-            known,
-            reminders,
-        }
+        let (waiting, reminders) = (BTreeMap::new(), BTreeMap::new());
+        Self { simulation, now, officers, member, channel, offered, waiting, dms, known, reminders }
     }
 
     fn answers(&self) -> usize {
@@ -112,8 +102,17 @@ impl Club {
         let asked = discord.command(self.officers[from], self.channel, "task", &task);
         // Otherwise it was one too many for a day.
         if discord.answer(asked).text.starts_with("Proposed to") {
-            self.offered.push((title, self.now));
+            self.waiting.insert(title.clone(), self.latest());
+            self.offered.push(title);
         }
+    }
+
+    /// When the DM for an offer made now has to be there, whatever Dobby missed: three hours can be
+    /// between two of them, and then it can wait for the end of the quiet hours.
+    fn latest(&self) -> Timestamp {
+        let (day, hour) = self.local(self.now + SignedDuration::from_hours(3));
+        let day = if hour < 9 { day } else { day.tomorrow().unwrap() };
+        day.at(9, 0, 0, 0).in_tz(ZONE).unwrap().timestamp()
     }
 
     /// Accepts the newest offer that still waits. The answer to an earlier one lists those too for
@@ -132,7 +131,7 @@ impl Club {
                 let task = format!("{number} **");
                 let (_, title) = message.text.split_once(&task).unwrap();
                 let (title, _) = title.split_once("**").unwrap();
-                self.accepted.insert(title.to_owned(), self.now);
+                self.waiting.remove(title);
                 let pressed = discord.press(person, message.at.message, label);
                 discord.answer(pressed);
                 return;
@@ -142,8 +141,7 @@ impl Club {
 
     /// The day and the hour for the club.
     fn local(&self, at: Timestamp) -> (Date, i8) {
-        let zone = TimeZone::get("America/Los_Angeles").unwrap();
-        let local = at.to_zoned_datetime(zone);
+        let local = at.in_tz(ZONE).unwrap();
         (local.date(), local.hour())
     }
 
@@ -158,6 +156,8 @@ impl Club {
         self.look();
         let (_, hour) = self.local(self.now);
         assert!((9..21).contains(&hour) || self.dms.len() == before, "a DM came at {hour}:00");
+        let late: Vec<_> = self.waiting.iter().filter(|(_, latest)| **latest <= self.now).collect();
+        assert!(late.is_empty(), "at {} there is still no DM for {late:?}", self.now);
     }
 
     fn look(&mut self) {
@@ -174,6 +174,7 @@ impl Club {
                     *reminders += 1;
                     assert_eq!(*reminders, 1, "one reminder a day");
                 }
+                self.waiting.retain(|title, _| !message.text.contains(&format!("**{title}**")));
                 self.dms.push(message.text);
             }
         }
@@ -184,18 +185,31 @@ impl Club {
         for _ in 0..24 {
             self.wait(SignedDuration::from_hours(2));
         }
-        // Quiet hours, and the three hours between two DMs with offers.
-        let longest = SignedDuration::from_hours(12 + 3);
-        for (title, at) in &self.offered {
+        for title in &self.offered {
             let name = format!("**{title}**");
             let is_offer = |dm: &&String| dm.contains("Will you take") && dm.contains(&name);
             let offers = self.dms.iter().filter(is_offer).count();
-            let accepted = self.accepted.get(title);
-            let was_early = accepted.is_some_and(|accepted| accepted.duration_since(*at) < longest);
-            assert!(offers == 1 || offers == 0 && was_early, "{title} came in {offers} DMs");
+            assert!(offers <= 1, "{title} came in {offers} DMs");
         }
         assert!(!self.offered.is_empty() && !self.reminders.is_empty(), "too short a run");
         self.simulation.end();
+    }
+}
+
+/// Says how to repeat a run that failed, after everything else it wrote.
+struct Repeat {
+    seed: u64,
+    steps: u64,
+}
+
+impl Drop for Repeat {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let Self { seed, steps } = self;
+            println!(
+                "Repeat it with: LONG_SEED={seed} LONG_STEPS={steps} cargo test --locked -p dobby --test long -- --ignored"
+            );
+        }
     }
 }
 
@@ -204,7 +218,7 @@ impl Club {
 #[ignore = "takes minutes: runs every night"]
 fn weeks_with_crashes_lose_nothing_and_repeat_nothing() {
     let (seed, steps) = (setting("LONG_SEED", 1), setting("LONG_STEPS", 200));
-    println!("LONG_SEED={seed} LONG_STEPS={steps}");
+    let _repeat = Repeat { seed, steps };
     let mut random = Random(seed);
     let mut club = Club::start();
     for step in 0..steps {
@@ -212,7 +226,8 @@ fn weeks_with_crashes_lose_nothing_and_repeat_nothing() {
         println!("step {step} at {}: {what}", club.now);
         match what {
             0 | 1 => club.ask(),
-            2 | 3 => club.propose(&mut random),
+            // Several at once: the later ones have to wait for the next DM.
+            2 | 3 => (0..=random.below(3)).for_each(|_| club.propose(&mut random)),
             4 | 5 => club.accept(),
             6 => club.crash(),
             7 => club.crash_during_a_question(),
