@@ -1,4 +1,4 @@
-use dobby_app::agent::ModelClient;
+use dobby_app::agent::{ModelClient, Thinking};
 use dobby_core::{
     ErrorKind,
     ports::model::{Model, ModelMessage, ModelReply, ModelRequest, ModelToolCall, OutputFormat},
@@ -33,8 +33,12 @@ async fn the_fake_keeps_the_contract() {
 const KEY: &str = "synthetic-key";
 
 fn client(server: &MockServer) -> ModelClient {
-    let url = server.uri() + "/v1/";
-    ModelClient::new(&url, "synthetic-model", KEY.into(), Duration::from_secs(2)).unwrap()
+    client_that(Thinking::Never, server)
+}
+
+fn client_that(thinking: Thinking, server: &MockServer) -> ModelClient {
+    let (url, limit) = (server.uri() + "/v1/", Duration::from_secs(2));
+    ModelClient::new(&url, "synthetic-model", KEY.into(), thinking, limit).unwrap()
 }
 
 fn answer(message: &Value, finish_reason: &str) -> ResponseTemplate {
@@ -88,7 +92,7 @@ async fn the_client_keeps_the_contract() {
     });
     assert_eq!(body, expected);
     let body: Value = serde_json::from_slice(&sent[1].body).unwrap();
-    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["tool_choice"], "required");
     assert_eq!(body["tools"][0]["function"]["strict"], true);
 }
 
@@ -144,8 +148,6 @@ async fn a_failed_question_can_be_asked_again_and_quotes_nothing() {
         (status(500), Unavailable),
         (status(307).insert_header("location", "/other"), Unavailable),
         (status(200), Unavailable),
-        (ResponseTemplate::new(200).set_body_json(json!({"choices": []})), Unavailable),
-        (answer(&json!({"content": null}), "stop"), Unavailable),
         (late, Timeout),
     ];
     for (number, (response, kind)) in cases.into_iter().enumerate() {
@@ -186,5 +188,85 @@ async fn a_dead_endpoint_is_left_alone_after_three_tries() {
     for _ in 0..5 {
         let error = client.complete(&question()).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Unavailable);
+    }
+    assert_eq!(client.ready().unwrap_err().kind(), ErrorKind::Unavailable);
+}
+
+#[tokio::test]
+async fn an_endpoint_that_hangs_is_left_alone_too() {
+    let server = MockServer::start().await;
+    let late = answer(&json!({"content": "late"}), "stop").set_delay(Duration::from_secs(60));
+    Mock::given(method("POST")).respond_with(late).mount(&server).await;
+    let (client, question) = (client(&server), question());
+    for _ in 0..3 {
+        assert!(client.ready().is_ok());
+        // Whoever asks stops waiting before the client's own two seconds are over.
+        let waited = tokio::time::timeout(Duration::from_millis(50), client.complete(&question));
+        assert!(waited.await.is_err());
+    }
+    let asked = tokio::time::timeout(Duration::from_secs(1), client.complete(&question)).await;
+    assert_eq!(asked.expect("at once").unwrap_err().kind(), ErrorKind::Unavailable);
+}
+
+#[tokio::test]
+async fn an_empty_answer_is_not_a_model_that_is_away() {
+    let nothing = ResponseTemplate::new(200).set_body_json(json!({"choices": []}));
+    for response in [nothing, answer(&json!({"content": null}), "stop")] {
+        let server = MockServer::start().await;
+        respond_once(&server, response).await;
+        let reply = client(&server).complete(&question()).await.unwrap();
+        assert!(reply.text.as_str().is_empty() && reply.tool_calls.is_empty() && !reply.cut_off);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_use_does_not_switch_the_model_off() {
+    let server = MockServer::start().await;
+    for _ in 0..4 {
+        respond_once(&server, answer(&json!({"content": "</think>"}), "stop")).await;
+        respond_once(&server, ResponseTemplate::new(400)).await;
+        respond_once(&server, ResponseTemplate::new(200).set_body_string("not JSON")).await;
+    }
+    respond_once(&server, answer(&json!({"content": "pong"}), "stop")).await;
+    let client = client(&server);
+    for _ in 0..12 {
+        let reply = client.complete(&question()).await;
+        assert!(reply.is_err() || reply.unwrap().text.as_str().is_empty());
+    }
+    assert_eq!(client.complete(&question()).await.unwrap().text.as_str(), "pong");
+}
+
+#[tokio::test]
+async fn thinking_is_switched_off_or_gets_room() {
+    let thoughts = answer(&json!({"content": "Hm, they want a"}), "length");
+    for (thinking, switch, room, text) in [
+        (Thinking::Off, json!({"enable_thinking": false}), 16, "Hm, they want a"),
+        (Thinking::On, Value::Null, 16 + 8192, ""),
+        (Thinking::Never, Value::Null, 16, "Hm, they want a"),
+    ] {
+        let server = MockServer::start().await;
+        respond_once(&server, thoughts.clone()).await;
+        let reply = client_that(thinking, &server).complete(&question()).await.unwrap();
+        assert_eq!((reply.text.as_str(), reply.cut_off), (text, true), "{thinking:?}");
+        let sent = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+        assert_eq!((&body["chat_template_kwargs"], &body["max_tokens"]), (&switch, &json!(room)));
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_thinks_unasked_is_noticed() {
+    let quiet = json!({"content": "pong", "reasoning": null});
+    for (message, reason, thinks) in [
+        (quiet.clone(), "stop", false),
+        (json!({"content": "<think>hm</think>pong"}), "stop", true),
+        (json!({"content": "pong", "reasoning": "hm"}), "stop", true),
+        (json!({"content": "pong", "reasoning_content": "hm"}), "stop", true),
+        (quiet, "length", true),
+    ] {
+        let server = MockServer::start().await;
+        respond_once(&server, answer(&message, reason)).await;
+        let client = client_that(Thinking::Off, &server);
+        assert_eq!(client.thinks_unasked().await.unwrap(), thinks, "{message} {reason}");
     }
 }

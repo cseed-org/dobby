@@ -1,19 +1,27 @@
 //! A simulated officer dashboard: `/api/agent/dobby/*` as its `docs/integrations.md#dobby` and its
 //! server describe it, for the real program and the real client.
 
+mod dates;
+mod events;
 mod records;
 mod routes;
 
 use crate::server::{Server, wait_for};
-use axum::Router;
+use axum::{Router, extract::DefaultBodyLimit};
 use dobby_core::ids::UserId;
-use jiff::{SignedDuration, Timestamp};
-use records::Record;
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use records::{Record, blank, merge};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
+
+/// What Dobby's token may do: read, change, and the officer's own requests.
+const SCOPES: [&str; 3] = ["dobby:read", "dobby:write", "dobby:requests"];
+/// When an event or a meeting starts if the test doesn't say: 8 January, 18:00 in Los Angeles.
+const START: &str = "2027-01-09T02:00:00Z";
+const END: &str = "2027-01-09T03:00:00Z";
 
 /// What goes wrong with one request.
 #[derive(Clone, Copy, Debug)]
@@ -45,7 +53,10 @@ struct World {
     now: Timestamp,
     /// Makes every `updatedAt` differ, also while the time stands still.
     saves: i64,
+    /// The officers' time zone.
+    zone: TimeZone,
     token_works: bool,
+    scopes: Vec<&'static str>,
     needs_access: bool,
     records: Vec<Record>,
     changes: Vec<Value>,
@@ -78,7 +89,9 @@ impl SimulatedDashboard {
         let world = Arc::new(Mutex::new(World {
             now: "2026-12-26T12:00:00Z".parse().unwrap(),
             saves: 0,
+            zone: TimeZone::get(dates::CLUB_ZONE).unwrap(),
             token_works: true,
+            scopes: SCOPES.to_vec(),
             needs_access: false,
             records: Vec::new(),
             changes: Vec::new(),
@@ -90,7 +103,11 @@ impl SimulatedDashboard {
         let mut address = String::new();
         let server = Server::start(|own| {
             address = own;
-            Router::new().fallback(routes::respond).with_state(Arc::clone(&world))
+            Router::new()
+                .fallback(routes::respond)
+                // `routes` has the dashboard's own limit.
+                .layer(DefaultBodyLimit::disable())
+                .with_state(Arc::clone(&world))
         });
         Self { world, address, _server: server }
     }
@@ -109,6 +126,12 @@ impl SimulatedDashboard {
         lock(&self.world).now = time.parse().unwrap();
     }
 
+    /// The time zone that the officers chose, in place of the club's `America/Los_Angeles`. It decides
+    /// on which day an event is and what today is.
+    pub fn set_zone(&self, name: &str) {
+        lock(&self.world).zone = TimeZone::get(name).unwrap();
+    }
+
     /// From now on, Cloudflare Access wants [`ACCESS_ID`](Self::ACCESS_ID) and
     /// [`ACCESS_SECRET`](Self::ACCESS_SECRET).
     pub fn put_behind_access(&self) {
@@ -118,6 +141,14 @@ impl SimulatedDashboard {
     /// As when an admin revokes Dobby's token.
     pub fn revoke_token(&self) {
         lock(&self.world).token_works = false;
+    }
+
+    /// From now on the token lacks this scope, such as `dobby:requests`. Without `dobby:write` and
+    /// `dobby:requests` it is as when the person who made the token is no longer an admin.
+    pub fn remove_scope(&self, scope: &str) {
+        let mut world = lock(&self.world);
+        assert!(world.scopes.contains(&scope), "the token has no scope {scope}");
+        world.scopes.retain(|known| *known != scope);
     }
 
     /// Adds an active officer who finished setting up, and returns their ID on the dashboard.
@@ -133,9 +164,25 @@ impl SimulatedDashboard {
         id
     }
 
-    /// Published, without a time unless `fields` has one.
+    /// Lets an officer change the organization's settings, and so give any event another lead.
+    pub fn allow_settings(&self, officer: &str) {
+        self.edit(officer, &json!({"settings": true}));
+    }
+
+    /// Published, with a lead, a team and a start unless `fields` says otherwise. The dashboard
+    /// refuses changes to an event without them.
     pub fn event(&self, name: &str, fields: &Value) -> String {
-        self.add("event", "name", name, fields)
+        let mut all = json!({"lead": {"id": "officer-lead", "name": "Alex"},
+            "hostTeams": [{"id": "team-events", "name": "Events"}]});
+        if fields["tentativeFrom"].is_null() {
+            all["startsAt"] = START.into();
+        }
+        merge(&mut all, fields);
+        if all["hosts"].is_null() && !all["lead"].is_null() {
+            all["hosts"] = json!([all["lead"]]);
+        }
+        dates::need_readable(&all, false).unwrap_or_else(|_| panic!("a date of {name}"));
+        self.add("event", "name", name, &all)
     }
 
     pub fn program(&self, name: &str, fields: &Value) -> String {
@@ -146,9 +193,16 @@ impl SimulatedDashboard {
         self.add("project", "name", name, fields)
     }
 
-    /// A single meeting that was made in the dashboard. `"editable": false` makes it another kind.
+    /// A single meeting that was made in the dashboard, of an hour unless `fields` has other dates.
+    /// `"editable": false` makes it another kind.
     pub fn meeting(&self, title: &str, fields: &Value) -> String {
-        self.add("meeting", "title", title, fields)
+        let mut all = fields.clone();
+        if all["startsAt"].is_null() && all["tentativeFrom"].is_null() {
+            merge(&mut all, &json!({"startsAt": START, "endsAt": END}));
+        }
+        let all = dates::with_meeting_dates(&blank("meeting"), all);
+        let all = all.unwrap_or_else(|_| panic!("the dashboard refuses the dates of {title}"));
+        self.add("meeting", "title", title, &all)
     }
 
     fn add(&self, kind: &'static str, called: &str, name: &str, fields: &Value) -> String {
@@ -160,7 +214,10 @@ impl SimulatedDashboard {
     /// Changes a record as someone does in the dashboard, such as an approver a request's `status`
     /// and `comment`. An officer with `"active": false` has left.
     pub fn edit(&self, id: &str, fields: &Value) {
-        assert!(lock(&self.world).change(id, fields), "there is no {id}");
+        let mut world = lock(&self.world);
+        let is_meeting = world.record(id).is_some_and(|record| record.kind == "meeting");
+        dates::need_readable(fields, is_meeting).unwrap_or_else(|_| panic!("a date of {id}"));
+        assert!(world.change(id, fields), "there is no {id}");
     }
 
     pub fn delete(&self, id: &str) {

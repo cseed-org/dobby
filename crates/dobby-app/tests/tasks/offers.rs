@@ -2,23 +2,20 @@
 
 use crate::world::{ADA, GUEST, ROBIN, SAM, World, message, person, refusal, text};
 use dobby_app::{
-    App, Registry, Services,
     app::ACCESS_POLICY,
-    features,
     features::tasks::{MeetingTasks, NotedTask, Outcome, propose_from_notes},
 };
 use dobby_core::{
     ErrorKind,
-    access::{AccessLevel, AccessPolicy},
+    access::AccessPolicy,
     ids::{ChannelId, MessageId, RoleId, TaskId, UserId},
     ports::{
-        dashboard::{Event, EventDetails, Officer},
+        dashboard::{Event, EventStatus, Officer},
         discord::{ChannelPlace, DiscordEvent, MessageRef},
     },
 };
 use dobby_store::Store;
-use dobby_testkit::TestApp;
-use std::sync::Arc;
+use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
 #[tokio::test]
@@ -350,6 +347,15 @@ async fn an_admin_can_delete_what_someone_left_behind() {
     assert!(remove(SAM).await.starts_with("You have no task with that number"));
     assert_eq!(remove(ADA).await, "Task #1 **Book the room** is deleted.");
     assert!(!list(ADA).await.contains("Left behind"));
+
+    // One that waits for an answer is in its proposer's list, until both have left.
+    roles(ROBIN, &[TestApp::OFFICER_ROLE]);
+    world.propose(SAM, ROBIN, "Order pizza", "Jan 9").await;
+    roles(ROBIN, &[]);
+    assert!(!list(ADA).await.contains("Left behind"));
+    roles(SAM, &[]);
+    assert!(list(ADA).await.ends_with("\n- #1 **Order pizza**, due Sat, Jan 9, 2027 (Robin)"));
+    assert_eq!(remove(ADA).await, "Task #1 **Order pizza** is deleted.");
 }
 
 #[tokio::test]
@@ -381,9 +387,7 @@ async fn an_offer_from_before_a_restore_is_not_sent_again() {
     world.set("2026-12-26T18:30:00Z");
     let store = Store::open(&copy).unwrap();
     store.finish_restore(world.app.now()).await.unwrap();
-    let registry = Registry::new(&features::tasks::features()).unwrap();
-    let services = Services { store, ..world.app.services.clone() };
-    let world = World { app: Arc::new(App::new(services, registry)), ..world };
+    let world = world.restart(store);
     world.work().await;
     assert_eq!(world.dms(ROBIN).len(), 1, "it was sent before the restore");
     world.set("2026-12-26T18:31:00Z");
@@ -397,10 +401,8 @@ async fn an_offer_from_before_a_restore_is_not_sent_again() {
 async fn a_task_is_handed_over_from_the_list_and_stays_until_accepted() {
     let world = World::new().await;
     let officer = |id: u64, name: &str| Officer {
-        id: format!("officer-{id}"),
-        discord: Some(UserId::new(id)),
         name: name.into(),
-        level: AccessLevel::Officer,
+        ..FakeDashboard::officer(&format!("officer-{id}"), UserId::new(id))
     };
     world.test.dashboard.edit(|state| {
         state.officers =
@@ -469,31 +471,16 @@ async fn a_task_can_be_snoozed_for_a_few_days() {
 #[tokio::test]
 async fn an_event_is_taken_by_its_title_or_asked_about() {
     let world = World::new().await;
-    let event = |id: &str, title: &str| EventDetails {
-        event: Event {
-            id: id.into(),
-            title: title.into(),
-            starts_at: Some("2027-01-10T20:00:00Z".parse().unwrap()),
-            ends_at: None,
-            venue: None,
-            path: String::new(),
-        },
-        hosts: vec![],
-        rsvps: None,
-        requests: vec![],
-    };
     world.test.dashboard.edit(|state| {
-        let officer = Officer {
-            id: "1".into(),
-            discord: Some(SAM),
-            name: "Sam".into(),
-            level: AccessLevel::Officer,
-        };
-        state.officers = vec![officer];
+        state.officers = vec![FakeDashboard::officer("1", SAM)];
         let long = "word ".repeat(100);
         let titles =
             ["Spring mixer", "Winter mixer", "Demo day", "Demo Day", "a\u{200B}b", long.trim()];
-        state.events = titles.iter().map(|title| event(title, title)).collect();
+        // The dashboard gives the latest first.
+        let events = titles.iter().rev().map(|title| FakeDashboard::event(title, title));
+        state.events = events.collect();
+        let cancelled = FakeDashboard::event("gone", "Cancelled mixer");
+        state.events.push(Event { status: EventStatus::Cancelled, ..cancelled });
     });
     let add = async |name: &str| {
         let options =
@@ -533,6 +520,7 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
         meeting,
         organizer: SAM,
         place: Some(ChannelPlace { id: TestApp::CHANNEL, parent: None }),
+        remembered_since: None,
         tasks: vec![
             noted("Book the room", Some(ROBIN)),
             noted("Order pizza", None),
@@ -548,6 +536,10 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
         let unknown = propose_from_notes(&world.app, MeetingTasks { place, ..found() }).await;
         assert_eq!(unknown.unwrap_err().kind(), ErrorKind::InvalidInput);
     }
+    // Turned off while the notes were being made.
+    let forgotten = MeetingTasks { remembered_since: Some(world.app.now()), ..found() };
+    let outcomes = propose_from_notes(&world.app, forgotten).await.unwrap();
+    assert!(matches!(outcomes[0], Outcome::Refused(why) if why.contains("doesn't remember")));
     world.test.discord.fail_next(ErrorKind::Unavailable);
     assert!(propose_from_notes(&world.app, found()).await.is_err());
     let outcomes = propose_from_notes(&world.app, found()).await.unwrap();

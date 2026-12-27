@@ -1,6 +1,6 @@
 //! What the simulated dashboard has saved, and how it shows it.
 
-use super::World;
+use super::{SCOPES, World};
 use serde_json::{Map, Value, json};
 
 /// How many changes one answer lists.
@@ -26,7 +26,7 @@ impl Record {
 }
 
 /// Every field of an answer, as in a record that was just made.
-fn blank(kind: &str) -> Value {
+pub fn blank(kind: &str) -> Value {
     match kind {
         "officer" => json!({"discordId": null, "name": "", "teams": [], "active": true,
             "pending": false}),
@@ -54,7 +54,7 @@ fn blank(kind: &str) -> Value {
     }
 }
 
-fn merge(into: &mut Value, fields: &Value) {
+pub fn merge(into: &mut Value, fields: &Value) {
     for (name, value) in fields.as_object().into_iter().flatten() {
         into[name] = value.clone();
     }
@@ -132,7 +132,12 @@ impl World {
         };
         let until = last.min(seen + CHANGES);
         let mut items: Vec<&Value> = Vec::new();
+        let sees_requests = self.scopes.contains(&SCOPES[2]);
         for change in &self.changes[seen..until] {
+            let is_request = change["type"].as_str().is_some_and(|it| it.ends_with("_request"));
+            if is_request && !sees_requests {
+                continue;
+            }
             if !items.contains(&change) {
                 items.push(change);
             }

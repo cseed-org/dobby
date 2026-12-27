@@ -42,3 +42,41 @@ async fn the_fake_finds_what_everyone_who_sees_a_channel_can_read() {
     fake.edit(|state| state.access.insert((UserId::new(3), ChannelId::new(7)), new_only));
     assert!(fake.visible_to_all_of(ChannelId::new(7), &among).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn only_officers_see_a_channel_if_everyone_who_does_is_one() {
+    use dobby_core::visibility::{ChannelAccess, Place};
+    use dobby_testkit::TestApp;
+    let test = TestApp::new(&[]).await;
+    let only = async || test.app.only_officers_see(TestApp::CHANNEL).await.unwrap();
+    assert!(!only().await, "nobody is known to see it");
+    let sees =
+        ChannelAccess { view_channel: true, read_message_history: false, place: Place::Channel };
+    let let_in = |person| {
+        test.discord.edit(|state| state.access.insert((person, TestApp::CHANNEL), sees));
+    };
+    let_in(TestApp::OFFICER);
+    assert!(only().await);
+    let guest = Member { user: TestApp::STRANGER, display_name: "Kim".into(), roles: [].into() };
+    test.discord.edit(|state| state.members.insert(TestApp::STRANGER, guest));
+    let_in(TestApp::STRANGER);
+    assert!(!only().await);
+}
+
+#[tokio::test]
+async fn a_history_that_dobby_may_not_read_is_refused() {
+    use dobby_core::{ErrorKind, ports::discord::MessageRange};
+    use dobby_testkit::TestApp;
+    let test = TestApp::new(&[]).await;
+    let posted = TestApp::posted(1, "text");
+    let (at, discord) = (posted.at, &test.app.services.discord);
+    test.discord.edit(|state| {
+        state.posted.push(posted);
+        state.unreadable.insert(at.channel);
+    });
+    let page = discord.messages(at.channel, MessageRange::Latest).await.unwrap_err();
+    let one = discord.message(at).await.unwrap_err();
+    assert_eq!((page.kind(), one.kind()), (ErrorKind::NotAllowed, ErrorKind::NotAllowed));
+    test.discord.edit(|state| state.unreadable.clear());
+    assert_eq!(discord.messages(at.channel, MessageRange::Latest).await.unwrap().len(), 1);
+}

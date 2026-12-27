@@ -1,6 +1,11 @@
 //! The simulated dashboard's routes, with its refusals.
 
-use super::{Failure, Request, Shared, SimulatedDashboard, World, begins, lock};
+use super::{
+    Failure, Request, SCOPES, Shared, SimulatedDashboard, World, begins,
+    dates::{day, with_meeting_dates},
+    lock,
+    records::blank,
+};
 use crate::server::lost;
 use axum::{
     body::{Body, Bytes},
@@ -8,7 +13,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::Response,
 };
-use jiff::{Timestamp, civil::Date};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 const EVENT_FIELDS: &[&str] = &[
@@ -57,21 +62,29 @@ const STAGES: &[&str] = &["Ideating", "Building", "Demo-ready", "Shipped", "At r
 const DESIGN_TYPES: &[&str] = &["poster", "social", "slides", "merch", "video", "other"];
 /// How many of an officer's requests a list has.
 const OWN_REQUESTS: usize = 50;
+/// The largest receipt.
+const RECEIPT: usize = 10 << 20;
 
-struct Refusal {
+pub struct Refusal {
     status: u16,
     code: &'static str,
     /// Set when no working client asks this.
     problem: Option<String>,
 }
 
-type Answer = Result<Value, Refusal>;
+pub type Answer = Result<Value, Refusal>;
 
-fn refuse(status: u16, code: &'static str) -> Refusal {
+pub fn refuse(status: u16, code: &'static str) -> Refusal {
     Refusal { status, code, problem: None }
 }
 
-fn wrong(problem: impl Into<String>) -> Refusal {
+/// What a person can cause, such as an end before the start.
+pub fn invalid() -> Refusal {
+    refuse(400, "bad_request")
+}
+
+/// What only a mistake of Dobby's can cause.
+pub fn wrong(problem: impl Into<String>) -> Refusal {
     Refusal { status: 400, code: "bad_request", problem: Some(problem.into()) }
 }
 
@@ -84,7 +97,7 @@ fn conflict() -> Refusal {
 }
 
 /// A request that got past the door.
-struct Call<'a> {
+pub struct Call<'a> {
     path: Vec<&'a str>,
     query: Vec<(String, String)>,
     /// The officer's ID on the dashboard.
@@ -194,11 +207,11 @@ fn decoded(text: &str) -> String {
 }
 
 impl Call<'_> {
-    fn query(&self, name: &str) -> Option<&str> {
+    pub fn query(&self, name: &str) -> Option<&str> {
         self.query.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
     }
 
-    fn only_queries(&self, allowed: &[&str]) -> Result<(), Refusal> {
+    pub fn only_queries(&self, allowed: &[&str]) -> Result<(), Refusal> {
         match self.query.iter().find(|(name, _)| !allowed.contains(&name.as_str())) {
             Some((name, _)) => Err(wrong(format!("unknown query parameter {name}"))),
             None => Ok(()),
@@ -248,17 +261,38 @@ fn need_one_of(fields: &Value, name: &str, allowed: &[&str]) -> Result<(), Refus
     }
 }
 
-/// A form's file: its name and its content.
-fn file(headers: &HeaderMap, body: &[u8]) -> Option<(String, Vec<u8>)> {
+/// A form's file: its name, its type and its content.
+fn file(headers: &HeaderMap, body: &[u8]) -> Option<(String, String, Vec<u8>)> {
     let kind = text(headers, "content-type")?;
     let boundary = kind.strip_prefix("multipart/form-data; boundary=")?;
     let find = |text: &[u8], part: &[u8]| text.windows(part.len()).position(|it| it == part);
     let start = find(body, b"name=\"file\"; filename=\"")? + b"name=\"file\"; filename=\"".len();
     let rest = &body[start..];
-    let name = String::from_utf8(rest[..find(rest, b"\"")?].to_vec()).ok()?;
-    let content = &rest[find(rest, b"\r\n\r\n")? + 4..];
+    let (head, content) = rest.split_at(find(rest, b"\r\n\r\n")?);
+    let (name, head) = std::str::from_utf8(head).ok()?.split_once('"')?;
+    let head = head.to_lowercase();
+    let mime = head.split_once("content-type:").map_or("", |(_, rest)| rest);
+    let mime = mime.split([';', '\r']).next().unwrap_or_default().trim();
     let end = format!("\r\n--{boundary}");
-    Some((name, content[..find(content, end.as_bytes())?].to_vec()))
+    let content = &content[4..];
+    let content = content[..find(content, end.as_bytes())?].to_vec();
+    Some((name.to_owned(), mime.to_owned(), content))
+}
+
+/// A type that the dashboard takes, with content that begins as that type does.
+fn is_receipt(mime: &str, content: &[u8]) -> bool {
+    let has = |at: usize, mark: &[u8]| content.get(at..).is_some_and(|it| it.starts_with(mark));
+    match mime {
+        "application/pdf" => has(0, b"%PDF-"),
+        "image/png" => has(0, b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => has(0, b"\xff\xd8\xff"),
+        "image/webp" => has(0, b"RIFF") && has(8, b"WEBP"),
+        "image/heic" => {
+            let brands = ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"];
+            has(4, b"ftyp") && brands.iter().any(|brand| has(8, brand.as_bytes()))
+        }
+        _ => false,
+    }
 }
 
 impl World {
@@ -266,16 +300,25 @@ impl World {
         let expected = format!("Bearer {}", SimulatedDashboard::TOKEN);
         if text(headers, "authorization") != Some(expected.as_str()) {
             let problem = Some("the token is wrong".into());
-            return Err(Refusal { status: 401, code: "unauthorized", problem });
+            return Err(Refusal { status: 401, code: "unauthenticated", problem });
         }
         if !self.token_works {
-            return Err(refuse(401, "unauthorized"));
+            return Err(refuse(401, "unauthenticated"));
         }
         let whole = [format!("{method} {path}\n").as_bytes(), body].concat();
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
         let query = pairs.map(|(name, value)| (decoded(name), decoded(value))).collect();
         let path: Vec<&str> = path.split('/').collect();
+        let [read, change, requests] = SCOPES;
+        let scope = match path[0] {
+            "purchase-requests" | "design-requests" | "request-options" => requests,
+            _ if method == Method::GET => read,
+            _ => change,
+        };
+        if !self.scopes.contains(&scope) {
+            return Err(refuse(403, "forbidden"));
+        }
         let officer = text(headers, "x-dobby-officer").map(|id| self.officer_by_discord(id));
         let call = Call { path, query, officer: officer.transpose()?, headers, body, whole };
         if method == Method::GET { self.read(&call) } else { self.write(method, &call) }
@@ -292,7 +335,7 @@ impl World {
         Ok(officer.id().to_owned())
     }
 
-    fn list(&self, kind: &str) -> Vec<Value> {
+    pub fn list(&self, kind: &str) -> Vec<Value> {
         self.all(kind).map(|record| self.view(record)).collect()
     }
 
@@ -344,63 +387,6 @@ impl World {
         })
     }
 
-    /// The latest start first, and those without a time before them.
-    fn events(&self, call: &Call<'_>) -> Answer {
-        call.only_queries(&["when", "q", "from", "to", "limit", "cursor"])?;
-        let when = call.query("when").unwrap_or("all");
-        if !matches!(when, "upcoming" | "past" | "all") {
-            return Err(wrong("an unknown when"));
-        }
-        let limit = call.query("limit").map_or(Ok(50), str::parse::<usize>);
-        let limit = limit.ok().filter(|limit| (1..=100).contains(limit));
-        let limit = limit.ok_or_else(|| wrong("limit is not 1 to 100"))?;
-        let day = |name: &str| {
-            let day = call.query(name).map(str::parse::<Date>).transpose();
-            day.map_err(|_| wrong(format!("{name} is no date")))
-        };
-        let (from, to) = (day("from")?, day("to")?);
-        let search = call.query("q").unwrap_or_default().to_lowercase();
-        let mut events = self.list("event");
-        events.retain(|event| {
-            let start = event["startsAt"].as_str();
-            let is_past = start.is_some_and(|start| start.parse::<Timestamp>().unwrap() < self.now);
-            // In the offset it was written with.
-            let day: Option<Date> = start.map(|start| start[..10].parse().unwrap());
-            (when == "all" || is_past == (when == "past"))
-                && from.is_none_or(|from| day.is_some_and(|day| day >= from))
-                && to.is_none_or(|to| day.is_some_and(|day| day <= to))
-                && event["name"].as_str().unwrap().to_lowercase().contains(&search)
-        });
-        let start = |event: &Value| {
-            event["startsAt"].as_str().map_or(Timestamp::MAX, |start| start.parse().unwrap())
-        };
-        events.sort_by_key(|event| std::cmp::Reverse(start(event)));
-        let skip = call.query("cursor").map_or(Ok(0), str::parse::<usize>);
-        let skip = skip.map_err(|_| wrong("a cursor that was never given"))?;
-        let next = (events.len() > skip + limit).then(|| (skip + limit).to_string());
-        let page: Vec<_> = events.into_iter().skip(skip).take(limit).collect();
-        Ok(json!({"items": page, "nextCursor": next}))
-    }
-
-    fn calendar(&self, call: &Call<'_>) -> Answer {
-        call.only_queries(&["from", "to"])?;
-        let day = |name: &str| call.query(name).and_then(|day| day.parse::<Date>().ok());
-        let (Some(from), Some(to)) = (day("from"), day("to")) else {
-            return Err(wrong("from and to must be dates"));
-        };
-        if from >= to || (to - from).get_days() > 366 {
-            return Err(wrong("from must be before to, by at most 366 days"));
-        }
-        let mut items = self.list("meeting");
-        items.retain(|item| {
-            let day = |name: &str| -> Option<Date> { item[name].as_str()?[..10].parse().ok() };
-            let first = day("startsAt").or_else(|| day("tentativeFrom"));
-            let last = day("endsAt").or_else(|| day("tentativeTo")).or(first);
-            first.is_some_and(|first| first < to) && last.is_some_and(|last| last >= from)
-        });
-        Ok(json!({"items": items}))
-    }
-
     fn write(&mut self, method: &Method, call: &Call<'_>) -> Answer {
         let officer = call.officer.clone().ok_or_else(no_officer)?;
         Ok(match (method.as_str(), &call.path[..]) {
@@ -408,7 +394,7 @@ impl World {
                 let (sent, seen) = call.change(EVENT_FIELDS)?;
                 let id = self.once(call, &officer, |world| {
                     world.unchanged("event", id, &seen)?;
-                    let fields = world.with_hosts(sent)?;
+                    let fields = world.event_change(id, &officer, sent)?;
                     world.change(id, &fields);
                     Ok((*id).to_owned())
                 })?;
@@ -439,6 +425,7 @@ impl World {
                     if emails && !sent["sendInvites"].is_boolean() {
                         return Err(wrong("the guests get emails, so sendInvites must be sent"));
                     }
+                    let sent = with_meeting_dates(&world.record(id).unwrap().fields, sent)?;
                     world.change(id, &sent);
                     Ok((*id).to_owned())
                 })?;
@@ -460,11 +447,12 @@ impl World {
                 need_text(&sent, &["title", "type", "brief"])?;
                 need_one_of(&sent, "type", DESIGN_TYPES)?;
                 need_one_of(&sent, "urgency", &["normal", "high"])?;
-                self.event_exists(&sent)?;
+                day(&sent, "dueDate")?;
                 for hidden in ["brief", "formats", "references"] {
                     sent.as_object_mut().unwrap().remove(hidden);
                 }
                 let id = self.once(call, &officer, |world| {
+                    world.event_exists(&sent, invalid)?;
                     Ok(world.add("design_request", Some(officer.clone()), &sent))
                 })?;
                 json!({"request": self.own("design_request", &id, &officer)?})
@@ -476,10 +464,10 @@ impl World {
     fn write_purchase(&mut self, method: &Method, call: &Call<'_>, officer: &str) -> Answer {
         let kind = "purchase_request";
         let id = match (method.as_str(), &call.path[1..]) {
-            ("POST", []) => {
-                let sent = self.new_purchase(call)?;
-                self.once(call, officer, |world| Ok(world.add(kind, Some(officer.into()), &sent)))?
-            }
+            ("POST", []) => self.once(call, officer, |world| {
+                let request = world.new_purchase(call)?;
+                Ok(world.add(kind, Some(officer.into()), &request))
+            })?,
             ("POST", [id, "submit"]) => self.once(call, officer, |world| {
                 if world.own(kind, id, officer)?["status"] != "draft" {
                     return Err(conflict());
@@ -490,13 +478,20 @@ impl World {
             })?,
             ("POST", [id, "attachments"]) => {
                 self.own(kind, id, officer)?;
-                let (name, content) =
-                    file(call.headers, call.body).ok_or_else(|| wrong("a form without a file"))?;
-                if name.is_empty() || content.is_empty() {
-                    return Err(wrong("a file without a name or content"));
+                let form = file(call.headers, call.body);
+                let (name, mime, content) = form.ok_or_else(|| wrong("a form without a file"))?;
+                if name.is_empty() {
+                    return Err(wrong("a file without a name"));
+                }
+                if content.len() > RECEIPT || !is_receipt(&mime, &content) {
+                    return Err(invalid());
                 }
                 self.once(call, officer, |world| {
-                    let count = world.own(kind, id, officer)?["attachments"].as_u64().unwrap();
+                    let request = world.own(kind, id, officer)?;
+                    if ["denied", "cancelled", "closed"].iter().any(|it| request["status"] == *it) {
+                        return Err(conflict());
+                    }
+                    let count = request["attachments"].as_u64().unwrap();
                     world.change(id, &json!({"attachments": count + 1}));
                     Ok((*id).to_owned())
                 })?;
@@ -517,12 +512,21 @@ impl World {
         if sent["expenseAccountId"] != "account-1" || sent["fundId"] != "fund-1" {
             return Err(wrong("an account or fund that was not offered"));
         }
-        self.event_exists(&sent)?;
-        let number = |name: &str| sent[name].as_i64().filter(|number| *number >= 0);
+        let today = self.now.to_zoned_datetime(self.zone.clone()).date();
+        if day(&sent, "neededBy")?.is_some_and(|day| day < today) {
+            return Err(invalid());
+        }
+        let number = |name: &str| sent[name].as_i64();
         let (Some(quantity), Some(price)) = (number("quantity"), number("unitCostCents")) else {
             return Err(wrong("quantity or unitCostCents is missing"));
         };
-        let total = quantity * price + number("taxShipCents").unwrap_or(0);
+        let extra = number("taxShipCents").unwrap_or(0);
+        if !(1..=10_000).contains(&quantity) || price < 0 || extra < 0 {
+            return Err(invalid());
+        }
+        self.event_exists(&sent, not_found)?;
+        let total = quantity.checked_mul(price).and_then(|total| total.checked_add(extra));
+        let total = total.ok_or_else(invalid)?;
         let is_submitted = sent["submit"] == true;
         let time = is_submitted.then(|| self.save_time());
         Ok(json!({
@@ -568,45 +572,19 @@ impl World {
 
     fn may_change_meeting(&self, id: &str, seen: &str) -> Result<(), Refusal> {
         let record = self.record(id).filter(|record| record.kind == "meeting");
-        if record.ok_or_else(not_found)?.fields["editable"] != true {
+        let is_event = id.strip_prefix("event-").is_some_and(|id| self.one("event", id).is_ok());
+        if is_event || record.ok_or_else(not_found)?.fields["editable"] != true {
             return Err(refuse(403, "forbidden"));
         }
         self.unchanged("meeting", id, seen)
     }
 
-    fn event_exists(&self, sent: &Value) -> Result<(), Refusal> {
+    /// Someone may have deleted it since the officer chose it.
+    fn event_exists(&self, sent: &Value, missing: fn() -> Refusal) -> Result<(), Refusal> {
         match sent["eventId"].as_str() {
-            Some(id) if self.one("event", id).is_err() => Err(wrong("there is no such event")),
+            Some(id) if self.one("event", id).is_err() => Err(missing()),
             _ => Ok(()),
         }
-    }
-
-    /// Puts names to the officers and teams that host an event.
-    fn with_hosts(&self, mut sent: Value) -> Answer {
-        let officer = |id: &Value| -> Answer {
-            let known = self.all("officer").find(|officer| *id == *officer.id());
-            let known = known.filter(|officer| officer.fields["active"] == true);
-            let known = known.ok_or_else(|| wrong("a host who is no officer"))?;
-            Ok(json!({"id": id, "name": known.text("name")}))
-        };
-        let team = |id: &Value| -> Answer {
-            let teams = self.all("officer").filter_map(|it| it.fields["teams"].as_array());
-            let team = teams.flatten().find(|team| team["id"] == *id);
-            team.cloned().ok_or_else(|| wrong("a team that nobody is in"))
-        };
-        let fields = sent.as_object_mut().unwrap();
-        if let Some(id) = fields.remove("hostUserId") {
-            fields.insert("lead".into(), officer(&id)?);
-        }
-        if let Some(ids) = fields.remove("hostOfficerIds") {
-            let hosts = ids.as_array().into_iter().flatten().map(officer);
-            fields.insert("hosts".into(), hosts.collect::<Result<Vec<_>, _>>()?.into());
-        }
-        if let Some(ids) = fields.remove("hostTeamIds") {
-            let teams = ids.as_array().into_iter().flatten().map(team);
-            fields.insert("hostTeams".into(), teams.collect::<Result<Vec<_>, _>>()?.into());
-        }
-        Ok(sent)
     }
 }
 
@@ -620,7 +598,7 @@ fn no_route() -> Refusal {
 }
 
 fn meeting(call: &Call<'_>) -> Answer {
-    let mut sent = call.fields(&[MEETING_FIELDS, &["calendarKey", "invitees"]].concat())?;
+    let sent = call.fields(&[MEETING_FIELDS, &["calendarKey", "invitees"]].concat())?;
     need_text(&sent, &["calendarKey", "title"])?;
     need_one_of(&sent, "calendarKey", &["internal", "external"])?;
     for guest in sent["invitees"].as_array().into_iter().flatten() {
@@ -628,14 +606,5 @@ fn meeting(call: &Call<'_>) -> Answer {
             return Err(wrong("Dobby invites only officers and teams"));
         }
     }
-    let has = |name: &str| sent[name].is_string();
-    if !(has("startsAt") && has("endsAt") || has("tentativeFrom") && has("tentativeTo")) {
-        return Err(wrong("a meeting without a time"));
-    }
-    let is_day = sent["startsAt"].as_str().is_some_and(|start| start.len() == 10);
-    if is_day && sent["allDay"] != true {
-        return Err(wrong("a day without allDay"));
-    }
-    sent["allDay"] = is_day.into();
-    Ok(sent)
+    with_meeting_dates(&blank("meeting"), sent)
 }

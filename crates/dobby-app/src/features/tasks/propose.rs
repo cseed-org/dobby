@@ -6,10 +6,13 @@ use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     ids::{MeetingId, MessageId, TaskId, UserId},
     output::Message,
-    ports::discord::ChannelPlace,
+    ports::{
+        dashboard::{EventQuery, EventStatus, Reader},
+        discord::ChannelPlace,
+    },
 };
 use dobby_store::tasks::{NewTask, TaskEvent, TaskKey};
-use jiff::{ToSpan, civil::Date};
+use jiff::{Timestamp, ToSpan, civil::Date};
 
 /// The tasks found in the notes of one meeting.
 #[derive(Clone, Debug)]
@@ -20,6 +23,9 @@ pub struct MeetingTasks {
     /// The meeting's channel, for a thread with its parent. `None` if it was recorded in person: its
     /// tasks are never in the digest.
     pub place: Option<ChannelPlace>,
+    /// If Dobby remembers that channel: since when, read before the messages were. Its tasks are
+    /// refused if it was turned off meanwhile.
+    pub remembered_since: Option<Timestamp>,
     pub tasks: Vec<NotedTask>,
 }
 
@@ -79,6 +85,7 @@ pub async fn propose_from_notes(app: &App, found: MeetingTasks) -> Result<Vec<Ou
                     place: found.place,
                     meeting: Some(found.meeting),
                     sources: noted.sources,
+                    remembered_since: found.remembered_since,
                 };
                 add(app, task).await
             }
@@ -150,13 +157,17 @@ pub(super) async fn find_event(
     today: Date,
 ) -> Result<Result<TaskEvent, Message>> {
     let until = today.saturating_add(1.year());
-    let events = app.services.dashboard.events(officer, today, until).await?;
+    let query = EventQuery { from: Some(today), to: Some(until), ..EventQuery::default() };
+    let mut events = app.services.dashboard.events(Reader::Officer(officer), &query).await?;
+    events.retain(|event| event.status != EventStatus::Cancelled);
+    // The soonest first.
+    events.reverse();
     let wanted = rules::normal(name);
-    let titles = events.iter().map(|event| (event, rules::normal(event.title.expose())));
+    let titles = events.iter().map(|event| (event, rules::normal(event.name.expose())));
     let titles: Vec<_> = titles.collect();
     let exact: Vec<_> = titles.iter().filter(|(_, title)| *title == wanted).collect();
     if let [(event, _)] = exact.as_slice() {
-        return Ok(Ok(TaskEvent { id: event.id.clone(), title: event.title.clone() }));
+        return Ok(Ok(TaskEvent { id: event.id.clone(), title: event.name.clone() }));
     }
     if exact.len() > 1 {
         return Ok(Err(Message::new(
@@ -166,7 +177,7 @@ pub(super) async fn find_event(
     let close = titles.iter().filter(|(_, title)| !wanted.is_empty() && title.contains(&wanted));
     let close: Vec<_> = close
         .take(5)
-        .map(|(event, _)| format!("\n- {}", text::plain(event.title.expose())))
+        .map(|(event, _)| format!("\n- {}", text::plain(event.name.expose())))
         .collect();
     Ok(Err(Message::new(if close.is_empty() {
         "Dobby found no upcoming event with that title, so nothing was saved.".to_owned()

@@ -470,6 +470,24 @@ async fn uploads_have_limits_and_a_file_is_enough_for_a_message() {
         assert_eq!(send(&discord, "PATCH", &path, &body).await, u64::from(expected), "{body}");
     }
     assert_eq!(discord.files(card).len(), 1);
+
+    let many = |count: u64| -> Vec<_> {
+        (0..count).map(|n| Attachment::from_bytes(format!("{n}.png"), vec![0], n)).collect()
+    };
+    let add = async |count| {
+        let had = http.message(channel, message_id(card)).await.unwrap().model().await.unwrap();
+        let had: Vec<_> = had.attachments.iter().map(|file| file.id).collect();
+        let files = many(count);
+        let edit = http.update_message(channel, message_id(card)).attachments(&files);
+        edit.keep_attachment_ids(&had).await.map(|_| ())
+    };
+    add(9).await.unwrap();
+    assert_eq!(discord.files(card).len(), 10);
+    discord.expect_refusal("PATCH", "/messages/", 30015);
+    assert_eq!(code(add(1).await), 30015);
+    assert_eq!(discord.files(card).len(), 10, "a refused edit changes nothing");
+    discord.expect_refusal("POST", "/messages", 30015);
+    assert_eq!(code(http.create_message(channel).attachments(&many(11)).await), 30015);
     assert_eq!(discord.unexpected(), [""; 0]);
 }
 
@@ -712,5 +730,30 @@ async fn a_button_opens_a_form_and_the_form_changes_the_message() {
     assert_eq!((seen.at.message, seen.text.as_str()), (card, "Posted"));
     assert_eq!(discord.files(card)["poster.png"], b"synthetic");
     assert!(seen.buttons.is_empty() && seen.is_edited && seen.private_to.is_none());
+    assert_eq!(discord.unexpected(), [""; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_brings_the_cards_picture_with_an_address_that_works() {
+    let discord = SimulatedDiscord::start();
+    let http = client(&discord);
+    let sam = discord.person("Sam", &[]);
+    let channel = discord.channel("board");
+    let mut shard = connected(&discord).await;
+    let button = json!({"type": 2, "style": 1, "label": "Approve", "custom_id": "card:run:1"});
+    let body = json!({"content": "Post it?", "components": [{"type": 1, "components": [button]}]});
+    let bytes = body.to_string().into_bytes();
+    let poster = [Attachment::from_bytes("poster.png".into(), b"synthetic".into(), 0)];
+    let card = http.create_message(id(channel)).attachments(&poster).payload_json(&bytes);
+    let card = card.await.unwrap().model().await.unwrap();
+    assert!(matches!(next(&mut shard).await, Event::MessageCreate(_)));
+
+    discord.set_time("2026-12-28T12:00:00Z");
+    assert_eq!(download(&card.attachments[0].url).await, None, "the first address has ended");
+    discord.press(sam, MessageId::new(card.id.get()), "Approve");
+    let got = interaction(next(&mut shard).await);
+    let picture = &got.message.as_ref().unwrap().attachments[0];
+    assert_eq!((picture.id, picture.filename.as_str()), (card.attachments[0].id, "poster.png"));
+    assert_eq!(download(&picture.url).await.unwrap(), b"synthetic");
     assert_eq!(discord.unexpected(), [""; 0]);
 }

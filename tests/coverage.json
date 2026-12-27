@@ -6,11 +6,17 @@
     "crates/dobby-app/src/agent/client.rs": 95,
     "crates/dobby-app/src/agent/extract.rs": 95,
     "crates/dobby-app/src/agent/lanes.rs": 95,
+    "crates/dobby-app/src/agent/limits.rs": 95,
     "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
     "crates/dobby-app/src/connectors/relay/answers.rs": 95,
     "crates/dobby-app/src/connectors/relay/incoming.rs": 95,
     "crates/dobby-app/src/conversation.rs": 95,
+    "crates/dobby-app/src/dashboard/client.rs": 95,
+    "crates/dobby-app/src/dashboard/limits.rs": 95,
+    "crates/dobby-app/src/dashboard/shared.rs": 95,
+    "crates/dobby-app/src/features/confirmations.rs": 95,
+    "crates/dobby-app/src/features/digest.rs": 95,
     "crates/dobby-app/src/features/tasks/offers.rs": 90,
     "crates/dobby-app/src/features/tasks/propose.rs": 95,
     "crates/dobby-app/src/registry.rs": 95,
@@ -22,6 +28,9 @@
     "crates/dobby-store/src/actions.rs": 95,
     "crates/dobby-store/src/channels.rs": 95,
     "crates/dobby-store/src/tasks.rs": 95,
-    "crates/dobby-store/src/tasks/removal.rs": 95
+    "crates/dobby-store/src/tasks/reminders.rs": 95,
+    "crates/dobby-store/src/tasks/removal.rs": 95,
+    "crates/dobby/src/discord/access.rs": 95,
+    "crates/dobby/src/discord/client.rs": 95
   }
 }

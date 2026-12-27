@@ -165,11 +165,13 @@ async fn connect(
             }
             Event::InteractionCreate(interaction) if is_ours(guild(interaction.guild_id)) => {
                 let (connection, app) = (Arc::clone(&connection), Arc::clone(&app));
-                let tasks = app.tasks.clone();
+                let (tasks, answer) = (app.tasks.clone(), app.begin_answer());
                 let work = tasks.spawn(async move {
                     interactions::answer(&connection.http, &app, interaction.0).await;
                 });
                 tasks.spawn(async move {
+                    // Also until a broken one ended.
+                    let _answer = answer;
                     if work.await.is_err() {
                         tracing::error!("answering a command or button broke");
                     }

@@ -5,9 +5,12 @@ use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Discord's limits, for a whole request and for each file.
+/// Discord's limits: for a whole request, for each file, and how many files a message has.
 const MAX_REQUEST: usize = 25 << 20;
 const MAX_FILE: usize = 20 << 20;
+const MAX_FILES: usize = 10;
+const TOO_MANY: Refusal =
+    refuse(400, 30015, "Maximum number of attachments in a message reached (10)");
 const TOO_LARGE: Refusal = refuse(413, 40005, "Request entity too large");
 const INVALID: Refusal = refuse(400, 50035, "Invalid Form Body");
 
@@ -117,7 +120,7 @@ pub fn of_message(body: &Value, had: &[u64]) -> Result<Vec<u64>, Refusal> {
     }
     let missing: Vec<_> = new.into_iter().filter(|id| !files.contains(id)).collect();
     files.extend(missing);
-    Ok(files)
+    if files.len() > MAX_FILES { Err(TOO_MANY) } else { Ok(files) }
 }
 
 fn content_type(name: &str) -> &'static str {

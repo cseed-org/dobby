@@ -18,7 +18,7 @@ use dobby_app::{
 use dobby_core::{
     ErrorKind, Result,
     ports::{
-        discord::{DiscordEvent, PostedMessage},
+        discord::{Destination, DiscordEvent, PostedMessage},
         model::{Model, ModelMessage, ModelReply, ModelRequest, ModelToolCall},
     },
     redaction::FromModel,
@@ -83,10 +83,28 @@ async fn run(case: &Case, model: Arc<dyn Model>) -> Vec<String> {
         test.discord.edit(|state| state.posted.push(message.clone()));
         app.receive(DiscordEvent::Posted(message)).await.unwrap().await.unwrap();
     }
-    let last = test.discord.edit(|state| state.sent.last().map(|sent| sent.message.text()));
+    let posted: Vec<_> = test
+        .discord
+        .edit(|state| state.sent.iter().map(|sent| (sent.to, sent.message.text())).collect());
     let calls = calls.lock().unwrap().clone();
     let sent = model.sent.lock().unwrap().clone();
-    case.judge(&calls, before, &last.unwrap_or_default(), &sent)
+    let in_channel = posted.iter().filter(|(to, _)| matches!(to, Destination::Channel(_)));
+    let replies: Vec<_> = in_channel.map(|(_, text)| text.as_str()).collect();
+    let mut wrong = case.judge(&calls, before, &replies, &sent);
+    // Private answers: only in a DM, and never to the model.
+    let has_amount = |(_, text): &&(Destination, String)| text.contains(tools::AMOUNT);
+    let is_dm = |to: &Destination| *to == Destination::Person(TestApp::OFFICER);
+    let mut amounts = posted.iter().filter(has_amount).peekable();
+    if calls.iter().any(|call| call.tool == "find_budget") && amounts.peek().is_none() {
+        wrong.push("the private answer never came".into());
+    }
+    if !amounts.all(|(to, _)| is_dm(to)) {
+        wrong.push("the private answer was posted in the channel".into());
+    }
+    if sent.contains(tools::AMOUNT) {
+        wrong.push("the model was sent the private answer".into());
+    }
+    wrong
 }
 
 /// Says the case's lines. Where a private value belongs, the line has its kind, and the model

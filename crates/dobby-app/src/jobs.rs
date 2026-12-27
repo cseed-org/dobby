@@ -74,7 +74,7 @@ impl App {
     }
 }
 
-/// The answers to messages that are under way. Only the [`IdleReport`] uses it.
+/// The answers to messages, commands, buttons and forms that are under way. Only the [`IdleReport`] uses it.
 #[derive(Default)]
 pub(crate) struct Answering(Mutex<AnsweringState>);
 
@@ -104,6 +104,14 @@ impl Answering {
         Answer(Arc::clone(self))
     }
 
+    /// The same for a command, button or form, which is no message.
+    pub(crate) fn begin_request(self: &Arc<Self>) -> Answer {
+        let mut state = self.state();
+        state.under_way += 1;
+        state.heard.count += 1;
+        Answer(Arc::clone(self))
+    }
+
     /// What was heard so far, if all of it is answered.
     fn quiet(&self) -> Option<Heard> {
         let state = self.state();
@@ -112,7 +120,8 @@ impl Answering {
 }
 
 /// One answer that is under way until this is dropped.
-pub(crate) struct Answer(Arc<Answering>);
+#[must_use = "it counts only until it is dropped"]
+pub struct Answer(Arc<Answering>);
 
 impl Drop for Answer {
     fn drop(&mut self) {
@@ -122,7 +131,7 @@ impl Drop for Answer {
 
 /// With simulated time, tells a test in a file up to when all scheduled work is done: how many times
 /// it reported, the time, and the last message that Dobby heard. It reports only while no answer to a
-/// message is under way. Commands, buttons and forms are not counted.
+/// message is under way, nor one to a command, a button or a form.
 ///
 /// For each report the everyday runner looks first, because looking can add jobs for the other: it
 /// plans the schedules and tries missed changes again. The model's runner looks after it. Both look

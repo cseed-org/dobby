@@ -3,8 +3,10 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
+mod approvals;
 mod chat;
 mod connection;
+mod discord;
 mod lifecycle;
 mod tasks;
 
