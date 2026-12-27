@@ -410,6 +410,7 @@ dependencies = [
  "tracing",
  "twilight-interactions",
  "twilight-model",
+ "url",
  "wiremock",
 ]
 

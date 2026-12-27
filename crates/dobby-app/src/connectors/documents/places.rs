@@ -1,6 +1,6 @@
 //! Finding documents. The services search; this code decides which one was meant.
 
-use super::{CONTEXT, invalid};
+use super::{CONTEXT, invalid, links};
 use crate::{
     App,
     connectors::{
@@ -21,6 +21,7 @@ const LOOKED_AT: usize = 50;
 const MAX_PAGES: usize = 5;
 const GOOGLE_DOC: &str = "application/vnd.google-apps.document";
 const FIELDS: &str = "nextPageToken,incompleteSearch,files(id,name,mimeType,ownedByMe,driveId)";
+const FILE_FIELDS: &str = "id,name,mimeType,ownedByMe,driveId,trashed";
 const FOLDER: &str = "application/vnd.google-apps.folder";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +78,14 @@ impl Place {
         }
     }
 
+    /// In tool arguments and parameters.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Notion => "notion",
+            Self::Google => "google",
+        }
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Notion => "Notion",
@@ -84,11 +93,16 @@ impl Place {
         }
     }
 
-    /// Documents with these words in their title.
+    /// Documents with these words in their title, in Drive also in their text.
     pub async fn search(self, app: &App, words: &str) -> Result<Vec<Document>> {
         let query = match self {
             Self::Notion => words.to_owned(),
-            Self::Google => format!("name contains '{}' and trashed = false", quoted(words)),
+            Self::Google => {
+                let words = quoted(words);
+                format!(
+                    "(name contains '{words}' or fullText contains '{words}') and trashed = false"
+                )
+            }
         };
         Ok(self.ask(app, &query, SHOWN, None).await?.documents)
     }
@@ -131,6 +145,31 @@ impl Place {
         Err(invalid(
             "Dobby couldn't look through everything, so it can't be sure which one you mean.",
         ))
+    }
+
+    /// The document with this ID, if the club's account may open it.
+    pub async fn open(self, app: &App, id: &str) -> Result<Document> {
+        let (service, action, arguments) = match self {
+            Self::Notion => (Service::Notion, notion::PAGE, json!({"page_id": id})),
+            Self::Google => (
+                Service::GoogleDrive,
+                drive::FILE,
+                json!({"fileId": id, "fields": FILE_FIELDS, "supportsAllDrives": true}),
+            ),
+        };
+        let answer = app.call_service(service, action, arguments).await.map_err(|error| {
+            // Neither service says whether it failed or the account may not open it.
+            let is_unclear = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Unavailable);
+            if is_unclear { error.told(CANT_OPEN) } else { error }
+        })?;
+        let item = answer::inner(&answer);
+        if item["trashed"] == true || item["in_trash"] == true {
+            return Err(invalid("That document is in the trash."));
+        }
+        let is_same = |document: &Document| document.id.replace('-', "") == id.replace('-', "");
+        self.document(item)
+            .filter(is_same)
+            .ok_or(Error::new(ErrorKind::Unavailable, CONTEXT).told(CANT_OPEN))
     }
 
     async fn ask(self, app: &App, query: &str, limit: usize, page: Option<&str>) -> Result<Found> {
@@ -202,6 +241,17 @@ impl Place {
         };
         let title = if title.trim().is_empty() { "Untitled".to_owned() } else { title };
         Some(Document { place: self, id, title, kind, owner })
+    }
+}
+
+const CANT_OPEN: &str = "Dobby can't open that link. Check that it is shared with the club's account, or \
+                         try again later.";
+
+/// The one document that someone named by its exact title or its link. A link says itself where it is.
+pub async fn document(app: &App, place: Place, name: &str) -> Result<Document> {
+    match links::named_by(name)? {
+        Some((place, id)) => place.open(app, &id).await,
+        None => place.find(app, name).await,
     }
 }
 

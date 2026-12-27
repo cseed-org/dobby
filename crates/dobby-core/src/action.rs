@@ -156,8 +156,9 @@ const fn known(name: &'static str, does: &'static str, did: &'static str) -> Kno
 }
 
 /// Every write tool. The log takes names only from here, so that no stored or typed text gets into it.
-pub const TOOLS: [KnownTool; 14] = [
+pub const TOOLS: [KnownTool; 15] = [
     known("add_to_document", "add text to a document", "Added text to a document"),
+    known("change_document_text", "change text in a document", "Changed text in a document"),
     known("change_meeting", "change a meeting", "Changed a meeting"),
     known("create_document", "create a document", "Created a document"),
     known("create_meeting", "create a meeting", "Created a meeting"),

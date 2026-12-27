@@ -3,7 +3,7 @@
 
 use super::{
     CONTEXT, argument, invalid,
-    places::{Kind, Place},
+    places::{Kind, Place, document},
 };
 use crate::{
     App,
@@ -63,11 +63,11 @@ impl ReadTool for Read {
         let question = argument(arguments, "question")
             .filter(|question| question.chars().count() <= MAX_QUESTION_CHARS)
             .ok_or(invalid("Ask a question of at most 500 characters."))?;
-        let document = place.find(app, title).await?;
+        let document = document(app, place, title).await?;
         if document.kind != Kind::Text {
             return Err(invalid("Dobby can read Notion pages and Google Docs, not that file."));
         }
-        let (text, mut is_whole) = text(app, place, &document.id).await?;
+        let (text, mut is_whole) = text(app, document.place, &document.id).await?;
         let mut start: String = text.chars().take(MAX_CHARS).collect();
         if start.len() < text.len() {
             is_whole = false;
