@@ -10,6 +10,7 @@ use dobby_core::{
 use dobby_store::{Setting, Store};
 use jiff::{Timestamp, tz::TimeZone};
 use std::{collections::BTreeSet, sync::Arc};
+use tokio_util::task::TaskTracker;
 
 /// Which Discord roles give which access.
 pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
@@ -36,6 +37,8 @@ pub struct Services {
 pub struct App {
     pub services: Services,
     pub registry: Registry,
+    /// Answers and approved actions that are under way. Dobby waits for them a moment when it stops.
+    pub tasks: TaskTracker,
     pub(crate) turn: Turn,
 }
 
@@ -51,7 +54,7 @@ pub struct Caller {
 
 impl App {
     pub fn new(services: Services, registry: Registry) -> Self {
-        Self { services, registry, turn: Turn::default() }
+        Self { services, registry, tasks: TaskTracker::new(), turn: Turn::default() }
     }
 
     pub fn now(&self) -> Timestamp {

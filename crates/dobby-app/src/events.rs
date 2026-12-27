@@ -49,7 +49,13 @@ impl App {
             return None;
         }
         let app = Arc::clone(self);
-        Some(tokio::spawn(async move { app.converse(message).await }))
+        Some(self.tasks.spawn(async move {
+            // In a task of its own, so that a panic is noticed.
+            let answering = tokio::spawn(async move { app.converse(message).await });
+            if answering.await.is_err() {
+                tracing::error!("answering a message broke");
+            }
+        }))
     }
 
     /// Lists the event's changes, so that what they touch is hidden. The disk may be full for a

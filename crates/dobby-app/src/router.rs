@@ -6,7 +6,7 @@
 
 use crate::{
     App, Caller,
-    command::{Answer, ButtonCall, ButtonHandler, CommandCall, CommandSpec, FormCall},
+    command::{Answer, ButtonCall, ButtonHandler, CommandCall, CommandSpec, FormCall, attachment},
 };
 use dobby_core::{
     Error, ErrorKind, Result,
@@ -17,8 +17,12 @@ use dobby_core::{
     ports::discord::MessageRef,
 };
 use std::collections::BTreeSet;
-use twilight_model::application::interaction::{
-    Interaction, InteractionData, InteractionDataResolved, application_command::CommandDataOption,
+use twilight_model::{
+    application::interaction::{
+        Interaction, InteractionData, InteractionDataResolved,
+        application_command::CommandDataOption, modal::ModalInteractionComponent,
+    },
+    id::{Id, marker::AttachmentMarker},
 };
 
 /// A command, a button press or a form, with only what Dobby uses of it.
@@ -68,11 +72,42 @@ impl Request {
                 let message = MessageId::new(interaction.message?.id.get());
                 RequestKind::Button { id: data.custom_id, message: MessageRef { channel, message } }
             }
+            InteractionData::ModalSubmit(data) => {
+                let message = interaction.message.map(|message| MessageId::new(message.id.get()));
+                RequestKind::Form {
+                    answers: answers(data.components, data.resolved.as_ref()),
+                    id: data.custom_id,
+                    message: message.map(|message| MessageRef { channel, message }),
+                }
+            }
             _ => return None,
         };
         let guild = interaction.guild_id.map(|guild| GuildId::new(guild.get()));
         Some(Self { user, roles, channel, guild, kind })
     }
+}
+
+/// What someone filled in. Dobby's forms have one field in each label.
+fn answers(
+    components: Vec<ModalInteractionComponent>,
+    resolved: Option<&InteractionDataResolved>,
+) -> Answers {
+    let files = |ids: Vec<Id<AttachmentMarker>>| {
+        let find = |id| resolved.and_then(|data| data.attachments.get(&id)).map(attachment);
+        ids.into_iter().filter_map(find).collect()
+    };
+    Answers::new(components.into_iter().filter_map(|component| {
+        let ModalInteractionComponent::Label(label) = component else { return None };
+        match *label.component {
+            ModalInteractionComponent::TextInput(input) => {
+                Some((input.custom_id, AnswerValue::Text(input.value)))
+            }
+            ModalInteractionComponent::FileUpload(upload) => {
+                Some((upload.custom_id, AnswerValue::Files(files(upload.values))))
+            }
+            _ => None,
+        }
+    }))
 }
 
 /// What to answer at once.
