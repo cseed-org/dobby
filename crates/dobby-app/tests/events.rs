@@ -4,6 +4,7 @@
 use async_trait::async_trait;
 use dobby_app::{
     App, Feature, Registry,
+    app::ACCESS_POLICY,
     conversation::{
         Conversation, ConversationCall, ConversationHandler, ConversationSpec, OpenConversation,
     },
@@ -17,12 +18,14 @@ use dobby_core::{
     output::Message,
     ports::discord::{DiscordEvent, MessageRef, PostedMessage},
 };
+use dobby_store::Setting;
 use dobby_testkit::TestApp;
 use jiff::SignedDuration;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::sync::Barrier;
 
 /// Answers with its name: every chat, or only messages with "form" in them.
 struct Talker(&'static str, bool);
@@ -94,6 +97,27 @@ async fn exactly_one_feature_answers_a_message() {
     let refusal = ["You don't have access to that."];
     assert_eq!(answers(&test, stranger(mention("hello"))).await, refusal);
     assert_eq!(answers(&test, stranger(posted("form"))).await, [""; 0], "nobody asked Dobby");
+}
+
+#[tokio::test]
+async fn a_writer_hears_that_their_message_was_not_handled_when_access_cannot_be_checked() {
+    let features: [Box<dyn Feature>; 2] =
+        [Box::new(Talker("chat", true)), Box::new(Talker("relay", false))];
+    let test = TestApp::new(&features).await;
+    let posted = |text| PostedMessage { author_roles: None, ..TestApp::posted(1, text) };
+    // Nobody addressed Dobby, but the thread is the relay's.
+    test.discord.fail_next(ErrorKind::Unavailable);
+    let told = answers(&test, posted("my form")).await;
+    assert!(told.len() == 1 && told[0].contains("did nothing with your message"), "{told:?}");
+    assert_eq!(answers(&test, posted("my form")).await, ["relay"], "it works again");
+
+    // The settings can't be read, so the roles that came with the message don't help.
+    let broken: Setting<String> = Setting::new(ACCESS_POLICY.key);
+    let settings = test.app.services.store.settings();
+    settings.set(&broken, &"not a policy".to_owned(), None, test.app.now()).await.unwrap();
+    let told = answers(&test, TestApp::posted(2, "my form")).await;
+    assert!(told.len() == 1 && told[0].contains("did nothing with your message"), "{told:?}");
+    assert_eq!(answers(&test, TestApp::posted(3, "hello all")).await, [""; 0], "not for Dobby");
 }
 
 #[test]
@@ -303,4 +327,110 @@ async fn a_reconnection_that_a_listener_missed_is_heard_again() {
     let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
     runner.tick(&test.app).await.unwrap();
     assert_eq!(memory.0.lock().unwrap().0, ["compare"]);
+}
+
+/// An edit that the listener missed, whose next read waits for the test.
+async fn missed_edit(memory: &Memory) -> (TestApp, MessageRef, Arc<Barrier>) {
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    let posted = TestApp::posted(1, "old text");
+    let (at, hold) = (posted.at, Arc::new(Barrier::new(2)));
+    test.discord.edit(|state| {
+        state.posted.push(posted.clone());
+        state.hold_next_read = Some(Arc::clone(&hold));
+    });
+    memory.0.lock().unwrap().1 = 1;
+    test.app.receive(DiscordEvent::Edited(posted)).await;
+    test.clock.advance(SignedDuration::from_mins(1));
+    (test, at, hold)
+}
+
+#[tokio::test]
+async fn a_deletion_waits_for_a_retry_that_already_read_the_message() {
+    let memory = Memory::default();
+    let (test, at, hold) = missed_edit(&memory).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let newer = async {
+        hold.wait().await;
+        let deleted = DiscordEvent::Deleted { channel: at.channel, messages: vec![at.message] };
+        let deletion = test.app.receive(deleted);
+        tokio::pin!(deletion);
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut deletion).await;
+        assert!(early.is_err(), "the deletion overtook the older text");
+        hold.wait().await;
+        deletion.await;
+    };
+    let (ticked, ()) = tokio::join!(runner.tick(&test.app), newer);
+    ticked.unwrap();
+    assert_eq!(memory.0.lock().unwrap().0, ["edited: old text", "deleted: 1"]);
+}
+
+#[tokio::test]
+async fn a_read_that_never_ends_does_not_hold_up_everything() {
+    let memory = Memory::default();
+    let (test, _, hold) = missed_edit(&memory).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let wait = async {
+        hold.wait().await;
+        // Only the read is under way, so its time passes at once.
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        tokio::time::resume();
+    };
+    let both = async { tokio::join!(runner.tick(&test.app), wait).0 };
+    tokio::time::timeout(Duration::from_secs(30), both).await.unwrap().unwrap();
+    test.app.receive(DiscordEvent::Posted(TestApp::posted(2, "next"))).await;
+    assert_eq!(memory.0.lock().unwrap().0, ["posted"]);
+}
+
+#[tokio::test]
+async fn a_posted_message_that_a_listener_missed_leads_to_a_comparison() {
+    let memory = Memory::default();
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    // The second failure, 40 seconds later, doesn't put the comparison off.
+    for id in [1, 2] {
+        memory.0.lock().unwrap().1 = 1;
+        test.app.receive(DiscordEvent::Posted(TestApp::posted(id, "text"))).await;
+        runner.tick(&test.app).await.unwrap();
+        assert!(memory.0.lock().unwrap().0.is_empty());
+        test.clock.advance(SignedDuration::from_secs(40));
+    }
+    for _ in 0..2 {
+        runner.tick(&test.app).await.unwrap();
+        assert_eq!(memory.0.lock().unwrap().0, ["compare"], "once");
+    }
+}
+
+/// Panics at every edit.
+struct Broken;
+
+impl Feature for Broken {
+    fn name(&self) -> &'static str {
+        "broken"
+    }
+
+    fn listener(&self) -> Option<Box<dyn EventListener>> {
+        Some(Box::new(Self))
+    }
+}
+
+#[async_trait]
+impl EventListener for Broken {
+    async fn hear(&self, _: &App, event: &DiscordEvent) -> Result<()> {
+        assert!(!matches!(event, DiscordEvent::Edited(_)), "synthetic");
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_retry_that_breaks_a_listener_leaves_the_runner_and_the_others_alone() {
+    let memory = Memory::default();
+    let test = TestApp::new(&[Box::new(Broken), Box::new(memory.clone())]).await;
+    let posted = TestApp::posted(1, "text");
+    test.discord.edit(|state| state.posted.push(posted.clone()));
+    test.app.receive(DiscordEvent::Edited(posted)).await;
+    test.clock.advance(SignedDuration::from_mins(1));
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(memory.0.lock().unwrap().0, ["edited: text", "edited: text"]);
 }

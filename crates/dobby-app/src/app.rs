@@ -1,15 +1,20 @@
 use crate::{Registry, events::Turn};
 use dobby_core::{
-    Error, Result,
+    Error, ErrorKind, Result,
     access::{AccessLevel, AccessPolicy},
     clock::Clock,
     ids::{ChannelId, GuildId, RoleId, UserId},
-    ports::{Connectors, Dashboard, Discord, Model, Transcriber},
+    output::Message,
+    ports::{
+        Connectors, Dashboard, Discord, Model, Transcriber,
+        discord::{Destination, MessageRef},
+    },
     redaction::Redactor,
 };
 use dobby_store::{Setting, Store};
 use jiff::{Timestamp, tz::TimeZone};
 use std::{collections::BTreeSet, sync::Arc};
+use tokio_util::task::TaskTracker;
 
 /// Which Discord roles give which access.
 pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
@@ -32,11 +37,14 @@ pub struct Services {
     pub transcriber: Arc<dyn Transcriber>,
 }
 
-/// What every handler gets. Shared as `Arc<App>`, because work goes on in tasks of its own.
+/// What every handler gets. A clone is the same app, for work that goes on in a task of its own.
+#[derive(Clone)]
 pub struct App {
     pub services: Services,
-    pub registry: Registry,
-    pub(crate) turn: Turn,
+    pub registry: Arc<Registry>,
+    /// Answers and approved actions that are under way. Dobby waits for them a moment when it stops.
+    pub tasks: TaskTracker,
+    pub(crate) turn: Arc<Turn>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -51,7 +59,12 @@ pub struct Caller {
 
 impl App {
     pub fn new(services: Services, registry: Registry) -> Self {
-        Self { services, registry, turn: Turn::default() }
+        Self {
+            services,
+            registry: Arc::new(registry),
+            tasks: TaskTracker::new(),
+            turn: Arc::default(),
+        }
     }
 
     pub fn now(&self) -> Timestamp {
@@ -77,5 +90,25 @@ impl App {
         }
         let member = self.services.discord.member(user).await?;
         Ok(member.map_or(AccessLevel::Guest, |member| policy.level(&member.roles)))
+    }
+
+    /// Continues in a DM what someone began in the server and others there should not read. Returns
+    /// what to answer in the place where they asked: a DM itself gets the message.
+    pub async fn answer_in_dm(&self, caller: Caller, message: Message) -> Result<Message> {
+        if caller.guild.is_none() {
+            return Ok(message);
+        }
+        self.send_dm(caller, &message).await?;
+        Ok(Message::new("I sent you a DM."))
+    }
+
+    /// Only to the person who is asking now.
+    pub(crate) async fn send_dm(&self, caller: Caller, message: &Message) -> Result<MessageRef> {
+        let sent = self.services.discord.send(Destination::Person(caller.user), message).await;
+        sent.map_err(|error| match error.kind() {
+            ErrorKind::Unreachable => error
+                .told("Dobby couldn't send you a DM. Allow DMs from this server, then ask again."),
+            _ => error,
+        })
     }
 }

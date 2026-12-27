@@ -4,9 +4,10 @@
 use crate::{App, Caller};
 use async_trait::async_trait;
 use dobby_core::{
-    Hidden, Result,
+    Error, ErrorKind, Hidden, Result,
     access::AccessLevel,
     action::ApprovalRule,
+    form::{Answers, Field},
     ids::{ActionId, UserId},
     output::Message,
     ports::model::ToolDefinition,
@@ -41,6 +42,18 @@ pub trait WriteTool: Send + Sync {
     /// What these parameters change, for example `event:42`. It is stored with the approval and
     /// derived again before [`run`](Self::run).
     fn target(&self, parameters: &Value) -> Result<String>;
+
+    /// What people can change on the card before they approve it, filled in with these parameters.
+    /// `None` if nothing. A file can't be changed.
+    fn fields(&self, _: &Value) -> Option<Vec<Field>> {
+        None
+    }
+
+    /// The arguments for a new [`prepare`](Self::prepare), from the old parameters and what someone
+    /// filled in the [`fields`](Self::fields).
+    fn edited(&self, _: Value, _: &Answers) -> Result<Value> {
+        Err(Error::new(ErrorKind::InvalidInput, "editing an action"))
+    }
 
     /// Does what was approved. Everything it needs, such as the channel to post in, is in the
     /// parameters. A failure after which it may have happened needs a kind that says so.

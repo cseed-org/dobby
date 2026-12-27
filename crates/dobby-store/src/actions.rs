@@ -6,7 +6,8 @@ use dobby_core::{
     Error, ErrorKind, Result,
     access::AccessLevel,
     action::{ActionEvent, ActionOutcome, ActionState, ApprovalRule, NewAction, Parameters},
-    ids::{ActionId, UserId},
+    ids::{ActionId, ChannelId, MessageId, UserId},
+    ports::discord::MessageRef,
 };
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -54,6 +55,8 @@ pub struct ActionRecord {
     pub state: ActionState,
     pub approvers: Vec<UserId>,
     pub expires_at: Timestamp,
+    /// The message with the buttons, once it was sent.
+    pub card: Option<MessageRef>,
 }
 
 /// The right to run one action once. Only an approval makes it, and finishing uses it up.
@@ -112,6 +115,68 @@ impl Actions<'_> {
         self.0.read("reading an action", move |db| load(db, id)).await
     }
 
+    /// The action, if a card with this nonce may still change it.
+    pub async fn pending(self, id: ActionId, nonce: Nonce, now: Timestamp) -> Result<ActionRecord> {
+        self.0.transact("finding a pending action", move |db| pending(db, id, &nonce, now)).await
+    }
+
+    /// Remembers where the card is.
+    pub async fn sent(self, id: ActionId, card: MessageRef) -> Result<()> {
+        self.0
+            .write("saving where a card is", move |db| {
+                db.execute(
+                    "UPDATE pending_actions SET card_channel_id = ?2, card_message_id = ?3
+                     WHERE id = ?1",
+                    params![id.get(), to_db(card.channel.get()), to_db(card.message.get())],
+                )
+            })
+            .await
+            .map(drop)
+    }
+
+    /// The actions that ended between these times and whose requesters don't know it yet.
+    pub async fn untold(self, from: Timestamp, to: Timestamp) -> Result<Vec<ActionRecord>> {
+        self.0
+            .read("finding what people were not told", move |db| {
+                let ids = db
+                    .prepare(
+                        "SELECT id FROM pending_actions
+                         WHERE told_at IS NULL AND ended_at BETWEEN ?1 AND ?2 ORDER BY ended_at",
+                    )?
+                    .query_map([to_ms(from), to_ms(to)], |row| row.get(0).map(ActionId::new))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                ids.into_iter().filter_map(|id| load(db, id).transpose()).collect()
+            })
+            .await
+    }
+
+    /// The requester knows how it ended.
+    pub async fn told(self, id: ActionId, now: Timestamp) -> Result<()> {
+        self.0
+            .write("saving that someone was told", move |db| {
+                db.execute(
+                    "UPDATE pending_actions SET told_at = ?2 WHERE id = ?1",
+                    params![id.get(), to_ms(now)],
+                )
+            })
+            .await
+            .map(drop)
+    }
+
+    /// Removes the content of actions that ended before then, such as a post's text, from the
+    /// database's files too. Who did what stays. Returns how many.
+    pub async fn forget_content(self, before: Timestamp) -> Result<usize> {
+        self.0
+            .purge("removing old actions' content", move |db| {
+                db.execute(
+                    "UPDATE pending_actions SET parameters = '{}'
+                     WHERE ended_at < ?1 AND parameters <> '{}'",
+                    [to_ms(before)],
+                )
+            })
+            .await
+    }
+
     /// Adds `approver`'s approval. The last one needed also claims the action, in the same
     /// transaction, so it runs once however often the button is pressed.
     pub async fn approve(
@@ -138,7 +203,7 @@ impl Actions<'_> {
                 if action.approvers.len() < action.approval.required() {
                     return Ok(Approval::NeedsSecond);
                 }
-                action.state = change(db, id, action.state, ActionEvent::Claim)?;
+                action.state = change(db, id, action.state, ActionEvent::Claim, now)?;
                 db.execute(
                     "INSERT INTO executions (action_id, started_at) VALUES (?1, ?2)",
                     params![id.get(), to_ms(now)],
@@ -164,7 +229,7 @@ impl Actions<'_> {
                     return Err(Error::new(ErrorKind::NotAllowed, "cancelling an action")
                         .told("Only the person who asked for this can cancel it."));
                 }
-                change(db, id, action.state, ActionEvent::Cancel)?;
+                change(db, id, action.state, ActionEvent::Cancel, now)?;
                 record(db, now, Some(by), id, "action.cancel", "cancelled")
                     .context("cancelling an action")
             })
@@ -182,7 +247,7 @@ impl Actions<'_> {
         self.0
             .transact("finishing an action", move |db| {
                 let ActionRecord { id, state, requester, .. } = claimed.0;
-                let state = change(db, id, state, outcome.event())?;
+                let state = change(db, id, state, outcome.event(), now)?;
                 let store = |db: &Connection| {
                     db.execute(
                         "UPDATE executions SET finished_at = ?2, external_id = ?3
@@ -229,7 +294,7 @@ impl Actions<'_> {
                 };
                 let ids = find().context(context)?;
                 for id in &ids {
-                    let state = change(db, *id, from, event)?;
+                    let state = change(db, *id, from, event, now)?;
                     record(db, now, None, *id, "action.close", state.as_str()).context(context)?;
                 }
                 Ok(ids)
@@ -265,13 +330,14 @@ fn change(
     id: ActionId,
     from: ActionState,
     event: ActionEvent,
+    now: Timestamp,
 ) -> Result<ActionState> {
     let context = "changing an action's state";
     let to = from.after(event)?;
     let changed = db
         .execute(
-            "UPDATE pending_actions SET state = ?1 WHERE id = ?2 AND state = ?3",
-            params![to.as_str(), id.get(), from.as_str()],
+            "UPDATE pending_actions SET state = ?1, ended_at = ?4 WHERE id = ?2 AND state = ?3",
+            params![to.as_str(), id.get(), from.as_str(), to.is_final().then(|| to_ms(now))],
         )
         .context(context)?;
     if changed == 1 { Ok(to) } else { Err(Error::new(ErrorKind::Conflict, context)) }
@@ -280,7 +346,8 @@ fn change(
 fn load(db: &Connection, id: ActionId) -> rusqlite::Result<Option<ActionRecord>> {
     let action = db
         .query_row(
-            "SELECT requester_id, tool, target, parameters, approval, state, expires_at, key
+            "SELECT requester_id, tool, target, parameters, approval, state, expires_at, key,
+                    card_channel_id, card_message_id
              FROM pending_actions WHERE id = ?1",
             [id.get()],
             |row| read(row, id),
@@ -313,6 +380,13 @@ fn read(row: &Row<'_>, id: ActionId) -> rusqlite::Result<ActionRecord> {
         approvers: Vec::new(),
         expires_at: from_ms(row.get(6)?)?,
         key: row.get(7)?,
+        card: match (row.get(8)?, row.get(9)?) {
+            (Some(channel), Some(message)) => Some(MessageRef {
+                channel: ChannelId::new(from_db(channel)),
+                message: MessageId::new(from_db(message)),
+            }),
+            _ => None,
+        },
     })
 }
 

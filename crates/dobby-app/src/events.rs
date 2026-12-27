@@ -7,7 +7,13 @@ use dobby_core::{
 };
 use dobby_store::{MessageChange, PendingChange};
 use jiff::{SignedDuration, Timestamp};
-use std::{sync::Arc, time::Duration};
+use std::{
+    future::poll_fn,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+    task::Poll,
+    time::Duration,
+};
 use tokio::{sync::Mutex, task::JoinHandle, time::Instant};
 
 /// For one listener and event, and for reading one message again. Later events wait meanwhile.
@@ -39,9 +45,13 @@ impl App {
             let handled = self.hear(&event).await;
             match listed {
                 Ok(changes) if handled => self.finish(&changes).await,
-                Ok(_) if event != DiscordEvent::Reconnected => {}
                 _ if handled => {}
-                _ => *compare_at = Some(self.now() + COMPARE_AGAIN),
+                // The list brings it again.
+                Ok(changes) if !changes.is_empty() => {}
+                // Repeated failures don't put it off.
+                _ => {
+                    compare_at.get_or_insert(self.now() + COMPARE_AGAIN);
+                }
             }
         }
         let DiscordEvent::Posted(message) = event else { return None };
@@ -49,7 +59,13 @@ impl App {
             return None;
         }
         let app = Arc::clone(self);
-        Some(tokio::spawn(async move { app.converse(message).await }))
+        Some(self.tasks.spawn(async move {
+            // In a task of its own, so that a panic is noticed.
+            let answering = tokio::spawn(async move { app.converse(message).await });
+            if answering.await.is_err() {
+                tracing::error!("answering a message broke");
+            }
+        }))
     }
 
     /// Lists the event's changes, so that what they touch is hidden. The disk may be full for a
@@ -73,23 +89,29 @@ impl App {
     }
 
     /// Tries again what a listener could not handle, for a short time and until something fails:
-    /// the rest comes in the next round.
-    pub(crate) async fn retry_changes(&self) -> Result<()> {
+    /// the rest comes in the next round. Returns whether nothing is left that is due.
+    pub(crate) async fn retry_changes(&self) -> Result<bool> {
         let started = Instant::now();
-        while started.elapsed() < RETRY_TIME && self.retry_one().await? {}
-        Ok(())
+        while started.elapsed() < RETRY_TIME {
+            match self.retry_one().await? {
+                Some(true) => {}
+                Some(false) => return Ok(false),
+                None => return Ok(true),
+            }
+        }
+        Ok(false)
     }
 
-    /// Returns whether to go on with the next.
-    async fn retry_one(&self) -> Result<bool> {
+    /// Returns whether the next one was handled, or `None` if nothing is due.
+    async fn retry_one(&self) -> Result<Option<bool>> {
         let mut compare_at = self.turn.lock().await;
         if compare_at.is_some_and(|at| at <= self.now()) {
             let handled = self.hear(&DiscordEvent::Reconnected).await;
             *compare_at = (!handled).then(|| self.now() + COMPARE_AGAIN);
-            return Ok(handled);
+            return Ok(Some(handled));
         }
         let Some(pending) = self.services.store.changes().retry(self.now()).await? else {
-            return Ok(false);
+            return Ok(None);
         };
         let event = match pending.change {
             MessageChange::ChannelDeleted(channel) => DiscordEvent::ChannelDeleted { channel },
@@ -104,7 +126,7 @@ impl App {
                     Ok(None) => deleted(at),
                     Err(error) => {
                         tracing::warn!(%error, "an edited message could not be read again");
-                        return Ok(false);
+                        return Ok(Some(false));
                     }
                 }
             }
@@ -113,7 +135,7 @@ impl App {
         if handled {
             self.finish(&[pending]).await;
         }
-        Ok(handled)
+        Ok(Some(handled))
     }
 
     /// Tells every listener. One that fails does not stop the others. Returns whether none did.
@@ -129,7 +151,16 @@ impl App {
     }
 
     async fn tell(&self, listener: &dyn EventListener, event: &DiscordEvent) -> Result<()> {
-        tokio::time::timeout(TIME_LIMIT, listener.hear(self, event))
+        let mut hearing = listener.hear(self, event);
+        // A panic counts as a failure of this listener alone. It must not end the connection or the
+        // job runner, which wait for it.
+        let hearing = poll_fn(|context| {
+            let poll = AssertUnwindSafe(|| hearing.as_mut().poll(context));
+            catch_unwind(poll).unwrap_or_else(|_| {
+                Poll::Ready(Err(Error::internal("handling a Discord event: it broke")))
+            })
+        });
+        tokio::time::timeout(TIME_LIMIT, hearing)
             .await
             .unwrap_or_else(|_| Err(Error::internal("handling a Discord event: too slow")))
     }

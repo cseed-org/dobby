@@ -28,7 +28,9 @@ dobby-testkit = { path = "crates/dobby-testkit" }
 async-trait = "0.1.95"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4.6.10", default-features = false, features = ["derive", "help", "std", "usage", "error-context"] }
+futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
+http-body = "1.0.1"
 # The container has no time zone files, so the database is compiled in.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
 proptest = { version = "1.9.0", default-features = false, features = ["std"] }
@@ -42,9 +44,13 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 toml = "0.9.8"
 tracing = { version = "0.1.45", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["env-filter", "fmt"] }
+# TLS as reqwest has it. Without compression, which nobody needs for one server.
+twilight-gateway = { version = "0.18.0", default-features = false, features = ["rustls-platform-verifier"] }
+twilight-http = { version = "0.18.0", default-features = false, features = ["rustls-platform-verifier"] }
 twilight-interactions = "0.18.0"
 twilight-model = "0.18.0"
 url = "2.5.9"

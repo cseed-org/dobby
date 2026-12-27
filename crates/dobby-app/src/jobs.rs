@@ -179,14 +179,16 @@ impl JobRunner {
         let round = self.report.as_ref().map(|report| report.state().round);
         let now = app.now();
         let jobs = app.services.store.jobs();
+        let mut all_retried = true;
         if self.runner == Runner::Everyday {
             let interrupted = jobs.tidy(now).await?;
             if interrupted > 0 {
                 tracing::warn!(interrupted, "jobs were cut off and may have had an effect");
             }
-            if let Err(error) = app.retry_changes().await {
+            all_retried = app.retry_changes().await.unwrap_or_else(|error| {
                 tracing::error!(%error, "changes in Discord could not be tried again");
-            }
+                false
+            });
             self.plan(app).await?;
         }
         let for_model = app.registry.jobs().filter(|spec| spec.runner == Runner::Model);
@@ -196,7 +198,7 @@ impl JobRunner {
             Runner::Model => JobNames::Only(for_model),
         };
         let Some(job) = jobs.claim(&self.owner, app.now(), LEASE, names).await? else {
-            if let (Some(report), Some(round)) = (&self.report, round) {
+            if let (Some(report), Some(round), true) = (&self.report, round, all_retried) {
                 report.idle(self.runner, round, now);
             }
             return Ok(false);
@@ -283,5 +285,25 @@ impl JobRunner {
         } else {
             JobOutcome::Unknown
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_that_began_before_the_other_runner_was_done_does_not_count() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("clock.idle");
+        let report = IdleReport::new(file.clone());
+        let now = Timestamp::UNIX_EPOCH;
+        let begun = report.state().round;
+        report.idle(Runner::Everyday, begun, now);
+        report.idle(Runner::Model, begun, now);
+        assert!(!file.exists(), "it may have missed a job that the other look added");
+        let begun = report.state().round;
+        report.idle(Runner::Model, begun, now);
+        assert!(file.exists());
     }
 }

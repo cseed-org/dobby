@@ -14,6 +14,7 @@ use std::{
 
 const DEFAULT_FILE: &str = "/data/dobby.toml";
 
+pub const DISCORD_TOKEN: &str = "DISCORD_TOKEN_FILE";
 pub const DASHBOARD_TOKEN: &str = "DASHBOARD_TOKEN_FILE";
 /// The dashboard is behind Cloudflare Access: these two go into the headers `CF-Access-Client-Id` and
 /// `CF-Access-Client-Secret`. Without them, send neither.
@@ -22,7 +23,7 @@ pub const DASHBOARD_ACCESS_SECRET: &str = "DASHBOARD_ACCESS_CLIENT_SECRET_FILE";
 
 /// The variables that name a secret's file, and what the secret is.
 pub const SECRET_FILES: [(&str, &str); 7] = [
-    ("DISCORD_TOKEN_FILE", "Discord bot token"),
+    (DISCORD_TOKEN, "Discord bot token"),
     ("MODEL_API_KEY_FILE", "model key"),
     (DASHBOARD_TOKEN, "dashboard token"),
     (DASHBOARD_ACCESS_ID, "Cloudflare Access client ID"),

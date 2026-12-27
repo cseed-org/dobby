@@ -123,7 +123,7 @@ pub enum DiscordEvent {
         channel: ChannelId,
     },
     /// Events may have been missed: compare what is stored with Discord. Also comes after each
-    /// start, and when a change could not be stored.
+    /// start, when a change could not be stored, and when a feature could not handle a new message.
     Reconnected,
 }
 

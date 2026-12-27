@@ -10,13 +10,24 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+axum = { workspace = true, features = ["ws"] }
 dobby-app.workspace = true
 dobby-core.workspace = true
 dobby-store = { workspace = true, features = ["testing"] }
+http-body.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
+
+[dev-dependencies]
+futures-util.workspace = true
+reqwest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+twilight-gateway.workspace = true
+twilight-http.workspace = true
+twilight-model.workspace = true
 
 [lints]
 workspace = true

@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -235,8 +235,10 @@ async fn each_idle_report_needs_a_new_look_by_both_runners() {
     }
 }
 
-/// Fails the first time it hears of a deletion, and adds a job for the model the second time.
-struct Rebuilding(AtomicBool);
+/// Fails as often as this when it hears of a deletion, and then adds a job for the model.
+struct Rebuilding(u32);
+
+struct RebuildingListener(AtomicU32);
 
 impl Feature for Rebuilding {
     fn name(&self) -> &'static str {
@@ -244,7 +246,7 @@ impl Feature for Rebuilding {
     }
 
     fn listener(&self) -> Option<Box<dyn EventListener>> {
-        Some(Box::new(Self(AtomicBool::new(false))))
+        Some(Box::new(RebuildingListener(AtomicU32::new(self.0))))
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
@@ -253,9 +255,11 @@ impl Feature for Rebuilding {
 }
 
 #[async_trait]
-impl EventListener for Rebuilding {
+impl EventListener for RebuildingListener {
     async fn hear(&self, app: &App, _: &DiscordEvent) -> Result<()> {
-        if !self.0.swap(true, Ordering::SeqCst) {
+        let left = self.0.load(Ordering::SeqCst);
+        if left > 0 {
+            self.0.store(left - 1, Ordering::SeqCst);
             return Err(ErrorKind::Timeout.into());
         }
         let now = app.now();
@@ -265,7 +269,7 @@ impl EventListener for Rebuilding {
 
 #[tokio::test]
 async fn the_idle_report_waits_for_a_job_that_a_retried_deletion_added() {
-    let test = TestApp::new(&[Box::new(Rebuilding(AtomicBool::new(false)))]).await;
+    let test = TestApp::new(&[Box::new(Rebuilding(1))]).await;
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("clock.idle");
     let report = Some(Arc::new(IdleReport::new(file.clone())));
@@ -282,6 +286,29 @@ async fn the_idle_report_waits_for_a_job_that_a_retried_deletion_added() {
     assert_eq!(test.messages_sent(), 1);
     assert!(!everyday.tick(&test.app).await.unwrap());
     assert!(!file.exists());
+    assert!(!model.tick(&test.app).await.unwrap());
+    assert!(file.exists());
+}
+
+#[tokio::test]
+async fn the_idle_report_waits_for_the_changes_after_one_that_fails() {
+    // The deletion of two messages fails when it comes, and the first of them again when retried.
+    let test = TestApp::new(&[Box::new(Rebuilding(2))]).await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("clock.idle");
+    let report = Some(Arc::new(IdleReport::new(file.clone())));
+    let runner = |kind| JobRunner::new(kind, Duration::ZERO).unwrap().reporting(report.clone());
+    let (everyday, model) = (runner(Runner::Everyday), runner(Runner::Model));
+    let messages = vec![MessageId::new(1), MessageId::new(2)];
+    test.app.receive(DiscordEvent::Deleted { channel: TestApp::CHANNEL, messages }).await;
+    test.clock.advance(SignedDuration::from_mins(2));
+
+    assert!(!everyday.tick(&test.app).await.unwrap());
+    assert!(!model.tick(&test.app).await.unwrap());
+    assert!(!file.exists(), "the second message is still due");
+    assert!(!everyday.tick(&test.app).await.unwrap());
+    assert!(model.tick(&test.app).await.unwrap(), "the job that it added");
+    assert!(!everyday.tick(&test.app).await.unwrap());
     assert!(!model.tick(&test.app).await.unwrap());
     assert!(file.exists());
 }
