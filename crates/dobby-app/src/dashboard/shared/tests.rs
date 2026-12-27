@@ -81,7 +81,7 @@ async fn a_write_is_seen_at_once_also_when_it_failed() {
     let sam = Reader::Officer(SAM);
     let seen = setup.event(sam).await.unwrap().unwrap().updated_at;
     let change = EventChange { name: Some("New name".into()), ..EventChange::default() };
-    let by = |key| Approved { officer: SAM, key };
+    let by = |key| Approved::new(SAM, key);
     setup.shared.change_event(by("synthetic-1"), "e1", &seen, &change).await.unwrap();
     let event = setup.event(sam).await.unwrap().unwrap();
     assert_eq!(event.name.expose(), "New name");
@@ -94,39 +94,32 @@ async fn a_write_is_seen_at_once_also_when_it_failed() {
 }
 
 #[tokio::test]
-async fn one_person_cannot_use_up_everyones_share() {
+async fn days_are_those_of_the_person_who_asks() {
     let setup = setup();
-    for _ in 0..PER_PERSON {
-        setup.shared.purchases(SAM).await.unwrap();
+    let day = Some(jiff::civil::date(2027, 1, 9));
+    let days = EventQuery { from: day, to: day, ..EventQuery::default() };
+    let ask = |person, query| setup.shared.events(Reader::Officer(person), query);
+    let everything = EventQuery::default();
+    for (query, reads) in [(&days, 2), (&everything, 1)] {
+        // Both were accepted already.
+        setup.event(Reader::Officer(SAM)).await.unwrap();
+        setup.shared.projects(Reader::Officer(KIM)).await.unwrap();
+        let before = setup.reads();
+        for person in [SAM, KIM, SAM] {
+            ask(person, query).await.unwrap();
+        }
+        assert_eq!(setup.reads(), before + reads);
     }
-    let limited = setup.shared.purchases(SAM).await.unwrap_err();
-    assert_eq!(limited.kind(), ErrorKind::RateLimited);
-    assert_eq!(setup.reads(), PER_PERSON, "the dashboard isn't asked any more");
-    setup.shared.purchases(KIM).await.unwrap();
-    setup.shared.officers().await.unwrap();
-
-    // A write does not give Sam new reads.
-    let seen = Revision::new("old");
-    let by = Approved { officer: SAM, key: "synthetic-1" };
-    setup.shared.change_event(by, "e1", &seen, &EventChange::default()).await.unwrap_err();
-    assert!(setup.shared.designs(SAM).await.is_err());
-    setup.clock.advance(MINUTE);
-    setup.shared.purchases(SAM).await.unwrap();
 }
 
 #[tokio::test]
-async fn people_together_leave_a_share_for_dobbys_own_jobs() {
+async fn someone_who_was_just_refused_gets_nothing_from_the_cache() {
     let setup = setup();
-    let person = |number: usize| UserId::new(100 + number as u64);
-    let officers = (0..=PER_EVERYONE).map(|n| FakeDashboard::officer("u", person(n)));
-    setup.fake.edit(|state| state.officers = officers.collect());
-    for number in 0..PER_EVERYONE {
-        setup.shared.designs(person(number)).await.unwrap();
-    }
-    let limited = setup.shared.designs(person(PER_EVERYONE)).await.unwrap_err();
-    assert_eq!(limited.kind(), ErrorKind::RateLimited);
-    setup.event(Reader::Dobby).await.unwrap();
-    setup.shared.changes(None).await.unwrap();
+    setup.event(Reader::Officer(SAM)).await.unwrap();
+    setup.fake.edit(|state| state.officers.retain(|officer| officer.id != "u1"));
+    assert!(setup.shared.purchases(SAM).await.is_err());
+    let refused = setup.event(Reader::Officer(SAM)).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::NotAllowed);
 }
 
 #[tokio::test]
@@ -145,7 +138,7 @@ async fn programs_are_kept_and_notes_go_through() {
     }
     assert_eq!(setup.reads(), 1);
     let note = NewNote { target: NoteTarget::Event("e1".into()), body: "Synthetic".into() };
-    let by = Approved { officer: SAM, key: "synthetic-1" };
+    let by = Approved::new(SAM, "synthetic-1");
     setup.shared.add_note(by, &note).await.unwrap();
     assert_eq!(setup.fake.edit(|state| state.notes.clone()), [note]);
     setup.shared.programs(Reader::Officer(SAM)).await.unwrap();

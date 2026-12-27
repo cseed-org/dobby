@@ -2,6 +2,7 @@
 
 mod client;
 mod feed;
+mod limits;
 mod shared;
 
 pub use client::{Access, Client, Connection};

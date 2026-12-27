@@ -19,11 +19,12 @@ pub fn connect(config: &Config) -> Result<Arc<dyn Dashboard>> {
             None
         }
     };
-    let client = Client::new(connection.as_ref(), PAUSE).or_else(|error| {
+    let clock = config.clock()?;
+    let client = Client::new(connection.as_ref(), PAUSE, clock.clone()).or_else(|error| {
         tracing::error!(%error, "the dashboard's settings can't be used");
-        Client::new(None, PAUSE)
+        Client::new(None, PAUSE, clock.clone())
     })?;
-    Ok(Arc::new(Shared::new(Arc::new(client), config.clock()?)))
+    Ok(Arc::new(Shared::new(Arc::new(client), clock)))
 }
 
 fn access(id: Option<SecretString>, secret: Option<SecretString>) -> Result<Option<Access>> {

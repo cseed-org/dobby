@@ -268,15 +268,9 @@ pub struct Meeting {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestOptions {
-    pub expense_accounts: Vec<Choice>,
-    pub funds: Vec<Choice>,
-}
-
-/// A choice in the club's books. Its name is the club's, not a person's.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Choice {
-    pub id: String,
-    pub name: String,
+    pub expense_accounts: Vec<Ref>,
+    /// One can be named after a donor.
+    pub funds: Vec<Ref>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

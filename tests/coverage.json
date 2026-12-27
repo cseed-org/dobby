@@ -5,6 +5,7 @@
     "crates/dobby-app/src/app.rs": 95,
     "crates/dobby-app/src/conversation.rs": 95,
     "crates/dobby-app/src/dashboard/client.rs": 95,
+    "crates/dobby-app/src/dashboard/limits.rs": 95,
     "crates/dobby-app/src/dashboard/shared.rs": 95,
     "crates/dobby-app/src/features/confirmations.rs": 95,
     "crates/dobby-app/src/registry.rs": 95,

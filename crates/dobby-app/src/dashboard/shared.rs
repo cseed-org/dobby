@@ -1,12 +1,9 @@
-//! All officers share the 120 reads a minute of Dobby's token. This stands in front of the client:
-//! it answers from a short cache, and stops one person before they use up everyone's share.
-//!
-//! Writes need no limit here. Each is confirmed by a person, and the dashboard allows an officer at
-//! most half of the token's 20 a minute.
+//! Stands in front of the client and answers from a short cache. An answer goes only to someone the
+//! dashboard accepted just before.
 
 use async_trait::async_trait;
 use dobby_core::{
-    Error, ErrorKind, Result,
+    ErrorKind, Result,
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
@@ -24,10 +21,6 @@ use std::{
 
 /// How long an answer is used again.
 const FRESH: SignedDuration = SignedDuration::from_secs(30);
-const MINUTE: SignedDuration = SignedDuration::from_mins(1);
-/// Reads a minute for one person, and for all people together. The rest is for Dobby's own jobs.
-const PER_PERSON: usize = 20;
-const PER_EVERYONE: usize = 90;
 
 pub struct Shared {
     inner: Arc<dyn Dashboard>,
@@ -39,12 +32,10 @@ pub struct Shared {
 struct State {
     /// Grows with each write: what was read before it is not kept.
     writes: u64,
-    /// When each read that a person caused was sent, over the last minute.
-    reads: Vec<(Timestamp, UserId)>,
     /// When the dashboard last accepted this officer. It checks them only when it is asked.
     accepted: HashMap<UserId, Timestamp>,
     officers: Kept<(), Vec<Officer>>,
-    events: Kept<EventQuery, Vec<Event>>,
+    events: Kept<(Option<Reader>, EventQuery), Vec<Event>>,
     event: Kept<String, Option<Event>>,
     programs: Kept<(), Vec<Program>>,
     projects: Kept<(), Vec<Project>>,
@@ -63,22 +54,7 @@ fn is_fresh(then: Timestamp, now: Timestamp) -> bool {
 
 impl State {
     fn forget(&mut self) {
-        let (writes, reads) = (self.writes + 1, std::mem::take(&mut self.reads));
-        *self = Self { writes, reads, ..Self::default() };
-    }
-
-    fn spend(&mut self, person: UserId, now: Timestamp) -> Result<()> {
-        self.reads.retain(|(then, _)| *then <= now && now.duration_since(*then) < MINUTE);
-        let own = self.reads.iter().filter(|(_, who)| *who == person).count();
-        if own >= PER_PERSON {
-            let error = Error::new(ErrorKind::RateLimited, "asking the dashboard: one person");
-            return Err(error.told("That was a lot at once. Try again in a minute."));
-        }
-        if self.reads.len() >= PER_EVERYONE {
-            return Err(Error::new(ErrorKind::RateLimited, "asking the dashboard: everyone"));
-        }
-        self.reads.push((now, person));
-        Ok(())
+        *self = Self { writes: self.writes + 1, ..Self::default() };
     }
 }
 
@@ -111,12 +87,9 @@ impl Shared {
             if let (true, Some((_, value))) = (may_see, known) {
                 return Ok(value.clone());
             }
-            if let Reader::Officer(officer) = reader {
-                state.spend(officer, now)?;
-            }
             state.writes
         };
-        let value = read.await?;
+        let value = self.heard(reader, read.await)?;
         let mut state = self.state();
         if state.writes == writes {
             if let Reader::Officer(officer) = reader {
@@ -130,9 +103,19 @@ impl Shared {
         Ok(value)
     }
 
+    /// Someone the dashboard refused gets nothing from the cache any more.
+    fn heard<T>(&self, reader: Reader, result: Result<T>) -> Result<T> {
+        if let (Reader::Officer(officer), Err(error)) = (reader, &result)
+            && error.kind() == ErrorKind::NotAllowed
+        {
+            self.state().accepted.remove(&officer);
+        }
+        result
+    }
+
     /// For what belongs to one officer. It is read each time.
-    fn own(&self, officer: UserId) -> Result<()> {
-        self.state().spend(officer, self.clock.now())
+    async fn own<T>(&self, officer: UserId, read: impl Future<Output = Result<T>>) -> Result<T> {
+        self.heard(Reader::Officer(officer), read.await)
     }
 
     async fn written<T>(&self, write: impl Future<Output = Result<T>>) -> Result<T> {
@@ -155,7 +138,9 @@ impl Dashboard for Shared {
 
     async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>> {
         let read = self.inner.events(reader, query);
-        self.cached(|state| &mut state.events, query.clone(), reader, read).await
+        // The dashboard reads days in the time zone of the officer who asks.
+        let zone_of = (query.from.is_some() || query.to.is_some()).then_some(reader);
+        self.cached(|state| &mut state.events, (zone_of, query.clone()), reader, read).await
     }
 
     async fn event(&self, reader: Reader, id: &str) -> Result<Option<Event>> {
@@ -226,13 +211,11 @@ impl Dashboard for Shared {
     }
 
     async fn purchases(&self, officer: UserId) -> Result<Vec<Purchase>> {
-        self.own(officer)?;
-        self.inner.purchases(officer).await
+        self.own(officer, self.inner.purchases(officer)).await
     }
 
     async fn purchase(&self, officer: UserId, id: &str) -> Result<Option<Purchase>> {
-        self.own(officer)?;
-        self.inner.purchase(officer, id).await
+        self.own(officer, self.inner.purchase(officer, id)).await
     }
 
     async fn create_purchase(&self, by: Approved<'_>, request: &NewPurchase) -> Result<Purchase> {
@@ -248,13 +231,11 @@ impl Dashboard for Shared {
     }
 
     async fn designs(&self, officer: UserId) -> Result<Vec<Design>> {
-        self.own(officer)?;
-        self.inner.designs(officer).await
+        self.own(officer, self.inner.designs(officer)).await
     }
 
     async fn design(&self, officer: UserId, id: &str) -> Result<Option<Design>> {
-        self.own(officer)?;
-        self.inner.design(officer, id).await
+        self.own(officer, self.inner.design(officer, id)).await
     }
 
     async fn create_design(&self, by: Approved<'_>, request: &NewDesign) -> Result<Design> {

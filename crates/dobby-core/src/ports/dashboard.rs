@@ -9,7 +9,7 @@ pub use changes::{
     NewPurchase, NoteTarget, ProjectChange, PurchaseType, Receipt, Urgency,
 };
 pub use records::{
-    ChangeKind, Changed, Changes, Choice, Design, DesignNeeds, DesignStage, DesignState, Event,
+    ChangeKind, Changed, Changes, Design, DesignNeeds, DesignStage, DesignState, Event,
     EventStatus, Meeting, MeetingKind, Moment, Officer, Program, ProgramException, Project,
     Purchase, PurchaseNeeds, PurchaseStatus, Ref, RequestOptions, Revision, Rsvps,
 };
@@ -17,6 +17,7 @@ pub use records::{
 use crate::{Result, ids::UserId};
 use async_trait::async_trait;
 use jiff::civil::Date;
+use std::borrow::Cow;
 
 /// Dobby's token can act as any officer, so the officer always comes from the Discord event, never
 /// from what a message says. The dashboard applies the lower of the token's and that officer's
@@ -113,19 +114,36 @@ pub enum Reader {
 }
 
 /// Who confirmed a change, and the key that makes a repeat harmless: the dashboard answers a
-/// repeated key with the record it already made. Use `ApprovedCall::key`, or
-/// [`step`](Self::step) when one approval makes several changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// repeated key with the record it already made. Only `ApprovedCall::for_dashboard` makes one, so
+/// that nothing changes the dashboard without an approval (tested).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approved<'a> {
-    pub officer: UserId,
-    /// 8 to 128 letters, digits or `. _ : -`.
-    pub key: &'a str,
+    officer: UserId,
+    key: Cow<'a, str>,
 }
 
-impl Approved<'_> {
-    /// The key of one of several changes: the same each time it is asked for.
-    pub fn step(&self, name: &str) -> String {
-        format!("{}:{name}", self.key)
+impl<'a> Approved<'a> {
+    /// The key is 8 to 128 letters, digits or `. _ : -`.
+    pub const fn new(officer: UserId, key: &'a str) -> Self {
+        Self { officer, key: Cow::Borrowed(key) }
+    }
+
+    pub const fn officer(&self) -> UserId {
+        self.officer
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn into_key(self) -> Cow<'a, str> {
+        self.key
+    }
+
+    /// For one of several changes under one approval. A name stands for one change only: with
+    /// another content, the dashboard refuses its key.
+    pub fn step(&self, name: &str) -> Approved<'static> {
+        Approved { officer: self.officer, key: Cow::Owned(format!("{}:{name}", self.key)) }
     }
 }
 
