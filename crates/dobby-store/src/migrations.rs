@@ -7,7 +7,10 @@ use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
 /// One line per file in `migrations/`, in order. Never change a file that is on `main`.
-const FILES: &[(&str, &str)] = &[("0001_base.sql", include_str!("../migrations/0001_base.sql"))];
+const FILES: &[(&str, &str)] = &[
+    ("0001_base.sql", include_str!("../migrations/0001_base.sql")),
+    ("0002_memory.sql", include_str!("../migrations/0002_memory.sql")),
+];
 
 fn all() -> Migrations<'static> {
     Migrations::new(FILES.iter().map(|(_, sql)| M::up(sql).foreign_key_check()).collect())
@@ -116,7 +119,7 @@ mod tests {
         assert_eq!((found("mixer"), found("picnic")), (0, 1));
         db.execute("DELETE FROM messages WHERE id = 1", []).unwrap();
         assert_eq!(found("picnic"), 0);
-        for index in ["messages_fts", "topics_fts"] {
+        for index in ["messages_fts", "topics_fts", "decisions_fts"] {
             let on: i64 = db
                 .query_row(
                     &format!("SELECT v FROM {index}_config WHERE k = 'secure-delete'"),

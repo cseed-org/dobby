@@ -4,12 +4,19 @@
     "crates/dobby-app/src/actions.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
     "crates/dobby-app/src/conversation.rs": 95,
+    "crates/dobby-app/src/events.rs": 95,
+    "crates/dobby-app/src/memory/audience.rs": 95,
+    "crates/dobby-app/src/memory/compare.rs": 95,
     "crates/dobby-app/src/registry.rs": 95,
     "crates/dobby-app/src/router.rs": 95,
     "crates/dobby-core/src/access.rs": 95,
     "crates/dobby-core/src/action.rs": 95,
     "crates/dobby-core/src/redaction.rs": 95,
     "crates/dobby-core/src/visibility.rs": 95,
-    "crates/dobby-store/src/actions.rs": 95
+    "crates/dobby-store/src/actions.rs": 95,
+    "crates/dobby-store/src/backup.rs": 95,
+    "crates/dobby-store/src/changes.rs": 95,
+    "crates/dobby-store/src/messages.rs": 95,
+    "crates/dobby-store/src/messages/removal.rs": 95
   }
 }

@@ -1,0 +1,387 @@
+use super::*;
+use crate::{
+    MessageChange, Setting,
+    testing::{at, store},
+};
+use dobby_core::ports::discord::MessageRef;
+
+const CHANNEL: ChannelId = ChannelId::new(2);
+const THREAD: ChannelId = ChannelId::new(21);
+const OTHER: ChannelId = ChannelId::new(3);
+const ADMIN: UserId = UserId::new(1);
+
+fn message(id: u64, content: &str) -> PostedMessage {
+    PostedMessage {
+        at: MessageRef { channel: CHANNEL, message: MessageId::new(id) },
+        guild: None,
+        parent: None,
+        author: UserId::new(4),
+        author_name: "Sam".into(),
+        author_roles: None,
+        author_is_bot: false,
+        mentions_dobby: false,
+        reply_to: None,
+        sent_at: at(id.cast_signed()),
+        edited_at: None,
+        content: content.into(),
+        attachments: vec![],
+    }
+}
+
+fn edited(id: u64, content: &str, seconds: i64) -> PostedMessage {
+    PostedMessage { edited_at: Some(at(seconds)), ..message(id, content) }
+}
+
+fn in_thread(message: PostedMessage, parent: Option<ChannelId>) -> PostedMessage {
+    PostedMessage { at: MessageRef { channel: THREAD, ..message.at }, parent, ..message }
+}
+
+async fn remembering() -> (Store, tempfile::TempDir) {
+    let (store, folder) = store();
+    store.messages().turn_on(CHANNEL, ADMIN, at(0)).await.unwrap();
+    (store, folder)
+}
+
+/// The first column of each row, as text.
+async fn all(store: &Store, sql: &'static str) -> Vec<String> {
+    store
+        .read("looking", move |db| db.prepare(sql)?.query_map([], |row| row.get(0))?.collect())
+        .await
+        .unwrap()
+}
+
+async fn words(store: &Store) -> Vec<String> {
+    all(store, "SELECT content FROM readable_messages ORDER BY id").await
+}
+
+/// A topic of messages in one place, with a claim and a decision for each of `cited`.
+async fn topic(store: &Store, channel: ChannelId, messages: &[(u64, &str)], cited: &[u64]) {
+    let hash = |id: u64| {
+        let (_, content) = messages.iter().find(|(known, _)| *known == id).unwrap();
+        Fingerprint::of(MessageId::new(id), content).0
+    };
+    let sources: Vec<_> = messages.iter().map(|(id, _)| (to_db(*id), hash(*id))).collect();
+    let cited: Vec<_> = cited.iter().map(|id| (to_db(*id), hash(*id))).collect();
+    let channel = to_db(channel.get());
+    store
+        .write("adding a topic", move |db| {
+            db.execute(
+                "INSERT INTO topics (channel_id, parent_id, title, summary, first_message_at,
+                     last_message_at, created_at)
+                 VALUES (?1, (SELECT max(parent_id) FROM messages WHERE channel_id = ?1), 'Secret',
+                     'all of it', 0, 1, 2)",
+                [channel],
+            )?;
+            let topic = db.last_insert_rowid();
+            for (id, hash) in sources {
+                db.execute(
+                    "INSERT INTO topic_messages VALUES (?1, ?2, ?3)",
+                    params![topic, id, hash],
+                )?;
+            }
+            for (id, hash) in cited {
+                let text = format!("claim {id}");
+                db.execute(
+                    "INSERT INTO claims (topic_id, text) VALUES (?1, ?2)",
+                    params![topic, text],
+                )?;
+                let claim = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO claim_sources VALUES (?1, ?2, ?3)",
+                    params![claim, id, hash],
+                )?;
+                db.execute(
+                    "INSERT INTO decisions (channel_id, parent_id, subject, value, status,
+                         decided_at, topic_id)
+                     SELECT channel_id, parent_id, ?2, 'yes', 'decided', 1, id FROM topics
+                     WHERE id = ?1",
+                    params![topic, format!("decision {id}")],
+                )?;
+                let decision = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO decision_sources VALUES (?1, ?2, ?3)",
+                    params![decision, id, hash],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+const TOPICS: &str = "SELECT title || ': ' || summary FROM readable_topics ORDER BY id";
+const DECISIONS: &str = "SELECT subject FROM readable_decisions ORDER BY id";
+
+#[tokio::test]
+async fn only_chosen_channels_and_their_threads_are_remembered() {
+    let (store, _folder) = remembering().await;
+    let elsewhere = |message: PostedMessage| PostedMessage {
+        at: MessageRef { channel: OTHER, ..message.at },
+        ..message
+    };
+    let new = store
+        .messages()
+        .save(
+            vec![
+                message(1, "kept"),
+                elsewhere(message(2, "other channel")),
+                in_thread(message(3, "kept thread"), Some(CHANNEL)),
+                in_thread(message(4, "second in thread"), Some(CHANNEL)),
+                in_thread(message(5, "parent not told"), None),
+                PostedMessage { author_is_bot: true, ..message(6, "bot") },
+            ],
+            at(10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(words(&store).await, ["kept", "kept thread", "second in thread"]);
+    let thread = ChannelPlace { id: THREAD, parent: Some(CHANNEL) };
+    assert_eq!(new, [thread], "a new thread is told once");
+    let places = store.messages().places().await.unwrap();
+    assert_eq!(places, [ChannelPlace { id: CHANNEL, parent: None }, thread]);
+    assert_eq!(store.messages().remembered().await.unwrap(), [CHANNEL]);
+}
+
+#[tokio::test]
+async fn a_late_edit_or_page_never_brings_a_deleted_message_back() {
+    let (store, _folder) = remembering().await;
+    let messages = store.messages();
+    messages.save(vec![message(1, "first")], at(10)).await.unwrap();
+    // 2 was never stored: the page with it is still on its way when it is deleted.
+    let gone = vec![MessageId::new(1), MessageId::new(2)];
+    messages.delete(CHANNEL, gone.clone(), at(11)).await.unwrap();
+    messages.edit(edited(1, "retried", 9), at(12)).await.unwrap();
+    messages.edit(edited(1, "newer", 99), at(100)).await.unwrap();
+    messages.save(vec![message(1, "page"), message(2, "page")], at(12)).await.unwrap();
+    assert!(words(&store).await.is_empty());
+    messages.delete(CHANNEL, gone, at(13)).await.unwrap();
+
+    // The same for a whole thread, whose channel is still remembered.
+    let late = || vec![in_thread(message(5, "late"), Some(CHANNEL))];
+    messages.save(late(), at(12)).await.unwrap();
+    messages.delete_channel(THREAD, at(13)).await.unwrap();
+    messages.save(late(), at(14)).await.unwrap();
+    assert!(words(&store).await.is_empty());
+    // And for a channel, even if it is turned on again.
+    messages.delete_channel(CHANNEL, at(15)).await.unwrap();
+    messages.turn_on(CHANNEL, ADMIN, at(16)).await.unwrap();
+    messages.save(vec![message(7, "late")], at(17)).await.unwrap();
+    assert!(words(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_older_version_never_replaces_a_newer_one() {
+    let (store, _folder) = remembering().await;
+    let messages = store.messages();
+    messages.edit(edited(1, "second", 20), at(20)).await.unwrap();
+    topic(&store, CHANNEL, &[(1, "second")], &[1]).await;
+    messages.edit(edited(1, "first", 10), at(21)).await.unwrap();
+    messages.save(vec![message(1, "original")], at(21)).await.unwrap();
+    assert_eq!(words(&store).await, ["second"]);
+    assert_eq!(all(&store, TOPICS).await.len(), 1, "nothing changed, so nothing is rebuilt");
+    messages.edit(edited(1, "third", 30), at(30)).await.unwrap();
+    assert_eq!(words(&store).await, ["third"]);
+    assert!(all(&store, TOPICS).await.is_empty());
+    let found = "SELECT rowid || '' FROM messages_fts WHERE messages_fts MATCH 'second'";
+    assert!(all(&store, found).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_change_sends_the_other_messages_of_a_topic_back_to_be_summarized() {
+    let texts = [(1, "one"), (2, "two"), (3, "three")];
+    for change in ["delete the cited", "delete the uncited", "edit", "same words"] {
+        let (store, _folder) = remembering().await;
+        let messages = store.messages();
+        let stored = texts.iter().map(|(id, text)| message(*id, text)).collect();
+        messages.save(stored, at(10)).await.unwrap();
+        topic(&store, CHANNEL, &texts, &[1, 2]).await;
+        let delete = |id| messages.delete(CHANNEL, vec![MessageId::new(id)], at(11));
+        match change {
+            "delete the cited" => delete(1).await.unwrap(),
+            // The model read it, so it can have shaped every word.
+            "delete the uncited" => delete(3).await.unwrap(),
+            "edit" => messages.edit(edited(2, "zwei", 11), at(11)).await.unwrap(),
+            // Discord sends an edit when it adds a preview to a link.
+            _ => messages.edit(edited(2, "two", 11), at(11)).await.unwrap(),
+        }
+        let left = all(&store, "SELECT message_id || '' FROM topic_messages").await.len();
+        let topics = all(&store, TOPICS).await.len();
+        let decisions = all(&store, DECISIONS).await.len();
+        let expected = if change == "same words" { (3, 1, 2) } else { (0, 0, 0) };
+        assert_eq!((left, topics, decisions), expected, "{change}");
+    }
+}
+
+#[tokio::test]
+async fn after_90_days_only_what_cites_a_deleted_message_goes() {
+    let (store, _folder) = remembering().await;
+    let messages = store.messages();
+    let texts = [(1, "one"), (2, "two"), (3, "three")];
+    let stored = texts.iter().map(|(id, text)| message(*id, text)).collect();
+    messages.save(stored, at(10)).await.unwrap();
+    topic(&store, CHANNEL, &texts, &[1, 2]).await;
+    let old = at(3) + MESSAGES_KEPT;
+    assert_eq!(messages.expire(at(2) + MESSAGES_KEPT).await.unwrap(), 2);
+    assert_eq!(words(&store).await, ["three"]);
+    assert_eq!(messages.expire(old).await.unwrap(), 1);
+    assert_eq!(all(&store, TOPICS).await, ["Secret: all of it"], "the summary stays");
+    messages.save(vec![message(3, "three")], old).await.unwrap();
+    assert!(words(&store).await.is_empty(), "an old page brings nothing back");
+
+    messages.delete(CHANNEL, vec![MessageId::new(1)], old).await.unwrap();
+    assert_eq!(all(&store, TOPICS).await, ["Earlier conversation: claim 2"]);
+    assert_eq!(all(&store, DECISIONS).await, ["decision 2"]);
+    let found = "SELECT rowid || '' FROM topics_fts WHERE topics_fts MATCH 'secret'";
+    assert!(all(&store, found).await.is_empty());
+    let old_edit = PostedMessage { edited_at: Some(old), ..message(2, "zwei") };
+    messages.edit(old_edit, old).await.unwrap();
+    assert!(all(&store, TOPICS).await.is_empty() && all(&store, DECISIONS).await.is_empty());
+    assert!(words(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn what_was_removed_is_in_no_file() {
+    let secret = "zanzibar";
+    for how in ["delete", "edit", "expire", "delete channel", "turn off"] {
+        let (store, folder) = remembering().await;
+        let messages = store.messages();
+        let stored = vec![message(1, secret), in_thread(message(2, secret), Some(CHANNEL))];
+        messages.save(stored, at(10)).await.unwrap();
+        topic(&store, CHANNEL, &[(1, secret)], &[1]).await;
+        topic(&store, THREAD, &[(2, secret)], &[2]).await;
+        let rename = "UPDATE claims SET text = 'zanzibar'";
+        store.write("quoting", |db| db.execute(rename, [])).await.unwrap();
+        let found = || {
+            std::fs::read_dir(folder.path()).unwrap().any(|entry| {
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+                bytes.windows(secret.len()).any(|part| part == secret.as_bytes())
+            })
+        };
+        assert!(found());
+        let both = [1, 2].map(MessageId::new).to_vec();
+        match how {
+            "delete" => messages.delete(CHANNEL, both, at(11)).await.unwrap(),
+            "edit" => {
+                messages.edit(edited(1, "x", 11), at(11)).await.unwrap();
+                messages.edit(in_thread(edited(2, "x", 11), Some(CHANNEL)), at(11)).await.unwrap();
+            }
+            "expire" => {
+                // Summaries stay, so take their quotes out by hand: they never have any.
+                store.write("", |db| db.execute("DELETE FROM topics", [])).await.unwrap();
+                assert_eq!(messages.expire(at(9) + MESSAGES_KEPT).await.unwrap(), 2);
+            }
+            "delete channel" => messages.delete_channel(CHANNEL, at(11)).await.unwrap(),
+            _ => messages.turn_off(CHANNEL, ADMIN, at(11)).await.unwrap(),
+        }
+        assert!(!found(), "{how}");
+        assert!(all(&store, TOPICS).await.is_empty(), "{how}");
+        assert!(all(&store, DECISIONS).await.is_empty(), "{how}");
+    }
+}
+
+#[tokio::test]
+async fn turning_a_channel_off_keeps_a_meetings_decision_and_deleting_it_does_not() {
+    let (store, _folder) = remembering().await;
+    let add = "INSERT INTO meetings (id, organizer_id, title, state, started_at)
+                   VALUES (1, 1, 'Weekly', 'filed', 0);
+               INSERT INTO decisions (channel_id, meeting_id, subject, value, status, decided_at)
+                   VALUES (2, 1, 'venue', 'hall', 'decided', 1);";
+    store.write("adding a meeting", |db| db.execute_batch(add)).await.unwrap();
+    store.messages().turn_off(CHANNEL, ADMIN, at(5)).await.unwrap();
+    store.messages().turn_off(CHANNEL, ADMIN, at(5)).await.unwrap();
+    assert_eq!(all(&store, DECISIONS).await, ["venue"]);
+    let place = ChannelPlace { id: CHANNEL, parent: None };
+    assert_eq!(store.messages().places().await.unwrap(), [place], "it is still checked");
+    store.messages().save(vec![message(1, "late")], at(6)).await.unwrap();
+    assert!(words(&store).await.is_empty());
+    let log = store.audit().latest(10).await.unwrap();
+    let log: Vec<_> = log.iter().map(|entry| entry.action.as_str()).collect();
+    assert_eq!(log, ["memory.off", "memory.on"], "each change once");
+    store.messages().delete_channel(CHANNEL, at(7)).await.unwrap();
+    assert!(all(&store, DECISIONS).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_meetings_decision_follows_an_edit_in_a_channel_that_is_not_remembered() {
+    let (store, _folder) = store();
+    let hash = Fingerprint::of(MessageId::new(1), "hall").0;
+    let add = store.write("adding a decision", move |db| {
+        db.execute_batch(
+            "INSERT INTO meetings (id, organizer_id, title, state, started_at)
+                 VALUES (1, 1, 'Weekly', 'filed', 0);
+             INSERT INTO decisions (id, channel_id, meeting_id, subject, value, status, decided_at)
+                 VALUES (1, 2, 1, 'venue', 'hall', 'decided', 1);",
+        )?;
+        db.execute("INSERT INTO decision_sources VALUES (1, 1, ?1)", [hash])
+    });
+    add.await.unwrap();
+    store.messages().edit(edited(1, "hall", 5), at(5)).await.unwrap();
+    assert_eq!(all(&store, DECISIONS).await, ["venue"]);
+    store.messages().edit(edited(1, "library", 6), at(6)).await.unwrap();
+    assert!(all(&store, DECISIONS).await.is_empty() && words(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_thread_without_its_parent_is_refused() {
+    let (store, _folder) = remembering().await;
+    let stored = vec![in_thread(message(1, "a"), Some(CHANNEL))];
+    store.messages().save(stored, at(5)).await.unwrap();
+    for sql in [
+        "INSERT INTO topics (channel_id, title, summary, first_message_at, last_message_at,
+             created_at) VALUES (21, 'a', 'a', 0, 1, 2)",
+        "INSERT INTO decisions (channel_id, subject, value, status, decided_at)
+             VALUES (21, 'a', 'a', 'decided', 1)",
+    ] {
+        assert!(store.write("adding", |db| db.execute(sql, [])).await.is_err());
+        let with_parent = sql.replace("(channel_id,", "(parent_id, channel_id,");
+        let with_parent = with_parent.replace("VALUES (21,", "VALUES (2, 21,");
+        store.write("adding", move |db| db.execute(&with_parent, [])).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_restored_summary_is_hidden_until_its_sources_were_compared() {
+    const ANY: Setting<bool> = Setting::new("any");
+    let (store, folder) = remembering().await;
+    let texts = [(1, "one"), (2, "two")];
+    let stored = texts.iter().map(|(id, text)| message(*id, text)).collect();
+    store.messages().save(stored, at(10)).await.unwrap();
+    topic(&store, CHANNEL, &texts, &[1]).await;
+    store.settings().set(&ANY, &true, None, at(1)).await.unwrap();
+    let copy = folder.path().join("copy.sqlite3");
+    store.backup(&copy).await.unwrap();
+    assert!(!store.messages().has_unchecked().await.unwrap());
+
+    let restored = Store::open(&copy).unwrap();
+    restored.finish_restore(at(20)).await.unwrap();
+    let messages = restored.messages();
+    let nothing = async || {
+        all(&restored, TOPICS).await.is_empty() && all(&restored, DECISIONS).await.is_empty()
+    };
+    assert!(nothing().await && messages.has_unchecked().await.unwrap());
+    let known = messages.known(CHANNEL, MessageId::new(0), 10).await.unwrap();
+    let known: Vec<_> = known.iter().map(|known| (known.id.get(), known.is_stored)).collect();
+    assert_eq!(known, [(1, false), (2, false)]);
+    messages.checked(CHANNEL, MessageId::new(0), MessageId::new(1)).await.unwrap();
+    assert!(nothing().await, "the uncited message counts as well");
+
+    // The second was deleted after the backup was made.
+    let at_second = MessageRef { channel: CHANNEL, message: MessageId::new(2) };
+    let change = vec![MessageChange::Deleted(at_second)];
+    restored.changes().begin(change, at(21)).await.unwrap();
+    messages.checked(CHANNEL, MessageId::new(1), MessageId::new(2)).await.unwrap();
+    assert!(!messages.has_unchecked().await.unwrap() && nothing().await);
+}
+
+#[tokio::test]
+async fn known_messages_come_in_order_and_in_parts() {
+    let (store, _folder) = remembering().await;
+    let stored = (1..=5).map(|id| message(id, "a")).collect();
+    store.messages().save(stored, at(10)).await.unwrap();
+    topic(&store, CHANNEL, &[(1, "a"), (2, "a")], &[1]).await;
+    let known = store.messages().known(CHANNEL, MessageId::new(1), 3).await.unwrap();
+    let ids: Vec<_> = known.iter().map(|known| known.id.get()).collect();
+    assert_eq!(ids, [2, 3, 4]);
+    assert!(known.iter().all(|known| known.is_stored));
+    assert_ne!(known[0].fingerprint, known[1].fingerprint, "equal words do not show");
+}

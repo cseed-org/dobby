@@ -11,7 +11,7 @@ mod connection;
 pub mod decisions;
 mod jobs;
 pub mod meetings;
-pub mod messages;
+mod messages;
 mod migrations;
 mod settings;
 pub mod tasks;
@@ -23,6 +23,7 @@ pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, Propose
 pub use audit::{Audit, AuditEntry};
 pub use changes::{Changes, MessageChange, PendingChange};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
+pub use messages::{Fingerprint, KnownMessage, MESSAGES_KEPT, Messages};
 pub use settings::{Setting, Settings};
 
 use connection::Worker;
@@ -75,6 +76,10 @@ impl Store {
         Changes(self)
     }
 
+    pub fn messages(&self) -> Messages<'_> {
+        Messages(self)
+    }
+
     pub fn audit(&self) -> Audit<'_> {
         Audit(self)
     }
@@ -116,8 +121,6 @@ impl Store {
 
     /// Like [`write`](Self::write), for work that removes what people wrote. Afterwards no copy of it
     /// is left in the files: neither in free pages nor in the write-ahead log.
-    // For the memory lane; its tests hold the promise until then.
-    #[allow(dead_code)]
     pub(crate) async fn purge<T: Send + 'static>(
         &self,
         context: &'static str,

@@ -1,0 +1,243 @@
+//! Remembering channels: what is stored, and staying in step with Discord.
+#![allow(clippy::unwrap_used)]
+
+use dobby_app::{
+    App,
+    jobs::{JobRunner, Runner},
+    memory,
+};
+use dobby_core::{
+    ErrorKind, Result,
+    access::AccessLevel,
+    clock::Clock,
+    ids::{ChannelId, GuildId, MessageId, UserId},
+    ports::discord::{ChannelInfo, ChannelPlace, DiscordEvent, MessageRef, PostedMessage},
+    redaction::Audience,
+    visibility::{ChannelAccess, Place},
+};
+use dobby_store::{KnownMessage, MESSAGES_KEPT};
+use dobby_testkit::TestApp;
+use jiff::{SignedDuration, Timestamp};
+use std::time::Duration;
+
+const CHANNEL: ChannelId = TestApp::CHANNEL;
+const THREAD: ChannelId = ChannelId::new(70);
+
+async fn world() -> TestApp {
+    let test = TestApp::new(&memory::features()).await;
+    test.discord.edit(|state| {
+        let info = ChannelInfo { id: CHANNEL, name: "general".into(), category: None };
+        state.channels.push(info);
+    });
+    memory::turn_on(&test.app, CHANNEL, TestApp::OFFICER).await.unwrap();
+    work(&test).await;
+    test
+}
+
+/// Does everything that is due.
+async fn work(test: &TestApp) {
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    while runner.tick(&test.app).await.unwrap() {}
+}
+
+/// Lets a minute pass, after which found changes are handled.
+async fn a_minute(test: &TestApp) {
+    test.clock.advance(SignedDuration::from_mins(1));
+    work(test).await;
+}
+
+/// A message posted this long ago, with an ID like Discord's.
+fn posted(test: &TestApp, ago: SignedDuration, number: u64, content: &str) -> PostedMessage {
+    let sent_at: Timestamp = test.clock.now() - ago;
+    let id = ((sent_at.as_millisecond() - 1_420_070_400_000).cast_unsigned() << 22) + number;
+    PostedMessage { sent_at, ..TestApp::posted(id, content) }
+}
+
+fn in_thread(message: PostedMessage) -> PostedMessage {
+    let at = MessageRef { channel: THREAD, ..message.at };
+    PostedMessage { at, parent: Some(CHANNEL), ..message }
+}
+
+async fn known(app: &App, channel: ChannelId) -> Vec<KnownMessage> {
+    app.services.store.messages().known(channel, MessageId::new(0), 1000).await.unwrap()
+}
+
+const HOUR: SignedDuration = SignedDuration::from_hours(1);
+
+#[tokio::test]
+async fn a_channel_is_read_back_90_days_when_it_is_turned_on() {
+    let test = TestApp::new(&memory::features()).await;
+    let app = &test.app;
+    let refused = memory::turn_on(app, CHANNEL, TestApp::OFFICER).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput, "not a channel of the server");
+    let mut history = vec![posted(&test, MESSAGES_KEPT + HOUR, 0, "too old")];
+    history.extend((1..=620).map(|number| posted(&test, HOUR, number, "recent")));
+    test.discord.edit(|state| {
+        state.channels.push(ChannelInfo { id: CHANNEL, name: "general".into(), category: None });
+        state.posted = history;
+    });
+    memory::turn_on(app, CHANNEL, TestApp::OFFICER).await.unwrap();
+    work(&test).await;
+    assert_eq!(known(app, CHANNEL).await.len(), 620, "over several runs");
+    memory::turn_off(app, CHANNEL, TestApp::OFFICER).await.unwrap();
+    assert!(known(app, CHANNEL).await.is_empty());
+}
+
+#[tokio::test]
+async fn it_catches_up_after_a_disconnect() {
+    let test = world().await;
+    let app = &test.app;
+    let [kept, changed, gone, missed] = [(1, "kept"), (2, "before"), (3, "gone"), (4, "missed")]
+        .map(|(number, text)| posted(&test, HOUR, number, text));
+    for message in [&kept, &changed, &gone] {
+        app.receive(DiscordEvent::Posted(message.clone())).await;
+    }
+    let edited = PostedMessage {
+        content: "after".into(),
+        edited_at: Some(test.clock.now()),
+        ..changed.clone()
+    };
+    test.discord.edit(|state| state.posted = vec![kept.clone(), edited, missed.clone()]);
+    app.receive(DiscordEvent::Reconnected).await;
+    // A failure is tried again.
+    test.discord.fail_next(ErrorKind::Unavailable);
+    work(&test).await;
+    assert_eq!(known(app, CHANNEL).await.len(), 3);
+    a_minute(&test).await;
+    a_minute(&test).await;
+    let known = known(app, CHANNEL).await;
+    let ids: Vec<_> = known.iter().map(|known| known.id).collect();
+    assert_eq!(ids, [kept.at.message, changed.at.message, missed.at.message]);
+    let after = dobby_store::Fingerprint::of(changed.at.message, "after");
+    assert_eq!(known[1].fingerprint, after);
+}
+
+#[tokio::test]
+async fn it_catches_up_when_hundreds_were_deleted() {
+    let test = world().await;
+    let many: Vec<_> = (1..=1100).map(|number| posted(&test, HOUR, number, "a")).collect();
+    let store = &test.app.services.store;
+    store.messages().save(many.clone(), test.app.now()).await.unwrap();
+    test.discord.edit(|state| state.posted = vec![many[1050].clone()]);
+    test.app.receive(DiscordEvent::Reconnected).await;
+    work(&test).await;
+    a_minute(&test).await;
+    let left = store.messages().known(CHANNEL, MessageId::new(0), 5000).await.unwrap();
+    assert_eq!(left.iter().map(|known| known.id).collect::<Vec<_>>(), [many[1050].at.message]);
+}
+
+#[tokio::test]
+async fn a_new_thread_is_read_from_its_start_and_goes_with_its_channel() {
+    let test = world().await;
+    let app = &test.app;
+    let [first, second] = [1, 2].map(|number| in_thread(posted(&test, HOUR, number, "a")));
+    // Read later, Discord does not tell the parent.
+    let later = |message: &PostedMessage| PostedMessage { parent: None, ..message.clone() };
+    test.discord.edit(|state| state.posted = vec![later(&first), later(&second)]);
+    app.receive(DiscordEvent::Posted(second.clone())).await;
+    work(&test).await;
+    assert_eq!(known(app, THREAD).await.len(), 2);
+    app.receive(DiscordEvent::ChannelDeleted { channel: CHANNEL }).await;
+    assert!(known(app, THREAD).await.is_empty());
+    assert!(app.services.store.messages().places().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_channel_that_went_while_offline_is_forgotten() {
+    let test = world().await;
+    let app = &test.app;
+    let message = posted(&test, HOUR, 1, "a");
+    test.discord.edit(|state| state.posted = vec![message.clone()]);
+    app.receive(DiscordEvent::Posted(message)).await;
+    app.receive(DiscordEvent::Reconnected).await;
+    test.discord.fail_next(ErrorKind::NotFound);
+    work(&test).await;
+    a_minute(&test).await;
+    assert!(app.services.store.messages().places().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn messages_leave_after_90_days_without_anyone_asking() {
+    let test = world().await;
+    let app = &test.app;
+    let message = posted(&test, HOUR, 1, "a");
+    test.discord.edit(|state| state.posted = vec![message.clone()]);
+    app.receive(DiscordEvent::Posted(message)).await;
+    test.clock.advance(MESSAGES_KEPT - HOUR - HOUR);
+    work(&test).await;
+    assert_eq!(known(app, CHANNEL).await.len(), 1);
+    test.clock.advance(HOUR + HOUR);
+    work(&test).await;
+    assert!(known(app, CHANNEL).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_restored_backup_is_compared_with_discord() {
+    let test = world().await;
+    let app = &test.app;
+    let message = posted(&test, HOUR, 1, "a");
+    test.discord.edit(|state| state.posted = vec![message.clone()]);
+    app.receive(DiscordEvent::Posted(message)).await;
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("copy.sqlite3");
+    app.services.store.backup(&copy).await.unwrap();
+
+    let store = dobby_store::Store::open(&copy).unwrap();
+    let services = dobby_app::Services { store: store.clone(), ..app.services.clone() };
+    let registry = dobby_app::Registry::new(&memory::features()).unwrap();
+    let restored = std::sync::Arc::new(App { services, registry });
+    store.finish_restore(app.now()).await.unwrap();
+    assert!(known(&restored, CHANNEL).await.is_empty());
+    restored.receive(DiscordEvent::Reconnected).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    while runner.tick(&restored).await.unwrap() {}
+    assert_eq!(known(&restored, CHANNEL).await.len(), 1);
+}
+
+fn open(place: Place) -> ChannelAccess {
+    ChannelAccess { view_channel: true, read_message_history: true, place }
+}
+
+/// The remembered places that an answer may use.
+async fn sources(test: &TestApp, audience: Audience, asker: UserId) -> Result<Vec<ChannelId>> {
+    Ok(memory::sources_for(&test.app, audience, asker).await?.iter().collect())
+}
+
+#[tokio::test]
+async fn an_answer_uses_only_what_all_its_readers_can_see() {
+    let test = world().await;
+    let (officer, other) = (TestApp::OFFICER, TestApp::STRANGER);
+    let first = in_thread(posted(&test, HOUR, 1, "a"));
+    test.app.receive(DiscordEvent::Posted(first)).await;
+    let lobby = ChannelId::new(8);
+    let private = Place::PrivateThread { is_member: true, manage_threads: false };
+    test.discord.edit(|state| {
+        for (person, channel, place) in [
+            (officer, CHANNEL, Place::Channel),
+            (officer, THREAD, private),
+            (officer, lobby, Place::Channel),
+            (other, CHANNEL, Place::Channel),
+            (other, lobby, Place::Channel),
+        ] {
+            state.access.insert((person, channel), open(place));
+        }
+    });
+    let alone = Audience::Person(officer);
+    assert_eq!(sources(&test, alone, officer).await.unwrap(), [CHANNEL, THREAD]);
+    let there = Audience::Channel(lobby);
+    assert_eq!(sources(&test, there, officer).await.unwrap(), [CHANNEL], "others read it too");
+    // Someone who can see nothing there gets nothing, even where the others can.
+    assert!(sources(&test, there, UserId::new(3)).await.unwrap().is_empty());
+    // Asked afresh each time, and a failure is not taken for a yes.
+    test.discord.edit(|state| state.access.remove(&(officer, CHANNEL)));
+    assert_eq!(sources(&test, alone, officer).await.unwrap(), [THREAD]);
+    test.discord.fail_next(ErrorKind::Unavailable);
+    assert!(sources(&test, alone, officer).await.is_err());
+
+    let mut caller = TestApp::caller(AccessLevel::Officer);
+    assert_eq!(memory::audience(&caller), alone, "a DM");
+    caller.guild = Some(GuildId::new(9));
+    assert_eq!(memory::audience(&caller), Audience::Channel(CHANNEL));
+    let places = test.app.services.store.messages().places().await.unwrap();
+    assert!(places.contains(&ChannelPlace { id: THREAD, parent: Some(CHANNEL) }));
+}
