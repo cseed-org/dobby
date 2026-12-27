@@ -1,7 +1,7 @@
 //! A server with three officers and a guest, and the club's own features about tasks.
 
 use dobby_app::{
-    App,
+    App, Feature, Registry, Services,
     command::Answer,
     features,
     jobs::{JobRunner, Runner},
@@ -12,6 +12,7 @@ use dobby_core::{
     output::Message,
     ports::discord::{ChannelInfo, Destination, Member, MessageRef},
 };
+use dobby_store::Store;
 use dobby_testkit::TestApp;
 use std::{sync::Arc, time::Duration};
 use twilight_model::{
@@ -41,8 +42,13 @@ pub fn person(id: UserId) -> CommandOptionValue {
 impl World {
     /// At 10:00 in the club's time zone, on Saturday 2026-12-26.
     pub async fn new() -> Self {
+        Self::with(features::digest::features()).await
+    }
+
+    /// With a digest of the test's own.
+    pub async fn with(digest: Vec<Box<dyn Feature>>) -> Self {
         let test = TestApp::new(
-            &[features::tasks::features(), features::reminders::features()]
+            &[features::tasks::features(), features::reminders::features(), digest]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>(),
@@ -61,7 +67,31 @@ impl World {
         let app = Arc::clone(&test.app);
         let world = Self { test, app };
         world.set("2026-12-26T18:00:00Z");
+        // Plans what is scheduled, as in a program that has been running.
+        world.work().await;
         world
+    }
+
+    /// Starts again on this database, as after a crash or, with another file, a restore.
+    pub fn restart(self, store: Store) -> Self {
+        let features: Vec<_> = [
+            features::tasks::features(),
+            features::reminders::features(),
+            features::digest::features(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let services = Services { store, ..self.app.services.clone() };
+        let app = App::new(services, Registry::new(&features).unwrap());
+        Self { app: Arc::new(app), ..self }
+    }
+
+    /// A task of this person's own.
+    pub async fn own(&self, person: UserId, title: &str, due: &str) {
+        let options = [("title", text(title)), ("due", text(due))];
+        let reply = self.task(person, "new", &options).await.text();
+        assert!(reply.starts_with("Yours"), "{reply}");
     }
 
     pub fn set(&self, time: &str) {

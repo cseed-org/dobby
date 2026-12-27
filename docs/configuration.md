@@ -31,7 +31,8 @@ secrets or `dobby.toml` either. Keep it private all the same: it has summaries, 
 actions that wait or were done, such as posts.
 
 After a restore, no approval card from before works, so ask again for what was still waiting. Jobs that were due while Dobby
-was off run, except those that must not happen twice, such as sending a reminder: they are skipped.
+was off run, except those that must not happen twice, such as sending a reminder: they are skipped. No reminder is
+sent on the day of the restore.
 
 ## On Dobby's page
 
@@ -39,8 +40,8 @@ was off run, except those that must not happen twice, such as sending a reminder
 | --- | --- |
 | Channels Dobby remembers | None. An admin turns on each one |
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
-| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see |
-| Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
+| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can read its channel is an officer. Dobby can't check that yet, so events are left out |
+| Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
 | Where Dobby says that something for an event is late | Nowhere |
 | Instagram DM relay | Off |
@@ -56,9 +57,9 @@ was off run, except those that must not happen twice, such as sending a reminder
 | `"on"` | A model whose thinking can't be switched off. Dobby leaves room for it, and answers take longer |
 | `"never"` | A server that refuses the switch as an unknown setting, with a model that doesn't think |
 
-In chat, Dobby answers 20 questions an hour for each person and 300 a day for the whole club, because every question costs
-time on the endpoint. A restart starts the count again. Commands still work after that. An answer that isn't there within ten
-minutes is given up.
+In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every
+question costs time on the endpoint. A question that never went to the model doesn't count, and a restart starts the count
+again. Commands still work after that. An answer that isn't there within ten minutes is given up.
 
 ## What each officer may do
 
