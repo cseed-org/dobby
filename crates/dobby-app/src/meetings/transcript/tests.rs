@@ -24,7 +24,20 @@ fn it_is_cut_between_pieces_and_what_is_too_much_becomes_a_gap() {
     long.pieces[2 * MAX_CHUNKS].at = Timestamp::MAX;
     let short = long.shorten();
     assert_eq!(short.pieces, whole.pieces);
-    assert_eq!(short.gaps, [Gap { from: Timestamp::MAX }]);
+    assert_eq!(short.gaps, [Gap { from: Timestamp::MAX, until: None }]);
+}
+
+#[test]
+fn a_part_has_two_halves_unless_it_is_one_piece() {
+    let of = |sizes: &[usize]| Transcript {
+        pieces: sizes.iter().map(|size| said(*size)).collect(),
+        gaps: vec![],
+    };
+    assert_eq!(of(&[100; 4]).halves(&(0..4)), Some([0..2, 2..4]));
+    assert_eq!(of(&[100; 4]).halves(&(1..3)), Some([1..2, 2..3]));
+    assert_eq!(of(&[100, 100, 900]).halves(&(0..3)), Some([0..2, 2..3]));
+    assert_eq!(of(&[900, 100, 100]).halves(&(0..3)), Some([0..1, 1..3]));
+    assert_eq!(of(&[100; 4]).halves(&(1..2)), None);
 }
 
 #[test]

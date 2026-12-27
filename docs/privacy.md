@@ -169,7 +169,7 @@ In writing, with `/meeting start` in a channel or thread:
   also when Dobby says that it notes a meeting.
 - **Once the notes are shown, they stay.** If you delete or edit a message after that, delete the notes or ask an officer to.
 - If the notes can't be made within 24 hours, Dobby gives up, says so there, and keeps nothing of the text.
-- Dobby takes no notes where Instagram DMs arrive.
+- Dobby takes no notes where Instagram DMs arrive. If a channel is chosen for them during a meeting, that meeting gets none.
 
 In person, with a recording:
 

@@ -3,10 +3,11 @@
 use super::{
     about::{self, Topic},
     notes::{self, Item, Notes, Section},
-    transcript::{self, Transcript},
+    transcript::{self, Gap, Transcript},
 };
 use crate::{
     App, agent,
+    features::tasks::may_be_told,
     jobs::JobHandler,
     memory::{is_model_away, links::Links},
 };
@@ -21,7 +22,8 @@ use dobby_store::{ClaimedJob, NewJob, meetings::Meeting};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
+    ops::Range,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -59,8 +61,11 @@ pub struct WriteNotes(Arc<Mutex<HashMap<MeetingId, Progress>>>);
 #[derive(Clone, Default)]
 struct Progress {
     transcript: Transcript,
-    /// By chunk.
-    found: Vec<Vec<Item>>,
+    /// The parts that weren't read yet, and whether each is only half of one. `None` before the first.
+    todo: Option<VecDeque<(Range<usize>, bool)>>,
+    found: Vec<Item>,
+    /// Parts that hold too much for one answer.
+    gaps: Vec<Gap>,
     /// Once everything was found.
     sections: Option<Vec<Section>>,
     written: Option<Notes>,
@@ -124,6 +129,14 @@ impl WriteNotes {
         Ok(Next::Done)
     }
 
+    /// Without notes, and without a word: it is the channel for Instagram messages now.
+    async fn leave(&self, app: &App, id: MeetingId) -> Result<Next> {
+        self.known().remove(&id);
+        app.services.store.meetings().finish(id, false).await?;
+        tracing::info!(meeting = %id, "no notes of a meeting where Instagram messages arrive");
+        Ok(Next::Done)
+    }
+
     /// Keeps each answer of the model, so that a slow one is not asked for the same again.
     async fn steps(
         &self,
@@ -136,18 +149,38 @@ impl WriteNotes {
         let id = meeting.id;
         let save = |progress: &Progress| self.known().insert(id, progress.clone());
         let mut progress = self.known().get(&id).cloned().unwrap_or_default();
-        let transcript = transcript::read(app, meeting).await?;
+        let Some(transcript) = read(app, meeting, place).await? else {
+            return self.leave(app, id).await;
+        };
         if progress.transcript != transcript {
             let Progress { failures, changes, .. } = progress;
             progress = Progress { transcript, failures, changes, ..Progress::default() };
             save(&progress);
         }
-        for chunk in progress.transcript.chunks().into_iter().skip(progress.found.len()) {
+        let parts = || progress.transcript.chunks().into_iter().map(|part| (part, false)).collect();
+        let mut todo: VecDeque<_> = progress.todo.clone().unwrap_or_else(parts);
+        while let Some((part, is_half)) = todo.front().cloned() {
             if is_late() {
                 return Ok(Next::InAMinute);
             }
-            let found = notes::find(app, place, &progress.transcript, chunk).await?;
-            progress.found.push(found);
+            let found = notes::find(app, place, &progress.transcript, part.clone()).await;
+            todo.pop_front();
+            match found {
+                Ok(items) => progress.found.extend(items),
+                Err(error) if agent::is_cut_off(&error) => {
+                    // Less text, fewer statements. What still is too much must not cost the other parts.
+                    let halves = progress.transcript.halves(&part).filter(|_| !is_half);
+                    match halves {
+                        Some([first, second]) => {
+                            todo.push_front((second, true));
+                            todo.push_front((first, true));
+                        }
+                        None => progress.gaps.extend(progress.transcript.gap(&part)),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            progress.todo = Some(todo.clone());
             save(&progress);
         }
         let about =
@@ -155,8 +188,7 @@ impl WriteNotes {
         let sections = match progress.sections.take() {
             Some(sections) => sections,
             None => {
-                let items = progress.found.iter().flatten().cloned().collect();
-                notes::group(items, about.as_ref(), &topics(app, meeting).await)
+                notes::group(progress.found.clone(), about.as_ref(), &topics(app, meeting).await)
             }
         };
         progress.sections = Some(sections.clone());
@@ -166,12 +198,18 @@ impl WriteNotes {
                 save(&progress);
                 return Ok(Next::InAMinute);
             }
-            None => notes::write(app, place, meeting, &progress.transcript, sections).await?,
+            None => {
+                let gaps = progress.gaps.clone();
+                notes::write(app, place, meeting, &progress.transcript, sections, gaps).await?
+            }
         };
         progress.written = Some(written.clone());
         save(&progress);
         // What was changed or deleted meanwhile must not be in them.
-        if transcript::read(app, meeting).await? != progress.transcript {
+        let Some(now) = read(app, meeting, place).await? else {
+            return self.leave(app, id).await;
+        };
+        if now != progress.transcript {
             let changes = progress.changes + 1;
             let is_often = changes.is_multiple_of(MAX_CHANGES);
             save(&Progress { changes, failures: progress.failures, ..Progress::default() });
@@ -197,6 +235,15 @@ impl WriteNotes {
         self.known().remove(&id);
         Ok(Next::Done)
     }
+}
+
+/// `None` if Dobby takes no notes there any more: an admin can choose the channel for Instagram messages at any
+/// time.
+async fn read(app: &App, meeting: &Meeting, place: ChannelPlace) -> Result<Option<Transcript>> {
+    if !may_be_told(app, place).await? {
+        return Ok(None);
+    }
+    transcript::read(app, meeting).await.map(Some)
 }
 
 /// The events and projects that the notes can be about. Without the dashboard, only what was said counts.

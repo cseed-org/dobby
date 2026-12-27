@@ -169,3 +169,53 @@ async fn after_1500_messages_the_rest_is_missing_and_the_notes_say_so() {
     assert!(asked.contains(LAWN) && !asked.contains("a bot talks") && !asked.contains(ROOM));
     assert!(last(&test).contains("too long for Dobby"), "{}", last(&test));
 }
+
+fn cut_off(test: &TestApp) {
+    let reply = ModelReply { cut_off: true, ..ModelReply::default() };
+    test.model.edit(|state| state.replies.push_back(reply));
+}
+
+#[tokio::test]
+async fn a_part_with_too_much_in_it_is_read_in_halves() {
+    let test = world().await;
+    held(&test, None, &[("Sam", LAWN), ("Robin", ROOM)]).await;
+    end(&test).await;
+    cut_off(&test);
+    found(&test, &[item("decision", "decided", "It is on the lawn", None, 1, LAWN)]);
+    found(&test, &[item("task", "decided", "Book the room", None, 1, ROOM)]);
+    written(&test, "", &[(1, "It is on the lawn"), (2, "Book the room")]);
+    write_after(&with_model(&test, || Duration::ZERO), &test, 0).await;
+    let asked = requests(&test);
+    assert_eq!(asked.len(), 4);
+    assert!(asked[0].contains(LAWN) && asked[0].contains(ROOM));
+    assert!(asked[1].contains(LAWN) && !asked[1].contains(ROOM));
+    assert!(!asked[2].contains(LAWN) && asked[2].contains(ROOM));
+    let text = last(&test);
+    assert!(text.contains("- It is on the lawn") && text.ends_with("- Book the room"), "{text}");
+}
+
+#[tokio::test]
+async fn a_half_with_too_much_in_it_is_missing_and_costs_no_other_part() {
+    let test = world().await;
+    held(&test, None, &[("Sam", LAWN), ("Robin", ROOM)]).await;
+    end(&test).await;
+    cut_off(&test);
+    found(&test, &[item("decision", "decided", "It is on the lawn", None, 1, LAWN)]);
+    cut_off(&test);
+    written(&test, "", &[(1, "It is on the lawn")]);
+    write_after(&with_model(&test, || Duration::ZERO), &test, 0).await;
+    assert_eq!(requests(&test).len(), 4);
+    let text = last(&test);
+    assert!(text.contains("- It is on the lawn"), "{text}");
+    assert!(text.contains("too much for Dobby: what was said from"), "{text}");
+    assert!(!is_waiting(&test).await);
+
+    // Nothing could be read: that is not the same as nothing decided.
+    held(&test, None, &[]).await;
+    say(&test, 50, "Sam", LAWN);
+    end(&test).await;
+    cut_off(&test);
+    write_after(&with_model(&test, || Duration::ZERO), &test, 0).await;
+    let text = last(&test);
+    assert!(text.contains("too much for Dobby") && !text.contains("nothing was decided"), "{text}");
+}
