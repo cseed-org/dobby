@@ -112,7 +112,9 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `remembered.rs`, `memory.rs` for answers |
 | Instagram DMs never go to the model or into memory | `instagram_dms/main.rs` in `crates/dobby-app/tests` |
 | A meeting is noted only after its channel was told, and ends by itself | `meetings/main.rs` in `crates/dobby-app/tests` |
-| Each statement in meeting notes has a quote that was really said, and nothing that was deleted before they were shown is in them | `meetings/notes.rs` in `crates/dobby-app/tests` |
+| Each statement in meeting notes has a quote that was really said, and nothing that was deleted before they were filed is in them | `meetings/notes.rs` and `meetings/proof.rs` in `crates/dobby-app/tests` |
+| Nothing of a meeting or its notes stays in Dobby after filing, failure or a deleted draft, and none of it is ever in a backup or a channel | `meetings/unsent.rs` in `crates/dobby-app/tests`, `meetings/tests.rs` in `crates/dobby-store` |
+| Notes go to nobody who is no officer any more or can't read the place | `meetings/access.rs` in `crates/dobby-app/tests` |
 | A meeting that reads a channel that is not remembered keeps none of it | `meetings/notes.rs` in `crates/dobby-app/tests` |
 | What is kept for a time is gone after it | In `crates/dobby-app/tests`: `memory.rs`, `chat.rs`, `confirmations/main.rs`, `tasks/offers.rs`, `dashboard/requests.rs` for an open request, `instagram_dms/main.rs` for the relay's IDs, `connector_health.rs` for the counts of calls. `actions/tests.rs` in `crates/dobby-store`, `web/tests.rs` in `crates/dobby` for a sign-in, `installation.rs` in `tests/e2e` for the last five backups. Waits for transcripts |
 | The log of actions never holds content | `log_of_actions.rs` in `crates/dobby-app/tests`, `architecture.rs` in `crates/dobby/tests` for which settings keep their values there |

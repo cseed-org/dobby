@@ -5,8 +5,9 @@ use dobby_app::dashboard::{Access, Client, Connection};
 use dobby_core::{
     ErrorKind,
     ports::dashboard::{
-        Approved, ChangeKind, Dashboard, DesignState, EventQuery, EventStatus, EventTime, Moment,
-        NewMeeting, NewNote, NoteTarget, Reader, Receipt,
+        Approved, Certainty, ChangeKind, Dashboard, DesignState, EventQuery, EventStatus,
+        EventTime, Filing, MeetingResult, Moment, NewMeeting, NewMeetingNote, NoteAnswer, NoteEnd,
+        NoteItem, NoteItemKind, NoteKind, NoteState, NoteStatus, Reader, Receipt, Recording,
     },
 };
 use dobby_testkit::{dashboard::SimulatedDashboard, fakes::FakeClock};
@@ -17,10 +18,14 @@ use std::{
 };
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
-    matchers::{any, body_partial_json, method, path, query_param, query_param_is_missing},
+    matchers::{
+        any, body_json, body_partial_json, header, method, path, query_param,
+        query_param_is_missing,
+    },
 };
 
 const BY: Approved<'_> = Approved::new(OFFICER, "synthetic-key");
+const FILING: Filing<'_> = Filing::new(OFFICER, "synthetic-key");
 
 fn connection(url: &str) -> Connection {
     let access = Access {
@@ -347,11 +352,151 @@ async fn without_a_connection_everything_says_so() {
     assert_eq!((read.kind(), write.kind()), (ErrorKind::NotConfigured, ErrorKind::NotConfigured));
 }
 
+fn note(draft: &Value, status: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"meeting": {
+        "id": "n1", "status": status, "recording": "processing",
+        "url": "https://dashboard.example.org/meeting-notes?id=n1",
+        "updatedAt": "2026-12-26T20:10:00.000Z", "draft": draft,
+    }}))
+}
+
+fn result() -> MeetingResult {
+    let item = NoteItem {
+        kind: NoteItemKind::Update,
+        certainty: Certainty::Proposed,
+        text: "The mixer moves to Friday.".into(),
+        owner: None,
+        due: Some("Friday".into()),
+        event_ids: vec!["e1".into()],
+        project_ids: vec![],
+    };
+    MeetingResult {
+        starts_at: Some("2026-12-26T19:05:00Z".parse().unwrap()),
+        ends_at: Some("2026-12-26T20:00:00Z".parse().unwrap()),
+        attendee_ids: vec!["u1".into()],
+        summary: "Synthetic".into(),
+        gaps: vec!["Paused".into()],
+        items: vec![item],
+    }
+}
+
 #[tokio::test]
-async fn notes_wait_for_the_dashboard() {
-    let note = NewNote { target: NoteTarget::Event("e1".into()), body: "Synthetic".into() };
-    let error = connect("https://dashboard.example.org").add_note(BY, &note).await.unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::NotBuilt);
+async fn meeting_notes_are_sent_as_the_contract_says() {
+    let server = MockServer::start().await;
+    let draft = json!({
+        "title": "Weekly", "kind": "discord", "startsAt": "2026-12-26T19:00:00Z", "endsAt": null,
+        "event": {"id": "e1", "name": "Hackathon"}, "attendees": [{"id": "u1", "name": "Sam"}],
+        "restricted": true, "textEdited": false,
+    });
+    let started = json!({
+        "title": "Weekly", "startsAt": "2026-12-26T19:00:00Z", "recording": "processing",
+        "restricted": true, "attendeeIds": [], "eventId": "e1",
+    });
+    let failed = json!({"recording": "failed", "reason": "synthetic"});
+    let filed = json!({
+        "startsAt": "2026-12-26T19:05:00Z", "endsAt": "2026-12-26T20:00:00Z", "attendeeIds": ["u1"], "summary": "Synthetic",
+        "gaps": ["Paused"], "items": [{
+            "kind": "update", "certainty": "proposed", "text": "The mixer moves to Friday.",
+            "owner": null, "due": "Friday", "eventIds": ["e1"], "projectIds": [],
+        }],
+    });
+    for (verb, place, body) in
+        [("POST", "", started), ("PUT", "/n1/state", failed), ("PUT", "/n1/result", filed)]
+    {
+        Mock::given(method(verb))
+            .and(path(format!("/api/agent/dobby/meeting-notes{place}")))
+            .and(header("Idempotency-Key", "synthetic-key"))
+            .and(header("X-Dobby-Officer", OFFICER.to_string()))
+            .and(body_json(body))
+            .respond_with(note(&draft, "draft"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/agent/dobby/meeting-notes/n1"))
+        .and(header("X-Dobby-Officer", OFFICER.to_string()))
+        .respond_with(note(&Value::Null, "shared"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = connect(&server.uri());
+    let new = NewMeetingNote {
+        title: "Weekly".into(),
+        starts_at: "2026-12-26T19:00:00Z".parse().unwrap(),
+        ends_at: None,
+        recording: Recording::Processing,
+        restricted: true,
+        attendee_ids: vec![],
+        event_id: Some("e1".into()),
+    };
+    let NoteAnswer::Now(made) = client.new_meeting_note(FILING, &new).await.unwrap() else {
+        panic!("it is there")
+    };
+    let draft = made.draft.unwrap();
+    assert_eq!((&*made.id, made.recording), ("n1", Some(Recording::Processing)));
+    assert_eq!(draft.kind, NoteKind::Discord);
+    assert!(draft.restricted && !draft.text_edited && draft.attendees.len() == 1);
+    let state = NoteState { recording: Recording::Failed, reason: Some("synthetic") };
+    client.set_note_state(FILING, "n1", &state).await.unwrap();
+    client.file_meeting_result(FILING, "n1", &result()).await.unwrap();
+    let NoteAnswer::Now(now) = client.meeting_note(OFFICER, "n1").await.unwrap() else {
+        panic!("it is there")
+    };
+    assert_eq!((now.status, now.draft), (NoteStatus::Shared, None));
+}
+
+#[tokio::test]
+async fn a_draft_says_how_its_meeting_was_held() {
+    for (name, kind) in [
+        ("in_person", NoteKind::InPerson),
+        ("discord", NoteKind::Discord),
+        ("written", NoteKind::Written),
+    ] {
+        let draft = json!({
+            "title": "Weekly", "kind": name, "startsAt": null, "endsAt": null, "event": null,
+            "attendees": [], "restricted": false, "textEdited": false,
+        });
+        let (_server, client) = answering(note(&draft, "draft"), 1).await;
+        let NoteAnswer::Now(now) = client.meeting_note(OFFICER, "n1").await.unwrap() else {
+            panic!("it is there")
+        };
+        assert_eq!(now.draft.unwrap().kind, kind);
+    }
+}
+
+#[tokio::test]
+async fn an_end_of_meeting_notes_is_told_from_a_failure() {
+    let conflict = |details: Value| {
+        let error = json!({"code": "conflict", "message": "synthetic", "details": details});
+        ResponseTemplate::new(409).set_body_json(json!({"error": error}))
+    };
+    for (answer, end) in [
+        (refusal(404, "not_found"), NoteEnd::Gone),
+        (conflict(json!({"reason": "edited"})), NoteEnd::Edited),
+        (conflict(json!({"reason": "not_draft"})), NoteEnd::NotDraft),
+        (conflict(json!({"reason": "done"})), NoteEnd::Done),
+    ] {
+        let (_server, client) = answering(answer, 1).await;
+        let answer = client.file_meeting_result(FILING, "n1", &result()).await.unwrap();
+        assert_eq!(answer, NoteAnswer::Over(end));
+    }
+    let no_page = ResponseTemplate::new(404).set_body_string("<html>not found</html>");
+    for (answer, kind) in [
+        (no_page, ErrorKind::NotBuilt),
+        (refusal(409, "conflict"), ErrorKind::Conflict),
+        (conflict(json!({"reason": "added_later"})), ErrorKind::Conflict),
+        (refusal(400, "bad_request"), ErrorKind::InvalidInput),
+        (refusal(503, "unavailable"), ErrorKind::Unavailable),
+        // Dobby's token was refused: that says nothing about the meeting.
+        (refusal(401, "unauthorized"), ErrorKind::NotConfigured),
+        (refusal(403, "forbidden"), ErrorKind::NotAllowed),
+        (ResponseTemplate::new(403), ErrorKind::NotConfigured),
+    ] {
+        let (_server, client) = answering(answer, 1).await;
+        let error = client.file_meeting_result(FILING, "n1", &result()).await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
 }
 
 #[test]

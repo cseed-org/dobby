@@ -2,8 +2,9 @@
 
 use super::{
     HERE,
-    notes::{LAWN, ROOM, end, found, held, is_waiting, item, last, requests, say, written},
-    world,
+    notes::{
+        LAWN, ROOM, dms, end, filed, found, held, is_waiting, item, requests, say, world, written,
+    },
 };
 use async_trait::async_trait;
 use dobby_app::{
@@ -54,13 +55,16 @@ impl<F: Fn() -> Duration + Send + Sync> Model for Slow<F> {
     }
 }
 
-fn with_model(test: &TestApp, before: impl Fn() -> Duration + Send + Sync + 'static) -> Arc<App> {
+pub fn with_model(
+    test: &TestApp,
+    before: impl Fn() -> Duration + Send + Sync + 'static,
+) -> Arc<App> {
     let model = Arc::new(Slow { model: Arc::clone(&test.model), before });
     let services = Services { model, ..test.app.services.clone() };
     Arc::new(App::new(services, Registry::new(&meetings::features()).unwrap()))
 }
 
-async fn write_after(app: &Arc<App>, test: &TestApp, minutes: i64) {
+pub async fn write_after(app: &Arc<App>, test: &TestApp, minutes: i64) {
     test.clock.advance(SignedDuration::from_mins(minutes));
     let model = JobRunner::new(Runner::Model, Duration::ZERO).unwrap();
     while model.tick(app).await.unwrap() {}
@@ -85,7 +89,7 @@ async fn a_slow_model_is_asked_in_more_than_one_run_and_never_twice_for_the_same
     write_after(&app, &test, 1).await;
     assert_eq!(requests(&test).len(), 3);
     assert!(!is_waiting(&test).await);
-    assert!(last(&test).ends_with("- The mixer is on the lawn"), "{}", last(&test));
+    assert_eq!(filed(&test), ["", "[] decision: The mixer is on the lawn"]);
 }
 
 #[tokio::test]
@@ -134,7 +138,7 @@ async fn whoever_goes_on_changing_a_message_makes_it_wait_for_longer() {
 }
 
 #[tokio::test]
-async fn notes_wait_for_a_channel_that_can_be_read_but_not_for_the_list_of_events() {
+async fn notes_wait_for_a_channel_that_can_be_read() {
     let test = world().await;
     held(&test, None, &[("Sam", LAWN)]).await;
     end(&test).await;
@@ -143,12 +147,12 @@ async fn notes_wait_for_a_channel_that_can_be_read_but_not_for_the_list_of_event
     write_after(&app, &test, 0).await;
     assert!(requests(&test).is_empty() && is_waiting(&test).await);
     test.discord.edit(|state| state.unreadable.remove(&HERE.id));
-    test.dashboard.edit(|state| state.officers.clear());
     found(&test, &[item("decision", "decided", "It is on the lawn", Some("mixer"), 1, LAWN)]);
     written(&test, "", &[(1, "The mixer is on the lawn")]);
     write_after(&app, &test, 5).await;
     assert!(!is_waiting(&test).await);
-    assert!(last(&test).contains("__mixer__"), "what people called it: {}", last(&test));
+    // There are two mixers, so it is linked to neither.
+    assert_eq!(filed(&test)[1], "[] decision: The mixer is on the lawn");
 }
 
 #[tokio::test]
@@ -167,7 +171,8 @@ async fn after_1500_messages_the_rest_is_missing_and_the_notes_say_so() {
     write_after(&with_model(&test, || Duration::ZERO), &test, 0).await;
     let asked = requests(&test).concat();
     assert!(asked.contains(LAWN) && !asked.contains("a bot talks") && !asked.contains(ROOM));
-    assert!(last(&test).contains("too long for Dobby"), "{}", last(&test));
+    let filed = filed(&test);
+    assert!(filed.last().unwrap().contains("too long for Dobby"), "{filed:?}");
 }
 
 fn cut_off(test: &TestApp) {
@@ -190,8 +195,7 @@ async fn a_part_with_too_much_in_it_is_read_in_halves() {
     assert!(asked[0].contains(LAWN) && asked[0].contains(ROOM));
     assert!(asked[1].contains(LAWN) && !asked[1].contains(ROOM));
     assert!(!asked[2].contains(LAWN) && asked[2].contains(ROOM));
-    let text = last(&test);
-    assert!(text.contains("- It is on the lawn") && text.ends_with("- Book the room"), "{text}");
+    assert_eq!(filed(&test), ["", "[] decision: It is on the lawn", "[] task: Book the room"]);
 }
 
 #[tokio::test]
@@ -205,9 +209,9 @@ async fn a_half_with_too_much_in_it_is_missing_and_costs_no_other_part() {
     written(&test, "", &[(1, "It is on the lawn")]);
     write_after(&with_model(&test, || Duration::ZERO), &test, 0).await;
     assert_eq!(requests(&test).len(), 4);
-    let text = last(&test);
-    assert!(text.contains("- It is on the lawn"), "{text}");
-    assert!(text.contains("too much for Dobby: what was said from"), "{text}");
+    let notes = filed(&test);
+    assert_eq!(notes[1], "[] decision: It is on the lawn");
+    assert!(notes[2].starts_with("This was too much for Dobby: what was said from"), "{notes:?}");
     assert!(!is_waiting(&test).await);
 
     // Nothing could be read: that is not the same as nothing decided.
@@ -216,8 +220,9 @@ async fn a_half_with_too_much_in_it_is_missing_and_costs_no_other_part() {
     end(&test).await;
     cut_off(&test);
     write_after(&with_model(&test, || Duration::ZERO), &test, 0).await;
-    let text = last(&test);
-    assert!(text.contains("too much for Dobby") && !text.contains("nothing was decided"), "{text}");
+    let notes = filed(&test);
+    assert!(notes.len() == 2 && notes[1].starts_with("This was too much for Dobby"), "{notes:?}");
+    assert!(dms(&test).last().unwrap().starts_with("**Your draft is ready.**"), "{:?}", dms(&test));
 }
 
 #[tokio::test]
@@ -243,8 +248,8 @@ async fn sixteen_full_parts_end_in_short_notes() {
     let size = asked[16].chars().count();
     assert!((10_000..17_000).contains(&size), "{size}");
     assert!(asked[16].contains("decided decision") && !asked[16].contains("decided point"));
-    let text = last(&test);
-    assert!(text.ends_with("- Plan aa is good\nAnd 159 more, left out to stay short."), "{text}");
+    let left = "Left out to keep the notes short, the least certain first: 159.";
+    assert_eq!(filed(&test), ["", "[] decision: Plan aa is good", left]);
 }
 
 #[tokio::test]
@@ -276,6 +281,6 @@ async fn an_edit_costs_only_the_parts_from_there_on() {
     let asked = requests(&test);
     assert_eq!(asked.len(), 5);
     assert!(!asked[3].contains(LAWN) && asked[3].contains(hall));
-    let text = last(&test);
-    assert!(text.contains("on the lawn") && text.ends_with("- Book the hall"), "{text}");
+    let lawn = "[] decision: The mixer is on the lawn";
+    assert_eq!(filed(&test), ["", lawn, "[] task: Book the hall"]);
 }
