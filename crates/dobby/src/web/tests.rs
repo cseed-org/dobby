@@ -110,7 +110,7 @@ impl Browser {
         let response = self.router.clone().oneshot(request).await.unwrap();
         for cookie in response.headers().get_all(header::SET_COOKIE) {
             let cookie = cookie.to_str().unwrap();
-            assert!(cookie.contains("Secure; HttpOnly; SameSite=None; Partitioned"), "{cookie}");
+            assert!(cookie.contains("Secure; HttpOnly; SameSite=Lax"), "{cookie}");
             let (name, rest) = cookie.split_once('=').unwrap();
             self.cookies.retain(|(known, _)| known != name);
             if !cookie.ends_with("Max-Age=0") {
