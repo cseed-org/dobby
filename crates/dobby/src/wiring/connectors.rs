@@ -1,26 +1,14 @@
 use crate::config::Config;
-use async_trait::async_trait;
-use dobby_core::{
-    Error, Result,
-    ports::connectors::{ConnectionStatus, ConnectorCall, Connectors, Service},
-};
-use serde_json::Value;
+use dobby_app::connectors::client::{Clients, Composio, Luma};
+use dobby_core::{Result, ports::connectors::Connectors};
 use std::sync::Arc;
 
-pub fn connect(_: &Config) -> Result<Arc<dyn Connectors>> {
-    Ok(Arc::new(NotBuilt))
-}
-
-struct NotBuilt;
-
-const CONNECTORS: Error = Error::not_built("the connectors");
-
-#[async_trait]
-impl Connectors for NotBuilt {
-    async fn call(&self, _: &ConnectorCall) -> Result<Value> {
-        Err(CONNECTORS)
-    }
-    async fn status(&self, _: Service) -> Result<ConnectionStatus> {
-        Err(CONNECTORS)
-    }
+/// A service whose key is missing is not connected; the rest of Dobby works without it.
+pub fn connect(config: &Config) -> Result<Arc<dyn Connectors>> {
+    let addresses = &config.connectors;
+    let composio = config.secrets.get("COMPOSIO_API_KEY_FILE");
+    let composio = composio.map(|key| Composio::new(key, addresses.composio_url.as_deref()));
+    let luma = config.secrets.get("LUMA_API_KEY_FILE");
+    let luma = luma.map(|key| Luma::new(key, addresses.luma_url.as_deref()));
+    Ok(Arc::new(Clients::new(composio.transpose()?, luma.transpose()?)))
 }

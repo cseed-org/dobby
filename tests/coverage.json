@@ -2,6 +2,7 @@
   "overall": 85,
   "files": {
     "crates/dobby-app/src/actions.rs": 95,
+    "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
     "crates/dobby-app/src/conversation.rs": 95,
     "crates/dobby-app/src/registry.rs": 95,
