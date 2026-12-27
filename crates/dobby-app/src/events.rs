@@ -176,7 +176,7 @@ impl App {
         }
         // Newer events wait to be heard first.
         if self.hiding.load(Ordering::SeqCst) > 0 {
-            return Ok(false);
+            return Ok(Some(false));
         }
         let Some(pending) = self.services.store.changes().retry(self.now()).await? else {
             return Ok(None);
