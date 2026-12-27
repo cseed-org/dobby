@@ -81,7 +81,7 @@ impl Routes {
             return self.read(&path, reader, request).await;
         }
         let key = header(request, "idempotency-key").expect("a write has a key");
-        let by = Approved { officer: officer.expect("a write has an officer"), key };
+        let by = Approved::new(officer.expect("a write has an officer"), key);
         self.write(&path, by, request).await
     }
 
@@ -135,11 +135,8 @@ impl Routes {
             }
             ["request-options"] => {
                 let options = fake.request_options(own()).await?;
-                let list = |choices: &[dobby_core::ports::dashboard::Choice]| -> Vec<Value> {
-                    choices.iter().map(|it| json!({"id": it.id, "name": it.name})).collect()
-                };
-                json!({"expenseAccounts": list(&options.expense_accounts),
-                    "funds": list(&options.funds)})
+                json!({"expenseAccounts": refs(&options.expense_accounts),
+                    "funds": refs(&options.funds)})
             }
             ["purchase-requests"] => {
                 let requests = fake.purchases(own()).await?;

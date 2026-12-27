@@ -5,26 +5,34 @@ use dobby_app::dashboard::{Access, Client, Connection};
 use dobby_core::{
     ErrorKind,
     ports::dashboard::{
-        Approved, ChangeKind, Dashboard, DesignState, EventQuery, EventStatus, Moment, NewMeeting,
-        NewNote, NoteTarget, Reader, Receipt,
+        Approved, ChangeKind, Dashboard, DesignState, EventQuery, EventStatus, EventTime, Moment,
+        NewMeeting, NewNote, NoteTarget, Reader, Receipt,
     },
 };
+use dobby_testkit::fakes::FakeClock;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{any, body_partial_json, method, path, query_param, query_param_is_missing},
 };
 
-const BY: Approved<'_> = Approved { officer: OFFICER, key: "synthetic-key" };
+const BY: Approved<'_> = Approved::new(OFFICER, "synthetic-key");
 
 fn connection(url: &str) -> Connection {
     let access = Access { id: "synthetic-id".into(), secret: "synthetic-secret".into() };
     Connection { url: url.into(), token: "synthetic-token".into(), access: Some(access) }
 }
 
+fn clock() -> Arc<FakeClock> {
+    Arc::new(FakeClock::at("2026-12-26T12:00:00Z".parse().unwrap()))
+}
+
 pub fn connect(url: &str) -> Client {
-    Client::new(Some(&connection(url)), Duration::from_millis(1)).unwrap()
+    Client::new(Some(&connection(url)), Duration::from_millis(1), clock()).unwrap()
 }
 
 /// Answers every request in the same way, and checks how many there were.
@@ -114,6 +122,39 @@ async fn events_are_read_page_by_page() {
 }
 
 #[tokio::test]
+async fn each_page_and_each_try_counts_toward_a_persons_share() {
+    let page = |next| json!({"items": [event()], "nextCursor": next});
+    // Three pages an answer, and twenty requests a minute: six answers and two pages.
+    let server = MockServer::start().await;
+    for (cursor, next) in [("p2", Some("p3")), ("p3", None)] {
+        Mock::given(query_param("cursor", cursor))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page(next)))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(Some("p2"))))
+        .mount(&server)
+        .await;
+    let client = connect(&server.uri());
+    let all = EventQuery { when: EventTime::All, ..EventQuery::default() };
+    let ask = |reader| client.events(reader, &all);
+    for _ in 0..6 {
+        assert_eq!(ask(Reader::Officer(OFFICER)).await.unwrap().len(), 3);
+    }
+    let limited = ask(Reader::Officer(OFFICER)).await.unwrap_err();
+    assert_eq!(limited.kind(), ErrorKind::RateLimited);
+    assert_eq!(server.received_requests().await.unwrap().len(), 20);
+    ask(Reader::Dobby).await.unwrap();
+
+    let (server, client) = answering(ResponseTemplate::new(502), 20).await;
+    for _ in 0..7 {
+        client.event(Reader::Officer(OFFICER), "e1").await.unwrap_err();
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 20);
+}
+
+#[tokio::test]
 async fn a_read_is_tried_three_times_and_a_write_once() {
     for (answer, kind) in [
         (server::refusal(500, "internal"), ErrorKind::Unavailable),
@@ -161,7 +202,7 @@ async fn refusals_are_told_apart_and_never_quote_the_server() {
         (server::refusal(400, "bad_request"), InvalidInput, "didn't accept that"),
         (server::refusal(409, "conflict"), Conflict, "changed on the dashboard"),
         (server::refusal(503, "not_configured"), NotConfigured, "isn't set up for that"),
-        (server::refusal(507, "storage_quota"), InvalidInput, "no room"),
+        (server::refusal(507, "storage_quota"), InvalidInput, "full or busy"),
     ] {
         let (_server, client) = answering(answer, 1).await;
         let error = client.submit_purchase(BY, "r1").await.unwrap_err();
@@ -197,11 +238,16 @@ async fn a_write_that_came_too_fast_is_sent_again_with_the_same_key() {
 async fn a_write_that_stays_too_fast_ends_as_unsure() {
     let busy = |wait: &str| server::refusal(429, "rate_limited").insert_header("retry-after", wait);
     // Three tries, or none after a wait that is longer than an action may take.
+    let start = Instant::now();
     for (wait, tries) in [("0", 3), ("3600", 1)] {
         let (_server, client) = answering(busy(wait), tries).await;
         let error = client.submit_purchase(BY, "r1").await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Unsure);
     }
+    // One second, twice: nobody waits after the last try.
+    let (_server, client) = answering(busy("1"), 3).await;
+    client.submit_purchase(BY, "r1").await.unwrap_err();
+    assert!(start.elapsed() < Duration::from_millis(2900), "{:?}", start.elapsed());
     let (_server, client) = answering(busy("0"), 1).await;
     let error = client.event(Reader::Dobby, "e1").await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::RateLimited, "a read isn't tried again");
@@ -271,7 +317,7 @@ async fn an_all_day_meeting_says_so() {
 
 #[tokio::test]
 async fn without_a_connection_everything_says_so() {
-    let client = Client::new(None, Duration::ZERO).unwrap();
+    let client = Client::new(None, Duration::ZERO, clock()).unwrap();
     let read = client.officers().await.unwrap_err();
     let write = client.submit_purchase(BY, "r1").await.unwrap_err();
     assert_eq!((read.kind(), write.kind()), (ErrorKind::NotConfigured, ErrorKind::NotConfigured));
@@ -286,7 +332,7 @@ async fn notes_wait_for_the_dashboard() {
 
 #[test]
 fn the_token_only_goes_over_an_encrypted_connection() {
-    let client = |url| Client::new(Some(&connection(url)), Duration::ZERO);
+    let client = |url| Client::new(Some(&connection(url)), Duration::ZERO, clock());
     for url in ["https://dashboard.example.org/", "http://localhost:3000", "http://[::1]:3000"] {
         assert!(client(url).is_ok(), "{url}");
     }
@@ -296,6 +342,6 @@ fn the_token_only_goes_over_an_encrypted_connection() {
     }
     let mut broken = connection("https://dashboard.example.org");
     broken.token = "two\nlines".into();
-    assert!(Client::new(Some(&broken), Duration::ZERO).is_err());
+    assert!(Client::new(Some(&broken), Duration::ZERO, clock()).is_err());
     assert!(!format!("{broken:?}").contains("lines"));
 }

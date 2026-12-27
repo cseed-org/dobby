@@ -66,21 +66,21 @@ impl DashboardState {
     }
 
     /// The ID that this write made before, if it is a repeat.
-    fn repeated(&self, by: Approved<'_>, what: &str) -> Result<Option<String>> {
-        self.check(by.officer)?;
+    fn repeated(&self, by: &Approved<'_>, what: &str) -> Result<Option<String>> {
+        self.check(by.officer())?;
         let is_allowed = |c: char| c.is_ascii_alphanumeric() || "._:-".contains(c);
-        if !(8..=128).contains(&by.key.len()) || !by.key.chars().all(is_allowed) {
+        if !(8..=128).contains(&by.key().len()) || !by.key().chars().all(is_allowed) {
             return Err(refuse(ErrorKind::InvalidInput));
         }
-        match self.keys.get(&(by.officer, by.key.to_owned())) {
+        match self.keys.get(&(by.officer(), by.key().to_owned())) {
             Some((known, id)) if known == what => Ok(Some(id.clone())),
             Some(_) => Err(refuse(ErrorKind::Conflict)),
             None => Ok(None),
         }
     }
 
-    fn save(&mut self, by: Approved<'_>, what: String, id: &str) {
-        self.keys.insert((by.officer, by.key.to_owned()), (what, id.to_owned()));
+    fn save(&mut self, by: &Approved<'_>, what: String, id: &str) {
+        self.keys.insert((by.officer(), by.key().to_owned()), (what, id.to_owned()));
     }
 
     fn next(&mut self) -> Revision {
@@ -129,22 +129,23 @@ impl FakeDashboard {
         }
     }
 
-    /// A published event without a date, which needs nothing.
+    /// A published event with a date, a lead and a team, as the dashboard wants before anyone changes
+    /// it. It needs nothing.
     pub fn event(id: &str, name: &str) -> Event {
         Event {
             id: id.into(),
             name: name.into(),
             status: EventStatus::Published,
-            starts_at: None,
+            starts_at: Some("2027-01-09T02:00:00Z".parse().unwrap()),
             ends_at: None,
             tentative_from: None,
             tentative_to: None,
             location: None,
             capacity: None,
             luma_url: None,
-            lead: None,
+            lead: Some(Ref { id: "u1".into(), name: "Sam".into() }),
             hosts: vec![],
-            host_teams: vec![],
+            host_teams: vec![Ref { id: "t1".into(), name: "Events".into() }],
             design: DesignNeeds { indicator: DesignState::NotNeeded, open: 0, due_date: None },
             purchases: PurchaseNeeds { waiting: 0, approved: 0, done: 0, needed_by: None },
             rsvps: Rsvps { registered: 0, checked_in: 0 },
@@ -245,11 +246,15 @@ impl Dashboard for FakeDashboard {
         change: &EventChange,
     ) -> Result<Event> {
         self.0.call(|state| {
-            let what = what("event", id, change);
-            if state.repeated(by, &what)?.is_none() {
+            let what = what("event", id, &(seen, change));
+            if state.repeated(&by, &what)?.is_none() {
                 let next = state.next();
                 let is_it = |event: &Event| event.id == id;
-                let event = found(&mut state.events, is_it, seen, |event| &event.updated_at)?;
+                if *change == EventChange::default() {
+                    return Err(refuse(ErrorKind::InvalidInput));
+                }
+                let saved = found(&mut state.events, is_it, seen, |event| &event.updated_at)?;
+                let mut event = saved.clone();
                 if let Some(name) = &change.name {
                     event.name = name.as_str().into();
                 }
@@ -273,8 +278,15 @@ impl Dashboard for FakeDashboard {
                 if let Some(hosts) = &change.host_officer_ids {
                     event.hosts = hosts.iter().map(person).collect();
                 }
+                let is_tentative = event.tentative_from.is_some() && event.tentative_to.is_some();
+                let has_days = event.tentative_from.is_some() || event.tentative_to.is_some();
+                let has_date = if event.starts_at.is_some() { !has_days } else { is_tentative };
+                if event.lead.is_none() || event.host_teams.is_empty() || !has_date {
+                    return Err(refuse(ErrorKind::InvalidInput));
+                }
                 event.updated_at = next;
-                state.save(by, what, id);
+                *saved = event;
+                state.save(&by, what, id);
             }
             let event = state.events.iter().find(|event| event.id == id).cloned();
             event.ok_or(refuse(ErrorKind::NotFound))
@@ -289,10 +301,13 @@ impl Dashboard for FakeDashboard {
         change: &ProjectChange,
     ) -> Result<Project> {
         self.0.call(|state| {
-            let what = what("project", id, change);
-            if state.repeated(by, &what)?.is_none() {
+            let what = what("project", id, &(seen, change));
+            if state.repeated(&by, &what)?.is_none() {
                 let next = state.next();
                 let is_it = |project: &Project| project.id == id;
+                if *change == ProjectChange::default() {
+                    return Err(refuse(ErrorKind::InvalidInput));
+                }
                 let project =
                     found(&mut state.projects, is_it, seen, |project| &project.updated_at)?;
                 if let Some(name) = &change.name {
@@ -308,7 +323,7 @@ impl Dashboard for FakeDashboard {
                     project.stage.clone_from(stage);
                 }
                 project.updated_at = next;
-                state.save(by, what, id);
+                state.save(&by, what, id);
             }
             let project = state.projects.iter().find(|project| project.id == id).cloned();
             project.ok_or(refuse(ErrorKind::NotFound))
@@ -318,7 +333,7 @@ impl Dashboard for FakeDashboard {
     async fn add_note(&self, by: Approved<'_>, note: &NewNote) -> Result<()> {
         self.0.call(|state| {
             let what = what("note", "", note);
-            if state.repeated(by, &what)?.is_none() {
+            if state.repeated(&by, &what)?.is_none() {
                 let is_there = match &note.target {
                     NoteTarget::Event(id) => state.events.iter().any(|event| event.id == *id),
                     NoteTarget::Project(id) => {
@@ -329,7 +344,7 @@ impl Dashboard for FakeDashboard {
                     return Err(refuse(ErrorKind::NotFound));
                 }
                 state.notes.push(note.clone());
-                state.save(by, what, "");
+                state.save(&by, what, "");
             }
             Ok(())
         })
@@ -338,7 +353,7 @@ impl Dashboard for FakeDashboard {
     async fn create_meeting(&self, by: Approved<'_>, new: &NewMeeting) -> Result<Meeting> {
         self.0.call(|state| {
             let what = what("new meeting", "", new);
-            let id = if let Some(id) = state.repeated(by, &what)? {
+            let id = if let Some(id) = state.repeated(&by, &what)? {
                 id
             } else {
                 let id = state.next_id("meeting");
@@ -361,7 +376,7 @@ impl Dashboard for FakeDashboard {
                     updated_at: state.next(),
                 };
                 state.meetings.push(meeting);
-                state.save(by, what, &id);
+                state.save(&by, what, &id);
                 id
             };
             let meeting = state.meetings.iter().find(|meeting| meeting.id == id).cloned();
@@ -377,8 +392,8 @@ impl Dashboard for FakeDashboard {
         change: &MeetingChange,
     ) -> Result<Meeting> {
         self.0.call(|state| {
-            let what = what("meeting", id, change);
-            if state.repeated(by, &what)?.is_none() {
+            let what = what("meeting", id, &(seen, change));
+            if state.repeated(&by, &what)?.is_none() {
                 let next = state.next();
                 let is_it = |meeting: &Meeting| meeting.id == id;
                 let meeting =
@@ -401,7 +416,7 @@ impl Dashboard for FakeDashboard {
                 apply(&change.tentative_to, &mut meeting.tentative_to);
                 meeting.send_invites = change.send_invites.unwrap_or(false);
                 meeting.updated_at = next;
-                state.save(by, what, id);
+                state.save(&by, what, id);
             }
             let meeting = state.meetings.iter().find(|meeting| meeting.id == id).cloned();
             meeting.ok_or(refuse(ErrorKind::NotFound))
@@ -411,7 +426,7 @@ impl Dashboard for FakeDashboard {
     async fn delete_meeting(&self, by: Approved<'_>, id: &str, seen: &Revision) -> Result<()> {
         self.0.call(|state| {
             let what = what("delete meeting", id, seen);
-            if state.repeated(by, &what)?.is_none() {
+            if state.repeated(&by, &what)?.is_none() {
                 let is_it = |meeting: &Meeting| meeting.id == id;
                 let meeting =
                     found(&mut state.meetings, is_it, seen, |meeting| &meeting.updated_at)?;
@@ -419,7 +434,7 @@ impl Dashboard for FakeDashboard {
                     return Err(refuse(ErrorKind::NotAllowed));
                 }
                 state.meetings.retain(|meeting| meeting.id != id);
-                state.save(by, what, id);
+                state.save(&by, what, id);
             }
             Ok(())
         })
@@ -453,7 +468,7 @@ impl Dashboard for FakeDashboard {
     async fn create_purchase(&self, by: Approved<'_>, new: &NewPurchase) -> Result<Purchase> {
         self.0.call(|state| {
             let what = what("new purchase", "", new);
-            let id = if let Some(id) = state.repeated(by, &what)? {
+            let id = if let Some(id) = state.repeated(&by, &what)? {
                 id
             } else {
                 let id = state.next_id("purchase");
@@ -472,8 +487,8 @@ impl Dashboard for FakeDashboard {
                     attachments: 0,
                     updated_at: state.next(),
                 };
-                state.purchases.push((by.officer, purchase));
-                state.save(by, what, &id);
+                state.purchases.push((by.officer(), purchase));
+                state.save(&by, what, &id);
                 id
             };
             let found = state.purchases.iter().find(|(_, purchase)| purchase.id == id);
@@ -484,10 +499,10 @@ impl Dashboard for FakeDashboard {
     async fn submit_purchase(&self, by: Approved<'_>, id: &str) -> Result<Purchase> {
         self.0.call(|state| {
             let what = what("submit", id, &());
-            let is_new = state.repeated(by, &what)?.is_none();
+            let is_new = state.repeated(&by, &what)?.is_none();
             let next = state.next();
             let mut own = state.purchases.iter_mut();
-            let purchase = own.find(|(who, known)| *who == by.officer && known.id == id);
+            let purchase = own.find(|(who, known)| *who == by.officer() && known.id == id);
             let (_, purchase) = purchase.ok_or(refuse(ErrorKind::NotFound))?;
             if is_new {
                 if purchase.status != PurchaseStatus::Draft {
@@ -498,7 +513,7 @@ impl Dashboard for FakeDashboard {
             }
             let purchase = purchase.clone();
             if is_new {
-                state.save(by, what, id);
+                state.save(&by, what, id);
             }
             Ok(purchase)
         })
@@ -508,12 +523,12 @@ impl Dashboard for FakeDashboard {
         self.0.call(|state| {
             let file = (receipt.name.expose(), receipt.content_type, &receipt.bytes);
             let what = what("receipt", id, &file);
-            if state.repeated(by, &what)?.is_none() {
+            if state.repeated(&by, &what)?.is_none() {
                 let mut own = state.purchases.iter_mut();
-                let purchase = own.find(|(who, known)| *who == by.officer && known.id == id);
+                let purchase = own.find(|(who, known)| *who == by.officer() && known.id == id);
                 purchase.ok_or(refuse(ErrorKind::NotFound))?.1.attachments += 1;
                 state.receipts.push((id.into(), receipt.clone()));
-                state.save(by, what, id);
+                state.save(&by, what, id);
             }
             Ok(())
         })
@@ -538,7 +553,7 @@ impl Dashboard for FakeDashboard {
     async fn create_design(&self, by: Approved<'_>, new: &NewDesign) -> Result<Design> {
         self.0.call(|state| {
             let what = what("new design", "", new);
-            let id = if let Some(id) = state.repeated(by, &what)? {
+            let id = if let Some(id) = state.repeated(&by, &what)? {
                 id
             } else {
                 let id = state.next_id("design");
@@ -551,8 +566,8 @@ impl Dashboard for FakeDashboard {
                     assignee: None,
                     updated_at: state.next(),
                 };
-                state.designs.push((by.officer, design));
-                state.save(by, what, &id);
+                state.designs.push((by.officer(), design));
+                state.save(&by, what, &id);
                 id
             };
             let found = state.designs.iter().find(|(_, design)| design.id == id);

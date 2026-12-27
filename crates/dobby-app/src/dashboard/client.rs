@@ -1,10 +1,12 @@
 //! `/api/agent/dobby/*` over HTTP. Reads are tried again. A write is sent again only after a 429,
 //! with the same key, so it can't happen twice.
 
+use super::limits::Limits;
 use crate::http::{Http, Reply};
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, ExposeSecret, Result, SecretString,
+    clock::Clock,
     ids::UserId,
     ports::dashboard::{
         Approved, Changes, Dashboard, Design, Event, EventChange, EventQuery, Meeting,
@@ -19,7 +21,8 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{net::IpAddr, time::Duration};
+use std::{borrow::Cow, net::IpAddr, sync::Arc, time::Duration};
+use tokio::time::Instant;
 
 const TIME_LIMIT: Duration = Duration::from_secs(15);
 /// A receipt goes on to Google Drive before the dashboard answers.
@@ -30,8 +33,8 @@ const WRITE_TRIES: u32 = 3;
 const PAGE: &str = "100";
 /// A thousand events are more than any question needs.
 const MAX_PAGES: usize = 10;
-/// In all, for one write. An approved action has two minutes.
-const LONGEST_WAIT: Duration = Duration::from_secs(75);
+/// No try of a write begins later than this after the first one: an approved action has two minutes.
+const LAST_TRY: Duration = Duration::from_secs(60);
 const USUAL_WAIT: Duration = Duration::from_secs(10);
 
 const NOT_SET_UP: Error = Error::new(ErrorKind::NotConfigured, "asking the dashboard: not set up");
@@ -56,6 +59,7 @@ pub struct Access {
 pub struct Client {
     http: Http,
     uploads: Http,
+    limits: Limits,
     connection: Option<Ready>,
     pause: Duration,
 }
@@ -106,7 +110,7 @@ struct Call<'a> {
     path: &'a [&'a str],
     query: Vec<(&'static str, String)>,
     officer: Option<UserId>,
-    key: Option<&'a str>,
+    key: Option<Cow<'a, str>>,
     body: Body<'a>,
 }
 
@@ -133,7 +137,7 @@ impl<'a> Call<'a> {
         by: Approved<'a>,
         body: Body<'a>,
     ) -> Self {
-        let (officer, key) = (Some(by.officer), Some(by.key));
+        let (officer, key) = (Some(by.officer()), Some(by.into_key()));
         Self { context, method, path, query: vec![], officer, key, body }
     }
 }
@@ -141,10 +145,15 @@ impl<'a> Call<'a> {
 impl Client {
     /// Without a connection, every call says that the dashboard isn't set up. `pause` is the wait
     /// before a read is tried again; it grows with each try.
-    pub fn new(connection: Option<&Connection>, pause: Duration) -> Result<Self> {
+    pub fn new(
+        connection: Option<&Connection>,
+        pause: Duration,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
         Ok(Self {
             http: Http::new(TIME_LIMIT)?,
             uploads: Http::new(UPLOAD_TIME_LIMIT)?,
+            limits: Limits::new(clock),
             connection: connection.map(Ready::new).transpose()?,
             pause,
         })
@@ -173,8 +182,8 @@ impl Client {
         if let Some(officer) = call.officer {
             request = request.header("X-Dobby-Officer", officer.to_string());
         }
-        if let Some(key) = call.key {
-            request = request.header("Idempotency-Key", key);
+        if let Some(key) = &call.key {
+            request = request.header("Idempotency-Key", &**key);
         }
         Ok(match &call.body {
             Body::None => request,
@@ -187,7 +196,11 @@ impl Client {
     }
 
     async fn send(&self, call: &Call<'_>) -> Result<Reply> {
-        Http::reply(call.context, self.request(call)?, MAX_ANSWER).await
+        let request = self.request(call)?;
+        if let (None, Some(officer)) = (&call.key, call.officer) {
+            self.limits.spend(officer)?;
+        }
+        Http::reply(call.context, request, MAX_ANSWER).await
     }
 
     async fn get<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<T> {
@@ -217,15 +230,14 @@ impl Client {
     }
 
     async fn write<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<T> {
-        let mut waited = Duration::ZERO;
-        for _ in 0..WRITE_TRIES {
+        let start = Instant::now();
+        for tries_left in (0..WRITE_TRIES).rev() {
             let reply = self.send(&call).await?;
             if reply.status != StatusCode::TOO_MANY_REQUESTS {
                 return read(&call, &reply);
             }
             let wait = reply.retry_after.unwrap_or(USUAL_WAIT);
-            waited += wait;
-            if waited > LONGEST_WAIT {
+            if tries_left == 0 || start.elapsed() + wait > LAST_TRY {
                 break;
             }
             tokio::time::sleep(wait).await;
@@ -271,7 +283,7 @@ fn read<T: DeserializeOwned>(call: &Call<'_>, reply: &Reply) -> Result<T> {
         (_, Some("not_configured")) => error(ErrorKind::NotConfigured)
             .told("The dashboard isn't set up for that yet. Ask an admin."),
         (_, Some("storage_quota")) => error(ErrorKind::InvalidInput)
-            .told("The dashboard has no room for that file. Ask an admin."),
+            .told("The dashboard's file storage is full or busy, so the file was not saved. Try again later."),
         (ErrorKind::NotConfigured, _) => error(kind).told(
             "The dashboard no longer accepts Dobby's token. Ask an admin to make a new one and run \
              Dobby's setup again.",

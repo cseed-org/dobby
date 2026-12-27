@@ -126,6 +126,24 @@ fn only_the_models_client_says_what_the_model_wrote() {
     }
 }
 
+#[test]
+fn only_an_approved_action_changes_the_dashboard() {
+    let allowed = ["crates/dobby-app/src/tool.rs", "crates/dobby-core/src/ports/dashboard"];
+    let make = ["Approved", "::new("].concat();
+    let mut makers = 0;
+    for (name, text) in sources() {
+        let is_test = name.contains("/tests/")
+            || name.ends_with("/tests.rs")
+            || name.starts_with("crates/dobby-testkit/");
+        if is_test || !text.contains(&make) {
+            continue;
+        }
+        makers += 1;
+        assert!(allowed.iter().any(|path| name.starts_with(path)), "{name} makes an approval");
+    }
+    assert_eq!(makers, 1, "the approval is made somewhere else now");
+}
+
 /// What the coverage job leaves out; the test below compares it with the workflow.
 const NOT_MEASURED: &str = r"dobby-testkit|/tests/|/tests\.rs$|/testing\.rs$";
 

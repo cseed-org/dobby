@@ -94,11 +94,11 @@ pub async fn connectors(port: &dyn Connectors) {
     assert_eq!(refused.kind(), ErrorKind::NotConfigured);
 }
 
-/// The event `e1` and the project `p1` exist, and the officer has nothing yet. `stranger` has no
+/// The event `e1`, the event `e2` without a lead and the project `p1` exist, and the officer has nothing yet. `stranger` has no
 /// account on the dashboard.
 pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) {
     let reader = Reader::Officer(officer);
-    let by = |key| Approved { officer, key };
+    let by = |key| Approved::new(officer, key);
     let start = port.changes(None).await.unwrap();
     assert!(start.reset && start.items.is_empty());
     assert!(!port.changes(Some(&start.cursor)).await.unwrap().reset);
@@ -131,6 +131,18 @@ pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) 
     let reused = port.change_event(by("contract-01"), "e1", &changed.updated_at, &other).await;
     assert_eq!(reused.unwrap_err().kind(), ErrorKind::Conflict, "a key is for one change");
 
+    let reused = port.change_event(by("contract-01"), "e1", &changed.updated_at, &change).await;
+    assert_eq!(reused.unwrap_err().kind(), ErrorKind::Conflict, "what was seen belongs to it");
+    let (day, seen) = (Field::To(civil::date(2027, 1, 9)), &changed.updated_at);
+    let both = EventChange { tentative_from: day, tentative_to: day, ..EventChange::default() };
+    for (key, wrong) in [("contract-05", EventChange::default()), ("contract-06", both)] {
+        let refused = port.change_event(by(key), "e1", seen, &wrong).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    }
+    let unled = port.event(reader, "e2").await.unwrap().unwrap().updated_at;
+    let refused = port.change_event(by("contract-07"), "e2", &unled, &change).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput, "it needs a lead first");
+
     let project = port.projects(reader).await.unwrap().remove(0);
     let change = ProjectChange { stage: Some("Shipped".into()), ..ProjectChange::default() };
     let changed =
@@ -143,9 +155,7 @@ pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) 
     let refusals = [
         port.event(Reader::Officer(stranger), "e1").await.unwrap_err(),
         port.purchases(stranger).await.unwrap_err(),
-        port.submit_purchase(Approved { officer: stranger, key: "contract-04" }, "x")
-            .await
-            .unwrap_err(),
+        port.submit_purchase(Approved::new(stranger, "contract-04"), "x").await.unwrap_err(),
     ];
     for refused in refusals {
         assert_eq!(refused.kind(), ErrorKind::NotAllowed);
@@ -153,7 +163,7 @@ pub async fn dashboard(port: &dyn Dashboard, officer: UserId, stranger: UserId) 
 }
 
 async fn meetings(port: &dyn Dashboard, officer: UserId) {
-    let by = |key| Approved { officer, key };
+    let by = |key| Approved::new(officer, key);
     let reader = Reader::Officer(officer);
     let at = |text: &str| Some(Moment::parse(text).unwrap());
     let new = NewMeeting {
@@ -191,7 +201,7 @@ async fn meetings(port: &dyn Dashboard, officer: UserId) {
 }
 
 async fn requests(port: &dyn Dashboard, officer: UserId) {
-    let by = |key| Approved { officer, key };
+    let by = |key| Approved::new(officer, key);
     let options = port.request_options(officer).await.unwrap();
     let new = NewPurchase {
         kind: PurchaseType::Reimbursement,

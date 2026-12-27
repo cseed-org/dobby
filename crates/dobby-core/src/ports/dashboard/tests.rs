@@ -60,6 +60,6 @@ fn what_people_wrote_stays_out_of_logs() {
 
 #[test]
 fn each_step_of_an_approval_has_its_own_steady_key() {
-    let by = Approved { officer: UserId::new(1), key: "synthetic-key" };
-    assert_eq!(by.step("submit"), "synthetic-key:submit");
+    let by = Approved::new(UserId::new(1), "synthetic-key").step("submit");
+    assert_eq!((by.officer(), by.key()), (UserId::new(1), "synthetic-key:submit"));
 }
