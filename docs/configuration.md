@@ -40,7 +40,7 @@ sent on the day of the restore.
 | --- | --- |
 | Channels Dobby remembers | None. An admin turns on each one |
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
-| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. It lists upcoming events from the dashboard, so choose a channel for officers |
+| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see. After a change of day, time or time zone, the next one comes at least 4 days after the last. Upcoming events are in it only if everyone who can read its channel is an officer. Dobby can't check that yet, so events are left out |
 | Reminders | One combined DM a day about tasks due tomorrow or today, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
 | Offered tasks | At most 5 a day from one person to another, and one DM in 3 hours for each person, none from 21:00 to 09:00. This can't be changed on the page |
 | Where Dobby says that something for an event is late | Nowhere |

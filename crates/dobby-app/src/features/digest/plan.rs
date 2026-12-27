@@ -17,6 +17,8 @@ pub(super) static DIGEST_SCHEDULE: Setting<Schedule> = Setting::new("digest_sche
 /// Where and when the digest is posted, in the club's time zone. Without one there is no digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DigestPlan {
+    /// Upcoming events are in the digest only if everyone who can read this channel is an officer.
+    /// Dobby can't check that yet, so they are left out. Dobby's page says so next to the setting.
     pub channel: ChannelId,
     pub day: Weekday,
     pub time: Time,

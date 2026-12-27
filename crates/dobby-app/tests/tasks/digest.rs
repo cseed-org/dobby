@@ -14,13 +14,16 @@ use dobby_core::{
     schedule::{Schedule, Weekday},
     visibility::{ChannelAccess, Place, VisibleChannels},
 };
-use dobby_store::{Setting, Store};
+use dobby_store::{DigestEnd, LastDigest, Setting, SettingChange, Store};
 use dobby_testkit::TestApp;
 use jiff::{
     SignedDuration, Timestamp,
     civil::{Date, time},
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    ops::Range,
+    sync::{Arc, Mutex},
+};
 
 const DIGEST: ChannelId = ChannelId::new(30);
 const SECRET: ChannelId = ChannelId::new(31);
@@ -31,20 +34,22 @@ struct Fixture {
     decisions: Vec<(ChannelId, &'static str)>,
     events: Vec<(&'static str, &'static str)>,
     events_fail: Option<ErrorKind>,
-    since: Mutex<Option<Timestamp>>,
+    /// Someone who is no officer reads the digest's channel.
+    has_guests: bool,
+    made: Mutex<Option<Range<Timestamp>>>,
 }
 
 #[async_trait]
 impl DigestSources for Fixture {
-    async fn places(&self, _: &App, since: Timestamp) -> Result<Vec<ChannelPlace>> {
-        *self.since.lock().unwrap() = Some(since);
+    async fn places(&self, _: &App, made: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
+        *self.made.lock().unwrap() = Some(made);
         Ok(self.decisions.iter().map(|(id, _)| ChannelPlace { id: *id, parent: None }).collect())
     }
 
     async fn decisions(
         &self,
         _: &App,
-        _: Timestamp,
+        _: Range<Timestamp>,
         channels: &VisibleChannels,
     ) -> Result<Vec<Sensitive>> {
         let visible = self.decisions.iter().filter(|(channel, _)| channels.contains(*channel));
@@ -61,6 +66,11 @@ impl DigestSources for Fixture {
             venue: Some("Hall 2".into()),
         };
         Ok(self.events.iter().map(event).collect())
+    }
+
+    async fn only_officers_read(&self, _: &App, channel: ChannelId) -> Result<bool> {
+        assert_eq!(channel, DIGEST);
+        Ok(!self.has_guests)
     }
 }
 
@@ -95,6 +105,14 @@ fn posts(world: &World) -> Vec<String> {
         let posts = state.sent.iter().filter(|sent| sent.to == Destination::Channel(DIGEST));
         posts.map(|sent| sent.message.text()).collect()
     })
+}
+
+async fn last(world: &World) -> Option<LastDigest> {
+    world.app.services.store.digests().last().await.unwrap()
+}
+
+fn ended(due: &str, end: DigestEnd) -> Option<LastDigest> {
+    Some(LastDigest { due: due.parse().unwrap(), end })
 }
 
 #[tokio::test]
@@ -166,6 +184,65 @@ async fn long_sections_are_counted() {
 }
 
 #[tokio::test]
+async fn events_are_left_out_where_someone_who_is_no_officer_reads() {
+    let events = vec![("Demo day", "2027-01-02T02:00:00Z")];
+    let (world, _) = world(Fixture { events, has_guests: true, ..Fixture::default() }).await;
+    world.own(SAM, "Book the room", "Dec 30").await;
+    world.set("2026-12-28T17:00:00Z");
+    world.work().await;
+    let [post] = posts(&world).try_into().unwrap();
+    assert!(post.contains("Book the room") && !post.contains("Demo day"), "{post}");
+}
+
+#[tokio::test]
+async fn long_texts_and_line_breaks_stay_one_short_line() {
+    let long = "Marigold ".repeat(100);
+    let fixture = Fixture {
+        decisions: vec![
+            (TestApp::CHANNEL, "Mixer\n\n# Late\r\n- May 9"),
+            (TestApp::CHANNEL, long.leak()),
+        ],
+        events: vec![("Demo\n**day**", "2027-01-02T02:00:00Z")],
+        ..Fixture::default()
+    };
+    let (world, _) = world(fixture).await;
+    world.set("2026-12-28T17:00:00Z");
+    world.work().await;
+    let [post] = posts(&world).try_into().unwrap();
+    assert!(post.contains("\n- Mixer # Late - May 9\n- Marigold"), "{post}");
+    assert!(post.contains(r"- **Demo \*\*day\*\***, Fri, Jan 1"), "{post}");
+    assert!(post.lines().all(|line| line.chars().count() <= 2 + 150), "{post}");
+}
+
+#[tokio::test]
+async fn another_time_or_time_zone_posts_no_second_one_in_the_same_week() {
+    for moves_zone in [false, true] {
+        let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
+        let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
+        world.set("2026-12-28T17:00:00Z");
+        world.work().await;
+        let store = &world.app.services.store;
+        // Both are 19:00 UTC.
+        let changes: Vec<SettingChange> = if moves_zone {
+            DigestPlan::changes_for_zone(store, "Pacific/Honolulu").await.unwrap()
+        } else {
+            let plan =
+                DigestPlan { channel: DIGEST, day: Weekday::Monday, time: time(11, 0, 0, 0) };
+            DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap()
+        };
+        store.settings().apply(changes, None, world.app.now()).await.unwrap();
+        world.work().await;
+        for (at, count) in [("2026-12-28T19:00:00Z", 1), ("2027-01-04T19:00:00Z", 2)] {
+            world.set(at);
+            world.work().await;
+            assert_eq!(posts(&world).len(), count, "{at}, zone: {moves_zone}");
+            let posted = if count == 1 { "2026-12-28T17:00:00Z" } else { at };
+            assert_eq!(last(&world).await, ended(posted, DigestEnd::Posted));
+        }
+    }
+}
+
+#[tokio::test]
 async fn it_keeps_its_local_hour_on_both_daylight_saving_changes() {
     let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
     let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
@@ -189,24 +266,34 @@ async fn it_keeps_its_local_hour_on_both_daylight_saving_changes() {
 async fn a_late_start_still_posts_it_and_a_missed_day_does_not() {
     let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
     let (world, fixture) = world(Fixture { events, ..Fixture::default() }).await;
-    let since = || fixture.since.lock().unwrap().unwrap().to_string();
+    let made = || {
+        let made = fixture.made.lock().unwrap().clone().unwrap();
+        (made.start.to_string(), made.end.to_string())
+    };
+    let days = |from: &str, to: &str| (format!("{from}T17:00:00Z"), format!("{to}T17:00:00Z"));
     world.set("2026-12-29T04:00:00Z");
     world.work().await;
     assert_eq!(posts(&world).len(), 1);
-    assert_eq!(since(), "2026-12-21T17:00:00Z", "the first one covers a week");
+    // Up to a day before, so that a decision found late is in the next one.
+    assert_eq!(made(), days("2026-12-20", "2026-12-27"), "the first one covers a week");
     // Off from Tuesday to the Tuesday after: that Monday's is too old.
     world.set("2027-01-05T18:00:00Z");
     world.work().await;
     assert_eq!(posts(&world).len(), 1);
+    assert_eq!(last(&world).await, ended("2027-01-04T17:00:00Z", DigestEnd::NotPosted));
     world.set("2027-01-11T17:00:00Z");
     world.work().await;
     assert_eq!(posts(&world).len(), 2);
-    assert_eq!(since(), "2026-12-28T17:00:00Z", "the next one covers both weeks");
+    assert_eq!(made(), days("2026-12-27", "2027-01-10"), "the next one covers both weeks");
 }
 
 #[tokio::test]
 async fn it_is_never_posted_twice() {
-    for (failure, count) in [(ErrorKind::RateLimited, 1), (ErrorKind::Timeout, 0)] {
+    for (failure, count, end) in [
+        (ErrorKind::RateLimited, 1, DigestEnd::Posted),
+        (ErrorKind::Timeout, 0, DigestEnd::Unsure),
+        (ErrorKind::NotAllowed, 0, DigestEnd::NotPosted),
+    ] {
         let events = vec![("Demo day", "2027-12-01T02:00:00Z")];
         let (world, _) = world(Fixture { events, ..Fixture::default() }).await;
         world.set("2026-12-28T17:00:00Z");
@@ -219,6 +306,8 @@ async fn it_is_never_posted_twice() {
             world.work().await;
         }
         assert_eq!(posts(&world).len(), count, "{failure:?}");
+        // For Dobby's page.
+        assert_eq!(last(&world).await, ended("2026-12-28T17:00:00Z", end), "{failure:?}");
     }
 }
 

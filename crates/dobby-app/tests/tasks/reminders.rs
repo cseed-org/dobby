@@ -1,6 +1,6 @@
 //! The daily reminder, and everything that must not make it come twice or at night.
 
-use crate::world::{ADA, ROBIN, SAM, World, message, person};
+use crate::world::{ADA, ROBIN, SAM, World, message, person, text};
 use dobby_app::jobs::{JobRunner, Runner};
 use dobby_core::{ErrorKind, clock::Clock};
 use dobby_store::Store;
@@ -197,7 +197,14 @@ async fn closed_dms_are_noted_and_left_alone() {
     assert!(pass(&world, "2026-12-27T17:00:00Z", 1).await.is_empty());
     world.test.discord.edit(|state| state.closed_dms.clear());
     assert!(pass(&world, "2026-12-28T17:00:00Z", 1).await.is_empty());
+    // Sam is told so, and how to change it.
+    let options = [("title", text("Order pizza")), ("due", text("Jan 9"))];
+    let added = world.task(SAM, "new", &options).await.text();
+    assert!(added.contains("Reminders are off.") && !added.contains("by DM"), "{added}");
+    let off = "Reminders are off. `/task reminders on:True` turns them on.";
+    assert!(world.task(SAM, "list", &[]).await.text().ends_with(off));
     world.task(SAM, "reminders", &[("on", CommandOptionValue::Boolean(true))]).await;
+    assert!(!world.task(SAM, "list", &[]).await.text().contains("Reminders are off"));
     assert_eq!(pass(&world, "2026-12-28T20:00:00Z", 1).await.len(), 1);
 }
 

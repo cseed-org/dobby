@@ -100,6 +100,20 @@ impl Tasks<'_> {
             .await
     }
 
+    /// Who has open tasks due by this day.
+    pub async fn owners(self, until: Date) -> Result<Vec<UserId>> {
+        self.0
+            .read("finding the owners of due tasks", move |db| {
+                db.prepare_cached(
+                    "SELECT DISTINCT owner_id FROM readable_tasks
+                     WHERE state = 'accepted' AND due_on <= ?1 AND channel_id IS NOT NULL",
+                )?
+                .query_map([until.to_string()], |row| Ok(UserId::new(from_db(row.get(0)?))))?
+                .collect()
+            })
+            .await
+    }
+
     /// Where the open tasks due by this day were made, to ask who can see those channels.
     pub async fn places(self, until: Date) -> Result<Vec<ChannelPlace>> {
         self.0

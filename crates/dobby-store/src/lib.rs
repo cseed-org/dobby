@@ -28,7 +28,7 @@ pub use backup::RESTORED_AT;
 pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
 pub use connector_health::{ConnectorHealth, HealthHour};
-pub use digests::Digests;
+pub use digests::{DigestEnd, Digests, LastDigest};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use settings::{Setting, SettingChange, Settings};
 
