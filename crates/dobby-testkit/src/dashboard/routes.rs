@@ -6,7 +6,7 @@ use super::{
     lock,
     records::blank,
 };
-use crate::server::lost;
+use crate::server::{hanging, lost};
 use axum::{
     body::{Body, Bytes},
     extract::State,
@@ -141,7 +141,7 @@ pub(super) async fn respond(
             return response;
         }
         Some(Failure::Access) => return login_page(),
-        Some(Failure::Lost) | None => {}
+        Some(Failure::Lost | Failure::Hangs) | None => {}
     }
     if world.needs_access
         && (text(&headers, "cf-access-client-id") != Some(SimulatedDashboard::ACCESS_ID)
@@ -150,8 +150,10 @@ pub(super) async fn respond(
         return login_page();
     }
     let answer = world.answer(&method, path, &headers, &body);
-    if matches!(failure, Some(Failure::Lost)) {
-        return lost();
+    match failure {
+        Some(Failure::Lost) => return lost(),
+        Some(Failure::Hangs) => return hanging(),
+        _ => {}
     }
     match answer {
         Ok(answer) => with_body(200, &answer),

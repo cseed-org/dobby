@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod edits;
+mod readers;
 
 use async_trait::async_trait;
 use dobby_app::{
@@ -126,6 +127,7 @@ impl Test {
             let member = Member { user: SECOND, display_name: "Kim".into(), roles };
             state.members.insert(SECOND, member);
         });
+        test.close_channel();
         Self { test, posts }
     }
 

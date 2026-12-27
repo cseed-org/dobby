@@ -38,7 +38,8 @@ pub trait Discord: Send + Sync {
     ) -> Result<VisibleChannels>;
 
     /// Whether every person who sees the channel certainly has one of these roles. The owner and
-    /// administrators see every channel, so they count too; bots don't. In doubt the answer is no.
+    /// administrators see every channel, so they count too; bots don't. A public thread has the readers of its
+    /// channel. For a private one, its members must have such a role too. In doubt the answer is no.
     async fn seen_only_by(&self, channel: ChannelId, roles: &BTreeSet<RoleId>) -> Result<bool>;
 
     /// Whether Dobby may send messages and files in this channel now, and read them again. Not for

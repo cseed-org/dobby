@@ -306,6 +306,8 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     let page = browser.get("/settings").await.text;
     assert!(page.contains("#&lt;b&gt;board&lt;/b&gt;"), "names are escaped");
     assert!(!page.contains("@everyone"));
+    assert!(page.contains("owner an officer role"), "the owner sees every channel");
+    assert!(page.contains("everyone who has it then gets officer access"), "what the advice does");
     assert!(page.contains("Best choose one"), "an approvals channel is recommended");
     assert!(page.contains("time zone in the officer dashboard"), "the two have to be the same");
     assert!(page.contains("The same as Officer for now."), "what each level may do");
@@ -449,7 +451,7 @@ async fn a_channel_that_others_than_officers_read_is_refused_for_what_only_offic
     for (index, what) in ["approvals", "late-events"].into_iter().enumerate() {
         let refused = browser.save(what, &[("channel", "7")]).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-        assert!(refused.text.contains("officer"), "{}", refused.text);
+        assert!(refused.text.contains("must itself be an officer role"), "{}", refused.text);
         assert_eq!(chosen().await[index], None);
 
         assert_eq!(browser.save(what, &[("channel", "8")]).await.status, StatusCode::OK);

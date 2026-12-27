@@ -1,5 +1,9 @@
 use super::*;
 use crate::setup::live::tests::model_answers;
+use dobby_core::{
+    access::AccessPolicy,
+    ids::{ChannelId, RoleId},
+};
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -187,6 +191,72 @@ async fn a_damaged_database_is_found_and_left_alone() {
     std::fs::write(folder.path().join("dobby.sqlite3"), "damaged").unwrap();
     assert!(matches!(look(Check::Database, &config).await, Finding::Broken(_)));
     assert_eq!(std::fs::read(config.database()).unwrap(), b"damaged");
+}
+
+#[tokio::test]
+async fn it_says_whether_a_channel_for_approvals_is_chosen() {
+    let (_folder, _services, config) = healthy().await;
+    let warns = async || matches!(look(Check::Approvals, &config).await, Finding::Warning(_));
+    assert!(warns().await, "before the first start");
+    let store = Store::open(&config.database()).unwrap();
+    assert!(warns().await);
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    for (channel, expected) in [(Some(ChannelId::new(7)), false), (None, true)] {
+        store.settings().set(&APPROVALS_CHANNEL, &channel, None, now).await.unwrap();
+        assert_eq!(warns().await, expected, "also while Dobby runs");
+    }
+    drop(store);
+    std::fs::write(config.database(), "damaged").unwrap();
+    let line = look(Check::Approvals, &config).await.line(Check::Approvals);
+    assert!(line.contains("can't tell") && line.contains("doctor database"), "{line}");
+}
+
+#[tokio::test]
+async fn it_says_which_kind_of_person_sees_every_channel_without_being_an_officer() {
+    let (_folder, services, config) = healthy().await;
+    let store = Store::open(&config.database()).unwrap();
+    let settings = store.settings();
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    settings.set(&APPROVALS_CHANNEL, &Some(ChannelId::new(7)), None, now).await.unwrap();
+    let line = async || look(Check::Approvals, &config).await.line(Check::Approvals);
+    assert!(line().await.starts_with("ok "), "nobody is an officer yet, so Discord isn't asked");
+    let policy = AccessPolicy {
+        officer: [RoleId::new(20)].into(),
+        leadership: [RoleId::new(21)].into(),
+        ..AccessPolicy::default()
+    };
+    settings.set(&ACCESS_POLICY, &policy, None, now).await.unwrap();
+    let line_now = line().await;
+    assert!(line_now.contains("can't tell who") && line_now.contains("doctor discord"));
+
+    let role = |id: &str, permissions: &str| json!({"id": id, "name": "Synthetic", "permissions": permissions});
+    let bots = json!({"id": "30", "permissions": "8", "tags": {"bot_id": "42"}});
+    let (owner, administrators) = ("server's owner", "Administrator");
+    for (owners_roles, club_role, says) in [
+        (json!(["21"]), "1024", vec![]),
+        (json!(["22"]), "1024", vec![owner]),
+        (json!(["20"]), "1032", vec![administrators]),
+        (json!([]), "8", vec![owner, administrators]),
+    ] {
+        let roles = [role("9", "1024"), role("20", "8"), role("21", "8"), role("22", club_role)];
+        let mut server = json!({"id": "9", "owner_id": "77", "roles": roles});
+        server["roles"].as_array_mut().unwrap().push(bots.clone());
+        let person = json!({"user": {"id": "77", "username": "synthetic"}, "roles": owners_roles});
+        let mut mocks = Vec::new();
+        for (place, body) in [("guilds/9", server), ("guilds/9/members/77", person)] {
+            let mock = Mock::given(path(format!("/api/v10/{place}")));
+            let mock = mock.respond_with(ResponseTemplate::new(200).set_body_json(body));
+            mocks.push(mock.mount_as_scoped(&services).await);
+        }
+        let line = line().await;
+        assert_eq!(line.starts_with("ok "), says.is_empty(), "{line}");
+        for kind in [owner, administrators] {
+            assert_eq!(line.contains(kind), says.contains(&kind), "{line}");
+        }
+        let warned = line.contains("gives everyone who has it officer access");
+        assert_eq!(warned, says.contains(&administrators), "{line}");
+        assert!(!line.to_lowercase().contains("synthetic") && !line.contains("77"), "{line}");
+    }
 }
 
 #[cfg(unix)]
