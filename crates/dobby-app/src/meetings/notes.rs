@@ -40,8 +40,10 @@ different, such as a date, place, owner or amount; task for something that someo
 anything else that one sentence of notes needs. Leave out greetings, jokes and small talk.
 status is decided only if people agreed on it or someone who is responsible said so. It is proposed if \
 someone suggested it and nobody settled it, and unclear if you can't tell.
-text is one short plain sentence. Copy names, dates and numbers as they were written.
-about is the event or project it belongs to, in the words used in the meeting, or null if that isn't clear.
+text is one short plain sentence that people understand without the rest: it names what it is about. Copy \
+names, dates and numbers as they were written.
+about has the events and projects it belongs to, in the words used in the meeting: usually one, several only \
+if it holds for each of them, and none if that isn't clear.
 owner is who has to do a task: the name as written, or the speaker's name if they said that they do it \
 themselves. due is its date in the words used. Both are null unless someone said it.
 Every item names its sources by number, each with an exact quote copied from it, long enough to prove it. \
@@ -60,8 +62,9 @@ Write notes in as few words as possible, at most 80 for each event or project. N
 said what.
 summary is one sentence of at most 20 words that says what matters most in the whole meeting, with the \
 numbers of its sources.
-lines has the sources worth keeping, except points: each with its number and a shorter plain sentence. Put \
-together what says the same by keeping only one of them. Add nothing, and copy names, dates and numbers as \
+lines has the sources worth keeping, except points: each with its number and a shorter plain sentence. Each \
+is read without the others, so keep the name of what it is about. Put together what says the same by keeping \
+only one of them. Add nothing, and copy names, dates and numbers as \
 they are. Don't say whether something was decided, who does it or by when: that is added.";
 
 const NOTES: Extraction = Extraction {
@@ -76,7 +79,7 @@ The sources are what was found in one meeting of a student club, each with the e
 Notes on it became too long. Write them again in at most 50 words for each event or project.
 summary is one sentence of at most 12 words, with the numbers of its sources.
 lines has only the most important sources, except points: each with its number and a sentence of at most 8 \
-words. Add nothing, and copy names, dates and numbers as they are. Don't say whether something was \
+words that keeps the name of what it is about. Add nothing, and copy names, dates and numbers as they are. Don't say whether something was \
 decided, who does it or by when: that is added.";
 
 const SHORT_NOTES: Extraction = Extraction {
@@ -114,20 +117,41 @@ struct FoundItem {
     kind: Kind,
     status: Status,
     text: String,
-    about: Option<String>,
+    about: Vec<String>,
     owner: Option<String>,
     due: Option<String>,
     sources: Vec<Quote>,
 }
 
-/// A statement that is proven by what was said.
+/// An event or project that something belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct About {
+    /// What people called it, if they did.
+    pub called: Option<String>,
+    /// The one on the dashboard, if only one can be meant.
+    pub topic: Option<Topic>,
+}
+
+impl About {
+    /// Whether both are the same one, as far as anyone can tell.
+    fn is(&self, other: &Self) -> bool {
+        let name = |it: &Self| it.called.as_deref().map(normal);
+        match (&self.topic, &other.topic) {
+            (Some(one), Some(other)) => one.target == other.target,
+            (None, None) => name(self) == name(other),
+            _ => false,
+        }
+    }
+}
+
+/// A statement that is proven by what was said, and is understood without the others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub kind: Kind,
     pub status: Status,
     pub text: String,
-    /// The words used for the event or project.
-    pub about: Option<String>,
+    /// Any number of them, each once.
+    pub about: Vec<About>,
     /// As said, for a task.
     pub owner: Option<String>,
     pub due: Option<String>,
@@ -166,12 +190,10 @@ pub struct Notes {
     pub sections: Vec<Section>,
 }
 
-/// The decisions, changes and tasks on one event or project, or on what belongs to none that is certain.
+/// The decisions, changes and tasks that belong to the same events or projects, or to none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
-    pub topic: Option<Topic>,
-    /// What people called it, if they did.
-    pub called: Option<String>,
+    pub about: Vec<About>,
     /// Never a point. Their text is short.
     pub items: Vec<Item>,
     /// How many found no place.
@@ -184,7 +206,7 @@ fn found_schema() -> Value {
         "kind": {"enum": ["decision", "change", "task", "point"]},
         "status": {"enum": ["decided", "proposed", "unclear"]},
         "text": {"type": "string"},
-        "about": text_or_null,
+        "about": {"type": "array", "items": {"type": "string"}},
         "owner": text_or_null,
         "due": text_or_null,
         "sources": quotes_schema(),
@@ -267,7 +289,8 @@ fn check(sources: &Sources<'_>, pieces: &[Piece], start: usize, item: FoundItem)
     let named = |about: &String| {
         pieces.iter().any(|piece| has_words(&normal(piece.text.expose()), &normal(about)))
     };
-    let about = short(item.about).filter(named);
+    let about = item.about.into_iter().filter_map(|name| short(Some(name)).filter(named));
+    let about = about.map(|name| About { called: Some(name), topic: None }).collect();
     let pieces = cited.into_iter().map(|index| start + index).collect();
     Some(Item { kind: item.kind, status: item.status, text, about, owner, due, pieces })
 }
@@ -292,29 +315,36 @@ fn has_numbers_of(text: &str, proof: &str) -> bool {
     numbers(text).iter().all(|number| known.contains(number))
 }
 
-/// Puts together what belongs to the same event or project, in the order in which they came up. `about` is
-/// what the meeting was started for: it gets what nobody named.
+/// Finds the events and projects that are meant, and puts together what belongs to the same ones, in the
+/// order in which they came up. `about` is what the meeting was started for: it gets what nobody named.
 pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<Section> {
     let mut groups: Vec<Section> = Vec::new();
-    for item in items {
-        let topic = match &item.about {
-            None => about.cloned(),
-            Some(name) => choose(name, about, topics),
-        };
-        let called = item.about.as_deref().map(normal);
-        let is_same = |group: &&mut Section| match (&topic, &group.topic) {
-            (Some(topic), Some(other)) => topic.target == other.target,
-            (None, None) => called == group.called.as_deref().map(normal),
-            _ => false,
+    for mut item in items {
+        let mut known: Vec<About> = Vec::new();
+        for mut one in std::mem::take(&mut item.about) {
+            one.topic = one.called.as_deref().and_then(|name| choose(name, about, topics));
+            if !known.iter().any(|other| other.is(&one)) {
+                known.push(one);
+            }
+        }
+        if known.is_empty() {
+            known.extend(about.map(|topic| About { called: None, topic: Some(topic.clone()) }));
+        }
+        item.about = known;
+        let is_same = |group: &&mut Section| {
+            let is_there = |one: &About| group.about.iter().any(|other| other.is(one));
+            group.about.len() == item.about.len() && item.about.iter().all(is_there)
         };
         if let Some(group) = groups.iter_mut().find(is_same) {
-            group.called = group.called.take().or(item.about.clone());
+            for one in &mut group.about {
+                let same = item.about.iter().find(|other| other.is(one));
+                one.called = one.called.take().or(same.and_then(|same| same.called.clone()));
+            }
             group.items.push(item);
         } else if groups.len() < MAX_SECTIONS {
-            let called = item.about.clone();
-            groups.push(Section { topic, called, items: vec![item], left_out: 0 });
+            groups.push(Section { about: item.about.clone(), items: vec![item], left_out: 0 });
         } else if let Some(last) = groups.last_mut() {
-            (last.topic, last.called) = (None, None);
+            last.about.clear();
             last.items.push(item);
         }
     }
@@ -350,8 +380,13 @@ pub async fn write(
     for task in [&NOTES, &SHORT_NOTES] {
         let mut sources = Sources::new(&*app.services.redactor, Audience::Channel(place.id))?;
         for section in &found.sections {
-            let about = section.called.as_ref().map(|name| format!(" on {name}"));
-            let about = about.unwrap_or_default();
+            let names: Vec<_> =
+                section.about.iter().filter_map(|it| it.called.as_deref()).collect();
+            let about = if names.is_empty() {
+                String::new()
+            } else {
+                format!(" on {}", names.join(" and "))
+            };
             for item in &section.items {
                 let kind = match item.kind {
                     Kind::Decision => "decision",
@@ -369,7 +404,7 @@ pub async fn write(
             Err(error) => return Err(error),
         };
         let notes = apply(&found, written);
-        if notes.sections.iter().all(|section| notes.words(section) <= MAX_WORDS) {
+        if notes.longest().is_none() {
             return Ok(notes);
         }
         last = Some(notes);
@@ -399,7 +434,11 @@ fn apply(found: &Notes, written: Written) -> Notes {
         });
         let Some(section) = section.and_then(|index| sections.get_mut(index)) else { continue };
         let text = one_line(&text);
+        // Each is read without the others, so it keeps the names in it.
+        let has = |text: &str, name: &str| has_words(&normal(text), &normal(name));
+        let mut names = item.about.iter().filter_map(|it| it.called.as_deref());
         let is_good = !text.is_empty()
+            && names.all(|name| has(&text, name) || !has(&item.text, name))
             && text.chars().count() <= item.text.chars().count().max(MAX_NAME_CHARS)
             && has_numbers_of(&text, &item.text);
         let text = if is_good { text } else { item.text.clone() };
@@ -436,22 +475,34 @@ impl Notes {
         self
     }
 
-    /// Of all that is shown on it but its name.
-    fn words(&self, section: &Section) -> usize {
-        self.summary.as_deref().map_or(0, count) + section.words()
+    /// The sections on an event or project that have too many words together, with the summary. What belongs
+    /// to several counts for each.
+    fn longest(&self) -> Option<Vec<usize>> {
+        let summary = self.summary.as_deref().map_or(0, count);
+        let with = |one: &About| -> Vec<usize> {
+            let has = |section: &Section| section.about.iter().any(|other| other.is(one));
+            (0..self.sections.len()).filter(|index| has(&self.sections[*index])).collect()
+        };
+        let named = self.sections.iter().flat_map(|section| &section.about).map(with);
+        let unnamed = (0..self.sections.len())
+            .filter(|index| self.sections[*index].about.is_empty())
+            .map(|index| vec![index]);
+        named.chain(unnamed).find(|indexes| {
+            let words: usize = indexes.iter().map(|index| self.sections[*index].words()).sum();
+            summary + words > MAX_WORDS
+        })
     }
 
     /// Drops the least certain until it fits, and says how many.
     fn shorten(mut self) -> Self {
-        let most = MAX_WORDS - self.summary.as_deref().map_or(0, count).min(MAX_SUMMARY_WORDS);
-        for section in &mut self.sections {
-            while section.words() > most {
-                let items = &section.items;
-                let least = (0..items.len()).max_by_key(|index| (items[*index].status, *index));
-                let Some(least) = least else { break };
-                section.items.remove(least);
-                section.left_out += 1;
-            }
+        while let Some(sections) = self.longest() {
+            let items = sections.iter().flat_map(|section| {
+                let items = self.sections[*section].items.iter().enumerate();
+                items.map(|(index, item)| (item.status, *section, index))
+            });
+            let Some((_, section, index)) = items.max() else { break };
+            self.sections[section].items.remove(index);
+            self.sections[section].left_out += 1;
         }
         self
     }
@@ -520,12 +571,15 @@ pub fn message(
         message = message.then(format!("\n{}", plain(summary)));
     }
     for group in &notes.sections {
-        let full = group
-            .topic
-            .as_ref()
-            .filter(|topic| may_name || about == Some(topic) || was_said(topic.name.expose()));
-        let name = full.map(|topic| topic.name.expose()).or(group.called.as_deref());
-        let name = name.map_or_else(|| "Other".into(), plain);
+        let name = |one: &About| {
+            let full = one.topic.as_ref();
+            let full = full
+                .filter(|topic| may_name || about == Some(*topic) || was_said(topic.name.expose()));
+            let name = full.map(|topic| topic.name.expose()).or(one.called.as_deref());
+            name.map(plain)
+        };
+        let names: Vec<String> = group.about.iter().filter_map(name).collect();
+        let name = if names.is_empty() { "Other".into() } else { names.join(", ") };
         message = message.then(format!("\n\n__{name}__"));
         for (line, pieces) in group.lines() {
             message = message.then(format!("\n{line}"));

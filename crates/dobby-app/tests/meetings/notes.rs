@@ -4,6 +4,7 @@ use super::{HERE, start, stop, world};
 use dobby_app::jobs::{JobRunner, Runner};
 use dobby_core::{
     ErrorKind,
+    clock::Clock,
     ids::{MessageId, UserId},
     ports::discord::{MessageRef, PostedMessage},
 };
@@ -58,6 +59,7 @@ fn item(
     source: usize,
     quote: &str,
 ) -> Value {
+    let about = Vec::from_iter(about);
     json!({"kind": kind, "status": status, "text": text, "about": about, "owner": null, "due": null,
            "sources": [{"source": source, "quote": quote}]})
 }
@@ -133,7 +135,7 @@ async fn two_events_are_kept_apart_and_what_is_only_proposed_is_marked() {
         last(&test),
         format!(
             "**Notes of this meeting**{}, with Sam, Robin\nThe mixer is on the lawn.\n\n__the mixer__\n\
-             **Decisions**\n- On the lawn\n\n__career fair__\n**Decisions**\n- Proposed: Start at 6\n\n\
+             **Decisions**\n- The mixer is on the lawn\n\n__career fair__\n**Decisions**\n- Proposed: Start at 6\n\n\
              __Other__\n**Tasks**\n- Book the room (Robin, friday)",
             when(&test)
         )
@@ -148,6 +150,24 @@ async fn two_events_are_kept_apart_and_what_is_only_proposed_is_marked() {
     let sent = test.messages_sent();
     later(&test, 120).await;
     assert_eq!(test.messages_sent(), sent, "once");
+}
+
+#[tokio::test]
+async fn what_holds_for_two_events_is_said_once_with_both() {
+    let test = world().await;
+    let said = "one banner is enough for the mixer and the career fair";
+    held(&test, None, &[("Sam", said)]).await;
+    end(&test).await;
+    let mut both = item("decision", "decided", "One banner is enough for both", None, 1, said);
+    both["about"] = json!(["the mixer", "career fair", "the gala"]);
+    found(&test, &[both]);
+    written(&test, "", &[(1, "One banner for both")]);
+    write(&test).await;
+    let text = last(&test);
+    assert!(
+        text.ends_with("\n\n__the mixer, career fair__\n**Decisions**\n- One banner for both"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

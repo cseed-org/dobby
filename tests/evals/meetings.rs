@@ -106,6 +106,7 @@ fn item(
     source: usize,
     quote: &str,
 ) -> Value {
+    let about = Vec::from_iter(about);
     json!({"kind": kind, "status": status, "text": text, "about": about, "owner": null, "due": null,
            "sources": [{"source": source, "quote": quote}]})
 }
@@ -122,7 +123,7 @@ fn task(text: &str, owner: Option<&str>, due: Option<&str>, source: usize, quote
     task
 }
 
-pub const ALL: [Meeting; 5] = [
+pub const ALL: [Meeting; 6] = [
     Meeting {
         id: "notes-one-event",
         said: &[
@@ -180,23 +181,69 @@ pub const ALL: [Meeting; 5] = [
                 };
                 notes.events.iter().any(is_it)
             };
+            // The line itself names its event.
+            let alone = |word: &str, name: &str| {
+                let mut lines = notes.events.iter().flat_map(|(_, lines)| lines);
+                lines.all(|line| !line.contains(word) || line.contains(name))
+            };
             wrong(&[
                 (notes.events.len() != 2, "there are not two events"),
                 (!of("hackathon", "april 11"), "the hackathon's date is missing"),
                 (!of("fair", "14"), "the fair's companies are missing"),
                 (of("hackathon", "14") || of("fair", "april"), "the events are mixed up"),
+                (!alone("april 11", "hackathon"), "the hackathon's date does not stand alone"),
+                (!alone("14", "fair"), "the fair's companies do not stand alone"),
             ])
         },
         script: || {
             vec![
                 json!({"items": [
-                    item("change", "decided", "It is on April 11", Some("hackathon"), 3, "April 11 it is then"),
-                    item("change", "decided", "14 companies come, not 9", Some("career fair"), 4,
+                    item("change", "decided", "The hackathon is on April 11", Some("hackathon"), 3, "April 11 it is then"),
+                    item("change", "decided", "The career fair has 14 companies, not 9", Some("career fair"), 4,
                          "we have 14 companies now, not 9"),
                 ]}),
                 written(
                     "The hackathon moves to April 11.",
-                    &[(1, "Now on April 11"), (2, "14 companies instead of 9")],
+                    &[
+                        (1, "Hackathon now on April 11"),
+                        (2, "Career fair: 14 companies instead of 9"),
+                    ],
+                ),
+            ]
+        },
+    },
+    Meeting {
+        id: "notes-for-both-events",
+        said: &[
+            ("Sam", "we need name tags for the hackathon and for the career fair"),
+            ("Maya", "I'll order them for both, one order is cheaper"),
+            ("Raj", "great, agreed"),
+        ],
+        judge: |notes| {
+            let has = |name: &str| {
+                let is_it = |(known, lines): &(String, Vec<String>)| {
+                    known.contains(name) && lines.iter().any(|line| line.contains("name tags"))
+                };
+                notes.events.iter().any(is_it)
+            };
+            wrong(&[(!has("hackathon") || !has("fair"), "it is not with both events")])
+        },
+        script: || {
+            let mut both = item(
+                "task",
+                "decided",
+                "Order name tags for the hackathon and career fair",
+                None,
+                2,
+                "I'll order them for both",
+            );
+            both["about"] = json!(["hackathon", "career fair"]);
+            both["owner"] = json!("Maya");
+            vec![
+                json!({"items": [both]}),
+                written(
+                    "Name tags get ordered.",
+                    &[(1, "Order name tags for the hackathon and career fair")],
                 ),
             ]
         },
@@ -356,7 +403,7 @@ async fn the_judges_notice_bad_notes() {
                - Raj pays 500 dollars\n**Tasks**\n- Pay (Raj, today)";
     let found: Vec<_> =
         ALL.iter().map(|meeting| (meeting.judge)(&Notes::read(bad)).len()).collect();
-    assert_eq!(found, [3, 3, 1, 2, 3]);
+    assert_eq!(found, [3, 3, 1, 1, 2, 3]);
     let silent = TestApp::new(&[]).await;
     assert_eq!(judged(&ALL[0], silent.model.clone()).await, ["there are no notes"]);
 }

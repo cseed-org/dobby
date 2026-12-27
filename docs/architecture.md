@@ -153,10 +153,11 @@ nobody stopped, and a restart changes nothing.
    after this don't know where it came from.
 2. The extractor lane lists decisions, changes and tasks, each with quotes and with "decided", "proposed" or "unclear". Code
    drops what has no exact quote, or a number, owner or date that isn't in it.
-3. Code groups them by event or project, from the words people used. If more than one fits, none is chosen.
+3. Each can belong to several events or projects, or to none. Code finds them from the words people used. If more than one
+   fits a name, none is chosen.
 4. The model writes one summary of the meeting and a shorter wording of each item. Status, owner, date and event stay as they
-   were found. Code counts the words for each event, asks once for a shorter version above 120, and then drops the least
-   certain and says how many.
+   were found, and a wording that loses the name of its event isn't used. Code counts the words for each event, asks once for
+   a shorter version above 120, and then drops the least certain and says how many.
 5. Dobby reads the meeting again. If anything changed, it begins anew. Then it shows the notes.
 
 Each answer stays in memory until the notes are shown, so a slow model isn't asked for the same twice.
