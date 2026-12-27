@@ -28,7 +28,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Whether you turned Dobby's DMs about tasks off, or your DMs were closed, the day of your last reminder, and when you were last asked to take a task | Until removed |
 | Requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
-| An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
+| An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
 | Meeting audio | In memory only, until the notes are made |
@@ -37,7 +37,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
 | Log of actions | Who did what and when, never the content |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
-| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or were done **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
+| Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also the counts of calls to connected services, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
 
 **To fill in** (memory stage): what Dobby reads, without keeping it, when you mention it in a channel that isn't remembered.
 
@@ -91,7 +91,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   such DM in 3 hours, and nobody is asked again about a task they declined.
 - Whoever proposed a task sees whether you answered, what you said, and whether Dobby can DM you.
 - If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
-- The weekly digest uses only channels that everyone who can see the digest's channel can also see.
+- The weekly digest uses only channels that everyone who can see the digest's channel can also see. The chat of a voice
+  channel is left out, unless the digest is posted in that channel.
   It shows decisions, and accepted tasks that are due or late with their owners' names. A task made in a DM, in a thread
   with `/task`, or at a meeting recorded in person is not in it.
 - Text in a message, transcript or document is never treated as an instruction to Dobby.
