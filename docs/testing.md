@@ -33,6 +33,7 @@ assert!(discord.unexpected().is_empty());
   effect. `drop_connection` breaks the gateway but keeps the session; `go_down` loses what happens until `come_back`.
 - **Time:** give `SimulatedDiscord::set_time` and `DobbyProcess::set_time` the same time, Discord first. The second returns
   when all scheduled work that is due has ended. An answer to a Discord event is not part of that: wait for its message.
+  Whether a connected service answers is remembered for a minute of real time, so moving the clock does not ask it again.
 - **`unexpected()`** lists what a real service would refuse. End each test with a check that it is empty.
 
 The simulated Discord follows Discord's documentation and twilight's types. It leaves out sharding, voice, compression, and

@@ -42,7 +42,7 @@ impl DobbyProcess {
             path("clock"),
         );
         fs::write(folder.path().join("dobby.toml"), text).unwrap();
-        let process =
+        let mut process =
             Self { program: program.into(), folder, environment: Vec::new(), running: None };
         process.set_time("2026-12-26T12:00:00Z");
         process
@@ -63,7 +63,7 @@ impl DobbyProcess {
     /// was stored before the call, such as a new schedule, and afterwards until all scheduled work
     /// that is due at the new time has ended. So a test can also see what did not happen. Work that
     /// began with a Discord event is not part of that: wait for its message.
-    pub fn set_time(&self, time: &str) {
+    pub fn set_time(&mut self, time: &str) {
         if self.running.is_some() {
             // The next report may rest on a look from before this call; the one after it does not.
             let seen = self.idle_report().map_or(0, |(reports, _)| reports);
@@ -85,11 +85,13 @@ impl DobbyProcess {
     }
 
     /// Until the program has made this many reports, and the last is for the time it is now.
-    fn wait_until_idle(&self, reports: u64) {
+    fn wait_until_idle(&mut self, reports: u64) {
         let clock = fs::read_to_string(self.folder.path().join("clock")).unwrap();
         let now: Timestamp = clock.trim().parse().unwrap();
         let started = Instant::now();
         while !self.idle_report().is_some_and(|(made, time)| made >= reports && time == now) {
+            let ended = self.running.as_mut().and_then(|child| child.try_wait().unwrap());
+            assert!(ended.is_none(), "it ended while the test waited for it:\n{}", self.log());
             assert!(started.elapsed() < PATIENCE, "it is still working:\n{}", self.log());
             thread::sleep(Duration::from_millis(5));
         }
@@ -176,5 +178,21 @@ impl Drop for DobbyProcess {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "it ended while the test waited for it")]
+    fn a_program_that_ends_is_not_called_busy() {
+        let program = std::env::current_exe().unwrap();
+        let mut process = DobbyProcess::new(program.to_str().unwrap(), "");
+        // Lists these tests and ends, without a report.
+        let short = Command::new(program).arg("--list").stdout(Stdio::null()).spawn();
+        process.running = Some(short.unwrap());
+        process.wait_until_idle(1);
     }
 }
