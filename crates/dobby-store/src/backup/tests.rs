@@ -41,6 +41,7 @@ async fn a_restore_repeats_no_approval_and_no_single_job() {
         target: "instagram".into(),
         parameters: Parameters::new(&json!({})),
         approval: ApprovalRule::Requester,
+        files: 0,
         expires_at: at(1000),
     };
     let level = AccessLevel::Officer;

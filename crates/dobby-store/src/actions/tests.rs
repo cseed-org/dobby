@@ -12,6 +12,7 @@ fn action(approval: ApprovalRule) -> NewAction {
         target: "instagram".into(),
         parameters: Parameters::new(&json!({"caption": "synthetic"})),
         approval,
+        files: 0,
         expires_at: at(100),
     }
 }
