@@ -397,7 +397,7 @@ async fn the_model_can_only_start_the_questions() {
 #[tokio::test]
 async fn the_model_is_not_offered_what_only_the_form_may_send() {
     let world = world().await;
-    let offered = world.test.app.registry.tool_definitions(AccessLevel::Admin);
+    let offered = world.test.app.registry.tool_definitions(AccessLevel::Officer);
     let names: Vec<_> = offered.iter().map(|tool| tool.name).collect();
     assert!(names.contains(&"start_request"), "{names:?}");
     assert!(!names.iter().any(|name| name.starts_with("submit_")), "{names:?}");
