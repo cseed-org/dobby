@@ -1,5 +1,6 @@
 use super::{Shared, fake};
 use async_trait::async_trait;
+use dobby_app::connectors::actions;
 use dobby_core::{
     Error, ErrorKind, Result,
     ports::connectors::{ConnectionStatus, ConnectorCall, Connectors, Service},
@@ -24,6 +25,9 @@ impl Connectors for FakeConnectors {
     async fn call(&self, call: &ConnectorCall) -> Result<Value> {
         self.0.call(|state| {
             let failed = |kind| Error::new(kind, "calling a connector");
+            if actions::effect(call.service, call.action).is_none() {
+                return Err(failed(ErrorKind::NotFound));
+            }
             if state.statuses.get(&call.service) != Some(&ConnectionStatus::Connected) {
                 return Err(failed(ErrorKind::NotConfigured));
             }

@@ -15,6 +15,7 @@ use std::{fmt, ops::Range};
 pub enum PrivateKind {
     Email,
     Phone,
+    Card,
     DiscordId,
     Link,
     Name,
@@ -22,13 +23,21 @@ pub enum PrivateKind {
 }
 
 impl PrivateKind {
-    const ALL: [Self; 6] =
-        [Self::Email, Self::Phone, Self::DiscordId, Self::Link, Self::Name, Self::Money];
+    const ALL: [Self; 7] = [
+        Self::Email,
+        Self::Phone,
+        Self::Card,
+        Self::DiscordId,
+        Self::Link,
+        Self::Name,
+        Self::Money,
+    ];
 
     const fn as_str(self) -> &'static str {
         match self {
             Self::Email => "email",
             Self::Phone => "phone",
+            Self::Card => "card",
             Self::DiscordId => "discord_id",
             Self::Link => "link",
             Self::Name => "name",

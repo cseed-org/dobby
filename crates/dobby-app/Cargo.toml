@@ -12,7 +12,9 @@ publish.workspace = true
 async-trait.workspace = true
 dobby-core.workspace = true
 dobby-store.workspace = true
+getrandom.workspace = true
 jiff.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +25,7 @@ twilight-model.workspace = true
 
 [dev-dependencies]
 dobby-testkit.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 wiremock.workspace = true

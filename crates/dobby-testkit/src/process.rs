@@ -59,25 +59,37 @@ impl DobbyProcess {
         self.environment.push((variable, file));
     }
 
-    /// Moves the program's clock. While it runs, this waits until all scheduled work that is due at
-    /// that time has ended, so a test can also see what did not happen. Work that began with a
-    /// Discord event is not part of that: wait for its message.
+    /// Moves the program's clock. While it runs, this first waits until it has seen everything that
+    /// was stored before the call, such as a new schedule, and afterwards until all scheduled work
+    /// that is due at the new time has ended. So a test can also see what did not happen. Work that
+    /// began with a Discord event is not part of that: wait for its message.
     pub fn set_time(&self, time: &str) {
+        if self.running.is_some() {
+            // The next report may rest on a look from before this call; the one after it does not.
+            let seen = self.idle_report().map_or(0, |(reports, _)| reports);
+            self.wait_until_idle(seen + 2);
+        }
         let (new, file) = (self.folder.path().join("clock.new"), self.folder.path().join("clock"));
         fs::write(&new, time).unwrap();
         fs::rename(new, file).unwrap();
         if self.running.is_some() {
-            self.wait_until_idle();
+            self.wait_until_idle(1);
         }
     }
 
-    fn wait_until_idle(&self) {
-        let read = |name: &str| {
-            let text = fs::read_to_string(self.folder.path().join(name)).ok()?;
-            text.trim().parse::<Timestamp>().ok()
-        };
+    /// How many times the program reported that nothing is due, and the time it last did so for.
+    fn idle_report(&self) -> Option<(u64, Timestamp)> {
+        let text = fs::read_to_string(self.folder.path().join("clock.idle")).ok()?;
+        let (reports, time) = text.split_once(' ')?;
+        Some((reports.parse().ok()?, time.parse().ok()?))
+    }
+
+    /// Until the program has made this many reports, and the last is for the time it is now.
+    fn wait_until_idle(&self, reports: u64) {
+        let clock = fs::read_to_string(self.folder.path().join("clock")).unwrap();
+        let now: Timestamp = clock.trim().parse().unwrap();
         let started = Instant::now();
-        while read("clock.idle") != read("clock") {
+        while !self.idle_report().is_some_and(|(made, time)| made >= reports && time == now) {
             assert!(started.elapsed() < PATIENCE, "it is still working:\n{}", self.log());
             thread::sleep(Duration::from_millis(5));
         }
@@ -102,7 +114,7 @@ impl DobbyProcess {
             assert!(started.elapsed() < PATIENCE, "it did not get ready:\n{}", self.log());
             thread::sleep(Duration::from_millis(20));
         }
-        self.wait_until_idle();
+        self.wait_until_idle(1);
     }
 
     pub fn database(&self) -> PathBuf {
