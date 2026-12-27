@@ -95,7 +95,12 @@ fn doctor(config: &Config) -> ExitCode {
     println!("{}  model address (model.base_url)", mark(config.model.base_url.is_some()));
     println!("{}  model name (model.name)", mark(config.model.name.is_some()));
     println!("{}  dashboard address (dashboard.url)", mark(config.dashboard.url.is_some()));
-    for (name, what) in SECRET_FILES {
+    println!("{}  Dobby's page (site.url)", mark(config.site.url.is_some()));
+    println!(
+        "{}  sign-in key (dashboard.sign_in_key)",
+        mark(config.dashboard.sign_in_key.is_some())
+    );
+    for (name, what, _) in SECRET_FILES {
         println!("{}  {what} ({name})", mark(config.secrets.is_set(name)));
     }
     for what in config.simulated() {

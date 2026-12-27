@@ -22,7 +22,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | --- | --- |
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages were deleted | Only their IDs, so that a restored summary can be checked |
-| Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
+| Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |
@@ -100,6 +100,11 @@ This describes how Dobby works. It is not legal advice.
 - **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
   restore, Dobby reads recent messages from Discord again and checks the summaries against the deletions it knows of.
   This check comes with the memory stage.
+
+- **Search:** a deleted message can't be found any more at once. Single words of it can stay inside the search
+  index's file, unreadable through Dobby, until the index is made again: within ten minutes, or at the next start.
+- **A channel that an admin turned off:** a backup from before still holds its summaries and decisions. Restoring
+  that backup brings them back and turns the channel on again, so turn it off again right after the restore.
 
 **To fill in** (memory stage): how Dobby finds messages that were edited or deleted while it was offline.
 
