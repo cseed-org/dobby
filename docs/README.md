@@ -11,7 +11,8 @@
 | Know what Dobby reads and keeps, or have my data removed | [Privacy](privacy.md) |
 | Understand how it fits together | [Architecture](architecture.md) |
 | Know why it is built this way | [Decisions](decisions.md) |
-| Build it, test it or make a release | [Development](development.md) |
+| Build it or make a release | [Development](development.md) |
+| Test it, or see which test holds a promise | [Testing](testing.md) |
 
 To contribute, read [CONTRIBUTING.md](../CONTRIBUTING.md). To report a vulnerability, read [SECURITY.md](../SECURITY.md).
 

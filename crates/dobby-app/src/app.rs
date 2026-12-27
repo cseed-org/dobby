@@ -1,4 +1,4 @@
-use crate::{Registry, events::Turn};
+use crate::{Registry, events::Turn, jobs::Answering};
 use dobby_core::{
     Error, Result,
     access::{AccessLevel, AccessPolicy},
@@ -45,6 +45,7 @@ pub struct App {
     pub(crate) turn: Turn,
     /// How many [`Hiding`](crate::events::Hiding) exist.
     pub(crate) hiding: Arc<AtomicUsize>,
+    pub(crate) answering: Arc<Answering>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -65,6 +66,7 @@ impl App {
             tasks: TaskTracker::new(),
             turn: Turn::default(),
             hiding: Arc::default(),
+            answering: Arc::default(),
         }
     }
 
