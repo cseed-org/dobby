@@ -240,7 +240,7 @@ async fn a_task_is_not_made_from_a_message_that_changed_meanwhile() {
     let change = MessageChange::Edited(message(13));
     store.changes().begin(vec![change], at(0)).await.unwrap();
     let from = |id, hash: u8| {
-        let sources = vec![(MessageId::new(id), vec![hash])];
+        let sources = vec![(MessageId::new(id), Fingerprint(vec![hash]))];
         store.tasks().add(NewTask { sources, ..new("Quokka", ROBIN) }, day(TODAY), at(1))
     };
     for (id, hash) in [(11, 1), (12, 2), (13, 1)] {
@@ -267,7 +267,7 @@ async fn a_task_is_not_made_from_a_channel_that_was_turned_off_meanwhile() {
     let channel = || [ChannelId::new(70)].into();
     channels.remember(channel(), SAM, at(1)).await.unwrap();
     let propose = |title: &str, since| {
-        let sources = vec![(MessageId::new(12), vec![1])];
+        let sources = vec![(MessageId::new(12), Fingerprint(vec![1]))];
         let task = NewTask { sources, remembered_since: since, ..new(title, ROBIN) };
         store.tasks().add(task, day(TODAY), at(3))
     };
@@ -343,7 +343,7 @@ async fn a_changed_source_takes_the_offer_with_it_and_leaves_an_accepted_task_to
     let tasks = store.tasks();
     let message = |id| MessageId::new(id);
     let sourced = |title: &str, id| NewTask {
-        sources: vec![(message(id), vec![0])],
+        sources: vec![(message(id), Fingerprint(vec![0]))],
         place: Some(ChannelPlace { id: ChannelId::new(7), parent: None }),
         ..new(title, ROBIN)
     };
