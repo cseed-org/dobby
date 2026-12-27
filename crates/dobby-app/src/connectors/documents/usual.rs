@@ -1,6 +1,10 @@
 //! The Notion page that new pages go under, as an admin chooses it on Dobby's page.
 
-use super::{places::Place, read::text};
+use super::{
+    links::{ending_with_id, notion_id},
+    places::Place,
+    read::text,
+};
 use crate::App;
 use dobby_core::{Error, ErrorKind, Result};
 use reqwest::Url;
@@ -37,24 +41,13 @@ pub async fn page_from_link(app: &App, link: &str) -> Result<String> {
     }))
 }
 
-/// Notion ends a page's address with its ID, after the title. A page opened on top of another is in
-/// `p`. The ID comes back the way Notion's API writes it.
+/// From a link of any host, as Notion's own come in several, or from the ID alone.
 fn id_in(link: &str) -> Option<String> {
     let link = link.trim();
-    let part = match Url::parse(link) {
-        Ok(url) => {
-            let on_top = url.query_pairs().find(|(name, _)| name == "p");
-            on_top.map_or_else(|| url.path().to_owned(), |(_, id)| id.into_owned())
-        }
-        Err(_) => link.to_owned(),
-    };
-    let last = part.trim_end_matches('/').rsplit('/').next()?.replace('-', "");
-    let id = last.get(last.len().checked_sub(32)?..)?.to_lowercase();
-    if !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
+    match Url::parse(link) {
+        Ok(url) => notion_id(&url),
+        Err(_) => ending_with_id(link.trim_end_matches('/').rsplit('/').next()?),
     }
-    let parts = [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]];
-    Some(parts.join("-"))
 }
 
 #[cfg(test)]

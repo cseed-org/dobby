@@ -7,7 +7,7 @@ use dobby_app::{
 };
 use dobby_core::{
     ErrorKind, Result,
-    ports::model::ModelReply,
+    ports::model::{Model, ModelReply},
     redaction::{Audience, FromModel},
 };
 use dobby_testkit::TestApp;
@@ -53,9 +53,9 @@ const NOTES: Extraction = Extraction {
     max_tokens: 600,
 };
 
-async fn notes(test: &TestApp) -> Result<Notes> {
+async fn notes(test: &TestApp, model: Arc<dyn Model>) -> Result<Notes> {
     let redactor = Arc::new(PatternRedactor::new()?);
-    let services = Services { redactor, ..test.app.services.clone() };
+    let services = Services { redactor, model, ..test.app.services.clone() };
     let app = App::new(services, Registry::default());
     let organizer = Audience::Person(TestApp::OFFICER);
     let mut scope = redaction_scope()?;
@@ -78,6 +78,15 @@ fn judge(notes: &Notes) -> Vec<&'static str> {
     .collect()
 }
 
+/// Lets this model write the notes, and says what is wrong with them.
+pub async fn judged(model: Arc<dyn Model>) -> Vec<String> {
+    let test = TestApp::new(&[]).await;
+    match notes(&test, model).await {
+        Ok(notes) => judge(&notes).into_iter().map(str::to_owned).collect(),
+        Err(error) => vec![error.to_string()],
+    }
+}
+
 fn reply(text: String) -> ModelReply {
     ModelReply { text: FromModel::received(text), ..ModelReply::default() }
 }
@@ -93,7 +102,7 @@ async fn text_becomes_fields_with_their_private_values() {
     // The first answer breaks off, the second fits.
     let cut_off = ModelReply { cut_off: true, ..reply("{\"summary\": \"The".into()) };
     test.model.edit(|state| state.replies.extend([cut_off, reply(good.to_string())]));
-    assert_eq!(judge(&notes(&test).await.unwrap()), [""; 0]);
+    assert_eq!(judge(&notes(&test, test.model.clone()).await.unwrap()), [""; 0]);
 
     test.model.edit(|state| {
         assert_eq!(state.requests.len(), 2);
@@ -112,10 +121,13 @@ async fn fields_that_do_not_fit_are_refused() {
     for answer in ["{}", "", "not JSON", invented] {
         test.model
             .edit(|state| state.replies.extend([answer, answer].map(|text| reply(text.into()))));
-        assert_eq!(notes(&test).await.unwrap_err().kind(), ErrorKind::Unavailable);
+        assert_eq!(
+            notes(&test, test.model.clone()).await.unwrap_err().kind(),
+            ErrorKind::Unavailable
+        );
     }
     // A model that is down is not asked again.
     test.model.edit(|state| state.requests.clear());
-    assert!(notes(&test).await.is_err());
+    assert!(notes(&test, test.model.clone()).await.is_err());
     assert_eq!(test.model.edit(|state| state.requests.len()), 1);
 }

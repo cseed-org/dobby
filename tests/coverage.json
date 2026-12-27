@@ -9,6 +9,8 @@
     "crates/dobby-app/src/agent/limits.rs": 95,
     "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
+    "crates/dobby-app/src/connectors/documents/edit.rs": 95,
+    "crates/dobby-app/src/connectors/documents/links.rs": 95,
     "crates/dobby-app/src/connectors/posts/jpeg.rs": 95,
     "crates/dobby-app/src/connectors/posts/picture.rs": 95,
     "crates/dobby-app/src/connectors/relay/answers.rs": 95,

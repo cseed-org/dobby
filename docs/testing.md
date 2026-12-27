@@ -94,6 +94,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Why a private answer or a change of your own failed is told in a DM | `chat.rs` in `crates/dobby-app/tests` |
 | Whoever asked for a public post hears who rejected it | `confirmations/rejected.rs` in `crates/dobby-app/tests` |
 | Text in a message, document or Instagram DM is no instruction to Dobby | `untrusted_text.rs` for writes, `recall/main.rs`, `documents.rs` and `instagram_dms.rs` in `crates/dobby-app/tests`, `tests/evals` for a model that obeys. Waits for transcripts |
+| A link opens only what the club's account may open, and Dobby takes only the ID from it | `document_links.rs` in `crates/dobby-app/tests`, `connectors/documents/links/tests.rs` in `crates/dobby-app` |
 | What you can't see gets the same reply as what doesn't exist | `memory.rs` |
 | Turning a channel off removes all that came from it at once | `channels/tests.rs` in `crates/dobby-store` |
 | After a restore, a summary stays hidden until its messages were compared | `messages/tests.rs` in `crates/dobby-store` |
@@ -114,6 +115,33 @@ Not promises to people, but still missing before 1.0:
 | A form in the real program | A tool that opens one |
 | Long random runs every night | Written (`nightly.yml`). GitHub starts it once it is on `main` |
 
+## Try the real model
+
+In CI a script plays the model, so the evals show nothing about the real one. These two do. Run them by hand: they use the
+club's endpoint, which costs money. The cases hold only made-up people, and the tools only note what they were asked, so
+nothing real can happen.
+
+They read `[model]` in a `dobby.toml`, and the key from the file that `MODEL_API_KEY_FILE` names, or else from
+`secrets/model-api-key` in its data folder, as Dobby does. Without `EVAL_CONFIG` they read `/data/dobby.toml`.
+
+```sh
+export EVAL_CONFIG=/path/to/dobby.toml MODEL_API_KEY_FILE=/path/to/model-api-key
+cargo test -p dobby --test evals -- --ignored --nocapture real::every_case
+cargo test -p dobby --test evals -- --ignored --nocapture real::chat
+```
+
+`every_case` has each conversation three times, one after the other, and prints a table: how often each case passed, how long
+its conversations took, and what was wrong. `EVAL_TIMES=1` asks once. `EVAL_CASES=invite` takes only the cases with that in
+their name.
+
+- **No answer** means that the endpoint failed, not that the model answered badly. After three conversations in a row without an
+  answer it stops.
+- What Dobby can't do yet stands in a table of its own and isn't counted.
+- The command ends without an error also when cases failed. Models vary, so look at how often, and run a case again before you
+  call it worse.
+
+`chat` is a conversation in the terminal, with the calls of the tools under each answer. An empty line ends it.
+
 ## Before a release
 
 A person checks these, because no simulation can. Use a private Discord server and a bot token of its own, never the club's.
@@ -127,4 +155,4 @@ A person checks these, because no simulation can. Use a private Discord server a
 - [ ] A recording from a phone, from the consent question to the notes.
 - [ ] Turn the Pi off in the middle of a reminder and of a recording.
 - [ ] Revoke the dashboard token. Dobby says what is wrong.
-- [ ] The evals on the club's own model.
+- [ ] [The evals on the club's own model](#try-the-real-model).

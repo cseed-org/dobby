@@ -6,6 +6,8 @@
 
 mod changes;
 mod commands;
+mod edit;
+mod links;
 mod places;
 mod read;
 mod usual;
@@ -24,8 +26,8 @@ use dobby_core::{
     ports::model::ToolDefinition,
 };
 use dobby_store::Setting;
-use places::Place;
 pub use places::notion_address;
+use places::{Document, Owner, Place};
 use serde_json::{Value, json};
 pub use usual::page_from_link;
 
@@ -43,8 +45,16 @@ impl Feature for Documents {
         let entry =
             |usage, description| HelpEntry { usage, description, access: AccessLevel::Officer };
         vec![
-            entry("/notion search", "Find documents in Notion and Google Drive"),
+            entry(
+                "/notion search",
+                "Find documents in Notion by title, and in Google Drive also by text",
+            ),
             entry("/notion note", "Create a Notion page, after you confirm it"),
+            entry(
+                "@Dobby, or a DM",
+                "Ask about a Notion page or Google Doc, add text, or change text in a Google Doc. Give \
+                 its title or link",
+            ),
         ]
     }
 
@@ -58,7 +68,7 @@ impl Feature for Documents {
 
     fn tools(&self) -> Vec<ToolSpec> {
         let text = |description: &str| json!({"type": "string", "description": description});
-        let title = text("The exact title of the document");
+        let title = text("The exact title of the document, or its link");
         let place = json!({"type": "string", "enum": ["notion", "google"]});
         let tool = |name, description, properties: Value, required: Value, effect| ToolSpec {
             definition: ToolDefinition {
@@ -77,8 +87,8 @@ impl Feature for Documents {
         vec![
             tool(
                 "find_documents",
-                "Shows documents in Notion and Google Drive whose title has these words",
-                json!({"words": text("Words from the title")}),
+                "Finds documents in Notion by their title, and in Google Drive also by their text",
+                json!({"words": text("Words from the title or text, or a link")}),
                 json!(["words"]),
                 Effect::Read(Box::new(Find)),
             ),
@@ -98,7 +108,7 @@ impl Feature for Documents {
                     "text": text("The complete text"),
                     "parent": {
                         "type": ["string", "null"],
-                        "description": "Notion only: the exact title of the page to put it under",
+                        "description": "Notion only: the exact title or link of the page to put it under",
                     },
                 }),
                 json!(["place", "title", "text", "parent"]),
@@ -110,6 +120,17 @@ impl Feature for Documents {
                 json!({"place": place, "title": title, "text": text("The complete text to add")}),
                 json!(["place", "title", "text"]),
                 confirmed(changes::Add),
+            ),
+            tool(
+                "change_document_text",
+                "Drafts replacing a text inside a Google Doc with another one",
+                json!({
+                    "title": title,
+                    "old": text("The text as it is there now, word for word, within one paragraph"),
+                    "new": text("What takes its place. Empty to remove the text"),
+                }),
+                json!(["title", "old", "new"]),
+                confirmed(edit::Change),
             ),
             tool(
                 "share_document",
@@ -154,6 +175,13 @@ struct Find;
 impl ReadTool for Find {
     async fn run(&self, app: &App, call: ToolCall) -> Result<ToolOutput> {
         let words = argument(&call.arguments.0, "words").ok_or(invalid("Say what to look for."))?;
+        if let Some((place, id)) = links::named_by(words)? {
+            let found = place.open(app, &id).await?;
+            return Ok(Message::new(format!("{}:", place.name()))
+                .then(line(&found))
+                .cite(found.link()?)
+                .into());
+        }
         let (notion, google) =
             tokio::join!(Place::Notion.search(app, words), Place::Google.search(app, words));
         // With one of the two connected, it is no news that the other is not.
@@ -176,13 +204,12 @@ impl ReadTool for Find {
             }
             message = message.then(format!("{}:", place.name()));
             for document in found {
-                let title = document.title.replace(['\n', '\r'], " ");
-                message = message.then(format!("\n- {title} ")).cite(document.link()?);
+                message = message.then(line(&document)).cite(document.link()?);
             }
             message = message.then("\n");
         }
         if message == Message::default() {
-            message = message.then("Dobby found no document with those words in its title.\n");
+            message = message.then("Dobby found no document with those words.\n");
         }
         if let Some(place) = failed {
             message =
@@ -190,4 +217,16 @@ impl ReadTool for Find {
         }
         Ok(message.into())
     }
+}
+
+fn line(document: &Document) -> String {
+    let title = document.title.replace(['\n', '\r'], " ");
+    // Anyone can share a file with the club's address and fill it with words that people look for.
+    let whose = match document.owner {
+        Owner::Club => "",
+        Owner::SharedDrive => "(in a shared drive) ",
+        Owner::SomeoneElse => "(not the club's) ",
+        Owner::Unknown => "(perhaps not the club's) ",
+    };
+    format!("\n- {title} {whose}")
 }
