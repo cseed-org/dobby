@@ -12,7 +12,8 @@ use crate::config::{Config, DISCORD_TOKEN, DiscordConfig};
 use client::Rest;
 use dobby_app::App;
 use dobby_core::{
-    Error, ErrorKind, ExposeSecret, Result, SecretString, clock::Clock, ids::GuildId, ports::Discord,
+    Error, ErrorKind, ExposeSecret, Result, SecretString, clock::Clock, ids::GuildId,
+    ports::Discord,
 };
 use std::sync::Arc;
 use tokio::sync::watch;
