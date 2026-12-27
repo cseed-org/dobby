@@ -55,7 +55,7 @@ A feature declares what it has, and the program does the rest:
 | `buttons` | Presses of its buttons, from the access it states. An error is told to that person alone and leaves the message as it is |
 | `conversation` | Answering messages: in a flow or thread it keeps open, or (one feature only) every other DM and mention |
 | `tools` | What the model may ask for. A write tool says what would happen (`prepare`), and runs only when that was approved |
-| `jobs` | Scheduled work, or runs added with `App::add_job`. Work that waits for the model goes to `Runner::Model` |
+| `jobs` | Scheduled work, or runs added with `App::add_job`. Work that waits for the model goes to `Runner::Model`, and long reading from Discord to `Runner::Reading` |
 | `listener` | Keeping the database in step with messages posted, edited and deleted. In order, quick, database only, safe to repeat |
 | `help` | Its lines in `/help` |
 

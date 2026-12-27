@@ -3,6 +3,7 @@
 
 #[cfg(unix)]
 mod conversations;
+mod memory;
 mod model_requests;
 #[cfg(unix)]
 mod secrets;
