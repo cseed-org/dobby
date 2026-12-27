@@ -13,9 +13,9 @@ use dobby_core::{
         dashboard::{
             Approved, Certainty, DesignStage, DesignType, EventChange, EventQuery, EventTime,
             Field, Filing, Invitee, MeetingChange, MeetingResult, Moment, NewDesign, NewMeeting,
-            NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteItem, NoteItemKind, NoteState,
-            NoteStatus, ProjectChange, PurchaseStatus, PurchaseType, Reader, Receipt, Recording,
-            Urgency,
+            NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteItem, NoteItemKind, NoteKind,
+            NoteState, NoteStatus, ProjectChange, PurchaseStatus, PurchaseType, Reader, Receipt,
+            Recording, Urgency,
         },
         discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage, ThreadInfo},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
@@ -255,6 +255,7 @@ pub async fn meeting_notes(port: &dyn Dashboard, there: &OnDashboard) {
     let made = now(port.new_meeting_note(by("contract-n1"), &new).await.unwrap());
     assert_eq!((made.status, made.recording), (NoteStatus::Draft, Some(Recording::Processing)));
     let draft = made.draft.clone().unwrap();
+    assert_eq!(draft.kind, NoteKind::Discord);
     assert!(draft.event.is_none() && draft.attendees.is_empty(), "what is unknown is left out");
     let again = now(port.new_meeting_note(by("contract-n1"), &new).await.unwrap());
     assert_eq!(again, made, "a repeated key makes no second one");

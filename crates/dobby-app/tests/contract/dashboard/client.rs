@@ -7,7 +7,7 @@ use dobby_core::{
     ports::dashboard::{
         Approved, Certainty, ChangeKind, Dashboard, DesignState, EventQuery, EventStatus,
         EventTime, Filing, MeetingResult, Moment, NewMeeting, NewMeetingNote, NoteAnswer, NoteEnd,
-        NoteItem, NoteItemKind, NoteState, NoteStatus, Reader, Receipt, Recording,
+        NoteItem, NoteItemKind, NoteKind, NoteState, NoteStatus, Reader, Receipt, Recording,
     },
 };
 use dobby_testkit::{dashboard::SimulatedDashboard, fakes::FakeClock};
@@ -435,6 +435,7 @@ async fn meeting_notes_are_sent_as_the_contract_says() {
     };
     let draft = made.draft.unwrap();
     assert_eq!((&*made.id, made.recording), ("n1", Some(Recording::Processing)));
+    assert_eq!(draft.kind, NoteKind::Discord);
     assert!(draft.restricted && !draft.text_edited && draft.attendees.len() == 1);
     let state = NoteState { recording: Recording::Failed, reason: Some("synthetic") };
     client.set_note_state(FILING, "n1", &state).await.unwrap();
@@ -443,6 +444,25 @@ async fn meeting_notes_are_sent_as_the_contract_says() {
         panic!("it is there")
     };
     assert_eq!((now.status, now.draft), (NoteStatus::Shared, None));
+}
+
+#[tokio::test]
+async fn a_draft_says_how_its_meeting_was_held() {
+    for (name, kind) in [
+        ("in_person", NoteKind::InPerson),
+        ("discord", NoteKind::Discord),
+        ("written", NoteKind::Written),
+    ] {
+        let draft = json!({
+            "title": "Weekly", "kind": name, "startsAt": null, "endsAt": null, "event": null,
+            "attendees": [], "restricted": false, "textEdited": false,
+        });
+        let (_server, client) = answering(note(&draft, "draft"), 1).await;
+        let NoteAnswer::Now(now) = client.meeting_note(OFFICER, "n1").await.unwrap() else {
+            panic!("it is there")
+        };
+        assert_eq!(now.draft.unwrap().kind, kind);
+    }
 }
 
 #[tokio::test]

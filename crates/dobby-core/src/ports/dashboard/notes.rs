@@ -70,6 +70,7 @@ pub struct MeetingNote {
 #[serde(rename_all = "camelCase")]
 pub struct NoteDraft {
     pub title: Sensitive,
+    pub kind: NoteKind,
     pub starts_at: Option<Timestamp>,
     pub ends_at: Option<Timestamp>,
     /// What it was started for.
@@ -77,6 +78,18 @@ pub struct NoteDraft {
     pub attendees: Vec<Ref>,
     pub restricted: bool,
     pub text_edited: bool,
+}
+
+/// How the meeting was held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    /// The only one that is recorded.
+    InPerson,
+    /// In a channel: Dobby made the draft.
+    Discord,
+    /// An officer writes the notes.
+    Written,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

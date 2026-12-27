@@ -11,7 +11,7 @@ pub use changes::{
 };
 pub use notes::{
     Certainty, Filing, MeetingNote, MeetingResult, NewMeetingNote, NoteAnswer, NoteDraft, NoteEnd,
-    NoteItem, NoteItemKind, NoteState, NoteStatus, Recording,
+    NoteItem, NoteItemKind, NoteKind, NoteState, NoteStatus, Recording,
 };
 pub use records::{
     ChangeKind, Changed, Changes, Design, DesignNeeds, DesignStage, DesignState, Event,

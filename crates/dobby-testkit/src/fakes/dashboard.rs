@@ -8,9 +8,9 @@ use dobby_core::{
         Approved, Changes, Dashboard, Design, DesignNeeds, DesignStage, DesignState, Event,
         EventChange, EventQuery, EventStatus, EventTime, Field, Filing, Meeting, MeetingChange,
         MeetingKind, MeetingNote, MeetingResult, Moment, NewDesign, NewMeeting, NewMeetingNote,
-        NewPurchase, NoteAnswer, NoteDraft, NoteEnd, NoteItem, NoteState, NoteStatus, Officer,
-        Program, Project, ProjectChange, Purchase, PurchaseNeeds, PurchaseStatus, Reader, Receipt,
-        Recording, Ref, RequestOptions, Revision, Rsvps,
+        NewPurchase, NoteAnswer, NoteDraft, NoteEnd, NoteItem, NoteKind, NoteState, NoteStatus,
+        Officer, Program, Project, ProjectChange, Purchase, PurchaseNeeds, PurchaseStatus, Reader,
+        Receipt, Recording, Ref, RequestOptions, Revision, Rsvps,
     },
 };
 use jiff::civil::Date;
@@ -436,6 +436,7 @@ impl Dashboard for FakeDashboard {
             let event = state.events.iter().find(|event| Some(&event.id) == new.event_id.as_ref());
             let draft = NoteDraft {
                 title: new.title.as_str().into(),
+                kind: NoteKind::Discord,
                 starts_at: Some(new.starts_at),
                 ends_at: new.ends_at,
                 event: event.map(|event| Ref { id: event.id.clone(), name: event.name.clone() }),
