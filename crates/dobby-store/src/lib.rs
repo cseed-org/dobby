@@ -26,7 +26,7 @@ pub use changes::{Changes, MessageChange, PendingChange};
 pub use decisions::{Decision, DecisionStatus, Decisions};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use messages::{
-    Fingerprint, KnownMessage, MESSAGES_KEPT, Messages, StoredMessage, Unsummarized,
+    Fingerprint, KnownMessage, MESSAGES_KEPT, Messages, Quiet, StoredMessage, Unsummarized,
 };
 pub use search::SearchWords;
 pub use settings::{Setting, Settings};

@@ -1,7 +1,7 @@
 //! Summaries, their claims and sources. Read them through `readable_topics`.
 
 use crate::{
-    DbContext, DecisionStatus, Fingerprint, SearchWords, Store, decisions, from_db, from_ms,
+    DbContext, DecisionStatus, Fingerprint, Quiet, SearchWords, Store, decisions, from_db, from_ms,
     messages::place, to_db, to_ms, visible_json,
 };
 use dobby_core::{
@@ -64,17 +64,17 @@ impl Topics<'_> {
     /// topics, notes that there was nothing worth keeping in them.
     ///
     /// Returns the new decisions, or `None` and stores nothing if a message was edited, deleted or
-    /// summarized meanwhile. Then what is left is summarized again.
+    /// summarized meanwhile, or the channel was turned off. Then what is left is summarized again.
     pub async fn add(
         self,
-        channel: ChannelId,
+        place: Quiet,
         read: Vec<(MessageId, Fingerprint)>,
         topics: Vec<NewTopic>,
         now: Timestamp,
     ) -> Result<Option<Vec<DecisionId>>> {
         self.0
             .transact(ADDING, move |db| {
-                let Some(read) = Read::check(db, channel, &read).context(ADDING)? else {
+                let Some(read) = Read::check(db, place, &read).context(ADDING)? else {
                     return Ok(None);
                 };
                 if topics.is_empty() {
@@ -187,7 +187,7 @@ pub(crate) type Source = (MessageId, Vec<u8>, i64);
 impl Read {
     fn check(
         db: &Connection,
-        channel: ChannelId,
+        Quiet { channel, enabled_at }: Quiet,
         read: &[(MessageId, Fingerprint)],
     ) -> rusqlite::Result<Option<Self>> {
         let mut parent = None;
@@ -208,6 +208,16 @@ impl Read {
             messages.insert(*id, (fingerprint.0.clone(), sent_at));
         }
         let place = ChannelPlace { id: channel, parent };
+        // Turned off and on again meanwhile, the messages can be back, but what was made of them was
+        // to be forgotten.
+        let same_memory = db
+            .prepare_cached(
+                "SELECT 1 FROM memory_channels WHERE channel_id = ?1 AND enabled_at = ?2",
+            )?
+            .exists(params![to_db(parent.unwrap_or(channel).get()), enabled_at])?;
+        if !same_memory {
+            return Ok(None);
+        }
         Ok((!messages.is_empty()).then_some(Self { place, messages }))
     }
 

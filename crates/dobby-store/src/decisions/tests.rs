@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    Fingerprint, NewClaim, NewTopic,
+    Fingerprint, NewClaim, NewTopic, Quiet,
     testing::{at, posted, seeing, with_messages},
 };
 
@@ -16,7 +16,10 @@ async fn decide(store: &Store, channel: u64, message: u64, value: &str) -> Decis
     let claims = vec![NewClaim { text: value.into(), sources: vec![id] }];
     let topic = NewTopic { title: "Mixer".into(), claims, decisions: vec![decision] };
     let read = vec![(id, Fingerprint::of(id, "a"))];
-    let added = store.topics().add(ChannelId::new(channel), read, vec![topic], at(9)).await;
+    let added = store
+        .topics()
+        .add(Quiet { channel: ChannelId::new(channel), enabled_at: 0 }, read, vec![topic], at(9))
+        .await;
     added.unwrap().unwrap()[0]
 }
 

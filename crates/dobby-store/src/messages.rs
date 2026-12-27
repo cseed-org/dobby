@@ -7,7 +7,7 @@
 mod find;
 mod removal;
 
-pub use find::{StoredMessage, Unsummarized};
+pub use find::{Quiet, StoredMessage, Unsummarized};
 
 use crate::{Store, audit, from_db, to_db, to_ms};
 use dobby_core::{

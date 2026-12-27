@@ -73,7 +73,7 @@ async fn a_channel_is_summarized_when_quiet_or_after_the_longest_wait() {
     let (store, _folder) = with_messages(messages).await;
     let due = async |quiet, waiting| {
         let channels = store.messages().to_summarize(at(quiet), at(waiting)).await.unwrap();
-        channels.iter().map(|id| id.get()).collect::<Vec<_>>()
+        channels.iter().map(|quiet| quiet.channel.get()).collect::<Vec<_>>()
     };
     assert!(due(19, 9).await.is_empty());
     assert_eq!(due(20, 9).await, [3]);

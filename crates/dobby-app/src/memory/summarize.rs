@@ -13,7 +13,7 @@ use dobby_core::{
     redaction::Audience,
 };
 use dobby_store::{
-    ClaimedJob, Decision, DecisionStatus, NewClaim, NewDecision, NewTopic, StoredMessage,
+    ClaimedJob, Decision, DecisionStatus, NewClaim, NewDecision, NewTopic, Quiet, StoredMessage,
 };
 use jiff::SignedDuration;
 use serde::Deserialize;
@@ -84,14 +84,14 @@ impl JobHandler for Summarize {
         let messages = app.services.store.messages();
         let now = app.now();
         let mut left = MAX_CONVERSATIONS;
-        for channel in messages.to_summarize(now - PAUSE, now - LONGEST_WAIT).await? {
-            let waiting = messages.unsummarized(channel, READ_AT_ONCE).await?;
+        for place in messages.to_summarize(now - PAUSE, now - LONGEST_WAIT).await? {
+            let waiting = messages.unsummarized(place.channel, READ_AT_ONCE).await?;
             for conversation in conversations(waiting) {
                 if left == 0 {
                     return Ok(());
                 }
                 left -= 1;
-                match summarize(app, channel, &conversation).await {
+                match summarize(app, place, &conversation).await {
                     // The messages stay where they are, and the next run tries again.
                     Err(error) if is_model_away(error.kind()) => {
                         tracing::warn!(%error, "no summaries now: the model can't be used");
@@ -117,7 +117,8 @@ pub fn is_model_away(kind: ErrorKind) -> bool {
     )
 }
 
-async fn summarize(app: &App, channel: ChannelId, conversation: &[StoredMessage]) -> Result<()> {
+async fn summarize(app: &App, place: Quiet, conversation: &[StoredMessage]) -> Result<()> {
+    let channel = place.channel;
     let with_words: Vec<&StoredMessage> =
         conversation.iter().filter(|message| !message.content.expose().trim().is_empty()).collect();
     let topics =
@@ -126,7 +127,7 @@ async fn summarize(app: &App, channel: ChannelId, conversation: &[StoredMessage]
         .iter()
         .map(|message| (message.at.message, message.fingerprint.clone()))
         .collect();
-    let added = app.services.store.topics().add(channel, read, topics, app.now()).await?;
+    let added = app.services.store.topics().add(place, read, topics, app.now()).await?;
     let Some(decisions) = added else {
         tracing::info!("messages changed while they were summarized; trying again later");
         return Ok(());

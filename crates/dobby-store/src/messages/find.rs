@@ -25,6 +25,14 @@ pub struct StoredMessage {
     pub fingerprint: Fingerprint,
 }
 
+/// A place to summarize. Give it back when storing the summary, which is refused if the channel was
+/// turned off since, even if it is on again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quiet {
+    pub channel: ChannelId,
+    pub(crate) enabled_at: i64,
+}
+
 /// Messages of one place that are not in a summary yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unsummarized {
@@ -169,17 +177,21 @@ impl Messages<'_> {
         self,
         quiet_since: Timestamp,
         waiting_since: Timestamp,
-    ) -> Result<Vec<ChannelId>> {
+    ) -> Result<Vec<Quiet>> {
         self.0
             .read("looking for quiet channels", move |db| {
                 db.prepare_cached(
-                    "SELECT channel_id FROM readable_messages
-                     WHERE id NOT IN (SELECT message_id FROM topic_messages)
-                     GROUP BY channel_id HAVING max(sent_at) <= ?1 OR min(sent_at) <= ?2
-                     ORDER BY min(sent_at)",
+                    "SELECT m.channel_id, c.enabled_at FROM readable_messages AS m
+                         JOIN memory_channels AS c
+                             ON c.channel_id = coalesce(m.parent_id, m.channel_id)
+                     WHERE m.id NOT IN (SELECT message_id FROM topic_messages)
+                     GROUP BY m.channel_id
+                     HAVING max(m.sent_at) <= ?1 OR min(m.sent_at) <= ?2
+                     ORDER BY min(m.sent_at)",
                 )?
                 .query_map([to_ms(quiet_since), to_ms(waiting_since)], |row| {
-                    Ok(ChannelId::new(from_db(row.get(0)?)))
+                    let channel = ChannelId::new(from_db(row.get(0)?));
+                    Ok(Quiet { channel, enabled_at: row.get(1)? })
                 })?
                 .collect()
             })

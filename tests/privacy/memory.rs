@@ -115,7 +115,10 @@ async fn with_a_hidden_channel() -> TestApp {
         decisions: vec![decision],
     };
     read.truncate(1);
-    store.topics().add(BOARD, read, vec![topic], test.app.now()).await.unwrap().unwrap();
+    let later = test.app.now() + SignedDuration::from_hours(1);
+    let quiet = store.messages().to_summarize(later, later).await.unwrap()[0];
+    assert_eq!(quiet.channel, BOARD);
+    store.topics().add(quiet, read, vec![topic], test.app.now()).await.unwrap().unwrap();
     test
 }
 
