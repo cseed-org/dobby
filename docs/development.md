@@ -64,6 +64,7 @@ checksum, and a person updates those.
 
 The first release is 1.0.0. Only the `dobby` crate has a version: release-please writes it to `crates/dobby/Cargo.toml` and
 `Cargo.lock`. That crate must say `version = "X.Y.Z"`, not `version.workspace = true`; the other crates stay at `0.0.0`.
+It also writes the version to `compose.yaml` and `docs/install.md`, so that an installation gets a fixed one.
 
 To check where an image came from:
 

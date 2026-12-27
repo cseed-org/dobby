@@ -2,7 +2,7 @@
 //! with the same key, so it can't happen twice.
 
 use super::limits::Limits;
-use crate::http::{Http, Reply};
+use crate::http::{Http, Reply, private_address};
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, ExposeSecret, Result, SecretString,
@@ -21,7 +21,7 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{borrow::Cow, net::IpAddr, sync::Arc, time::Duration};
+use std::{borrow::Cow, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 const TIME_LIMIT: Duration = Duration::from_secs(15);
@@ -81,17 +81,9 @@ fn header(value: &str) -> Result<HeaderValue> {
 
 impl Ready {
     fn new(connection: &Connection) -> Result<Self> {
-        let wrong = || Error::new(ErrorKind::NotConfigured, "reading the dashboard's address");
         let base = connection.url.trim_end_matches('/');
-        let base = Url::parse(&format!("{base}/api/agent/dobby/"))
-            .map_err(|error| wrong().caused_by(error))?;
-        // The token must not cross a network in the open.
-        let host = base.host_str().unwrap_or_default().trim_matches(['[', ']']);
-        let is_here = host == "localhost"
-            || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback());
-        if base.scheme() != "https" && !(base.scheme() == "http" && is_here) {
-            return Err(wrong());
-        }
+        let base = format!("{base}/api/agent/dobby/");
+        let base = private_address("reading the dashboard's address", &base)?;
         let access = connection.access.as_ref().map(|access| {
             Ok::<_, Error>((
                 header(access.id.expose_secret())?,

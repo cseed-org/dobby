@@ -164,6 +164,29 @@ async fn each_fault_is_named_with_its_fix() {
     assert!(line.starts_with("WARNING") && line.contains("no active officer"), "{line}");
 }
 
+/// This address reaches the simulated services, but isn't one that only this machine can use.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nothing_is_sent_to_an_address_that_run_refuses() {
+    let (_folder, services, mut config) = healthy().await;
+    let open = |path: &str| Some(format!("http://0.0.0.0:{}{path}", services.address().port()));
+    config.discord.api_url = open("");
+    config.model.base_url = open("/v1");
+    config.dashboard.url = open("");
+    config.site.url = open("");
+    config.connectors.composio_url = open("");
+    config.connectors.luma_url = open("");
+    for check in
+        [Check::Discord, Check::Model, Check::Dashboard, Check::Page, Check::Composio, Check::Luma]
+    {
+        let line = look(check, &config).await.line(check);
+        assert!(line.starts_with("BROKEN") && line.contains("must start with https://"), "{line}");
+        assert!(!line.contains("0.0.0.0"), "{line}");
+        assert!(services.received_requests().await.unwrap().is_empty(), "{line}");
+    }
+    assert!(crate::discord::connect(&config).is_err());
+}
+
 #[test]
 fn a_disk_that_fills_up_is_named_before_it_is_full() {
     let megabytes = |count: u64| Some(count * 1024 * 1024);
