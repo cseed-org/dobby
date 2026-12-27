@@ -1,6 +1,9 @@
 //! `/meeting` in a channel: who is told, when it ends, and what is refused.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod limits;
+mod notes;
+
 use dobby_app::{
     App,
     command::Answer,
@@ -14,7 +17,7 @@ use dobby_core::{
     output::Visibility,
     ports::{
         dashboard::{EventStatus, NoteTarget},
-        discord::{ChannelInfo, ChannelPlace, Destination, DiscordEvent},
+        discord::{ChannelInfo, ChannelPlace, Destination, DiscordEvent, MessageRange},
     },
 };
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
@@ -187,7 +190,9 @@ async fn only_officers_start_one_and_only_in_a_channel_that_fits() {
     test.app.set_dm_relay(None, TestApp::OFFICER).await.unwrap();
     test.discord.edit(|state| state.unreadable.insert(TestApp::CHANNEL));
     assert!(start(&test, None).await.starts_with("Dobby can't read this channel."));
-    assert!(said(&test).is_empty() && !is_open(&test).await);
+    let [(_, only)] = &said(&test)[..] else { panic!("one message: {:?}", said(&test)) };
+    assert!(only.contains("not being noted"), "{only}");
+    assert!(!is_open(&test).await);
 }
 
 #[tokio::test]
@@ -202,6 +207,9 @@ async fn nothing_is_noted_when_the_channel_could_not_be_told() {
     });
     start(&test, None).await;
     assert!(!is_open(&test).await);
+    // The announcement may be there though the send failed.
+    let [(to, only)] = &said(&test)[..] else { panic!("one message: {:?}", said(&test)) };
+    assert!(*to == Destination::Channel(HERE.id) && only.contains("not being noted"), "{only}");
     assert!(start(&test, None).await.starts_with("Dobby is noting"), "nothing is in the way");
 
     // The end counts, though nobody hears of it.
@@ -225,8 +233,62 @@ async fn one_that_ends_while_it_is_announced_never_began() {
     assert!(started.contains("ended before it began"), "{started}");
     assert!(stopped.contains("not being noted"), "{stopped}");
     let sent = said(&test);
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].1.contains("not being noted"), "{}", sent[0].1);
+    // The announcement itself, and what whoever stopped it left for a channel that may have heard of it.
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|(_, text)| text.contains("not being noted")), "{sent:?}");
     let first = test.app.services.store.meetings().announced(MeetingId::new(1), MessageId::new(5));
     assert!(!first.await.unwrap());
+}
+
+#[tokio::test]
+async fn nothing_from_before_the_announcement_is_ever_fetched() {
+    let test = world().await;
+    test.discord.edit(|state| state.posted.push(TestApp::posted(5, "an earlier secret")));
+    start(&test, None).await;
+    let first = test.discord.edit(|state| state.sent[0].at.message);
+    stop(&test).await;
+    let runner = JobRunner::new(Runner::Model, Duration::ZERO).unwrap();
+    while runner.tick(&test.app).await.unwrap() {}
+    let pages = test.discord.edit(|state| state.pages.clone());
+    assert!(pages.len() >= 2, "at the start, and for the notes");
+    for (channel, range) in pages {
+        assert_eq!(channel, HERE.id);
+        assert!(matches!(range, MessageRange::After(after) if after >= first), "{range:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_name_of_a_draft_event_is_said_only_where_officers_read() {
+    let test = world().await;
+    test.dashboard.edit(|state| state.events[0].status = EventStatus::Draft);
+    start(&test, Some("Spring mixer")).await;
+    let first = said(&test).remove(0).1;
+    assert!(first.starts_with("**Dobby is noting this meeting about an event.**"), "{first}");
+    stop(&test).await;
+    test.close_channel();
+    start(&test, Some("Spring mixer")).await;
+    let last = said(&test).pop().unwrap().1;
+    assert!(last.contains("about **Spring mixer**"), "{last}");
+}
+
+#[tokio::test]
+async fn a_channel_hears_it_when_dobby_stopped_while_it_was_told() {
+    for is_stopped in [true, false] {
+        let test = world().await;
+        // The announcement arrives, but Dobby never gets to know.
+        test.discord.edit(|state| state.hang_after = Some(0));
+        let cut = tokio::time::timeout(Duration::from_millis(200), start(&test, None)).await;
+        assert!(cut.is_err() && is_open(&test).await);
+        if is_stopped {
+            assert!(stop(&test).await.contains("not being noted"));
+        } else {
+            // The job that ends it was added together with it.
+            test.clock.advance(SignedDuration::from_hours(3));
+            work(&test).await;
+        }
+        assert!(!is_open(&test).await);
+        let (to, last) = said(&test).pop().unwrap();
+        assert_eq!(to, Destination::Channel(HERE.id));
+        assert!(last.contains("not being noted"), "{last}");
+    }
 }

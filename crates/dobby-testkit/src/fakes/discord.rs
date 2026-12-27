@@ -76,6 +76,8 @@ pub struct DiscordState {
     pub next_member_takes: Option<Duration>,
     /// Once this many members were looked up, every further lookup fails.
     pub member_lookups_left: Option<usize>,
+    /// Every page of messages that Dobby asked for.
+    pub pages: Vec<(ChannelId, MessageRange)>,
     /// Channels and threads whose history Dobby may not read.
     pub unreadable: BTreeSet<ChannelId>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
@@ -164,7 +166,11 @@ fn arrive(
     channel: ChannelId,
     message: Message,
 ) -> MessageRef {
-    let at = MessageRef { channel, message: MessageId::new(FIRST_SENT + state.sent.len() as u64) };
+    // As on Discord, a later message has a higher ID.
+    let known =
+        state.posted.iter().map(|message| message.at).chain(state.sent.iter().map(|it| it.at));
+    let last = known.map(|at| at.message.get()).max().unwrap_or(0);
+    let at = MessageRef { channel, message: MessageId::new(FIRST_SENT.max(last + 1)) };
     for file in message.files() {
         state.files.insert(address(at, file), file.bytes().to_vec());
     }
@@ -333,6 +339,7 @@ impl Discord for FakeDiscord {
         range: MessageRange,
     ) -> Result<Vec<PostedMessage>> {
         self.0.call(|state| {
+            state.pages.push((channel, range));
             if state.unreadable.contains(&channel) {
                 return Err(Error::new(ErrorKind::NotAllowed, "reading a channel's messages"));
             }
