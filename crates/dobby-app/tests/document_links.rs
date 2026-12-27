@@ -13,6 +13,7 @@ use dobby_core::{
     ErrorKind, Result,
     access::AccessLevel,
     action::ActionState,
+    ids::UserId,
     ports::{
         connectors::{ConnectionStatus, Service},
         model::ModelReply,
@@ -66,13 +67,18 @@ async fn propose(test: &TestApp, tool: &str, arguments: Value) -> Result<Propose
     test.app.propose(tool, TestApp::caller(AccessLevel::Officer), arguments).await
 }
 
+/// Approved by the asker, and by a second officer if it needs one.
 async fn confirm(test: &TestApp, proposed: Proposed) -> (ActionState, Result<ToolOutput>) {
     let action = proposed.action;
-    let actions = test.app.services.store.actions();
-    let now = test.app.now();
-    let approval =
-        actions.approve(action.id, action.nonce, TestApp::OFFICER, AccessLevel::Officer, now).await;
-    let Approval::Claimed(claimed) = approval.unwrap() else { panic!() };
+    let (actions, now) = (test.app.services.store.actions(), test.app.now());
+    let approve = async |by| {
+        actions.approve(action.id, action.nonce.clone(), by, AccessLevel::Officer, now).await
+    };
+    let mut approval = approve(TestApp::OFFICER).await.unwrap();
+    if matches!(approval, Approval::NeedsSecond) {
+        approval = approve(UserId::new(3)).await.unwrap();
+    }
+    let Approval::Claimed(claimed) = approval else { panic!() };
     test.app.execute(claimed).await
 }
 

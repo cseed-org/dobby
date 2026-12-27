@@ -40,7 +40,7 @@ questions about them, keeps track of tasks and events, and turns meetings into s
 | Requests | Send purchase and design requests by DM, with receipts and status updates |
 | Onboarding | One DM with a checklist and links for each new officer |
 | Calendar | `/events` shows meetings, events and programs of a day or period; changes after you confirm, with guests by first name; `/email` saves the address for your invitations |
-| Notion, Drive and Luma | Find and use the club's pages, files and events |
+| Notion, Drive and Luma | Find and use the club's pages, files and events. A second officer approves sharing a file outside the officers, and the trash |
 | Instagram and LinkedIn | Posts, once you confirm and a second officer approves; an Instagram DM relay, off by default |
 
 Dobby asks before it posts in public or changes a date, venue, owner or money. Nobody can use it to send DMs to other people.

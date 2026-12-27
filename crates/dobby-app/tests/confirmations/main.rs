@@ -4,6 +4,7 @@
 mod edits;
 mod readers;
 mod rejected;
+mod sometimes;
 
 use async_trait::async_trait;
 use dobby_app::{
@@ -40,7 +41,8 @@ const ASKER: UserId = TestApp::OFFICER;
 const SECOND: UserId = UserId::new(3);
 const APPROVALS: ChannelId = ChannelId::new(70);
 
-/// Posts a text, alone (`note`) or with a second officer (`post`). Notes what it posted.
+/// Posts a text, alone (`note`), with a second officer (`post`), or with one only for the text "outside"
+/// (`sometimes`). Notes what it posted.
 #[derive(Clone, Default)]
 struct Posts(Arc<Mutex<Vec<String>>>);
 
@@ -56,7 +58,8 @@ impl Feature for Posts {
             effect: Effect::Write(rule, Box::new(self.clone())),
         };
         let two = ApprovalRule::RequesterAndSecond(AccessLevel::Officer);
-        vec![tool("note", ApprovalRule::Requester), tool("post", two)]
+        let one = ApprovalRule::Requester;
+        vec![tool("note", one), tool("post", two), tool("sometimes", one)]
     }
 }
 
@@ -81,6 +84,10 @@ impl WriteTool for Posts {
 
     fn target(&self, _: &Value) -> Result<String> {
         Ok("synthetic".into())
+    }
+
+    fn needs_second(&self, parameters: &Value) -> bool {
+        parameters["text"] == "outside"
     }
 
     fn fields(&self, parameters: &Value) -> Option<Vec<Field>> {

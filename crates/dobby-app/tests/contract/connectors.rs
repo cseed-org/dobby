@@ -272,6 +272,7 @@ async fn every_action_goes_to_its_service_by_name_and_version() {
         (Service::Notion, "notion", "20261211_00", "NOTION_APPEND_TEXT_BLOCKS"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_FIND_FILE"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_GET_FILE_METADATA"),
+        (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_LIST_PERMISSIONS"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_CREATE_FOLDER"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_MOVE_FILE"),
         (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_TRASH_FILE"),
