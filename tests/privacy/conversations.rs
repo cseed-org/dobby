@@ -28,16 +28,25 @@ fn a_deleted_or_edited_question_is_not_used_again() {
     let sent = sent_since(&club, 2);
     assert!(sent.contains("surprise party") && sent.contains("balloons"), "it knows both so far");
 
-    club.discord.delete(channel, &[first]);
     club.discord.edit(second, &format!("<@{}> we need lemonade", SimulatedDiscord::DOBBY));
     let before = club.model.requests().len();
     club.will_say("At six.");
     club.ask(sam, channel, "when do we start?");
     let sent = sent_since(&club, before);
-    for gone in ["surprise party", "balloons", "chocolate"] {
-        assert!(!sent.contains(gone), "{gone} was sent: {sent}");
+    assert!(sent.contains("surprise party") && sent.contains("balloons"), "nobody changed these");
+    for gone in ["chocolate", "likes cake", "lemonade"] {
+        assert!(!sent.contains(gone), "{gone} was sent after the edit: {sent}");
     }
-    assert!(sent.contains("lemonade"), "the question as it is now");
+
+    // The answer about the start was made from this message too.
+    club.discord.delete(channel, &[first]);
+    let before = club.model.requests().len();
+    club.will_say("Everyone.");
+    club.ask(sam, channel, "who is invited?");
+    let sent = sent_since(&club, before);
+    for gone in ["surprise party", "balloons", "chocolate", "At six"] {
+        assert!(!sent.contains(gone), "{gone} was sent after the deletion: {sent}");
+    }
     club.end();
 }
 
