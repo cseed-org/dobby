@@ -9,6 +9,7 @@ use dobby_core::{
     },
     visibility::VisibleChannels,
 };
+use jiff::Timestamp;
 
 /// Every call says that it is not built.
 pub struct NotBuilt;
@@ -42,6 +43,9 @@ impl Discord for NotBuilt {
         Err(DISCORD)
     }
     async fn channels(&self) -> Result<Vec<ChannelInfo>> {
+        Err(DISCORD)
+    }
+    async fn threads(&self, _: ChannelId, _: Timestamp) -> Result<Vec<ChannelPlace>> {
         Err(DISCORD)
     }
     async fn roles(&self) -> Result<Vec<RoleInfo>> {

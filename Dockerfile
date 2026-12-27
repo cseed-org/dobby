@@ -7,7 +7,7 @@ COPY . .
 ENV RUSTUP_TOOLCHAIN=1.100.0
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked --bin dobby --bin dobby-transcribe \
+    cargo build --release --locked -p dobby -p dobby-transcribe \
     && mkdir -p /out/data \
     && cp target/release/dobby target/release/dobby-transcribe /out/
 

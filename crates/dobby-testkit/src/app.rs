@@ -61,7 +61,7 @@ impl TestApp {
             connectors: connectors.clone(),
             transcriber: Arc::new(transcriber.clone()),
         };
-        let app = Arc::new(App { services, registry: Registry::new(features).unwrap() });
+        let app = Arc::new(App::new(services, Registry::new(features).unwrap()));
         Self { app, clock, discord, model, dashboard, connectors, transcriber, _folder: folder }
     }
 
