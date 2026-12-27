@@ -115,9 +115,25 @@ impl DiscordState {
     }
 }
 
+/// One message that Dobby sent.
+fn arrive(
+    state: &mut DiscordState,
+    to: Destination,
+    channel: ChannelId,
+    message: Message,
+) -> MessageRef {
+    let at = MessageRef { channel, message: MessageId::new(FIRST_SENT + state.sent.len() as u64) };
+    for file in message.files() {
+        state.files.insert(address(at, file), file.bytes().to_vec());
+    }
+    state.sent.push(SentMessage { to, at, message, edits: 0 });
+    at
+}
+
 #[async_trait]
 impl Discord for FakeDiscord {
     async fn send(&self, to: Destination, message: &Message) -> Result<MessageRef> {
+        let mut parts = message.split().into_iter();
         let sent = self.0.call(|state| {
             if let Some(kind) = state.fail_next_send.take() {
                 return Err(Error::new(kind, "a fake that was told to fail"));
@@ -130,22 +146,19 @@ impl Discord for FakeDiscord {
                 Destination::Person(person) => ChannelId::new(person.get()),
                 Destination::Channel(channel) => channel,
             };
-            let mut last = MessageRef { channel, message: MessageId::new(0) };
-            for message in message.split() {
-                last.message = MessageId::new(FIRST_SENT + state.sent.len() as u64);
-                for file in message.files() {
-                    state.files.insert(address(last, file), file.bytes().to_vec());
-                }
-                state.sent.push(SentMessage { to, at: last, message, edits: 0 });
-            }
+            let nothing = MessageRef { channel, message: MessageId::new(0) };
+            let last = parts.next().map_or(nothing, |part| arrive(state, to, channel, part));
             let hangs = state.hang_after == Some(0);
             state.hang_after = state.hang_after.and_then(|left| left.checked_sub(1));
             Ok((last, hangs))
         });
-        match sent? {
-            (_, true) => std::future::pending().await,
-            (last, false) => Ok(last),
+        let (mut last, hangs) = sent?;
+        for part in parts {
+            // Each part is a request of its own, so other messages can arrive in between.
+            tokio::task::yield_now().await;
+            last = self.edit(|state| arrive(state, to, last.channel, part));
         }
+        if hangs { std::future::pending().await } else { Ok(last) }
     }
 
     async fn edit(&self, at: MessageRef, message: &Message) -> Result<()> {

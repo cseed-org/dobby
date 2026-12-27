@@ -25,8 +25,8 @@ use jiff::SignedDuration;
 use serde_json::Value;
 
 /// Where cards go that a second person has to approve. While it is unset, they stay in the channel
-/// where someone asked.
-pub const APPROVALS_CHANNEL: Setting<ChannelId> = Setting::new("approvals_channel");
+/// where someone asked. Change it with [`App::set_approvals_channel`].
+pub const APPROVALS_CHANNEL: Setting<Option<ChannelId>> = Setting::new("approvals_channel");
 
 const NAME: &str = "confirmations";
 const APPROVE: &str = "approve";
@@ -88,20 +88,36 @@ impl App {
         let to = card_place(self, tool, caller).await?;
         let proposed = self.propose_with(tool, caller, arguments, files).await?;
         let sent = send_card(self, &proposed.action, proposed.card, to, caller).await?;
-        let text = match caller.guild {
-            Some(_) if to == Destination::Person(caller.user) => "I sent you a DM to confirm it.",
-            Some(_) if sent.channel != caller.channel => "Confirm it on the card I posted.",
-            _ => "Check the card above. Nothing happens until you approve it.",
-        };
-        let answer = Message::new(text);
-        Ok(match caller.guild {
-            Some(guild)
-                if sent.channel != caller.channel && to != Destination::Person(caller.user) =>
-            {
-                answer.link(link(guild, sent)?)
+        Ok(match (to, caller.guild) {
+            (Destination::Person(_), Some(_)) => Message::new("I sent you a DM to confirm it."),
+            (Destination::Channel(channel), guild) if channel != caller.channel => {
+                let answer = Message::new(format!("Confirm it on the card in <#{channel}>."));
+                // A DM has no server to link to.
+                match guild {
+                    Some(guild) => answer.link(link(guild, sent)?),
+                    None => answer,
+                }
             }
-            _ => answer,
+            _ => Message::new("Check the card above. Nothing happens until you approve it."),
         })
+    }
+
+    /// Chooses where cards go that a second person has to approve, or with `None` the channel where
+    /// someone asked. Refuses a channel that others than officers can read, because cards show drafts.
+    /// The caller checks that `by` is an admin.
+    pub async fn set_approvals_channel(
+        &self,
+        channel: Option<ChannelId>,
+        by: UserId,
+    ) -> Result<()> {
+        if let Some(channel) = channel
+            && !self.only_officers_see(channel).await?
+        {
+            return Err(Error::new(ErrorKind::NotAllowed, "choosing the approvals channel").told(
+                "Not everyone who can read that channel is an officer. Choose one for officers only.",
+            ));
+        }
+        self.services.store.settings().set(&APPROVALS_CHANNEL, &channel, Some(by), self.now()).await
     }
 }
 
@@ -115,7 +131,7 @@ async fn card_place(app: &App, tool: &str, caller: Caller) -> Result<Destination
     let Effect::Write(ApprovalRule::RequesterAndSecond(_), _) = &spec.effect else {
         return Ok(Destination::Person(caller.user));
     };
-    let channel = match app.services.store.settings().get(&APPROVALS_CHANNEL).await? {
+    let channel = match app.services.store.settings().get(&APPROVALS_CHANNEL).await?.flatten() {
         Some(channel) => channel,
         None if caller.guild.is_some() => caller.channel,
         None => {
@@ -147,7 +163,13 @@ async fn send_card(
     let actions = app.services.store.actions();
     let send = async {
         let stored = actions.pending(action.id, action.nonce.clone(), app.now()).await?;
-        let card = content.apart().append(waiting(app, &stored, &action.nonce)?);
+        // The number shows which content the buttons belong to.
+        let card = Message::new(number(action.id)).append(content).apart().append(waiting(
+            app,
+            &stored,
+            &action.nonce,
+        )?);
+        let _alone = app.sending_card.lock().await;
         let sent = match to {
             Destination::Person(_) => app.send_dm(caller, &card).await?,
             Destination::Channel(_) => app.services.discord.send(to, &card).await?,
@@ -169,6 +191,10 @@ async fn withdraw(app: &App, id: ActionId, nonce: Nonce, requester: UserId) -> R
     actions.told(id, app.now()).await
 }
 
+fn number(id: ActionId) -> String {
+    format!("**Request {id}**\n")
+}
+
 /// The last message of a card that can still be approved.
 fn waiting(app: &App, action: &ActionRecord, nonce: &Nonce) -> Result<Message> {
     let requester = action.requester;
@@ -186,7 +212,8 @@ fn waiting(app: &App, action: &ActionRecord, nonce: &Nonce) -> Result<Message> {
         let id = ButtonId::new(NAME, name, &format!("{}:{}", action.id, nonce.as_str()))?;
         Ok::<_, Error>(Button::new(id, label, style))
     };
-    let mut message = Message::new(text)
+    let mut message = Message::new(number(action.id))
+        .then(text)
         .then(format!("\nThis card works until <t:{ends}:f>."))
         .button(button(APPROVE, "Approve", ButtonStyle::Success)?);
     if fields(app, action)?.is_some() {
@@ -353,12 +380,19 @@ async fn show_end(
     }
 }
 
+/// Whether the card is in the requester's DMs.
+fn is_in_dm(action: &ActionRecord) -> bool {
+    action.approval == ApprovalRule::Requester
+}
+
 /// Someone whose DMs are closed is not told.
 async fn tell_requester(app: &App, action: &ActionRecord, state: ActionState) -> Result<()> {
     let news = Message::new("About what you asked me to do: ").append(ended(state));
     let news = match action.card {
-        Some(card) => news.then(format!("\nThe card is in <#{}>.", card.channel)),
-        None => news,
+        Some(card) if !is_in_dm(action) => {
+            news.then(format!("\nThe card is in <#{}>.", card.channel))
+        }
+        _ => news,
     };
     match app.services.discord.send(Destination::Person(action.requester), &news).await {
         Err(error) if error.kind() == ErrorKind::Unreachable => Ok(()),
@@ -386,14 +420,18 @@ impl JobHandler for TellEnded {
 }
 
 async fn tell_end(app: &App, action: &ActionRecord) -> Result<()> {
+    // A card in their DMs tells them itself.
+    let mut is_told = false;
     if let Some(card) = action.card {
         match app.services.discord.edit(card, &ended(action.state)).await {
             // The card was deleted, or Dobby can't see it any more.
             Err(error) if error.kind().may_pass() => return Err(error),
-            _ => {}
+            shown => is_told = shown.is_ok() && is_in_dm(action),
         }
     }
-    tell_requester(app, action, action.state).await?;
+    if !is_told {
+        tell_requester(app, action, action.state).await?;
+    }
     app.services.store.actions().told(action.id, app.now()).await
 }
 

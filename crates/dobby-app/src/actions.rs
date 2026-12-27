@@ -22,6 +22,7 @@ const CARD_LIFETIME: SignedDuration = SignedDuration::from_hours(24);
 /// A write that takes longer may or may not have happened.
 const TIME_LIMIT: Duration = Duration::from_secs(2 * 60);
 const EXECUTING: &str = "executing an action";
+const FILES_GONE: &str = "The files on the card can't be read any more. Ask me again.";
 const UNSURE: &str = ErrorKind::Unsure.user_text();
 
 /// A stored action and the card that shows it.
@@ -60,6 +61,8 @@ impl App {
         }
         let call = ToolCall { caller, arguments: Hidden(arguments), files };
         let Proposal { parameters: Hidden(parameters), card } = handler.prepare(self, call).await?;
+        let files = u32::try_from(card.files().len())
+            .map_err(|error| refuse(ErrorKind::InvalidInput).caused_by(error))?;
         let now = self.now();
         let action = NewAction {
             requester: caller.user,
@@ -67,6 +70,7 @@ impl App {
             target: handler.target(&parameters)?,
             parameters: Parameters::new(&parameters),
             approval: *approval,
+            files,
             expires_at: now + CARD_LIFETIME,
         };
         let action = self.services.store.actions().propose(action, now).await?;
@@ -104,11 +108,21 @@ impl App {
         }
     }
 
-    /// Read afresh, because the addresses of files in Discord work only for a day or so.
+    /// All the files that the card showed, or an error. Read afresh, because the addresses of files in
+    /// Discord work only for a day or so.
     pub(crate) async fn files_on_card(&self, action: &ActionRecord) -> Result<Vec<Attachment>> {
-        let Some(card) = action.card else { return Ok(vec![]) };
-        let card = self.services.discord.message(card).await?;
-        Ok(card.map(|card| card.attachments).unwrap_or_default())
+        if action.files == 0 {
+            return Ok(vec![]);
+        }
+        let card = match action.card {
+            Some(card) => self.services.discord.message(card).await?,
+            None => None,
+        };
+        let files = card.map(|card| card.attachments).unwrap_or_default();
+        if u32::try_from(files.len()) != Ok(action.files) {
+            return Err(Error::new(ErrorKind::NotFound, "reading a card's files").told(FILES_GONE));
+        }
+        Ok(files)
     }
 
     async fn run_approved(&self, claimed: &ClaimedAction) -> Result<ToolOutput> {
@@ -131,10 +145,11 @@ impl App {
         if handler.target(&parameters).map_err(unreadable)? != action.target {
             return Err(refuse(ErrorKind::NotAllowed));
         }
-        let files = self.files_on_card(action).await.unwrap_or_else(|error| {
-            tracing::warn!(action = %action.id, %error, "a card's files could not be read");
-            vec![]
-        });
+        // Without them it would do something else than the card showed.
+        let files = self
+            .files_on_card(action)
+            .await
+            .map_err(|error| refuse(ErrorKind::InvalidInput).told(FILES_GONE).caused_by(error))?;
         let call = ApprovedCall {
             action: action.id,
             key: action.key.clone(),

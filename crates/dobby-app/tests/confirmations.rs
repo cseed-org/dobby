@@ -260,7 +260,10 @@ async fn cards_for_two_go_to_the_approvals_channel_if_the_asker_sees_it() {
     let app = &test.test.app;
     let set = async |channel| {
         let settings = app.services.store.settings();
-        settings.set(&confirmations::APPROVALS_CHANNEL, &channel, None, app.now()).await.unwrap();
+        settings
+            .set(&confirmations::APPROVALS_CHANNEL, &Some(channel), None, app.now())
+            .await
+            .unwrap();
     };
     let dm = TestApp::caller(AccessLevel::Officer);
     let ask = |caller| app.ask_approval("post", caller, json!({"text": "hello"}), vec![]);
@@ -276,6 +279,59 @@ async fn cards_for_two_go_to_the_approvals_channel_if_the_asker_sees_it() {
     let answer = ask(Test::in_server()).await.unwrap();
     assert!(answer.text().contains("Open the card"), "{}", answer.text());
     assert_eq!(test.card().to, Destination::Channel(APPROVALS));
+    // From a DM there is no server to link to, but they learn where the card is.
+    let answer = ask(dm).await.unwrap();
+    assert!(answer.text().contains(&format!("<#{APPROVALS}>")), "{}", answer.text());
+    assert_eq!(test.card().to, Destination::Channel(APPROVALS));
+}
+
+#[tokio::test]
+async fn only_a_channel_for_officers_can_be_chosen_for_approvals() {
+    let test = Test::new().await;
+    let app = &test.test.app;
+    let chosen = async || {
+        app.services.store.settings().get(&confirmations::APPROVALS_CHANNEL).await.unwrap()
+    };
+    let see = |person| {
+        let place = Place::Channel;
+        let access = ChannelAccess { view_channel: true, read_message_history: true, place };
+        test.test.discord.edit(|state| state.access.insert((person, APPROVALS), access));
+    };
+    see(ASKER);
+    see(TestApp::STRANGER);
+    let refused = app.set_approvals_channel(Some(APPROVALS), ASKER).await.unwrap_err();
+    assert!(refused.user_text().contains("officers only"), "{}", refused.user_text());
+    assert_eq!(chosen().await, None);
+    test.test.discord.edit(|state| state.access.remove(&(TestApp::STRANGER, APPROVALS)));
+    app.set_approvals_channel(Some(APPROVALS), ASKER).await.unwrap();
+    assert_eq!(chosen().await, Some(Some(APPROVALS)));
+    test.ask("post", "hello").await;
+    assert_eq!(test.card().to, Destination::Channel(APPROVALS));
+    app.set_approvals_channel(None, ASKER).await.unwrap();
+    test.ask("post", "hello").await;
+    assert_eq!(test.card().to, Destination::Channel(TestApp::CHANNEL));
+}
+
+#[tokio::test]
+async fn two_cards_at_once_do_not_mix_and_say_what_they_are_for() {
+    let test = Test::new().await;
+    let app = &test.test.app;
+    let ask = |user, word: &str| {
+        let caller = Caller { user, ..Test::in_server() };
+        app.ask_approval("post", caller, json!({"text": word.repeat(1500)}), vec![])
+    };
+    let (sam, kim) = tokio::join!(ask(ASKER, "helo "), ask(SECOND, "hiya "));
+    assert!(sam.is_ok() && kim.is_ok());
+    let texts: Vec<_> = test.sent().iter().map(|sent| sent.message.text()).collect();
+    let end = texts.iter().position(|text| text.contains("Shall I?")).unwrap() + 1;
+    for card in [&texts[..end], &texts[end..]] {
+        let (first, last) = (&card[0], &card[card.len() - 1]);
+        let number = first.lines().next().unwrap();
+        assert!(number.starts_with("**Request ") && last.starts_with(number), "{first} {last}");
+        assert!(card.len() > 3 && last.contains("Shall I?"));
+        let has = |word: &str| card.iter().any(|text| text.contains(word));
+        assert_ne!(has("helo"), has("hiya"), "one card's content");
+    }
 }
 
 #[tokio::test]
@@ -372,9 +428,10 @@ async fn an_action_that_a_restart_cut_off_is_told_as_unknown() {
     let (id, now, level) = (ActionId::new(1), test.test.app.now(), AccessLevel::Officer);
     actions.approve(id, nonce, ASKER, level, now).await.unwrap();
     actions.recover(now).await.unwrap();
+    let dms = test.dms(ASKER).len();
     test.later(2).await;
     assert!(test.text(&card).contains("can't tell whether"));
-    assert!(test.dms(ASKER).last().unwrap().contains("can't tell whether"));
+    assert_eq!(test.dms(ASKER).len(), dms, "the card in their DMs says it already");
 }
 
 #[tokio::test]
@@ -466,7 +523,7 @@ async fn the_picture_on_the_card_is_the_one_that_is_posted_also_after_an_edit() 
 }
 
 #[tokio::test]
-async fn a_picture_that_is_gone_or_cannot_be_read_is_not_made_up() {
+async fn without_the_picture_on_the_card_nothing_is_posted() {
     for is_deleted in [true, false] {
         let test = Test::new().await;
         test.ask_with_picture("hello").await;
@@ -485,9 +542,23 @@ async fn a_picture_that_is_gone_or_cannot_be_read_is_not_made_up() {
         let actions = app.services.store.actions();
         let approved = actions.approve(ActionId::new(1), nonce, SECOND, level, app.now()).await;
         let dobby_store::Approval::Claimed(claimed) = approved.unwrap() else { panic!() };
-        app.execute(claimed).await.1.unwrap();
-        assert_eq!(*test.posts.0.lock().unwrap(), ["hello"], "the tool sees that there is none");
+        let (state, result) = app.execute(claimed).await;
+        assert_eq!(state, ActionState::Failed);
+        assert!(result.unwrap_err().user_text().contains("files on the card"));
+        assert!(test.posts.0.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn an_edit_never_loses_the_picture() {
+    let test = Test::new().await;
+    test.ask_with_picture("helo").await;
+    let old = test.card();
+    test.test.discord.edit(|state| state.fail_next_read = Some(ErrorKind::Unavailable));
+    test.edit(&old, "hello").await.private();
+    assert_eq!(test.card().at, old.at, "there is no new card, and the old one still works");
+    assert!(test.edit(&old, "hello").await.card().contains("new card"));
+    assert_eq!(test.card().message.files()[0].bytes(), b"a picture");
 }
 
 #[tokio::test]
