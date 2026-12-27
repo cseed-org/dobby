@@ -19,7 +19,7 @@ In the container, everything is in the `data` volume, at `/data`:
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
 | `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
-| `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page |
+| `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page, and the public key that checks the dashboard's sign-in codes |
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |
 
@@ -39,8 +39,9 @@ was off run, except those that must not happen twice, such as sending a reminder
 | --- | --- |
 | Channels Dobby remembers | None. An admin turns on each one |
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
-| Weekly digest: channel and time | **To fill in**. It uses only channels that everyone who can see the digest's channel can also see |
+| Weekly digest: channel, day and time | Off. It uses only channels that everyone who can see the digest's channel can also see |
 | Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |
+| Where Dobby says that something for an event is late | Nowhere |
 | Instagram DM relay | Off |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 

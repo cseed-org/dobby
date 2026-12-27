@@ -75,7 +75,8 @@ pub struct ModelConfig {
 pub struct DashboardConfig {
     /// Where officers open it, for example `https://dashboard.example.org`.
     pub url: Option<String>,
-    /// Checks the codes with which the dashboard signs officers in to Dobby's page. Not a secret.
+    /// The public half of the key (Ed25519) with which the dashboard signs its sign-in codes for
+    /// Dobby's page. It only checks codes and can't make one, so it is not a secret.
     pub sign_in_key: Option<String>,
 }
 
@@ -255,6 +256,23 @@ mod tests {
         let config = Config::parse("[discord]\nguild_id = \"42\"\n").unwrap();
         assert_eq!(config.discord.guild_id, Some(GuildId::new(42)));
         assert_eq!(config.database(), Path::new("/data").join("dobby.sqlite3"));
+    }
+
+    #[test]
+    fn a_secret_without_a_variable_is_looked_for_in_the_data_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = Config { data_dir: folder.path().to_owned(), ..Config::default() };
+        std::fs::create_dir(folder.path().join("secrets")).unwrap();
+        for (name, _, file) in SECRET_FILES {
+            let path = folder.path().join("secrets").join(file);
+            assert_eq!(config.secret_file(name), Some(path.clone()));
+            std::fs::write(path, name).unwrap();
+        }
+        assert_eq!(config.secret_file("OTHER_FILE"), None);
+        let secrets = Secrets::read(|name| config.secret_file(name)).unwrap();
+        for (name, ..) in SECRET_FILES {
+            assert_eq!(secrets.get(name).unwrap().expose_secret(), name);
+        }
     }
 
     #[test]

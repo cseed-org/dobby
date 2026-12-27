@@ -128,7 +128,8 @@ impl EventListener for Memory {
             DiscordEvent::Edited(message) => format!("edited: {}", message.content.expose()),
             DiscordEvent::Deleted { messages, .. } => format!("deleted: {}", messages.len()),
             DiscordEvent::ChannelDeleted { .. } => "channel deleted".into(),
-            DiscordEvent::Posted(_) | DiscordEvent::Reconnected => "other".into(),
+            DiscordEvent::Posted(_) => "posted".into(),
+            DiscordEvent::Reconnected => "compare".into(),
         });
         Ok(())
     }
@@ -172,4 +173,134 @@ async fn a_change_that_a_listener_missed_is_heard_again() {
         runner.tick(&test.app).await.unwrap();
         assert!(heard().is_empty());
     }
+}
+
+/// Fails at the first edit, and handles the next only when a deletion was heard or a second passed.
+#[derive(Clone, Default)]
+struct SlowMemory(Arc<Mutex<(Vec<&'static str>, bool)>>, Arc<tokio::sync::Notify>);
+
+impl Feature for SlowMemory {
+    fn name(&self) -> &'static str {
+        "memory"
+    }
+
+    fn listener(&self) -> Option<Box<dyn EventListener>> {
+        Some(Box::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl EventListener for SlowMemory {
+    async fn hear(&self, _: &App, event: &DiscordEvent) -> Result<()> {
+        match event {
+            DiscordEvent::Edited(_) => {
+                if !std::mem::replace(&mut self.0.lock().unwrap().1, true) {
+                    return Err(ErrorKind::Internal.into());
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(1), self.1.notified()).await;
+                self.0.lock().unwrap().0.push("stored the edited text");
+            }
+            DiscordEvent::Deleted { .. } => {
+                self.0.lock().unwrap().0.push("removed the message");
+                self.1.notify_one();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_retry_does_not_overlap_a_newer_event() {
+    let memory = SlowMemory::default();
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    let posted = TestApp::posted(1, "text");
+    test.discord.edit(|state| state.posted.push(posted.clone()));
+    let at = posted.at;
+    test.app.receive(DiscordEvent::Edited(posted)).await;
+    test.clock.advance(SignedDuration::from_mins(1));
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let newer = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let deleted = DiscordEvent::Deleted { channel: at.channel, messages: vec![at.message] };
+        test.app.receive(deleted).await;
+    };
+    let (ticked, ()) = tokio::join!(runner.tick(&test.app), newer);
+    ticked.unwrap();
+    assert_eq!(memory.0.lock().unwrap().0, ["stored the edited text", "removed the message"]);
+    let later = test.app.now() + SignedDuration::from_hours(9);
+    assert_eq!(test.app.services.store.changes().retry(later).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_round_of_retries_ends_at_the_first_failure() {
+    let memory = Memory::default();
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    let messages = (1..=3).map(MessageId::new).collect();
+    memory.0.lock().unwrap().1 = 2;
+    test.app.receive(DiscordEvent::Deleted { channel: TestApp::CHANNEL, messages }).await;
+    test.clock.advance(SignedDuration::from_mins(1));
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    runner.tick(&test.app).await.unwrap();
+    assert!(memory.0.lock().unwrap().0.is_empty(), "the others wait for the next round");
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(memory.0.lock().unwrap().0.len(), 2);
+    test.clock.advance(SignedDuration::from_mins(1));
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(memory.0.lock().unwrap().0.len(), 3);
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_stored_is_tried_again_and_then_compared() {
+    let memory = Memory::default();
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    let heard = || std::mem::take(&mut memory.0.lock().unwrap().0);
+    let deleted =
+        || DiscordEvent::Deleted { channel: TestApp::CHANNEL, messages: vec![MessageId::new(1)] };
+    let store = &test.app.services.store;
+    // The pauses between the tries pass at once.
+    tokio::time::pause();
+
+    // The disk is full for a moment: the change is listed after all, and so it is heard later.
+    store.fail_writes(2);
+    memory.0.lock().unwrap().1 = 1;
+    test.app.receive(deleted()).await;
+    test.clock.advance(SignedDuration::from_mins(1));
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(heard(), ["deleted: 1"]);
+
+    // It stays full: listed nowhere, so everything is compared, again until that works.
+    store.fail_writes(3);
+    memory.0.lock().unwrap().1 = 2;
+    test.app.receive(deleted()).await;
+    runner.tick(&test.app).await.unwrap();
+    test.clock.advance(SignedDuration::from_mins(1));
+    runner.tick(&test.app).await.unwrap();
+    assert!(heard().is_empty());
+    for expected in [&["compare"][..], &[]] {
+        test.clock.advance(SignedDuration::from_mins(1));
+        runner.tick(&test.app).await.unwrap();
+        assert_eq!(heard(), expected);
+    }
+
+    // Heard at once although it was not listed: nothing is left to do.
+    store.fail_writes(3);
+    test.app.receive(deleted()).await;
+    assert_eq!(heard(), ["deleted: 1"]);
+    test.clock.advance(SignedDuration::from_mins(1));
+    runner.tick(&test.app).await.unwrap();
+    assert!(heard().is_empty());
+}
+
+#[tokio::test]
+async fn a_reconnection_that_a_listener_missed_is_heard_again() {
+    let memory = Memory::default();
+    let test = TestApp::new(&[Box::new(memory.clone())]).await;
+    memory.0.lock().unwrap().1 = 1;
+    test.app.receive(DiscordEvent::Reconnected).await;
+    test.clock.advance(SignedDuration::from_mins(1));
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    runner.tick(&test.app).await.unwrap();
+    assert_eq!(memory.0.lock().unwrap().0, ["compare"]);
 }
