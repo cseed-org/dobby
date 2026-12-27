@@ -233,7 +233,8 @@ async fn create(app: &App, me: UserId, place: Option<ChannelPlace>, new: New) ->
     };
     let owner = new.owner.map_or(me, |id| UserId::new(id.get()));
     let (by, meeting, sources) = (me, None, vec![]);
-    let task = NewTask { title, by, owner, due: Some(due), event, place, meeting, sources };
+    let (due, remembered_since) = (Some(due), None);
+    let task = NewTask { title, by, owner, due, event, place, meeting, sources, remembered_since };
     propose::add(app, task).await?;
     let list = app.services.store.tasks().list(me, app.now()).await?;
     let made = if owner == me { list.own } else { list.proposed };

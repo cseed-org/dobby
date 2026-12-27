@@ -259,24 +259,30 @@ async fn unheard(app: &App, person: UserId) -> Result<&'static str> {
     Ok(if by_dm { "" } else { "; Dobby can't DM them" })
 }
 
-/// Tasks whose owner is no officer any more. Only an admin can delete them, and nothing else shows
-/// their numbers.
+async fn has_left(app: &App, known: &mut BTreeMap<UserId, bool>, person: UserId) -> bool {
+    match known.entry(person) {
+        Entry::Occupied(known) => *known.get(),
+        Entry::Vacant(new) => {
+            let level = app.access_level(person, None).await;
+            if let Err(error) = &level {
+                tracing::warn!(%error, "whether a task was left behind is not known");
+            }
+            *new.insert(level.is_ok_and(|level| level < ACCESS))
+        }
+    }
+}
+
+/// Tasks of people who are no officers any more. Only an admin can delete them, and nothing else shows
+/// their numbers. One that waits for an answer is still in its proposer's list, unless they left too.
 pub(super) async fn left_behind(app: &App) -> Result<String> {
     let mut left = BTreeMap::new();
     let (mut lines, mut all) = (vec![], 0);
     let (mut names, today) = (Names::or("someone"), today(app).await?);
-    for task in app.services.store.tasks().accepted().await? {
-        let is_left = match left.entry(task.owner) {
-            Entry::Occupied(known) => *known.get(),
-            Entry::Vacant(new) => {
-                let level = app.access_level(task.owner, None).await;
-                if let Err(error) = &level {
-                    tracing::warn!(%error, "whether a task was left behind is not known");
-                }
-                *new.insert(level.is_ok_and(|level| level < ACCESS))
-            }
-        };
-        if !is_left {
+    for task in app.services.store.tasks().open().await? {
+        let is_offered = task.state == TaskState::Offered;
+        if !has_left(app, &mut left, task.owner).await
+            || is_offered && !has_left(app, &mut left, task.by).await
+        {
             continue;
         }
         all += 1;
@@ -291,7 +297,7 @@ pub(super) async fn left_behind(app: &App) -> Result<String> {
     let more = all - lines.len();
     let more = if more > 0 { format!("\nand {more} more") } else { String::new() };
     Ok(format!(
-        "\n\n**Left behind**: their owner is no officer any more. `/task remove` deletes them.{}{more}",
+        "\n\n**Left behind** by people who are no officers any more. `/task remove` deletes them.{}{more}",
         lines.concat()
     ))
 }

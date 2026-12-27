@@ -26,6 +26,7 @@ async fn add(store: &Store, title: &str, due: &str, channel: Option<u64>) -> Tas
         place: channel.map(|id| ChannelPlace { id: ChannelId::new(id), parent: None }),
         meeting: None,
         sources: vec![(MessageId::new(due.len() as u64 + channel.unwrap_or(0)), vec![0])],
+        remembered_since: None,
     };
     store.tasks().add(new, day("2026-12-20"), at(0)).await.unwrap().unwrap()
 }

@@ -347,6 +347,15 @@ async fn an_admin_can_delete_what_someone_left_behind() {
     assert!(remove(SAM).await.starts_with("You have no task with that number"));
     assert_eq!(remove(ADA).await, "Task #1 **Book the room** is deleted.");
     assert!(!list(ADA).await.contains("Left behind"));
+
+    // One that waits for an answer is in its proposer's list, until both have left.
+    roles(ROBIN, &[TestApp::OFFICER_ROLE]);
+    world.propose(SAM, ROBIN, "Order pizza", "Jan 9").await;
+    roles(ROBIN, &[]);
+    assert!(!list(ADA).await.contains("Left behind"));
+    roles(SAM, &[]);
+    assert!(list(ADA).await.ends_with("\n- #1 **Order pizza**, due Sat, Jan 9, 2027 (Robin)"));
+    assert_eq!(remove(ADA).await, "Task #1 **Order pizza** is deleted.");
 }
 
 #[tokio::test]
@@ -528,6 +537,7 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
         meeting,
         organizer: SAM,
         place: Some(ChannelPlace { id: TestApp::CHANNEL, parent: None }),
+        remembered_since: None,
         tasks: vec![
             noted("Book the room", Some(ROBIN)),
             noted("Order pizza", None),
@@ -543,6 +553,10 @@ async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
         let unknown = propose_from_notes(&world.app, MeetingTasks { place, ..found() }).await;
         assert_eq!(unknown.unwrap_err().kind(), ErrorKind::InvalidInput);
     }
+    // Turned off while the notes were being made.
+    let forgotten = MeetingTasks { remembered_since: Some(world.app.now()), ..found() };
+    let outcomes = propose_from_notes(&world.app, forgotten).await.unwrap();
+    assert!(matches!(outcomes[0], Outcome::Refused(why) if why.contains("doesn't remember")));
     world.test.discord.fail_next(ErrorKind::Unavailable);
     assert!(propose_from_notes(&world.app, found()).await.is_err());
     let outcomes = propose_from_notes(&world.app, found()).await.unwrap();

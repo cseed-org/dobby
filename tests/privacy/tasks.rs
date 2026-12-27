@@ -73,6 +73,7 @@ async fn a_task_reaches_its_owner_and_no_one_else() {
         meeting: meeting.await.unwrap(),
         organizer,
         place: Some(ChannelPlace { id: SECRET, parent: Some(SECRET) }),
+        remembered_since: None,
         tasks: vec![noted("zanzibar", organizer), noted("quokka", TestApp::STRANGER)],
     };
     let outcomes = propose_from_notes(app, found).await.unwrap();
