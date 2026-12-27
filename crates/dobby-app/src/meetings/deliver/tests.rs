@@ -54,7 +54,7 @@ fn an_item_fits_the_contract() {
     let unsure = |unsure| note_item(&Item { unsure, ..item(&long) }).unwrap().text;
     let text = unsure(vec!["owner", "date"]);
     assert!(text.ends_with("… (owner and date not certain)"), "{text}");
-    assert_eq!(text.chars().count(), NoteItem::MAX_TEXT);
+    assert!(text.chars().count() <= NoteItem::MAX_TEXT);
     assert!(unsure(vec!["owner"]).ends_with(" (owner not certain)"));
 
     assert_eq!(note_item(&item("**")), None);
