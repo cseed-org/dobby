@@ -237,7 +237,7 @@ async fn a_file_goes_to_someone_outside_only_after_a_second_officer_said_yes() {
     discord.wait_for_message(thread, guest);
     let card = discord.wait_for_message(thread, "Shall I?");
     discord.press(club.sam, card.at.message, "Approve");
-    discord.wait_for_message(thread, "second officer has to");
+    discord.wait_for_message(thread, "has to approve it too");
     assert!(club.runs(SHARE).await.is_empty(), "one yes is not enough");
     discord.press(club.kim, card.at.message, "Approve");
     discord.wait_for_message(thread, "The file is shared.");
@@ -269,7 +269,7 @@ async fn a_file_that_a_second_officer_wants_to_keep_stays() {
     let thread = club.ask("delete the picnic plan", "trash_document", &title);
     let card = discord.wait_for_message(thread, "Shall I?");
     discord.press(club.sam, card.at.message, "Approve");
-    discord.wait_for_message(thread, "second officer has to");
+    discord.wait_for_message(thread, "has to approve it too");
     discord.press(club.kim, card.at.message, "Reject");
     discord.wait_for_message(thread, "rejected this");
     assert!(club.runs(TRASH).await.is_empty());
