@@ -4,6 +4,7 @@
 set -eu
 
 IMAGE=ghcr.io/cseed-org/dobby
+PROFILE=COMPOSE_PROFILES=tunnel
 
 help() {
   cat <<'TEXT'
@@ -49,12 +50,42 @@ agree() {
   case $answer in [Yy] | [Yy][Ee][Ss]) ;; *) return 1 ;; esac
 }
 
-# The image that the files of this commit name.
+# Compose starts the tunnel only with its profile, which .env keeps. Only the program knows whether it has a
+# token: 3 is no, and anything else is no answer.
+use_tunnel() {
+  result=0
+  said=$(compose run --rm -T dobby has-tunnel </dev/null 2>&1) || result=$?
+  if [ "$result" -eq 0 ]; then
+    if ! grep -qsx "$PROFILE" .env; then
+      # A file that someone wrote may end in the middle of a line.
+      if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then echo >>.env; fi
+      echo "$PROFILE" >>.env
+    fi
+  elif [ "$result" -eq 3 ] && grep -qsx "$PROFILE" .env; then
+    compose rm --stop --force tunnel
+    others=$(grep -vx "$PROFILE" .env || true)
+    printf '%s' "${others:+$others
+}" >.env
+  elif [ "$result" -ne 3 ]; then
+    say "$said"
+    say "Dobby doesn't say whether it has a tunnel, so nothing about that was changed."
+  fi
+}
+
+setup() {
+  ended=0
+  program setup "$@" || ended=$?
+  # Also when it stopped in the middle: what worked is saved.
+  use_tunnel
+  return "$ended"
+}
+
+# The image that the files of this commit name, for Dobby or for the tunnel.
 image_of() {
   if [ "$1" = HEAD ]; then
-    compose config --images dobby
+    compose config --images "$2"
   else
-    git show "$1:compose.yaml" | compose --file - config --images dobby
+    git show "$1:compose.yaml" | compose --file - config --images "$2"
   fi
 }
 
@@ -64,8 +95,13 @@ is_from() {
     commit=$(git rev-parse "$2^{commit}") && [ "$built" = "$commit" ]
 }
 
+can_read_the_files() {
+  git rev-parse HEAD >/dev/null ||
+    fail "Git doesn't open this folder for this login. Use the login that installed Dobby, or sudo."
+}
+
 pull() {
-  image=$(image_of "$1") && [ -n "$image" ] || return 1
+  image=$(image_of "$1" dobby) && [ -n "$image" ] || return 1
   case $image in
     "$IMAGE":*) ;;
     *) say "Not downloaded: DOBBY_IMAGE names an image of your own."; return ;;
@@ -75,18 +111,29 @@ pull() {
     say "The image $image was not built from the files of this version, so it isn't started."
     return 1
   }
+  if grep -qsx "$PROFILE" .env; then
+    # Its checksum is in the files.
+    tunnel=$(image_of "$1" tunnel) && [ -n "$tunnel" ] || return 1
+    docker_ image inspect "$tunnel" >/dev/null 2>&1 || docker_ pull "$tunnel" || {
+      say "The tunnel's image can't be downloaded."
+      return 1
+    }
+  fi
 }
 
 # Compose would download a missing image by itself, and look at nothing.
 ready() {
-  image=$(image_of HEAD) && [ -n "$image" ] || exit 1
+  image=$(image_of HEAD dobby) && [ -n "$image" ] || exit 1
   case $image in "$IMAGE":*) ;; *) return 0 ;; esac
+  can_read_the_files
   is_from "$image" HEAD || pull HEAD || exit 1
 }
 
 start() {
   ready
-  compose up -d
+  # Also here: a setup that lost its terminal saved the token, and nothing more.
+  use_tunnel
+  compose up -d "$@"
 }
 
 newest() {
@@ -94,7 +141,18 @@ newest() {
     grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
 }
 
+# Starts the version of the files. What it was before, and its backup, are for the way back.
+start_new() {
+  if compose up -d && program doctor; then return; fi
+  if [ "$1" != "$version" ]; then
+    say "If Dobby worked before and doesn't now: it was $1${2:+, and its backup is $2}."
+    say "The way back: docs/install.md#go-back-a-version"
+  fi
+  return 1
+}
+
 update() {
+  can_read_the_files
   before=$(git describe --tags --exact-match 2>/dev/null) ||
     fail "this folder isn't at a release: update it with git."
   [ -z "$(git status --porcelain --untracked-files=no)" ] ||
@@ -107,8 +165,10 @@ update() {
     # An update that was broken off may have left the old one running.
     say "The files are $version already. Looking whether Dobby is too:"
     pull HEAD || fail "nothing was changed."
-    compose up -d
-    program doctor
+    container=$(compose ps --all --quiet dobby)
+    runs=$version
+    [ -z "$container" ] || runs=$(docker_ inspect --format '{{.Config.Image}}' "$container")
+    start_new "${runs##*:}" ""
     return
   fi
   last=$(printf '%s\n%s\n' "${before#v}" "$version" | sort -V | tail -n 1)
@@ -123,11 +183,7 @@ update() {
   say "$said"
   backup=$(printf '%s\n' "$said" | sed -n 's|.*Saved .*/\(dobby-[0-9-]*\.sqlite3\).*|\1|p')
   git checkout --quiet "v$version"
-  if ! compose up -d || ! program doctor; then
-    say "If Dobby worked before and doesn't now: it was ${before#v}, and its backup is $backup."
-    say "The way back: docs/install.md#go-back-a-version"
-    return 1
-  fi
+  start_new "${before#v}" "$backup"
 }
 
 restore() {
@@ -173,7 +229,11 @@ uninstall() {
   say "This deletes Dobby, everything it knows, its keys and its backups in $(pwd)."
   say "To keep a backup, stop here and run: (umask 077; ./dobby backup - > ~/dobby-backup.sqlite3)"
   agree "Delete all of it?" || { say "Nothing was deleted."; return 0; }
-  compose down --volumes --rmi all
+  compose --profile '*' down --volumes --rmi all
+  if [ -n "$(docker_ network ls --quiet --filter label=com.docker.compose.project=dobby)" ]; then
+    say "Its network dobby_default is still there, because another container uses it, such as a tunnel's."
+    say "Take that container off it, then run: docker network rm dobby_default"
+  fi
   say "Deleted. Docker stays, and so does this folder: delete it with rm -rf '$(pwd)'"
   say "Now take away its access: docs/install.md#uninstall"
 }
@@ -183,12 +243,14 @@ main() {
   command=${1:-help}
   [ $# -eq 0 ] || shift
   case $command in
-    setup | doctor | backup) program "$command" "$@" ;;
+    setup) setup "$@" ;;
+    doctor | backup) program "$command" "$@" ;;
     start) start ;;
     stop) compose stop ;;
-    restart) compose restart ;;
+    # Not `compose restart`: that would leave a new tunnel out.
+    restart) start --force-recreate ;;
     status) compose ps ;;
-    logs) compose logs --tail 100 "$@" dobby ;;
+    logs) compose logs --tail 100 "$@" ;;
     pull) pull HEAD ;;
     update) update "$@" ;;
     restore) restore "$@" ;;
