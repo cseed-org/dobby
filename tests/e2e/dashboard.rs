@@ -149,11 +149,17 @@ fn a_design_request_is_sent_and_its_news_come_once() {
     club.dobby.kill();
     dashboard.edit(&design, &json!({"stage": "accepted"}));
     club.start();
-    for time in ["2026-12-26T20:12:00Z", "2026-12-26T21:30:00Z"] {
-        later(&mut club, time);
-    }
     let news = "Your design request **Narwhal poster** was accepted!";
+    later(&mut club, "2026-12-26T20:12:00Z");
     assert_eq!(count(&club.discord.seen_by(sam, dm), news), 1);
+    // A designer changes it, but it is no further.
+    dashboard.edit(&design, &json!({"urgency": "normal"}));
+    later(&mut club, "2026-12-26T20:18:00Z");
+    assert_eq!(count(&club.discord.seen_by(sam, dm), news), 1);
+    dashboard.edit(&design, &json!({"stage": "delivered"}));
+    later(&mut club, "2026-12-26T20:24:00Z");
+    let done = "Your design request **Narwhal poster** is done!";
+    assert_eq!(count(&club.discord.seen_by(sam, dm), done), 1);
     assert_eq!((dashboard.designs().len(), dashboard.unexpected()), (1, vec![]));
     club.end();
 }
