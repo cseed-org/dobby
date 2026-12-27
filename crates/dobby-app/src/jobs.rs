@@ -4,6 +4,7 @@ use crate::App;
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
+    ids::MessageId,
     schedule::{MissedRun, Schedule},
 };
 use dobby_store::{ClaimedJob, JobNames, JobOutcome, LeaseOwner, NewJob, Setting};
@@ -93,8 +94,55 @@ impl App {
     }
 }
 
+/// The answers to messages that are under way. Only the [`IdleReport`] uses it.
+#[derive(Default)]
+pub(crate) struct Answering(Mutex<AnsweringState>);
+
+#[derive(Default)]
+struct AnsweringState {
+    under_way: usize,
+    heard: Heard,
+}
+
+/// The messages that Dobby has heard of, also those it ignores.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Heard {
+    count: u64,
+    last: u64,
+}
+
+impl Answering {
+    fn state(&self) -> MutexGuard<'_, AnsweringState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep the result until the answer is sent, or drop it at once if there is none.
+    pub(crate) fn begin(self: &Arc<Self>, message: MessageId) -> Answer {
+        let mut state = self.state();
+        state.under_way += 1;
+        state.heard = Heard { count: state.heard.count + 1, last: message.get() };
+        Answer(Arc::clone(self))
+    }
+
+    /// What was heard so far, if all of it is answered.
+    fn quiet(&self) -> Option<Heard> {
+        let state = self.state();
+        (state.under_way == 0).then_some(state.heard)
+    }
+}
+
+/// One answer that is under way until this is dropped.
+pub(crate) struct Answer(Arc<Answering>);
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        self.0.state().under_way -= 1;
+    }
+}
+
 /// With simulated time, tells a test in a file up to when all scheduled work is done: how many times
-/// it reported, and the time.
+/// it reported, the time, and the last message that Dobby heard. It reports only while Dobby answers
+/// nobody.
 ///
 /// For each report the everyday runner looks first, because looking can add jobs for the others: it
 /// plans the schedules and tries missed changes again. The others look after it. All look again for the
@@ -110,8 +158,9 @@ struct IdleState {
     /// A look counts only if it began in the current round.
     round: u64,
     reports: u64,
-    /// The everyday runner found nothing due at this time, in the round before.
-    everyday: Option<Timestamp>,
+    /// The everyday runner found nothing due at this time, in the round before. Every message that was
+    /// heard until then had its answer when it began to look.
+    everyday: Option<(Timestamp, Heard)>,
     /// The runners besides the everyday one, and which of them found nothing since.
     others: Vec<Runner>,
     looked: Vec<Runner>,
@@ -131,16 +180,19 @@ impl IdleReport {
         self.state().begin_round(None);
     }
 
-    /// `runner` began to look in this round, and found nothing due at `now`.
-    fn idle(&self, runner: Runner, round: u64, now: Timestamp) {
+    /// `runner` began to look in this round, when all that was `heard` had its answer, and found
+    /// nothing due at `now`.
+    fn idle(&self, runner: Runner, round: u64, now: Timestamp, heard: Heard) {
         let mut state = self.state();
         if state.round != round {
             return;
         }
         match runner {
-            // Not again for the same time: that would make the other's look old each time.
-            Runner::Everyday if state.everyday != Some(now) => state.begin_round(Some(now)),
-            Runner::Model | Runner::Reading if state.everyday == Some(now) => {
+            // Not again for the same: that would make the other's look old each time.
+            Runner::Everyday if state.everyday != Some((now, heard)) => {
+                state.begin_round(Some((now, heard)));
+            }
+            Runner::Model | Runner::Reading if state.everyday == Some((now, heard)) => {
                 if !state.looked.contains(&runner) {
                     state.looked.push(runner);
                 }
@@ -151,7 +203,8 @@ impl IdleReport {
                 state.reports += 1;
                 // Not `clock.new`: the tests move the clock with that one.
                 let new = self.file.with_extension("idle.new");
-                let written = std::fs::write(&new, format!("{} {now}", state.reports));
+                let text = format!("{} {now} {}", state.reports, heard.last);
+                let written = std::fs::write(&new, text);
                 if written.and_then(|()| std::fs::rename(new, &self.file)).is_err() {
                     tracing::warn!("the idle report could not be written");
                 }
@@ -162,7 +215,7 @@ impl IdleReport {
 }
 
 impl IdleState {
-    fn begin_round(&mut self, everyday: Option<Timestamp>) {
+    fn begin_round(&mut self, everyday: Option<(Timestamp, Heard)>) {
         self.round += 1;
         self.everyday = everyday;
         self.looked.clear();
@@ -210,16 +263,19 @@ impl JobRunner {
     /// plans the schedules and retries what a listener missed.
     pub async fn tick(&self, app: &Arc<App>) -> Result<bool> {
         let round = self.report.as_ref().map(|report| report.state().round);
+        let quiet = app.answering.quiet();
         let now = app.now();
         let jobs = app.services.store.jobs();
+        let mut all_retried = true;
         if self.runner == Runner::Everyday {
             let interrupted = jobs.tidy(now).await?;
             if interrupted > 0 {
                 tracing::warn!(interrupted, "jobs were cut off and may have had an effect");
             }
-            if let Err(error) = app.retry_changes().await {
+            all_retried = app.retry_changes().await.unwrap_or_else(|error| {
                 tracing::error!(%error, "changes in Discord could not be tried again");
-            }
+                false
+            });
             self.plan(app).await?;
         }
         let of = |mine: &dyn Fn(Runner) -> bool| {
@@ -230,8 +286,10 @@ impl JobRunner {
             Runner::Model | Runner::Reading => JobNames::Only(of(&|runner| runner == self.runner)),
         };
         let Some(job) = jobs.claim(&self.owner, app.now(), LEASE, names).await? else {
-            if let (Some(report), Some(round)) = (&self.report, round) {
-                report.idle(self.runner, round, now);
+            if let (Some(report), Some(round), Some(heard)) = (&self.report, round, quiet)
+                && all_retried
+            {
+                report.idle(self.runner, round, now, heard);
             }
             return Ok(false);
         };
@@ -317,5 +375,29 @@ impl JobRunner {
         } else {
             JobOutcome::Unknown
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_that_began_before_the_other_runner_was_done_does_not_count() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("clock.idle");
+        let report = IdleReport::new(file.clone());
+        let now = Timestamp::UNIX_EPOCH;
+        let begun = report.state().round;
+        let heard = Heard::default();
+        report.idle(Runner::Everyday, begun, now, heard);
+        report.idle(Runner::Model, begun, now, heard);
+        assert!(!file.exists(), "it may have missed a job that the other look added");
+        let begun = report.state().round;
+        let more = Heard { count: 1, last: 7 };
+        report.idle(Runner::Model, begun, now, more);
+        assert!(!file.exists(), "a message came after the other look");
+        report.idle(Runner::Model, begun, now, heard);
+        assert!(file.exists());
     }
 }
