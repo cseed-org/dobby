@@ -1,0 +1,341 @@
+use super::*;
+use dobby_core::output::{Button, ButtonId, ButtonStyle};
+use serde_json::{Value, json};
+use wiremock::{
+    Mock, MockServer, Request, ResponseTemplate,
+    matchers::{method, path, query_param, query_param_is_missing},
+};
+
+const GUILD: u64 = 9;
+const CHANNEL: ChannelId = ChannelId::new(7);
+const PERSON: UserId = UserId::new(1);
+
+async fn rest(server: &MockServer) -> Rest {
+    let http = Client::builder()
+        .token("synthetic".into())
+        .proxy(server.address().to_string(), true)
+        .build();
+    let origin = Url::parse(&server.uri()).unwrap();
+    Rest::new(Arc::new(http), GuildId::new(GUILD), Some(origin)).unwrap()
+}
+
+async fn answer(server: &MockServer, verb: &str, address: &str, status: u16, body: Value) {
+    Mock::given(method(verb))
+        .and(path(format!("/api/v10/{address}")))
+        .respond_with(ResponseTemplate::new(status).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+fn user(id: u64) -> Value {
+    json!({"id": id.to_string(), "username": "sam", "discriminator": "0", "avatar": null})
+}
+
+fn message(id: u64, content: &str) -> Value {
+    json!({
+        "id": id.to_string(), "channel_id": "7", "author": user(1), "content": content, "type": 0,
+        "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+        "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+        "embeds": [], "pinned": false,
+    })
+}
+
+fn refusal(code: u64) -> Value {
+    json!({"code": code, "message": "private words"})
+}
+
+fn thread(id: u64, kind: u8, archived_at: &str) -> Value {
+    json!({
+        "id": id.to_string(), "type": kind, "guild_id": "9", "parent_id": "7", "name": "synthetic",
+        "thread_metadata": {
+            "archived": true, "auto_archive_duration": 60, "locked": false,
+            "archive_timestamp": archived_at,
+        },
+    })
+}
+
+async fn bodies(server: &MockServer, verb: &str) -> Vec<Value> {
+    let requests = server.received_requests().await.unwrap();
+    let of_kind = requests.iter().filter(|request| request.method.as_str() == verb);
+    of_kind.map(|request| serde_json::from_slice(&request.body).unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_long_message_goes_out_in_parts_that_ping_nobody() {
+    let server = MockServer::start().await;
+    answer(&server, "POST", "channels/7/messages", 200, message(100, "")).await;
+    let id = ButtonId::new("tasks", "done", "1").unwrap();
+    let message = Message::new(format!("@everyone {}", "word ".repeat(700))).button(Button::new(
+        id,
+        "Done",
+        ButtonStyle::Success,
+    ));
+    let rest = rest(&server).await;
+    let last = rest.send(Destination::Channel(CHANNEL), &message).await.unwrap();
+    assert_eq!(last, MessageRef { channel: CHANNEL, message: MessageId::new(100) });
+    let sent = bodies(&server, "POST").await;
+    assert_eq!(sent.len(), 2);
+    for part in &sent {
+        assert_eq!(part["allowed_mentions"]["parse"], json!([]));
+    }
+    assert_eq!(sent[1]["components"][0]["components"][0]["custom_id"], "tasks:done:1");
+
+    let place = MessageRef { channel: CHANNEL, message: MessageId::new(100) };
+    let refused = rest.edit(place, &message).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+}
+
+#[tokio::test]
+async fn a_message_that_stops_halfway_may_have_had_an_effect() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(message(100, "")))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    answer(&server, "POST", "channels/7/messages", 403, refusal(50_013)).await;
+    let rest = rest(&server).await;
+    let to = Destination::Channel(CHANNEL);
+    let error = rest.send(to, &Message::new("word ".repeat(700))).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsure);
+    let error = rest.send(to, &Message::new("short")).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotAllowed);
+    assert!(!error.to_string().contains("private words"), "{error}");
+}
+
+#[tokio::test]
+async fn closed_dms_are_noticed_and_a_dm_is_opened_once() {
+    let server = MockServer::start().await;
+    answer(&server, "POST", "users/@me/channels", 200, json!({"id": "70", "type": 1})).await;
+    answer(&server, "POST", "channels/70/messages", 403, refusal(50_007)).await;
+    let rest = rest(&server).await;
+    for _ in 0..2 {
+        let to = Destination::Person(PERSON);
+        let error = rest.send(to, &Message::new("hi")).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unreachable);
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn what_is_gone_is_none_and_what_fails_is_an_error() {
+    let server = MockServer::start().await;
+    answer(&server, "GET", "guilds/9/members/1", 404, refusal(10_007)).await;
+    answer(&server, "GET", "guilds/9/members/2", 500, refusal(0)).await;
+    answer(&server, "GET", "channels/7/messages/3", 404, refusal(10_008)).await;
+    answer(&server, "GET", "channels/7/messages/4", 403, refusal(50_001)).await;
+    let rest = rest(&server).await;
+    let at = |id| MessageRef { channel: CHANNEL, message: MessageId::new(id) };
+    assert_eq!(rest.member(PERSON).await.unwrap(), None);
+    let error = rest.member(UserId::new(2)).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unavailable);
+    assert_eq!(rest.message(at(3)).await.unwrap(), None);
+    assert_eq!(rest.message(at(4)).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+    assert!(rest.member(UserId::new(0)).await.is_err(), "Discord has no such ID");
+}
+
+#[tokio::test]
+async fn messages_come_oldest_first_with_their_place() {
+    let server = MockServer::start().await;
+    answer(&server, "GET", "users/@me", 200, {
+        let mut me = user(999);
+        me["mfa_enabled"] = json!(false);
+        me
+    })
+    .await;
+    answer(&server, "GET", "channels/30", 200, thread(30, 11, "2026-01-01T00:00:00+00:00")).await;
+    let mut mention = message(5, "hi Dobby");
+    mention["mentions"] = json!([user(999)]);
+    mention["edited_timestamp"] = json!("2026-01-01T00:00:01.500000+00:00");
+    let page = json!([mention, message(4, "first")]);
+    Mock::given(method("GET"))
+        .and(path("/api/v10/channels/30/messages"))
+        .and(query_param("after", "3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page))
+        .mount(&server)
+        .await;
+    let rest = rest(&server).await;
+    let range = MessageRange::After(MessageId::new(3));
+    let messages = rest.messages(ChannelId::new(30), range).await.unwrap();
+    let ids: Vec<_> = messages.iter().map(|message| message.at.message.get()).collect();
+    assert_eq!(ids, [4, 5]);
+    assert!(messages[1].mentions_dobby && !messages[0].mentions_dobby);
+    assert_eq!((messages[0].parent, messages[0].guild), (Some(CHANNEL), Some(GuildId::new(GUILD))));
+    assert_eq!(messages[1].edited_at.unwrap().as_millisecond() % 10_000, 1_500);
+}
+
+/// A server where everyone reads channel 7, and nobody but officers (role 20) channel 8.
+async fn server_with_channels(server: &MockServer) {
+    let read = (1_u64 << 10 | 1 << 16).to_string();
+    let role = |id: &str| {
+        json!({
+            "id": id, "name": "synthetic", "permissions": read, "color": 0,
+            "colors": {"primary_color": 0}, "hoist": false, "managed": false, "mentionable": false,
+            "position": 1, "flags": 0,
+        })
+    };
+    let guild = json!({
+        "id": "9", "owner_id": "8", "name": "synthetic", "roles": [role("9"), role("20")],
+        "afk_timeout": 300, "default_message_notifications": 0, "emojis": [], "stickers": [],
+        "explicit_content_filter": 0, "features": [], "mfa_level": 0, "nsfw_level": 0,
+        "preferred_locale": "en-US", "premium_progress_bar_enabled": false, "premium_tier": 0,
+        "system_channel_flags": 0, "verification_level": 0,
+    });
+    answer(server, "GET", "guilds/9", 200, guild).await;
+    let closed = json!([
+        {"id": "9", "type": 0, "allow": "0", "deny": read},
+        {"id": "20", "type": 0, "allow": read, "deny": "0"},
+    ]);
+    let channels = json!([
+        {"id": "7", "type": 0, "name": "general", "parent_id": "6", "permission_overwrites": []},
+        {"id": "8", "type": 0, "name": "officers", "permission_overwrites": closed},
+        {"id": "6", "type": 4, "name": "club", "permission_overwrites": []},
+    ]);
+    answer(server, "GET", "guilds/9/channels", 200, channels).await;
+    let member = |roles: Value| {
+        json!({
+            "user": user(1), "roles": roles, "deaf": false, "mute": false, "flags": 0,
+            "joined_at": "2026-01-01T00:00:00.000000+00:00", "nick": "Sam",
+        })
+    };
+    answer(server, "GET", "guilds/9/members/1", 200, member(json!([]))).await;
+    answer(server, "GET", "guilds/9/members/2", 200, member(json!(["20"]))).await;
+    answer(server, "GET", "guilds/9/members/3", 404, refusal(10_007)).await;
+    // A public thread, and a private one with person 1 in it. The last one is gone.
+    answer(server, "GET", "channels/30", 200, thread(30, 11, "2026-01-01T00:00:00+00:00")).await;
+    answer(server, "GET", "channels/31", 200, thread(31, 12, "2026-01-01T00:00:00+00:00")).await;
+    let joined = json!({
+        "id": "31", "user_id": "1", "flags": 0, "join_timestamp": "2026-01-01T00:00:00+00:00",
+    });
+    answer(server, "GET", "channels/31/thread-members/1", 200, joined).await;
+    answer(server, "GET", "channels/31/thread-members/2", 404, refusal(10_013)).await;
+    answer(server, "GET", "channels/32", 404, refusal(10_003)).await;
+}
+
+#[tokio::test]
+async fn people_see_what_discord_lets_them_see_now() {
+    let server = MockServer::start().await;
+    server_with_channels(&server).await;
+    let rest = rest(&server).await;
+    let among = [7, 8, 30, 31, 32].map(|id| ChannelPlace {
+        id: ChannelId::new(id),
+        // Dobby may remember it wrong. It must not matter.
+        parent: Some(CHANNEL),
+    });
+    for (person, seen) in [(1, &[7, 30, 31][..]), (2, &[7, 8, 30]), (3, &[])] {
+        let visible = rest.visible_channels(UserId::new(person), &among).await.unwrap();
+        assert_eq!(visible.iter().map(ChannelId::get).collect::<Vec<_>>(), seen, "{person}");
+    }
+    for (audience, seen) in
+        [(8, &[7, 8, 30][..]), (7, &[7, 30]), (30, &[7, 30]), (31, &[]), (5, &[])]
+    {
+        let answer = rest.visible_to_all_of(ChannelId::new(audience), &among).await;
+        if audience == 5 {
+            // The mock server knows nothing about it, and answers 404 without Discord's code.
+            assert!(answer.is_ok_and(|visible| visible.is_empty()));
+            continue;
+        }
+        let visible = answer.unwrap();
+        assert_eq!(visible.iter().map(ChannelId::get).collect::<Vec<_>>(), seen, "{audience}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_check_shows_nothing() {
+    let server = MockServer::start().await;
+    answer(&server, "GET", "guilds/9", 500, refusal(0)).await;
+    let place = [ChannelPlace { id: CHANNEL, parent: None }];
+    let rest = rest(&server).await;
+    assert!(rest.visible_channels(PERSON, &place).await.is_err());
+    assert!(rest.visible_to_all_of(CHANNEL, &place).await.is_err());
+}
+
+#[tokio::test]
+async fn the_list_of_channels_has_names_and_categories() {
+    let server = MockServer::start().await;
+    server_with_channels(&server).await;
+    let channels = rest(&server).await.channels().await.unwrap();
+    let shown: Vec<_> = channels
+        .iter()
+        .map(|channel| (channel.name.expose(), channel.category.as_ref().map(|name| name.expose())))
+        .collect();
+    assert_eq!(shown, [("general", Some("club")), ("officers", None)]);
+}
+
+#[tokio::test]
+async fn threads_are_listed_page_by_page_until_they_are_too_old() {
+    let server = MockServer::start().await;
+    let text = json!({"id": "7", "type": 0, "guild_id": "9", "permission_overwrites": []});
+    answer(&server, "GET", "channels/7", 200, text).await;
+    let mut open = thread(30, 11, "2026-01-09T00:00:00+00:00");
+    let mut elsewhere = open.clone();
+    elsewhere["id"] = json!("39");
+    elsewhere["parent_id"] = json!("8");
+    open["thread_metadata"]["archived"] = json!(false);
+    let active = json!({"threads": [open, elsewhere], "members": []});
+    answer(&server, "GET", "guilds/9/threads/active", 200, active).await;
+    let page = |threads: Value, more| {
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"threads": threads, "members": [], "has_more": more}))
+    };
+    let archived =
+        || Mock::given(method("GET")).and(path("/api/v10/channels/7/threads/archived/public"));
+    let first = json!([thread(31, 11, "2026-01-08T00:00:00+00:00")]);
+    archived()
+        .and(query_param_is_missing("before"))
+        .respond_with(page(first, true))
+        .mount(&server)
+        .await;
+    // The second page has one that is new enough and one that is not, so there is no third.
+    let second = json!([
+        thread(32, 11, "2026-01-07T00:00:00+00:00"),
+        thread(33, 11, "2026-01-01T00:00:00+00:00"),
+    ]);
+    archived()
+        .and(|request: &Request| request.url.query_pairs().any(|(name, _)| name == "before"))
+        .respond_with(page(second, true))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Dobby doesn't manage threads, so it gets only the private ones it is in.
+    answer(&server, "GET", "channels/7/threads/archived/private", 403, refusal(50_013)).await;
+    let joined = json!({
+        "threads": [
+            thread(34, 12, "2026-01-01T00:00:00+00:00"),
+            thread(35, 12, "2026-01-08T00:00:00+00:00"),
+        ],
+        "members": [], "has_more": false,
+    });
+    answer(&server, "GET", "channels/7/users/@me/threads/archived/private", 200, joined).await;
+
+    let since = "2026-01-05T00:00:00Z".parse().unwrap();
+    let threads = rest(&server).await.threads(CHANNEL, since).await.unwrap();
+    let ids: Vec<_> = threads.iter().map(|place| place.id.get()).collect();
+    assert_eq!(ids, [30, 31, 32, 35]);
+    assert!(threads.iter().all(|place| place.parent == Some(CHANNEL)));
+}
+
+#[tokio::test]
+async fn files_come_only_from_discord() {
+    let server = MockServer::start().await;
+    Mock::given(path("/receipt.pdf"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(*b"synthetic"))
+        .mount(&server)
+        .await;
+    let rest = rest(&server).await;
+    let file = |url: &str, bytes| Attachment {
+        name: "receipt.pdf".into(),
+        url: url.into(),
+        content_type: None,
+        bytes,
+    };
+    let here = format!("{}/receipt.pdf", server.uri());
+    assert_eq!(rest.download(&file(&here, 9), 100).await.unwrap(), b"synthetic");
+    assert!(rest.download(&file(&here, 9), 5).await.is_err());
+    // The size that was announced is wrong.
+    assert!(rest.download(&file(&here, 1), 5).await.is_err());
+    for url in ["https://evil.example/receipt.pdf", "http://cdn.discordapp.com/a", "file:///a", "a"]
+    {
+        assert!(rest.download(&file(url, 1), 100).await.is_err(), "{url}");
+    }
+}

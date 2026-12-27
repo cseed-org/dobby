@@ -209,13 +209,8 @@ impl ButtonHandler for Forms {
 async fn a_form_is_shown_at_once_and_comes_back_to_its_feature() {
     let test = TestApp::new(&[Box::new(Forms)]).await;
     let app = &test.app;
-    let request = |user, kind| Request {
-        user,
-        roles: None,
-        channel: TestApp::CHANNEL,
-        guild: None,
-        kind,
-    };
+    let request =
+        |user, kind| Request { user, roles: None, channel: TestApp::CHANNEL, guild: None, kind };
     let message = MessageRef { channel: TestApp::CHANNEL, message: MessageId::new(1) };
     let press = |id: &str| RequestKind::Button { id: id.into(), message };
     let open = RequestKind::Command { name: "open".into(), options: vec![], resolved: None };
@@ -233,7 +228,8 @@ async fn a_form_is_shown_at_once_and_comes_back_to_its_feature() {
     let Plan::Reply(Visibility::Private, run) = plan else { panic!() };
     assert_eq!(run.run(app).await, Answer::Message(Message::new("Synthetic poster")));
 
-    let sent = |answers| RequestKind::Form { id: "forms:new:".into(), answers, message: Some(message) };
+    let sent =
+        |answers| RequestKind::Form { id: "forms:new:".into(), answers, message: Some(message) };
     let plan = app.plan(request(TestApp::OFFICER, sent(Answers::default()))).await;
     let Plan::Update(run) = plan else { panic!() };
     assert!(matches!(run.run(app).await, Answer::Private(_)), "the message stays");

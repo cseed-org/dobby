@@ -14,9 +14,11 @@ use std::{
 
 const DEFAULT_FILE: &str = "/data/dobby.toml";
 
+pub const DISCORD_TOKEN: &str = "DISCORD_TOKEN_FILE";
+
 /// The variables that name a secret's file, and what the secret is.
 pub const SECRET_FILES: [(&str, &str); 5] = [
-    ("DISCORD_TOKEN_FILE", "Discord bot token"),
+    (DISCORD_TOKEN, "Discord bot token"),
     ("MODEL_API_KEY_FILE", "model key"),
     ("DASHBOARD_TOKEN_FILE", "dashboard token"),
     ("COMPOSIO_API_KEY_FILE", "Composio key"),
@@ -172,8 +174,6 @@ impl Secrets {
 
     /// The secret from the file that `name` points to, one of [`SECRET_FILES`]. Expose it only where
     /// it is sent.
-    // For the lanes' clients.
-    #[allow(dead_code)]
     pub fn get(&self, name: &str) -> Option<&SecretString> {
         self.0.get(name)
     }

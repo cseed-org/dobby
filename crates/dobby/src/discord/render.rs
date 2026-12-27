@@ -67,7 +67,8 @@ fn button(button: &Button) -> Component {
 }
 
 fn form_data(form: &Form) -> InteractionResponseData {
-    let filled_in = |text: &Sensitive| Some(text.expose().to_owned()).filter(|text| !text.is_empty());
+    let filled_in =
+        |text: &Sensitive| Some(text.expose().to_owned()).filter(|text| !text.is_empty());
     let input = |field: &Field| {
         let custom_id = field.name.to_owned();
         let required = Some(field.required);
@@ -200,7 +201,10 @@ mod tests {
         let form = Form::new(id, "Edit", vec![title, text, receipt]).unwrap();
         let response = first_response(&Plan::Ask(form));
         let sent = serde_json::to_value(response).unwrap();
-        assert_eq!((&sent["type"], &sent["data"]["custom_id"]), (&9.into(), &"tasks:edit:4".into()));
+        assert_eq!(
+            (&sent["type"], &sent["data"]["custom_id"]),
+            (&9.into(), &"tasks:edit:4".into())
+        );
         let fields = sent["data"]["components"].as_array().unwrap();
         let kinds: Vec<_> = fields.iter().map(|field| &field["component"]["type"]).collect();
         assert_eq!(kinds, [4, 4, 19]);

@@ -1,4 +1,4 @@
-use crate::{config::Config, health, wiring};
+use crate::{config::Config, discord, health, wiring};
 use dobby_app::jobs::{IdleReport, JobRunner, Runner};
 use dobby_core::{Error, Result};
 use dobby_store::Store;
@@ -58,14 +58,18 @@ async fn serve(config: &Config) -> Result<()> {
     let everyday = JobRunner::new(Runner::Everyday, pause)?.reporting(idle.clone());
     let for_model = JobRunner::new(Runner::Model, pause)?.reporting(idle);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Dobby is running");
-    tracing::warn!("the Discord connection is not built yet: only jobs and health checks run");
 
     let work = async {
-        let (served, (), ()) = tokio::join!(
+        let (served, (), (), connected) = tokio::join!(
             server,
             everyday.run(&app, stopping.clone()),
-            for_model.run(&app, stopping)
+            for_model.run(&app, stopping.clone()),
+            discord::run(config, &app, stopping),
         );
+        // Answers and approved actions that are still under way.
+        app.tasks.close();
+        app.tasks.wait().await;
+        connected?;
         served.map_err(|error| Error::internal("serving the site").caused_by(error))
     };
     tokio::pin!(work);
