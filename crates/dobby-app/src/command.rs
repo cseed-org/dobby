@@ -126,6 +126,8 @@ pub enum Answer {
     Message(Message),
     /// Only to the person, in a message of its own. The pressed message stays.
     Private(Message),
+    /// Nothing: the handler already changed the pressed message. Not for a command.
+    Handled,
 }
 
 impl From<Message> for Answer {
