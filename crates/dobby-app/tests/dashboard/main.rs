@@ -34,6 +34,9 @@ use twilight_model::application::interaction::application_command::{
 const OFFICER: UserId = TestApp::OFFICER;
 /// The fake gives a DM the person's ID.
 const DM: ChannelId = ChannelId::new(OFFICER.get());
+/// The fake gives what Dobby sends the IDs from a million on. In Discord, too, a later message has a
+/// higher ID.
+const LATER: u64 = 2_000_000;
 
 struct World {
     test: TestApp,
@@ -82,9 +85,10 @@ impl World {
         self.request(Some(GuildId::new(9)), kind).await.unwrap_or_else(|refusal| refusal)
     }
 
+    /// Message `id` of the person, later than everything Dobby sends.
     fn dm(id: u64, text: &str) -> PostedMessage {
         PostedMessage {
-            at: MessageRef { channel: DM, message: MessageId::new(id) },
+            at: MessageRef { channel: DM, message: MessageId::new(LATER + id) },
             guild: None,
             author_roles: None,
             ..TestApp::posted(id, text)

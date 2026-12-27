@@ -1,4 +1,4 @@
-use super::{DM, OFFICER, World};
+use super::{DM, LATER, OFFICER, World};
 use dobby_app::Caller;
 use dobby_core::{
     ErrorKind,
@@ -194,7 +194,8 @@ async fn quick_messages_never_answer_the_same_question_twice() {
     let (first, second) = tokio::join!(world.say(11, "1"), world.say(12, "1"));
     let said = format!("{first}\n{second}");
     // Either the second one is the title, or the first one came too late.
-    assert!(said.contains("**3 of 12.**") || said.contains("later message"), "{said}");
+    let one_was_late = said.contains("later message") && said.contains("**2 of 12.**");
+    assert!(said.contains("**3 of 12.**") || one_was_late, "{said}");
 }
 
 #[tokio::test]
@@ -237,11 +238,6 @@ async fn nobody_can_send_someone_elses_file() {
     let world = world().await;
     fill_in_purchase(&world).await;
     world.send_file(30, "receipt.pdf", PDF).await;
-    world.test.discord.edit(|state| {
-        for message in &mut state.posted {
-            message.author = TestApp::STRANGER;
-        }
-    });
     let caller = Caller { user: OFFICER, level: AccessLevel::Officer, channel: DM, guild: None };
     let arguments = json!({
         "request": {
@@ -249,10 +245,22 @@ async fn nobody_can_send_someone_elses_file() {
             "unitCostCents": 100, "taxShipCents": 0, "expenseAccountId": "id-Food",
             "fundId": "id-Operating", "justification": "Dinner", "submit": true
         },
-        "receipts": [{"channel": "1", "message": "30", "name": "receipt.pdf", "bytes": PDF.len()}]
+        "receipts": [{
+            "channel": DM.to_string(), "message": (LATER + 30).to_string(),
+            "name": "receipt.pdf", "bytes": PDF.len()
+        }]
     });
-    let refused =
-        world.test.app.ask_approval("submit_purchase_request", caller, arguments, vec![]).await;
+    let ask = async || {
+        let (app, arguments) = (&world.test.app, arguments.clone());
+        app.ask_approval("submit_purchase_request", caller, arguments, vec![]).await
+    };
+    ask().await.unwrap();
+    world.test.discord.edit(|state| {
+        for message in &mut state.posted {
+            message.author = TestApp::STRANGER;
+        }
+    });
+    let refused = ask().await;
     assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotFound);
 }
 
