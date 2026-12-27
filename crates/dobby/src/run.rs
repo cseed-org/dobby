@@ -8,6 +8,9 @@ use tokio::sync::watch;
 /// How long work in progress may take after the signal to stop. Compose waits 30 seconds.
 const LAST_WORK: Duration = Duration::from_secs(20);
 
+/// `docs/privacy.md` says how soon deleted words are gone from the search index.
+const SWEEP_EVERY: Duration = Duration::from_mins(10);
+
 /// Runs one future to its end, for commands that are not async.
 pub fn block_on<T>(future: impl Future<Output = T>) -> Result<T> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -45,7 +48,7 @@ async fn serve(config: &Config) -> Result<()> {
         .map_err(|error| Error::internal("opening the listen address").caused_by(error))?;
     let (stop, stopping) = watch::channel(false);
     let mut stopped = stopping.clone();
-    let server = axum::serve(listener, health::routes(store, stopping.clone()))
+    let server = axum::serve(listener, health::routes(store.clone(), stopping.clone()))
         .with_graceful_shutdown(async move {
             let _ = stopped.wait_for(|stop| *stop).await;
         });
@@ -60,11 +63,24 @@ async fn serve(config: &Config) -> Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Dobby is running");
     tracing::warn!("the Discord connection is not built yet: only jobs and health checks run");
 
+    let sweeping = async {
+        let mut stopping = stopping.clone();
+        while !*stopping.borrow() {
+            if let Err(error) = store.sweep().await {
+                tracing::error!(%error, "deleted words may still be in the search index");
+            }
+            if let Ok(Err(_)) = tokio::time::timeout(SWEEP_EVERY, stopping.changed()).await {
+                return;
+            }
+        }
+    };
+
     let work = async {
-        let (served, (), ()) = tokio::join!(
+        let (served, (), (), ()) = tokio::join!(
             server,
             everyday.run(&app, stopping.clone()),
-            for_model.run(&app, stopping)
+            for_model.run(&app, stopping.clone()),
+            sweeping
         );
         served.map_err(|error| Error::internal("serving the site").caused_by(error))
     };
