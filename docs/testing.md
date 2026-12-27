@@ -77,8 +77,9 @@ checks accessibility and that nothing sticks out at the side, `club.visitor` say
 complains in its console, or when a page asks for an address other than Dobby's and the dashboard's.
 **For a new page,** add it to `PAGES` in `look.spec.js`, and write a `.spec.js` for what people do on it.
 
-WebKit on Linux is Safari's engine, but not Safari: menus, the keyboard on the screen, zooming into fields, the microphone
-and how cookies are kept in frames can differ on a Mac or an iPhone. A person has to look there.
+WebKit is Safari's engine, but not Safari: menus, the keyboard on the screen, zooming into fields and the microphone can differ
+on a Mac or an iPhone. A person has to look there. CI runs WebKit on a Mac. On Linux, Playwright's WebKit sends no cookies in a
+frame, so those tests are skipped there.
 
 ## Privacy promises
 

@@ -31,7 +31,16 @@ env:
 
 jobs:
   browser:
-    runs-on: ubuntu-latest
+    name: browser (${{ matrix.browsers }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browsers: chromium firefox
+            runner: ubuntu-latest
+          - browsers: webkit
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,14 +53,16 @@ jobs:
       # The versions are in package-lock.json, and each version of Playwright has its own of the browsers.
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: tests/browser
-      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npx playwright install --with-deps ${{ matrix.browsers }}
         working-directory: tests/browser
-      - run: npx playwright test
+      - run: npx playwright test $(printf -- "--project %s " ${{ matrix.browsers }})
         working-directory: tests/browser
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-report
-          path: tests/browser/playwright-report
+          name: browser-report-${{ runner.os }}
+          path: |
+            tests/browser/playwright-report
+            tests/browser/test-results/**/*.png
           retention-days: 7
           if-no-files-found: ignore

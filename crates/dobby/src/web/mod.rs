@@ -41,11 +41,11 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-/// `__Host-` cookies are only for this host, and only over HTTPS. In the dashboard's frame, browsers send
-/// `Lax` ones because the dashboard is on the same domain. WebKit drops `Partitioned` ones there.
+/// `__Host-` cookies are only for this host, and only over HTTPS. `Partitioned` ones work in a frame,
+/// and only under the site that they were set under.
 const SESSION: &str = "__Host-dobby-session";
 const SIGNING_IN: &str = "__Host-dobby-sign-in";
-const COOKIE: &str = "Path=/; Secure; HttpOnly; SameSite=Lax";
+const COOKIE: &str = "Path=/; Secure; HttpOnly; SameSite=None; Partitioned";
 
 /// The settings page of a big server sends a few kilobytes.
 const LONGEST_FORM: usize = 64 * 1024;

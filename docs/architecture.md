@@ -121,17 +121,18 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
 **In a frame:** the dashboard shows Dobby's page in a frame, so its `frame-src` needs Dobby's origin and its own, and
 `/api/dobby/sign-in` may be framed by the dashboard itself. Dobby lets only the dashboard's origin frame it.
 
-- **Dobby and the dashboard have to be on the same domain**, such as `dobby.example.org` and `dashboard.example.org`. Both
-  have `SameSite=Lax` cookies. On different domains, browsers don't send those in a frame, so nobody could sign in there.
-  Dobby's page alone in a tab works either way.
+- **Dobby and the dashboard have to be on the same domain**, such as `dobby.example.org` and `dashboard.example.org`. On
+  different ones, the first sign-in works, but after 10 minutes the browser no longer sends the dashboard's `SameSite=Lax`
+  cookie when Dobby asks again, and the person looks signed out.
 - The dashboard's API sends `X-Frame-Options: DENY` and `frame-ancestors 'none'` with every answer. Browsers ignore both on a
   redirect, so the sign-in route must always answer with one, also for its errors. Any other answer needs an exception from both.
 - Dobby's page has no scripts, so it can't tell the dashboard how high it is. Give the frame the height that is left in the
   window; Dobby's page scrolls inside it.
 - Dobby's page has the dashboard's colors, light and dark. The browser takes light or dark from the CSS `color-scheme` that the
   dashboard sets, so the frame changes together with the dashboard's own theme.
-- If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-popups` and
-  `allow-popups-to-escape-sandbox`. Without them, Dobby refuses every form and the recorder doesn't open.
+- If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-scripts`, `allow-popups` and
+  `allow-popups-to-escape-sandbox`. Without the first two, nobody can sign in or save, and without the last two, the
+  recorder doesn't open. The tests in browsers use a frame with exactly these.
 
 **Limits:** Dobby reads forms only from people who are signed in, up to 64 KB and for up to 10 seconds, and answers at most 64
 requests at once. It keeps at most 64 KB of a request's headers, and closes a connection whose headers don't end within 100

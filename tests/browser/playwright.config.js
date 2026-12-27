@@ -7,7 +7,8 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   // Each test runs its own Dobby. A test that only passes the second time is a fault.
   retries: 0,
-  workers: process.env.CI ? 4 : 2,
+  // macOS has only one local address, so two clubs would take each other's ports there.
+  workers: process.platform === "darwin" ? 1 : process.env.CI ? 4 : 2,
   timeout: 60_000,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
@@ -18,7 +19,7 @@ export default defineConfig({
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     { name: "firefox", use: { ...devices["Desktop Firefox"] } },
-    // The engine of Safari, as built for Linux. Safari on a Mac or an iPhone can still differ.
+    // Safari's engine. CI runs it on a Mac, where it treats cookies in a frame as Safari does.
     { name: "webkit", use: { ...devices["Desktop Safari"] } },
   ],
 });

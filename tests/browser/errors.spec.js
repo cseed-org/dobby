@@ -1,5 +1,5 @@
 // What people see when something is wrong.
-import { DOBBY, expect, expectGoodPage, open, test } from "./club.js";
+import { DOBBY, expect, expectGoodPage, open, skipWithoutFrames, test } from "./club.js";
 
 for (const framed of [false, true]) {
   test.describe(framed ? "in the frame" : "alone", () => {
@@ -10,6 +10,7 @@ for (const framed of [false, true]) {
       ["something_new", "The dashboard didn't sign you in."],
     ]) {
       test(`the dashboard says ${visitor}`, async ({ page, club, complaints }) => {
+        if (framed) skipWithoutFrames(page);
         club.visitor = visitor;
         const to = framed ? `https://officers.club.test/dobby?page=/settings` : `${DOBBY}/settings`;
         await page.goto(to);
@@ -82,7 +83,6 @@ test("the recorder opens in a tab of its own and never in a frame", async ({ pag
   await expectGoodPage(recorder);
 
   await page.goto("https://officers.club.test/dobby?page=/recorder");
-  await page.waitForLoadState();
   // Firefox has a page of its own there, which says why.
   await expect(page.frameLocator("iframe").getByRole("heading", { name: "Recorder" })).toHaveCount(0);
   complaints.splice(0);

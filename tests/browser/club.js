@@ -14,6 +14,8 @@ import { createInterface } from "node:readline";
 
 export const DOBBY = "https://dobby.club.test";
 export const DASHBOARD = "https://officers.club.test";
+/** What docs/architecture.md says that the dashboard's frame needs. */
+const SANDBOX = "allow-forms allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox";
 /** Where the club's clock starts, as in the Rust tests. */
 export const START = "2026-12-26T20:00:00Z";
 
@@ -144,7 +146,7 @@ class Club {
       return response.writeHead(200, { ...page, "set-cookie": cookie }).end(html("Signed in", ""));
     }
     if (url.pathname === "/dobby") {
-      const frame = `<iframe title="Dobby" src="${DOBBY}${url.searchParams.get("page") ?? "/"}"></iframe>`;
+      const frame = `<iframe title="Dobby" sandbox="${SANDBOX}" src="${DOBBY}${url.searchParams.get("page") ?? "/"}"></iframe>`;
       return response
         .writeHead(200, { ...page, "content-security-policy": `frame-src ${DOBBY} ${DASHBOARD}` })
         .end(html("Officer dashboard", frame));
@@ -214,12 +216,19 @@ const NOT_THE_PAGES = [
   /^Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear/,
 ];
 
+/** Playwright's WebKit for Linux sends no cookies in a frame. Safari, and WebKit on a Mac, do. */
+export function skipWithoutFrames(page) {
+  const isWebKit = page.context().browser().browserType().name() === "webkit";
+  test.skip(isWebKit && process.platform === "linux", "WebKit on Linux sends no cookies in a frame");
+}
+
 /** Opens one of Dobby's pages alone or in the dashboard's frame, and returns where it is. */
 export async function open(page, path, { framed = false } = {}) {
   if (!framed) {
     await page.goto(DOBBY + path);
     return page;
   }
+  skipWithoutFrames(page);
   await page.goto(`${DASHBOARD}/dobby?page=${encodeURIComponent(path)}`);
   const frame = await (await page.locator("iframe").elementHandle()).contentFrame();
   await frame.waitForURL((url) => url.origin === DOBBY && url.pathname !== "/sign-in");
