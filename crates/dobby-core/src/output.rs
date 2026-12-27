@@ -365,6 +365,11 @@ impl fmt::Display for ButtonId {
     }
 }
 
+/// Whether a reader would miss something in the text, such as a character without width.
+pub fn has_invisible(text: &str) -> bool {
+    reveal_invisible(text) != text
+}
+
 /// Shows characters a reader cannot see, apart from those that are part of an ordinary emoji.
 fn reveal_invisible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -596,6 +601,7 @@ mod tests {
     #[test]
     fn hidden_characters_are_shown() {
         assert_eq!(reveal_invisible("pay\u{200B} Al\u{202E}\nok"), "pay[U+200B] Al[U+202E]\nok");
+        assert!(has_invisible("pay\u{200B}") && !has_invisible("Zoë 🎉"));
     }
 
     #[test]
