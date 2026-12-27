@@ -1,12 +1,12 @@
 //! The state of meetings and their notes. Never audio, a transcript or what people wrote.
 
-use crate::{Store, from_db, from_ms, messages, to_db, to_ms};
+use crate::{NewJob, Store, from_db, from_ms, jobs, messages, to_db, to_ms};
 use dobby_core::{
     Result, Sensitive,
     ids::{ChannelId, MeetingId, MessageId, UserId},
     ports::{dashboard::NoteTarget, discord::ChannelPlace},
 };
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Clone, Copy)]
@@ -36,14 +36,27 @@ pub struct Meeting {
     pub ends_at: Timestamp,
     /// Dobby's message that it begins. `None` if nobody was told: then nothing may be read.
     pub first_message: Option<MessageId>,
+    /// `None` while it is open.
+    pub ended_at: Option<Timestamp>,
+    /// Dobby's message that it ended, if that could be said.
+    pub last_message: Option<MessageId>,
 }
 
 const COLUMNS: &str = "id, organizer_id, channel_id, parent_id, title, target, started_at, \
-                       coalesce(ends_at, started_at), first_message_id";
+                       coalesce(ends_at, started_at), first_message_id, ended_at, last_message_id";
 
 impl Meetings<'_> {
     /// Adds an open meeting. `None` if one is open in that channel or thread.
     pub async fn open(self, new: NewMeeting) -> Result<Option<MeetingId>> {
+        self.open_with(new, |_| None).await
+    }
+
+    /// The same, together with the job that ends it: so no crash leaves one that never ends.
+    pub async fn open_with(
+        self,
+        new: NewMeeting,
+        end: impl FnOnce(MeetingId) -> Option<NewJob> + Send + 'static,
+    ) -> Result<Option<MeetingId>> {
         self.0
             .write("opening a meeting", move |db| {
                 let target = new.target.as_ref().map(serde_json::to_string).transpose();
@@ -64,7 +77,14 @@ impl Meetings<'_> {
                         to_ms(new.ends_at),
                     ],
                 )?;
-                Ok((added > 0).then(|| MeetingId::new(db.last_insert_rowid())))
+                if added == 0 {
+                    return Ok(None);
+                }
+                let id = MeetingId::new(db.last_insert_rowid());
+                if let Some(job) = end(id) {
+                    jobs::insert(db, &job)?;
+                }
+                Ok(Some(id))
             })
             .await
     }
@@ -135,6 +155,51 @@ impl Meetings<'_> {
             .await
     }
 
+    /// Those that ended and have no notes yet, the oldest first.
+    pub async fn without_notes(self) -> Result<Vec<Meeting>> {
+        self.0
+            .read("looking for meetings without notes", |db| {
+                let of = "state = 'writing' ORDER BY ended_at, id";
+                db.prepare_cached(&format!("SELECT {COLUMNS} FROM meetings WHERE {of}"))?
+                    .query_map([], meeting)?
+                    .collect()
+            })
+            .await
+    }
+
+    /// The notes were shown, or there will be none. False if that was noted before.
+    pub async fn finish(self, id: MeetingId, has_notes: bool) -> Result<bool> {
+        self.0
+            .write("noting how a meeting's notes ended", move |db| {
+                let state = if has_notes { "filed" } else { "failed" };
+                let noted = db.execute(
+                    "UPDATE meetings SET state = ?2 WHERE id = ?1 AND state = 'writing'",
+                    params![id.get(), state],
+                )?;
+                Ok(noted > 0)
+            })
+            .await
+    }
+
+    /// Counts one more request to the model on this day, and forgets the days before. False if there were
+    /// `limit` already.
+    pub async fn count_request(self, day: Date, limit: u32) -> Result<bool> {
+        self.0
+            .write("counting a request for meeting notes", move |db| {
+                let day = day.to_string();
+                db.prepare_cached("DELETE FROM meeting_requests WHERE day < ?1")?
+                    .execute([&day])?;
+                let counted = db
+                    .prepare_cached(
+                        "INSERT INTO meeting_requests SELECT ?1, 1 WHERE ?2 > 0
+                         ON CONFLICT DO UPDATE SET requests = requests + 1 WHERE requests < ?2",
+                    )?
+                    .execute(params![day, limit])?;
+                Ok(counted > 0)
+            })
+            .await
+    }
+
     /// Cancels what can't be read any more, also in the channel's threads.
     pub async fn channel_deleted(self, channel: ChannelId, now: Timestamp) -> Result<()> {
         self.0
@@ -171,6 +236,8 @@ fn meeting(row: &Row<'_>) -> rusqlite::Result<Meeting> {
         started_at: from_ms(row.get(6)?)?,
         ends_at: from_ms(row.get(7)?)?,
         first_message: row.get::<_, Option<i64>>(8)?.map(|id| MessageId::new(from_db(id))),
+        ended_at: row.get::<_, Option<i64>>(9)?.map(from_ms).transpose()?,
+        last_message: row.get::<_, Option<i64>>(10)?.map(|id| MessageId::new(from_db(id))),
     })
 }
 

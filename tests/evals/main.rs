@@ -8,6 +8,7 @@
 
 mod case;
 mod extraction;
+mod meetings;
 mod real;
 mod tools;
 

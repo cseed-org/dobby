@@ -4,18 +4,19 @@
 
 mod ask;
 mod audience;
-mod budget;
+pub(crate) mod budget;
 mod catch_up;
 mod channels;
 mod compare;
 mod grouping;
-mod links;
-mod sources;
+pub(crate) mod links;
+pub(crate) mod sources;
 mod summarize;
 
 pub use ask::TOOL as ASK_TOOL;
 pub use audience::{audience, sources_for};
 pub use channels::{GUILD, keep_relay_out, turn_off, turn_on};
+pub(crate) use summarize::is_model_away;
 
 use crate::{
     App, Feature, HelpEntry,
