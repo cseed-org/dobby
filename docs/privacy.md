@@ -114,6 +114,8 @@ you wrote before the questions began, such as "I need to buy pizza", was an ordi
   everyone who can read that channel can also see.
 - Dobby checks again right before it answers. If a source was deleted or hidden from you meanwhile, it shows nothing of it.
 - Something you can't see gets the same reply as something that doesn't exist.
+- Drafts of public posts, and the cards to approve them, are only where nobody but officers can read. Dobby checks that
+  before each card. In a private thread it also checks the members. If it can't tell, it posts nothing.
 - DMs are only about your own reminders, requests and onboarding.
 - Officers can propose a task to another officer. The DM shows who proposed it and the task's title, date and event, nothing
   else they wrote. One person can offer another at most 5 tasks a day, also if they delete some. Nobody gets more than one

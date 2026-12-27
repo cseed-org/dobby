@@ -7,6 +7,7 @@ use dobby_core::{
     clock::Clock,
     ids::{ChannelId, GuildId, MessageId, RoleId, UserId},
     ports::discord::{Member, MessageRef, PostedMessage},
+    visibility::{ChannelAccess, Place},
 };
 use dobby_store::Store;
 use std::sync::Arc;
@@ -63,6 +64,13 @@ impl TestApp {
         };
         let app = Arc::new(App::new(services, Registry::new(features).unwrap()));
         Self { app, clock, discord, model, dashboard, connectors, transcriber, _folder: folder }
+    }
+
+    /// Lets the officer read the test channel. As nobody else is known to, it is then for officers only.
+    pub fn close_channel(&self) {
+        let access =
+            ChannelAccess { view_channel: true, read_message_history: true, place: Place::Channel };
+        self.discord.edit(|state| state.access.insert((Self::OFFICER, Self::CHANNEL), access));
     }
 
     /// The officer, in the test channel, with any level.

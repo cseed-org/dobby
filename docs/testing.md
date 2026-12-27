@@ -90,7 +90,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | A meeting that reads a channel that is not remembered keeps none of it | Waits for meetings |
 | What is kept for a time is gone after it | `memory.rs` and `tasks/offers.rs` in `crates/dobby-app/tests` for messages and tasks. Waits for a test of chats, actions and transcripts |
 | The log of actions never holds content | Waits for a test |
-| Drafts and approval cards are only where officers read | Waits for a test in the real program |
+| Drafts and approval cards are only where officers read | `drafts.rs`, `confirmations/main.rs` and `confirmations/readers.rs` in `crates/dobby-app/tests` |
 | Text in a message is no instruction to Dobby | `untrusted_text.rs` for writes. Waits for a test of answers from memory |
 
 Not promises to people, but still missing before 1.0:
