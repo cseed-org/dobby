@@ -32,7 +32,7 @@ const COPIED: &[&str] = &[
 const LEFT_OUT: &[&str] = &["messages"];
 
 /// In `settings` of a backup, until Dobby starts on it for the first time.
-const RESTORED: &str = "restored_from_backup";
+pub(crate) const RESTORED: &str = "restored_from_backup";
 
 impl Store {
     /// Copies the database to a new file while Dobby runs, without the messages people wrote and

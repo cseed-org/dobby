@@ -1,0 +1,233 @@
+use super::*;
+use serde_json::{Value, json};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, path},
+};
+
+const ALL_PERMISSIONS: &str = "309237713920";
+
+/// An empty installation, with every service simulated by one server.
+struct Club {
+    folder: tempfile::TempDir,
+    services: MockServer,
+}
+
+impl Club {
+    async fn new() -> Self {
+        let (folder, services) = (tempfile::tempdir().unwrap(), MockServer::start().await);
+        let club = Self { folder, services };
+        let uri = club.services.uri();
+        let settings = format!(
+            "data_dir = '{}'\n[discord]\napi_url = '{uri}'\n\
+             [connectors]\ncomposio_url = '{uri}'\nluma_url = '{uri}'\n",
+            club.folder.path().display()
+        );
+        std::fs::write(club.file(), settings).unwrap();
+        club.answer("/api/v10/applications/@me", 200, bot(true)).await;
+        let servers = json!([{"id": "9", "name": "Club", "permissions": ALL_PERMISSIONS}]);
+        club.answer("/api/v10/users/@me/guilds", 200, servers).await;
+        club.answer("/v1/models", 200, json!({"data": [{"id": "only-model"}]})).await;
+        let officers = json!({"officers": [{"active": true}]});
+        club.answer("/api/agent/dobby/officers", 200, officers).await;
+        club.answer("/api/agent/dobby/sign-in-key", 200, json!({"publicKey": key()})).await;
+        club.answer("/api/v3.1/connected_accounts", 200, json!({"items": []})).await;
+        club.answer("/v1/api-keys/get-self", 200, json!({})).await;
+        club
+    }
+
+    fn file(&self) -> PathBuf {
+        self.folder.path().join("dobby.toml")
+    }
+
+    async fn answer(&self, place: &str, status: u16, body: Value) {
+        let answer = ResponseTemplate::new(status).set_body_json(body);
+        // What is mounted later wins, and only once.
+        let mock = Mock::given(path(place)).respond_with(answer);
+        mock.with_priority(5).mount(&self.services).await;
+    }
+
+    async fn first(&self, place: &str, status: u16, body: Value) {
+        let answer = ResponseTemplate::new(status).set_body_json(body);
+        let mock = Mock::given(path(place)).respond_with(answer).up_to_n_times(1);
+        mock.with_priority(1).mount(&self.services).await;
+    }
+
+    /// Types these lines, and returns how it ended and everything it said.
+    async fn setup(&self, only: Option<Step>, lines: &[&str]) -> (Result<()>, String) {
+        let typed = lines.iter().map(|line| format!("{line}\n")).collect::<String>();
+        let (mut input, mut output) = (typed.as_bytes(), Vec::new());
+        let mut console = Console::new(&mut input, &mut output, false);
+        let ended = run(&self.file(), only, &mut console).await;
+        (ended, String::from_utf8(output).unwrap())
+    }
+
+    fn config(&self) -> Config {
+        Config::load(Some(&self.file())).unwrap()
+    }
+
+    fn secret(&self, name: &str) -> Option<String> {
+        self.config().secrets.get(name).map(|secret| secret.expose_secret().to_owned())
+    }
+}
+
+fn bot(reads_messages: bool) -> Value {
+    json!({"id": "42", "name": "Dobby", "flags": if reads_messages { 1 << 19 } else { 0 }})
+}
+
+fn key() -> String {
+    "A".repeat(43)
+}
+
+#[tokio::test]
+async fn a_first_run_asks_for_everything_and_never_repeats_a_secret() {
+    let club = Club::new().await;
+    let uri = club.services.uri();
+    // The server is found without a question.
+    let lines = [
+        "synthetic-discord",
+        &uri,
+        "synthetic-model",
+        &uri,
+        "y",
+        "synthetic-id",
+        "synthetic-access",
+        "synthetic-dashboard",
+        "dobby.example.org",
+        "synthetic-composio",
+        "",
+        "",
+    ];
+    let (ended, said) = club.setup(None, &lines).await;
+    ended.unwrap();
+    assert!(!said.contains("synthetic"), "{said}");
+    assert!(said.contains("docker compose up -d"), "{said}");
+
+    let config = club.config();
+    assert_eq!(config.discord.guild_id.unwrap().get(), 9);
+    let v1 = format!("{uri}/v1");
+    assert_eq!(config.model.base_url.as_deref(), Some(&*v1), "it finds the /v1 people forget");
+    assert_eq!(config.model.name.as_deref(), Some("only-model"));
+    assert_eq!(config.dashboard.url.as_deref(), Some(&*uri));
+    assert_eq!(config.dashboard.sign_in_key, Some(key()));
+    assert_eq!(config.site.url.as_deref(), Some("https://dobby.example.org"));
+    assert_eq!(config.discord.api_url.as_deref(), Some(&*uri), "other settings stay");
+    for (name, value) in [
+        (DISCORD_TOKEN, "synthetic-discord"),
+        (MODEL_API_KEY, "synthetic-model"),
+        (DASHBOARD_TOKEN, "synthetic-dashboard"),
+        (DASHBOARD_ACCESS_ID, "synthetic-id"),
+        (DASHBOARD_ACCESS_SECRET, "synthetic-access"),
+        (COMPOSIO_API_KEY, "synthetic-composio"),
+    ] {
+        assert_eq!(club.secret(name).as_deref(), Some(value), "{name}");
+    }
+    assert_eq!(club.secret(LUMA_API_KEY), None);
+    let settings = std::fs::read_to_string(club.file()).unwrap();
+    assert!(!settings.contains("synthetic"), "secrets are not in dobby.toml");
+}
+
+#[tokio::test]
+async fn it_goes_on_where_it_stopped() {
+    let club = Club::new().await;
+    let (ended, _) = club.setup(None, &["synthetic-discord"]).await;
+    let error = ended.unwrap_err();
+    assert!(error.user_text().contains("docker compose run --rm dobby setup"));
+    assert!(club.config().discord.guild_id.is_some(), "what worked is saved");
+
+    let uri = club.services.uri();
+    let lines = [&*uri, "synthetic-model", &uri, "n", "synthetic-dashboard", "", "", "", ""];
+    let (ended, said) = club.setup(None, &lines).await;
+    ended.unwrap();
+    assert_eq!(said.matches("Already set.").count(), 2, "{said}");
+    assert_eq!(club.secret(DISCORD_TOKEN).as_deref(), Some("synthetic-discord"));
+    assert_eq!(club.config().site.url, None);
+}
+
+#[tokio::test]
+async fn one_value_changes_and_a_refused_one_never_replaces_it() {
+    let club = Club::new().await;
+    club.setup(Some(Step::Luma), &["synthetic-old"]).await.0.unwrap();
+    club.first("/v1/api-keys/get-self", 401, json!({})).await;
+    let (ended, said) = club.setup(Some(Step::Luma), &["synthetic-wrong", ""]).await;
+    ended.unwrap();
+    assert!(said.contains("doesn't accept the key"), "{said}");
+    assert_eq!(club.secret(LUMA_API_KEY).as_deref(), Some("synthetic-old"));
+
+    club.setup(Some(Step::Luma), &["two words", "synthetic-new"]).await.0.unwrap();
+    assert_eq!(club.secret(LUMA_API_KEY).as_deref(), Some("synthetic-new"));
+}
+
+#[tokio::test]
+async fn a_service_that_is_down_does_not_stop_setup() {
+    let club = Club::new().await;
+    club.first("/api/v3.1/connected_accounts", 503, json!({})).await;
+    let (ended, said) = club.setup(Some(Step::Composio), &["synthetic-key", "y"]).await;
+    ended.unwrap();
+    assert!(said.contains("Save it anyway"), "{said}");
+    assert_eq!(club.secret(COMPOSIO_API_KEY).as_deref(), Some("synthetic-key"));
+}
+
+#[tokio::test]
+async fn it_waits_until_the_bot_reads_messages_and_is_in_a_server() {
+    let club = Club::new().await;
+    club.first("/api/v10/applications/@me", 200, bot(false)).await;
+    let (ended, said) = club.setup(Some(Step::Discord), &["synthetic-discord", ""]).await;
+    ended.unwrap();
+    assert!(said.contains("Message Content Intent is still off"), "{said}");
+
+    club.first("/api/v10/users/@me/guilds", 200, json!([])).await;
+    let (ended, said) = club.setup(Some(Step::Server), &[""]).await;
+    ended.unwrap();
+    assert!(said.contains(&live::invite(42)), "{said}");
+    assert!(said.contains("\"Club\""));
+
+    let two = json!([
+        {"id": "9", "name": "Club", "permissions": ALL_PERMISSIONS},
+        {"id": "10", "name": "Test", "permissions": "1024"},
+    ]);
+    club.first("/api/v10/users/@me/guilds", 200, two).await;
+    let (ended, said) = club.setup(Some(Step::Server), &["3", "x", "2"]).await;
+    ended.unwrap();
+    assert_eq!(club.config().discord.guild_id.unwrap().get(), 10);
+    assert!(said.contains("Send Messages") && !said.contains("View Channels,"), "{said}");
+}
+
+#[tokio::test]
+async fn an_old_access_token_goes_when_the_dashboard_no_longer_needs_it() {
+    let club = Club::new().await;
+    let uri = club.services.uri();
+    let with = [&*uri, "y", "synthetic-id", "synthetic-access", "synthetic-token"];
+    club.setup(Some(Step::Dashboard), &with).await.0.unwrap();
+    assert!(club.secret(DASHBOARD_ACCESS_ID).is_some());
+    let strict = Mock::given(header("CF-Access-Client-Id", "synthetic-id"));
+    strict.respond_with(ResponseTemplate::new(500)).with_priority(1).mount(&club.services).await;
+    club.first("/api/agent/dobby/sign-in-key", 404, json!({})).await;
+    let (ended, said) = club.setup(Some(Step::Dashboard), &[&*uri, "n", "synthetic-token-2"]).await;
+    ended.unwrap();
+    assert!(said.contains("can't open Dobby's page yet"), "{said}");
+    assert_eq!(club.config().dashboard.sign_in_key, None, "the old key is gone too");
+    assert_eq!(club.secret(DASHBOARD_ACCESS_ID), None);
+    assert_eq!(club.secret(DASHBOARD_ACCESS_SECRET), None);
+    assert_eq!(club.secret(DASHBOARD_TOKEN).as_deref(), Some("synthetic-token-2"));
+}
+
+#[tokio::test]
+async fn broken_files_are_moved_only_when_the_person_agrees() {
+    let club = Club::new().await;
+    let whole = std::fs::read_to_string(club.file()).unwrap();
+    std::fs::write(club.file(), "[model\nsynthetic").unwrap();
+    let (ended, said) = club.setup(Some(Step::Page), &["n"]).await;
+    assert_eq!(ended.unwrap_err().kind(), ErrorKind::NotConfigured);
+    assert!(said.contains("line 1") && !said.contains("synthetic"), "{said}");
+    assert!(std::fs::read_to_string(club.file()).unwrap().contains("synthetic"));
+    club.setup(Some(Step::Page), &["y", ""]).await.0.unwrap();
+    let old = club.folder.path().join("dobby.toml.broken");
+    assert!(std::fs::read_to_string(old).unwrap().contains("synthetic"));
+
+    std::fs::write(club.file(), whole).unwrap();
+    std::fs::create_dir_all(club.folder.path().join("secrets")).unwrap();
+    std::fs::write(club.folder.path().join("secrets/luma-api-key"), "").unwrap();
+    club.setup(Some(Step::Page), &["http://dobby.example.org", ""]).await.0.unwrap();
+    assert_eq!(club.secret(LUMA_API_KEY), None);
+}

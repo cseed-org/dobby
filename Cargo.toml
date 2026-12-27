@@ -37,6 +37,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 # rusqlite_migration 2.9 needs exactly this rusqlite minor version.
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9.0"
+# Version 8 came out days ago; Dependabot brings it once it is a week old.
+rpassword = "7.5.5"
 secrecy = "0.10.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

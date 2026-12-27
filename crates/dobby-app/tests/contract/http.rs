@@ -135,3 +135,22 @@ async fn a_lost_or_broken_answer_may_have_had_an_effect() {
     let nobody: Error = send(&http(), Method::POST, "http://127.0.0.1:1".into()).await.unwrap_err();
     assert_eq!(nobody.kind(), ErrorKind::Unavailable);
 }
+
+#[tokio::test]
+async fn a_look_shows_a_refusal_and_reads_only_so_much() {
+    let server = MockServer::start().await;
+    let refusal = ResponseTemplate::new(403).set_body_string("0123456789");
+    Mock::given(path("/no")).respond_with(refusal).mount(&server).await;
+    let away = ResponseTemplate::new(303).insert_header("location", "http://localhost:1/");
+    Mock::given(path("/away")).respond_with(away).mount(&server).await;
+    // Also with the client that follows results, which notes each 303.
+    for http in [http(), Http::following_results(LIMIT).unwrap()] {
+        let look = async |place: &str| {
+            http.look("testing", &(server.uri() + place), &[("x-key", "synthetic")], 4).await
+        };
+        assert_eq!(look("/no").await.unwrap(), (403, b"0123".to_vec()));
+        assert_eq!(look("/away").await.unwrap().0, 303);
+        let error = http.look("testing", "http://127.0.0.1:1", &[], 4).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unavailable);
+    }
+}

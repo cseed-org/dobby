@@ -61,20 +61,3 @@ async fn an_action_cut_off_by_a_crash_is_unknown_after_the_start() {
     assert_eq!(state, ActionState::Unknown);
     assert!(dobby.stop().success());
 }
-
-#[test]
-fn setup_and_doctor_start_when_the_settings_are_broken() {
-    let dobby = DobbyProcess::new(env!("CARGO_BIN_EXE_dobby"), "no_such_setting = 1");
-    let doctor = dobby.command(&["doctor"]);
-    assert!(!doctor.status.success());
-    assert!(String::from_utf8_lossy(&doctor.stdout).contains("line 3 of the settings file"));
-    let setup = dobby.command(&["setup"]);
-    assert!(String::from_utf8_lossy(&setup.stderr).contains("not built yet"));
-}
-
-#[test]
-fn setup_says_it_is_not_built() {
-    let output = dobby().command(&["setup"]);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("not built yet"));
-}

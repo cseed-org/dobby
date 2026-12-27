@@ -1,0 +1,157 @@
+use super::*;
+use serde_json::{Value, json};
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+/// Everything set up, and answering as it should.
+async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
+    let (folder, services) = (tempfile::tempdir().unwrap(), MockServer::start().await);
+    let uri = services.uri();
+    let settings = format!(
+        "data_dir = '{}'\n[discord]\nguild_id = '9'\napi_url = '{uri}'\n\
+         [model]\nbase_url = '{uri}/v1'\nname = 'small'\n\
+         [dashboard]\nurl = '{uri}'\nsign_in_key = '{}'\n[site]\nurl = '{uri}'\n\
+         [connectors]\ncomposio_url = '{uri}'\nluma_url = '{uri}'\n",
+        folder.path().display(),
+        "A".repeat(43),
+    );
+    std::fs::write(folder.path().join("dobby.toml"), settings).unwrap();
+    std::fs::create_dir(folder.path().join("secrets")).unwrap();
+    for (_, _, name) in SECRET_FILES {
+        let file = folder.path().join("secrets").join(name);
+        std::fs::write(&file, "synthetic-secret").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    for (place, body) in [
+        ("/api/v10/applications/@me", json!({"id": "42", "name": "Dobby", "flags": 1 << 19})),
+        (
+            "/api/v10/users/@me/guilds",
+            json!([{"id": "9", "name": "Club", "permissions": "309237713920"}]),
+        ),
+        ("/v1/models", json!({"data": [{"id": "small"}]})),
+        ("/api/agent/dobby/officers", json!({"officers": []})),
+        ("/api/agent/dobby/sign-in-key", json!({"publicKey": "A".repeat(43)})),
+        ("/health/live", json!({})),
+        ("/api/v3.1/connected_accounts", json!({})),
+        ("/v1/api-keys/get-self", json!({})),
+    ] {
+        let answer = ResponseTemplate::new(200).set_body_json(body);
+        let mock = Mock::given(path(place)).respond_with(answer);
+        mock.with_priority(5).mount(&services).await;
+    }
+    let config = Config::load(Some(&folder.path().join("dobby.toml"))).unwrap();
+    (folder, services, config)
+}
+
+async fn look(check: Check, config: &Config) -> Finding {
+    examine(check, config, &Live::new(config).unwrap()).await
+}
+
+/// All but the settings, which have simulated addresses here, and this computer's own swap.
+const CHECKS: [Check; 8] = [
+    Check::Files,
+    Check::Database,
+    Check::Discord,
+    Check::Model,
+    Check::Dashboard,
+    Check::Page,
+    Check::Composio,
+    Check::Luma,
+];
+
+#[tokio::test]
+async fn a_healthy_installation_has_nothing_to_fix_and_shows_no_value() {
+    let (_folder, services, config) = healthy().await;
+    let mut lines = Vec::new();
+    assert!(run(&CHECKS, &config, |line| lines.push(line)).await.unwrap(), "{lines:#?}");
+    assert_eq!(lines.len(), CHECKS.len());
+    for line in lines {
+        assert!(line.starts_with("ok ") && !line.contains('\n'), "{line}");
+        assert!(!line.contains("synthetic") && !line.contains(&services.uri()), "{line}");
+    }
+    assert!(matches!(look(Check::Settings, &config).await, Finding::Warning(_)));
+}
+
+#[tokio::test]
+async fn an_empty_installation_says_what_to_run() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = Config { data_dir: folder.path().to_owned(), ..Config::default() };
+    let mut lines = Vec::new();
+    assert!(!run(&CHECKS, &config, |line| lines.push(line)).await.unwrap());
+    let broken: Vec<_> = lines.iter().filter(|line| line.starts_with("BROKEN")).collect();
+    assert_eq!(broken.len(), 3, "{lines:#?}");
+    assert!(broken.iter().all(|line| line.contains(NOT_SET_UP)));
+    assert!(matches!(look(Check::Luma, &config).await, Finding::Unused(_)));
+    assert!(matches!(look(Check::Page, &config).await, Finding::Warning(_)));
+}
+
+#[tokio::test]
+async fn each_fault_is_named_with_its_fix() {
+    let lacking = json!([{"id": "9", "name": "Club", "permissions": "1024"}]);
+    let elsewhere = json!([{"id": "10", "name": "Other", "permissions": "8"}]);
+    let no_intent = json!({"id": "42", "name": "Dobby", "flags": 0});
+    let cases: [(Check, &str, u16, Value, &str); 10] = [
+        (Check::Discord, "/api/v10/applications/@me", 401, json!({}), "bot token"),
+        (Check::Discord, "/api/v10/applications/@me", 200, no_intent, "Message Content"),
+        (Check::Discord, "/api/v10/users/@me/guilds", 200, lacking, "Send Messages"),
+        (Check::Discord, "/api/v10/users/@me/guilds", 200, elsewhere, "not in its server"),
+        (Check::Model, "/v1/models", 200, json!({"data": [{"id": "large"}]}), "chosen model"),
+        (Check::Dashboard, "/api/agent/dobby/officers", 302, json!({}), "Cloudflare Access"),
+        (
+            Check::Dashboard,
+            "/api/agent/dobby/sign-in-key",
+            200,
+            json!({"publicKey": "B".repeat(43)}),
+            "another key",
+        ),
+        (Check::Page, "/health/live", 502, json!({}), "tunnel"),
+        (Check::Composio, "/api/v3.1/connected_accounts", 401, json!({}), "key"),
+        (Check::Luma, "/v1/api-keys/get-self", 403, json!({}), "key"),
+    ];
+    for (check, place, status, body, says) in cases {
+        let (_folder, services, config) = healthy().await;
+        let answer = ResponseTemplate::new(status).set_body_json(body);
+        let mock = Mock::given(path(place)).respond_with(answer);
+        mock.with_priority(1).mount(&services).await;
+        let line = look(check, &config).await.line(check);
+        assert!(line.starts_with("BROKEN") && line.contains("Fix: "), "{line}");
+        assert!(line.contains(says), "{line}");
+    }
+    let (_folder, services, config) = healthy().await;
+    let mock = Mock::given(path("/api/agent/dobby/sign-in-key"));
+    mock.respond_with(ResponseTemplate::new(404)).with_priority(1).mount(&services).await;
+    assert!(matches!(look(Check::Dashboard, &config).await, Finding::Warning(_)));
+}
+
+#[test]
+fn swap_on_a_disk_or_unknown_fails() {
+    assert!(matches!(judge(&Swap::OnDisk), Finding::Broken(_)));
+    assert!(matches!(judge(&Swap::Unknown), Finding::Broken(_)));
+    assert!(matches!(judge(&Swap::InMemory), Finding::Good(_)));
+    assert!(matches!(judge(&Swap::Off), Finding::Good(_)));
+}
+
+#[tokio::test]
+async fn a_damaged_database_is_found_and_left_alone() {
+    let (folder, _services, config) = healthy().await;
+    drop(Store::open(&config.database()).unwrap());
+    assert_eq!(look(Check::Database, &config).await, Finding::Good("whole".into()));
+    std::fs::write(folder.path().join("dobby.sqlite3"), "damaged").unwrap();
+    assert!(matches!(look(Check::Database, &config).await, Finding::Broken(_)));
+    assert_eq!(std::fs::read(config.database()).unwrap(), b"damaged");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_secret_that_others_can_read_is_named_without_its_value() {
+    use std::os::unix::fs::PermissionsExt;
+    let (folder, _services, config) = healthy().await;
+    let file = folder.path().join("secrets/luma-api-key");
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let line = look(Check::Files, &config).await.line(Check::Files);
+    assert!(line.starts_with("BROKEN") && line.contains("Luma key"), "{line}");
+    assert!(!line.contains("synthetic"));
+}

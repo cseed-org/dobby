@@ -1,0 +1,366 @@
+//! Tries each connection for real, for `setup` and `doctor`. What it says never holds a value: neither
+//! a secret nor an address.
+
+use crate::config::Config;
+use dobby_app::http::Http;
+use dobby_core::{ExposeSecret, Result, SecretString, ids::GuildId};
+use serde_json::Value;
+use std::time::Duration;
+use url::Url;
+
+const CHECKING: &str = "checking a connection";
+const TIME_LIMIT: Duration = Duration::from_secs(20);
+/// A model endpoint that sleeps when idle needs minutes to wake.
+const MODEL_TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// What Dobby does in a server, and nothing more.
+const PERMISSIONS: [(u64, &str); 5] = [
+    (1 << 10, "View Channels"),
+    (1 << 11, "Send Messages"),
+    (1 << 16, "Read Message History"),
+    (1 << 35, "Create Public Threads"),
+    (1 << 38, "Send Messages in Threads"),
+];
+const ADMINISTRATOR: u64 = 1 << 3;
+/// For bots in a hundred servers or more, and for all others.
+const MESSAGE_CONTENT: u64 = (1 << 18) | (1 << 19);
+
+/// Why a connection doesn't work, and what to do about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub what: String,
+    pub fix: &'static str,
+    /// The value is certainly wrong. Otherwise the service couldn't be asked, and it may be right.
+    pub refused: bool,
+}
+
+pub type Checked<T> = std::result::Result<T, Problem>;
+
+fn refused(what: impl Into<String>, fix: &'static str) -> Problem {
+    Problem { what: what.into(), fix, refused: true }
+}
+
+fn unsure(what: impl Into<String>, fix: &'static str) -> Problem {
+    Problem { what: what.into(), fix, refused: false }
+}
+
+#[derive(Debug)]
+pub struct Bot {
+    pub id: u64,
+    pub name: String,
+    /// Message Content Intent is on.
+    pub reads_messages: bool,
+}
+
+#[derive(Debug)]
+pub struct Server {
+    pub id: GuildId,
+    pub name: String,
+    /// What Dobby needs there and wasn't given.
+    pub missing: Vec<&'static str>,
+}
+
+/// The Cloudflare Access service token in front of the dashboard.
+#[derive(Clone)]
+pub struct Access {
+    pub id: SecretString,
+    pub secret: SecretString,
+}
+
+pub struct Live {
+    http: Http,
+    model: Http,
+    discord: String,
+    composio: String,
+    luma: String,
+}
+
+struct Answer {
+    status: u16,
+    /// `None` when it isn't JSON.
+    body: Option<Value>,
+}
+
+impl Answer {
+    fn list(&self, name: &str) -> Option<&Vec<Value>> {
+        self.body.as_ref()?.get(name)?.as_array()
+    }
+}
+
+impl Live {
+    pub fn new(config: &Config) -> Result<Self> {
+        let or = |url: &Option<String>, default: &str| {
+            url.as_deref().unwrap_or(default).trim_end_matches('/').to_owned()
+        };
+        Ok(Self {
+            http: Http::new(TIME_LIMIT)?,
+            model: Http::following_results(MODEL_TIME_LIMIT)?,
+            discord: or(&config.discord.api_url, "https://discord.com"),
+            composio: or(&config.connectors.composio_url, "https://backend.composio.dev"),
+            luma: or(&config.connectors.luma_url, "https://public-api.luma.com"),
+        })
+    }
+
+    pub async fn bot(&self, token: &SecretString) -> Checked<Bot> {
+        let answer = self.discord(token, "applications/@me").await?;
+        let body = answer.body.unwrap_or_default();
+        let number = |name: &str| body[name].as_str().and_then(|text| text.parse::<u64>().ok());
+        let flags = number("flags_new").or(body["flags"].as_u64()).unwrap_or_default();
+        Ok(Bot {
+            id: number("id").ok_or_else(|| strange("Discord"))?,
+            name: readable(&body["name"]),
+            reads_messages: flags & MESSAGE_CONTENT != 0,
+        })
+    }
+
+    /// The servers the bot is in.
+    pub async fn servers(&self, token: &SecretString) -> Checked<Vec<Server>> {
+        let answer = self.discord(token, "users/@me/guilds").await?;
+        let Some(Value::Array(servers)) = answer.body else { return Err(strange("Discord")) };
+        servers
+            .iter()
+            .map(|server| {
+                let number = |name: &str| server[name].as_str()?.parse::<u64>().ok();
+                Some(Server {
+                    id: GuildId::new(number("id")?),
+                    name: readable(&server["name"]),
+                    missing: missing(number("permissions")?),
+                })
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| strange("Discord"))
+    }
+
+    async fn discord(&self, token: &SecretString, path: &str) -> Checked<Answer> {
+        let url = format!("{}/api/v10/{path}", self.discord);
+        let token = format!("Bot {}", token.expose_secret());
+        let answer = get(&self.http, "Discord", &url, &[("Authorization", &token)]).await?;
+        match answer.status {
+            200 => Ok(answer),
+            401 => Err(refused(
+                "Discord doesn't accept the bot token",
+                "In the Developer Portal, open Bot, press Reset Token and give setup the new one.",
+            )),
+            status => Err(failing("Discord", status)),
+        }
+    }
+
+    /// The names of the models at this address.
+    pub async fn models(&self, address: &str, key: &SecretString) -> Checked<Vec<String>> {
+        let key = format!("Bearer {}", key.expose_secret());
+        let url = format!("{address}/models");
+        let answer = get(&self.model, "The model", &url, &[("Authorization", &key)]).await?;
+        match answer.status {
+            200 => {
+                let models = answer.list("data").ok_or_else(no_model)?;
+                Ok(models.iter().map(|model| readable(&model["id"])).collect())
+            }
+            401 | 403 => Err(refused(
+                "The model endpoint doesn't accept the key",
+                "Ask whoever runs the endpoint for a key that works, and run setup again.",
+            )),
+            404 | 405 => Err(no_model()),
+            status => Err(failing("The model", status)),
+        }
+    }
+
+    /// How many active officers the dashboard lists. That they are listed shows that the token works.
+    pub async fn officers(
+        &self,
+        address: &str,
+        access: Option<&Access>,
+        token: &SecretString,
+    ) -> Checked<usize> {
+        let answer = self.dashboard(address, access, token, "officers").await?;
+        if answer.status == 404 {
+            return Err(no_dashboard());
+        }
+        let officers = answer.list("officers").ok_or_else(no_dashboard)?;
+        Ok(officers.iter().filter(|officer| officer["active"] != false).count())
+    }
+
+    /// The key that checks the dashboard's sign-in codes. `None` from a dashboard without Dobby's page.
+    pub async fn sign_in_key(
+        &self,
+        address: &str,
+        access: Option<&Access>,
+        token: &SecretString,
+    ) -> Checked<Option<String>> {
+        let answer = self.dashboard(address, access, token, "sign-in-key").await?;
+        if answer.status == 404 {
+            return Ok(None);
+        }
+        let key = answer.body.as_ref().and_then(|body| body["publicKey"].as_str());
+        // 32 bytes in base64url without padding.
+        let is_key = |key: &&str| {
+            key.len() == 43
+                && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        };
+        key.filter(is_key).map(|key| Some(key.to_owned())).ok_or_else(|| strange("The dashboard"))
+    }
+
+    /// Answers with 200 or 404 only.
+    async fn dashboard(
+        &self,
+        address: &str,
+        access: Option<&Access>,
+        token: &SecretString,
+        path: &str,
+    ) -> Checked<Answer> {
+        let url = format!("{address}/api/agent/dobby/{path}");
+        let bearer = format!("Bearer {}", token.expose_secret());
+        let mut headers = vec![("Authorization", &*bearer)];
+        if let Some(access) = access {
+            headers.push(("CF-Access-Client-Id", access.id.expose_secret()));
+            headers.push(("CF-Access-Client-Secret", access.secret.expose_secret()));
+        }
+        let answer = get(&self.http, "The dashboard", &url, &headers).await?;
+        // The dashboard's own errors look like this. Without it, Cloudflare Access answered.
+        let is_its_own = answer.body.as_ref().is_some_and(|body| body["error"]["code"].is_string());
+        match answer.status {
+            200 | 404 => Ok(answer),
+            401 if is_its_own => Err(refused(
+                "The dashboard doesn't accept Dobby's token",
+                "Ask a dashboard admin whether the token was revoked, and for a new one.",
+            )),
+            403 if is_its_own => Err(refused(
+                "The dashboard token lacks a permission",
+                "Ask a dashboard admin for a token with all three dobby permissions, made by an admin.",
+            )),
+            300..=399 | 401 | 403 => Err(refused(
+                "Cloudflare Access stopped Dobby on the way to the dashboard",
+                "Check the service token's client ID and secret, and that it may use /api/agent.",
+            )),
+            status => Err(failing("The dashboard", status)),
+        }
+    }
+
+    pub async fn composio(&self, key: &SecretString) -> Checked<()> {
+        let url = format!("{}/api/v3.1/connected_accounts?limit=1", self.composio);
+        self.key("Composio", &url, "x-api-key", key, "Copy the project's API key from Composio.")
+            .await
+    }
+
+    pub async fn luma(&self, key: &SecretString) -> Checked<()> {
+        let url = format!("{}/v1/api-keys/get-self", self.luma);
+        let fix = "Make a new key at https://luma.com/calendar/manage/api-keys (needs Luma Plus).";
+        self.key("Luma", &url, "x-luma-api-key", key, fix).await
+    }
+
+    async fn key(
+        &self,
+        service: &str,
+        url: &str,
+        header: &str,
+        key: &SecretString,
+        fix: &'static str,
+    ) -> Checked<()> {
+        let answer = get(&self.http, service, url, &[(header, key.expose_secret())]).await?;
+        match answer.status {
+            200 => Ok(()),
+            400 | 401 | 403 => Err(refused(format!("{service} doesn't accept the key"), fix)),
+            status => Err(failing(service, status)),
+        }
+    }
+
+    /// Whether Dobby's own page answers at its public address.
+    pub async fn page(&self, address: &str) -> Checked<()> {
+        let fix = "Start Dobby, and check that the tunnel or proxy sends this address to its port.";
+        let url = format!("{address}/health/live");
+        match get(&self.http, "Dobby's page", &url, &[]).await {
+            Ok(answer) if answer.status == 200 => Ok(()),
+            Ok(answer) => Err(Problem { fix, ..failing("Dobby's page", answer.status) }),
+            Err(problem) => Err(Problem { fix, ..problem }),
+        }
+    }
+}
+
+async fn get(http: &Http, service: &str, url: &str, headers: &[(&str, &str)]) -> Checked<Answer> {
+    let (status, bytes) = http.look(CHECKING, url, headers, MAX_BYTES).await.map_err(|_| {
+        unsure(
+            format!("{service} doesn't answer"),
+            "Check the address and this machine's internet connection, then try again.",
+        )
+    })?;
+    Ok(Answer { status, body: serde_json::from_slice(&bytes).ok() })
+}
+
+fn failing(service: &str, status: u16) -> Problem {
+    if status == 429 {
+        unsure(format!("{service} asks Dobby to slow down"), "Wait a minute and try again.")
+    } else {
+        unsure(
+            format!("{service} answers with an error ({status})"),
+            "Try again in a few minutes. If it stays, ask whoever runs it.",
+        )
+    }
+}
+
+fn strange(service: &str) -> Problem {
+    unsure(
+        format!("{service} gives an answer Dobby can't read"),
+        "Check the address, and that both it and Dobby are up to date.",
+    )
+}
+
+fn no_model() -> Problem {
+    refused(
+        "There is no OpenAI-compatible model at that address",
+        "Check the address. It usually ends in /v1.",
+    )
+}
+
+fn no_dashboard() -> Problem {
+    refused(
+        "There is no officer dashboard that knows Dobby at that address",
+        "Check the address, and that the dashboard is up to date.",
+    )
+}
+
+fn missing(permissions: u64) -> Vec<&'static str> {
+    let lacks = |bit: u64| permissions & (bit | ADMINISTRATOR) == 0;
+    PERMISSIONS.iter().filter(|(bit, _)| lacks(*bit)).map(|(_, name)| *name).collect()
+}
+
+/// Adds the bot to a server with the permissions above. Opened again, it adds what is missing.
+pub fn invite(bot: u64) -> String {
+    let permissions: u64 = PERMISSIONS.iter().map(|(bit, _)| bit).sum();
+    format!(
+        "https://discord.com/oauth2/authorize?client_id={bot}&permissions={permissions}\
+         &scope=bot+applications.commands"
+    )
+}
+
+/// A name from outside, safe to print: a terminal obeys some control characters.
+fn readable(name: &Value) -> String {
+    let name = name.as_str().unwrap_or_default();
+    name.chars().filter(|character| !character.is_control()).take(100).collect()
+}
+
+/// A web address as people type or paste it, in the form Dobby stores. Without `keep_path`, only the
+/// site's part of it stays.
+pub fn address(text: &str, keep_path: bool) -> std::result::Result<String, &'static str> {
+    const UNREADABLE: &str = "That isn't a web address. It looks like https://name.example.org";
+    let text = text.trim();
+    let text = if text.contains("://") { text.to_owned() } else { format!("https://{text}") };
+    let url = Url::parse(&text).map_err(|_| UNREADABLE)?;
+    let host = url.host_str().filter(|host| !host.is_empty()).ok_or(UNREADABLE)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Leave the name and password out of the address.");
+    }
+    let is_here = host == "localhost" || host.starts_with("127.");
+    match url.scheme() {
+        "https" => {}
+        "http" if is_here => {}
+        "http" => {
+            return Err("The address must start with https://, or others could read the key.");
+        }
+        _ => return Err(UNREADABLE),
+    }
+    let site = url.origin().ascii_serialization();
+    Ok(if keep_path { format!("{site}{}", url.path().trim_end_matches('/')) } else { site })
+}
+
+#[cfg(test)]
+mod tests;

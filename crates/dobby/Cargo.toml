@@ -17,6 +17,7 @@ dobby-core.workspace = true
 dobby-store.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
+rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -24,11 +25,13 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 twilight-model.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 dobby-testkit.workspace = true
 tempfile.workspace = true
 twilight-interactions.workspace = true
+wiremock.workspace = true
 
 # The suites that run the whole program live at the root of the repository.
 [[test]]

@@ -13,6 +13,11 @@ fn all() -> Migrations<'static> {
     Migrations::new(FILES.iter().map(|(_, sql)| M::up(sql).foreign_key_check()).collect())
 }
 
+/// The schema that this program makes, as SQLite's `user_version`.
+pub(crate) fn newest() -> i64 {
+    i64::try_from(FILES.len()).unwrap_or(i64::MAX)
+}
+
 pub(crate) fn apply(db: &mut Connection) -> Result<()> {
     apply_all(db, &all())
 }

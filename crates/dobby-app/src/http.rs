@@ -87,6 +87,34 @@ impl Http {
         Self::send(context, request, limit, Ok).await
     }
 
+    /// Asks for `url` when a refusal is worth a closer look, as in `setup` and `doctor`: returns the
+    /// status, whatever it is, and the first `limit` bytes of the answer.
+    pub async fn look(
+        &self,
+        context: &'static str,
+        url: &str,
+        headers: &[(&str, &str)],
+        limit: usize,
+    ) -> Result<(u16, Vec<u8>)> {
+        let mut request = self.request(Method::GET, url);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let work = async {
+            let failed = |error| failed(context, error);
+            let mut response = request.send().await.map_err(failed)?;
+            let mut bytes = Vec::new();
+            while bytes.len() < limit
+                && let Some(chunk) = response.chunk().await.map_err(failed)?
+            {
+                bytes.extend_from_slice(&chunk);
+            }
+            bytes.truncate(limit);
+            Ok((response.status().as_u16(), bytes))
+        };
+        ACCEPTED.scope(Cell::new(false), work).await
+    }
+
     async fn send<T>(
         context: &'static str,
         request: RequestBuilder,

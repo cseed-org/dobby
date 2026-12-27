@@ -1,4 +1,4 @@
-use crate::{config::Config, health, wiring};
+use crate::{config::Config, health, lock::DataLock, wiring};
 use dobby_app::jobs::{IdleReport, JobRunner, Runner};
 use dobby_core::{Error, Result};
 use dobby_store::Store;
@@ -25,10 +25,14 @@ pub fn run(config: &Config) -> Result<()> {
 async fn serve(config: &Config) -> Result<()> {
     // Before anything else, so a signal during startup is not lost.
     let signal = stop_signal()?;
+    let _lock = DataLock::take(&config.data_dir)?;
     let store = Store::open(&config.database())?;
     let app = wiring::app(config, store.clone())?;
     for what in config.simulated() {
         tracing::warn!("{what}: for tests only");
+    }
+    if let Some(text) = config.simulation.panic.clone() {
+        let _ = tokio::spawn(async move { std::panic::panic_any(text) }).await;
     }
     let interrupted = store.actions().recover(app.now()).await?;
     if !interrupted.is_empty() {
