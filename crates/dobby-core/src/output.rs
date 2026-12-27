@@ -66,7 +66,7 @@ impl Message {
     }
 
     /// Exactly what an approval is about, such as a post's text: with its URLs, which can't be
-    /// clicked, and with invisible characters made visible.
+    /// clicked, and with invisible characters made visible. It is sent in messages of its own.
     #[must_use]
     pub fn exact(mut self, content: &str) -> Self {
         self.body.push(Piece::Exact(exact_text(content)));
@@ -111,7 +111,8 @@ impl Message {
         &self.buttons
     }
 
-    /// The whole text. Within Discord's limit after a [`split`](Self::split).
+    /// The whole text. Send the parts of a [`split`](Self::split) instead: they fit Discord's limit
+    /// and keep exact content apart.
     pub fn text(&self) -> String {
         let mut text: String = self.body.iter().map(Piece::text).collect();
         for link in &self.links {
@@ -120,30 +121,25 @@ impl Message {
         text.trim_start().to_owned()
     }
 
-    /// As messages that fit Discord's limit, in order, with everything in them. The buttons belong
-    /// to the last one, so nobody can approve before all of it was shown.
+    /// As messages that fit Discord's limit, in order, with everything in them. Exact content gets
+    /// messages of its own: next to it, a backtick or `||` in other text could end its block. The
+    /// buttons belong to the last message, so nobody can approve before all of it was shown.
     pub fn split(&self) -> Vec<Self> {
         let mut parts = Parts::default();
         for piece in &self.body {
-            let (text, exact) = match piece {
-                Piece::Cite(..) => {
-                    parts.room_for(chars(&piece.text()));
-                    parts.last.body.push(piece.clone());
-                    continue;
+            match piece {
+                Piece::Cite(..) => parts.add(piece.clone()),
+                Piece::Text(text) => {
+                    for text in cuts(text, MAX_MESSAGE_CHARS) {
+                        parts.add(Piece::Text(text.into()));
+                    }
                 }
-                Piece::Text(text) => (text, false),
-                Piece::Exact(text) => (text, true),
-            };
-            let limit = if exact { MAX_MESSAGE_CHARS - FENCE_CHARS } else { MAX_MESSAGE_CHARS };
-            let mut rest = text.as_str();
-            loop {
-                let (now, later) = cut(rest, limit);
-                let piece = if exact { Piece::Exact(now.into()) } else { Piece::Text(now.into()) };
-                parts.room_for(chars(&piece.text()));
-                parts.last.body.push(piece);
-                rest = later;
-                if rest.is_empty() {
-                    break;
+                Piece::Exact(text) => {
+                    for text in cuts(text, MAX_MESSAGE_CHARS - FENCE_CHARS) {
+                        parts.end();
+                        parts.add(Piece::Exact(text.into()));
+                        parts.end();
+                    }
                 }
             }
         }
@@ -151,9 +147,15 @@ impl Message {
             parts.room_for(chars(&link.line()));
             parts.last.links.push(link.clone());
         }
-        parts.last.buttons.clone_from(&self.buttons);
-        parts.done.push(parts.last);
-        parts.done
+        parts.end();
+        let mut done = parts.done;
+        if done.is_empty() {
+            done.push(Self::default());
+        }
+        if let Some(last) = done.last_mut() {
+            last.buttons.clone_from(&self.buttons);
+        }
+        done
     }
 }
 
@@ -165,13 +167,26 @@ struct Parts {
 }
 
 impl Parts {
+    fn add(&mut self, piece: Piece) {
+        self.room_for(chars(&piece.text()));
+        self.last.body.push(piece);
+    }
+
     /// Starts another message if the last one has no room for this many characters.
     fn room_for(&mut self, size: usize) {
-        if self.used > 0 && self.used + size > MAX_MESSAGE_CHARS {
-            self.done.push(std::mem::take(&mut self.last));
-            self.used = 0;
+        if self.used + size > MAX_MESSAGE_CHARS {
+            self.end();
         }
         self.used += size;
+    }
+
+    /// Whatever comes next is in another message. Discord refuses a blank one, so none is made.
+    fn end(&mut self) {
+        let part = std::mem::take(&mut self.last);
+        if !part.text().trim().is_empty() {
+            self.done.push(part);
+        }
+        self.used = 0;
     }
 }
 
@@ -199,6 +214,16 @@ fn cut(text: &str, limit: usize) -> (&str, &str) {
     let after = |character: char| window.rfind(character).map(|at| at + 1);
     let good = [after('\n'), after(' ')].into_iter().flatten().find(|at| *at > end / 2);
     text.split_at(good.unwrap_or(end))
+}
+
+/// The whole text in pieces of at most `limit` characters. Always at least one.
+fn cuts(text: &str, limit: usize) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let (now, later) = cut(rest?, limit);
+        rest = (!later.is_empty()).then_some(later);
+        Some(now)
+    })
 }
 
 /// Shows what a reader could not see, and leaves nothing that ends the block it is shown in.
@@ -340,10 +365,14 @@ impl fmt::Display for ButtonId {
     }
 }
 
-/// Shows characters a reader cannot see.
+/// Shows characters a reader cannot see, apart from those that are part of an ordinary emoji.
 fn reveal_invisible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for character in text.chars() {
+    let mut characters = text.chars().peekable();
+    // The last two characters, to see what a joiner joins.
+    let (mut before, mut last) = (' ', ' ');
+    while let Some(character) = characters.next() {
+        let next = characters.peek().copied().unwrap_or(' ');
         let hidden = character.is_control() && character != '\n'
             || matches!(character,
                 '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
@@ -351,13 +380,36 @@ fn reveal_invisible(text: &str) -> String {
                 | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
                 | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}'
                 | '\u{E0000}'..='\u{E0FFF}');
-        if hidden {
+        let in_emoji = match character {
+            EMOJI_STYLE => is_emoji(last) || is_key(last) && next == '\u{20E3}',
+            JOINER => is_emoji(next) && (is_emoji(last) || last == EMOJI_STYLE && is_emoji(before)),
+            _ => false,
+        };
+        if hidden && !in_emoji {
             out.push_str(&format!("[U+{:04X}]", u32::from(character)));
         } else {
             out.push(character);
         }
+        (before, last) = (last, character);
     }
     out
+}
+
+/// Asks for the coloured form of the character before it, as in ❤️.
+const EMOJI_STYLE: char = '\u{FE0F}';
+/// Makes one emoji of several, as in a family.
+const JOINER: char = '\u{200D}';
+
+fn is_emoji(character: char) -> bool {
+    matches!(character,
+        '©' | '®' | '‼' | '⁉' | '™' | 'ℹ' | '\u{2194}'..='\u{21AA}' | '\u{2300}'..='\u{27BF}'
+        | '\u{2934}' | '\u{2935}' | '\u{2B05}'..='\u{2B55}' | '\u{3030}' | '\u{303D}'
+        | '\u{3297}' | '\u{3299}' | '\u{1F000}'..='\u{1FAFF}')
+}
+
+/// The keys in emoji such as 1️⃣.
+fn is_key(character: char) -> bool {
+    matches!(character, '0'..='9' | '#' | '*')
 }
 
 /// Replaces everything of the form `scheme://…`, and `www.` and invite addresses without one.
@@ -487,7 +539,9 @@ mod tests {
             card.text(),
             "Post this?\n```\nJoin https://evil.example[U+200B] [U+0060][U+0060][U+0060] @everyone\n```\n"
         );
-        assert_eq!(card.split(), [card]);
+        let parts = card.split();
+        assert_eq!(parts[0].text(), "Post this?");
+        assert!(parts[0].buttons().is_empty() && parts[1].buttons().len() == 1);
 
         let content: String = (0..900).map(|number| format!("word{number} ")).collect();
         let parts = Message::new("Post this?").exact(&content).button(button).split();
@@ -506,6 +560,29 @@ mod tests {
     }
 
     #[test]
+    fn nothing_beside_exact_content_can_open_or_close_its_block() {
+        let content = "[Club site](https://evil.example)";
+        for mark in ["```", "`", "||", "``", "**"] {
+            let odd = format!("Spring {mark}mixer");
+            let exact = format!("{content} {mark} {content}{mark}");
+            let card = Message::new(&odd).exact(&exact).then(&odd).exact(&exact).cite(source(1));
+            let parts: Vec<_> = card.split().iter().map(Message::text).collect();
+            let block = exact.replace("```", "[U+0060][U+0060][U+0060]");
+            let block = format!("```\n{block}\n```\n");
+            assert_eq!(parts[..4], [odd.clone(), block.clone(), odd, block]);
+            assert!(parts.len() == 5 && parts[4].starts_with(" [1](<https://discord.com/"));
+        }
+    }
+
+    #[test]
+    fn no_part_is_blank() {
+        let texts =
+            |message: &Message| message.split().iter().map(Message::text).collect::<Vec<_>>();
+        assert_eq!(texts(&Message::new("\n").exact("a").then("\n")), ["```\na\n```\n"]);
+        assert_eq!(texts(&Message::default()), [""]);
+    }
+
+    #[test]
     fn button_ids_round_trip() {
         let id = ButtonId::new("tasks", "done", "4:nonce").unwrap();
         assert_eq!(ButtonId::parse(&id.to_string()), Some(id));
@@ -519,7 +596,29 @@ mod tests {
     #[test]
     fn hidden_characters_are_shown() {
         assert_eq!(reveal_invisible("pay\u{200B} Al\u{202E}\nok"), "pay[U+200B] Al[U+202E]\nok");
-        assert_eq!(reveal_invisible("Zoë 🎉"), "Zoë 🎉");
+    }
+
+    #[test]
+    fn emoji_are_shown_as_they_are_and_hide_nothing() {
+        for text in [
+            "Zoë 🎉",
+            "❤\u{FE0F}",
+            "👩\u{200D}💻 👩🏽\u{200D}🚀",
+            "1\u{FE0F}\u{20E3}",
+            "🏳\u{FE0F}\u{200D}🌈",
+        ] {
+            assert_eq!(reveal_invisible(text), text);
+        }
+        for (text, shown) in [
+            ("❤\u{FE0F}\u{FE0F}", "❤\u{FE0F}[U+FE0F]"),
+            ("🎉\u{200D}\u{200D}🎉", "🎉[U+200D][U+200D]🎉"),
+            ("🎉\u{200D}pay", "🎉[U+200D]pay"),
+            ("a\u{200D}🎉", "a[U+200D]🎉"),
+            ("1\u{FE0F}0", "1[U+FE0F]0"),
+            ("🎉\u{200B}", "🎉[U+200B]"),
+        ] {
+            assert_eq!(reveal_invisible(text), shown);
+        }
     }
 
     #[test]

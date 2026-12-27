@@ -20,6 +20,8 @@ pub enum ErrorKind {
     Unreachable,
     Unavailable,
     Timeout,
+    /// A service took a write, and how it ended is not known. Only a person may try again.
+    Unsure,
     Internal,
 }
 
@@ -39,6 +41,9 @@ impl ErrorKind {
             Self::Unavailable | Self::Timeout => {
                 "A service Dobby needs isn't answering. Try again in a few minutes."
             }
+            Self::Unsure => {
+                "Dobby can't tell whether that worked. Check before you ask for it again."
+            }
             Self::Internal => "Something went wrong on Dobby's side.",
         }
     }
@@ -46,7 +51,7 @@ impl ErrorKind {
     /// Whether the outside world is certainly unchanged. A write that fails in any other way may
     /// have happened: it ends as `unknown` and is never tried again by itself.
     pub const fn had_no_effect(self) -> bool {
-        !matches!(self, Self::Unavailable | Self::Timeout | Self::Internal)
+        !matches!(self, Self::Unavailable | Self::Timeout | Self::Unsure | Self::Internal)
     }
 
     /// Whether the same try can succeed later. Everything else needs a change first.
@@ -88,6 +93,13 @@ impl Error {
     #[must_use]
     pub const fn told(mut self, text: &'static str) -> Self {
         self.told = Some(text);
+        self
+    }
+
+    /// The same error as another kind.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: ErrorKind) -> Self {
+        self.kind = kind;
         self
     }
 
@@ -169,6 +181,7 @@ mod tests {
     fn a_timeout_may_have_had_an_effect() {
         assert!(!ErrorKind::Timeout.had_no_effect());
         assert!(!ErrorKind::Internal.had_no_effect());
+        assert!(!ErrorKind::Unsure.had_no_effect() && !ErrorKind::Unsure.may_pass());
         assert!(ErrorKind::NotAllowed.had_no_effect());
         assert!(ErrorKind::RateLimited.may_pass() && !ErrorKind::Unreachable.may_pass());
     }

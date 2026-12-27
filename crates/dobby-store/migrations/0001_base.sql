@@ -90,6 +90,8 @@ END;
 CREATE TABLE topics (
     id INTEGER PRIMARY KEY,
     channel_id INTEGER NOT NULL,
+    -- As for messages. It stays when they expire.
+    parent_id INTEGER,
     title TEXT NOT NULL,
     summary TEXT NOT NULL,
     first_message_at INTEGER NOT NULL,
@@ -111,7 +113,7 @@ CREATE TRIGGER topics_fts_delete AFTER DELETE ON topics BEGIN
     INSERT INTO topics_fts (topics_fts, rowid, title, summary)
     VALUES ('delete', old.id, old.title, old.summary);
 END;
-CREATE TRIGGER topics_are_immutable BEFORE UPDATE OF channel_id, title, summary ON topics BEGIN
+CREATE TRIGGER topics_are_immutable BEFORE UPDATE OF channel_id, parent_id, title, summary ON topics BEGIN
     SELECT RAISE (ABORT, 'topics are immutable');
 END;
 
@@ -143,13 +145,15 @@ WHERE t.hidden_at IS NULL
     )
     AND NOT EXISTS (
         SELECT 1 FROM message_changes AS c
-        WHERE c.kind = 'channel_deleted' AND c.channel_id = t.channel_id
+        WHERE c.kind = 'channel_deleted' AND c.channel_id IN (t.channel_id, t.parent_id)
     );
 
 -- Closed by a newer decision, never overwritten.
 CREATE TABLE decisions (
     id INTEGER PRIMARY KEY,
     channel_id INTEGER,
+    -- As for topics.
+    parent_id INTEGER,
     meeting_id INTEGER REFERENCES meetings (id) ON DELETE SET NULL,
     subject TEXT NOT NULL,
     value TEXT NOT NULL,
@@ -182,7 +186,7 @@ WHERE d.hidden_at IS NULL
     )
     AND NOT EXISTS (
         SELECT 1 FROM message_changes AS c
-        WHERE c.kind = 'channel_deleted' AND c.channel_id = d.channel_id
+        WHERE c.kind = 'channel_deleted' AND c.channel_id IN (d.channel_id, d.parent_id)
     );
 
 -- Holds the notes' state only. Audio and transcripts are never stored here.

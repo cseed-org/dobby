@@ -142,12 +142,12 @@ mod tests {
                          content, content_hash, sent_at, expires_at)
                      VALUES (1, 2, 20, 3, 'Sam', 'a', x'00', 0, 1),
                          (5, 6, NULL, 3, 'Sam', 'b', x'00', 0, 1);
-                     INSERT INTO topics (id, channel_id, title, summary, first_message_at,
-                         last_message_at, created_at) VALUES (1, 2, 'a', 'a', 0, 1, 2);
+                     INSERT INTO topics (id, channel_id, parent_id, title, summary, first_message_at,
+                         last_message_at, created_at) VALUES (1, 2, 20, 'a', 'a', 0, 1, 2);
                      INSERT INTO claims VALUES (1, 1, 'a');
                      INSERT INTO claim_sources VALUES (1, 1, x'00');
-                     INSERT INTO decisions (id, channel_id, subject, value, status, decided_at)
-                     VALUES (1, 2, 'a', 'a', 'decided', 1);
+                     INSERT INTO decisions (id, channel_id, parent_id, subject, value, status, decided_at)
+                     VALUES (1, 2, 20, 'a', 'a', 'decided', 1);
                      INSERT INTO decision_sources VALUES (1, 1, x'00');",
                 )
             })
@@ -168,7 +168,7 @@ mod tests {
         // The channel of a thread.
         let parent = MessageChange::ChannelDeleted(ChannelId::new(20));
         store.changes().begin(vec![parent], at(0)).await.unwrap();
-        assert_eq!(readable(&store).await[0], 1);
+        assert_eq!(readable(&store).await, [1, 0, 0]);
     }
 
     #[tokio::test]

@@ -22,21 +22,21 @@ Each lane owns its modules. They all exist already, so no lane has to edit a lis
 
 | Lane | Owns |
 | --- | --- |
-| A. Discord, access, confirmations | `dobby/src/discord/`, `ports/discord.rs`, `router.rs`, `events.rs`, `actions.rs`, `features/{confirmations,help}.rs` |
+| A. Discord, access, confirmations | `dobby/src/discord/`, `ports/discord.rs`, `router.rs`, `events.rs`, `actions.rs`, `app.rs`, `registry.rs`, `feature.rs`, `command.rs`, `tool.rs`, `core/output.rs`, `features/{confirmations,help}.rs` |
 | B. Memory, catch-up, ask | `dobby-app/src/memory/`, `dobby-store/src/{messages,topics,decisions,changes}.rs` |
-| C. Agent, redaction, evals | `dobby-app/src/agent/`, `ports/model.rs`, `conversation.rs`, `core/redaction.rs`, `wiring/{model,redactor}.rs` |
+| C. Agent, redaction, evals | `dobby-app/src/agent/`, `ports/model.rs`, `conversation.rs`, `http.rs`, `core/redaction.rs`, `wiring/{model,redactor}.rs` |
 | D. Dashboard, requests, countdown, onboarding | `dobby-app/src/dashboard/`, `ports/dashboard.rs`, `features/{requests,countdown,onboarding,calendar}.rs` (`calendar` has `/email`), `wiring/dashboard.rs` |
 | E. Connectors | `dobby-app/src/connectors/`, `ports/connectors.rs`, `wiring/connectors.rs` |
 | F. Site, setup, doctor | `config.rs`, `cli.rs`, `run.rs`, and new `dobby/src/{web,setup,doctor}/` |
-| T. Test suite | `tests/`, `dobby-testkit` and every simulated service |
+| T. Test suite | `tests/`, `dobby-testkit`, `jobs.rs` and every simulated service |
 | Meetings | `dobby-app/src/meetings/`, `dobby-store/src/meetings.rs`, `ports/transcriber.rs`, `wiring/transcriber.rs`, `dobby-transcribe` |
-| Tasks, reminders, digest | `features/{tasks,reminders,digest}.rs`, `dobby-store/src/tasks.rs` |
+| G. Tasks, reminders, digest | `features/{tasks,reminders,digest}.rs`, `dobby-store/src/tasks.rs` |
 
 `ports/` is in `dobby-core/src`, `features/` in `dobby-app/src`, `wiring/` in `dobby/src`. Need a change in another lane's file?
 Agree on it with that lane first. Whoever changes a port also changes its fake, its contract check and its `NotBuilt`.
 Until lane T's simulated Discord and lane A's client are there, test with `TestApp`.
 
-These files belong to everyone: `Cargo.toml`, `Cargo.lock`, `migrations.rs`, `backup.rs`, `tests/coverage.json`, `docs/`.
+These files belong to everyone: `Cargo.toml`, `Cargo.lock`, `dobby-store/src/lib.rs`, `migrations.rs`, `backup.rs`, `tests/coverage.json`, `docs/`.
 On a conflict in `Cargo.lock`, take the base branch's and let `cargo` add yours again.
 
 ## Add a feature
@@ -65,6 +65,9 @@ Take the next number, add the file to `FILES` in `dobby-store/src/migrations.rs`
 branch merged that number first, renumber yours. Never edit, rename or renumber one that is on `main` or `rewrite/rust`.
 The one exception: before 1.0, one pull request may join all of them into `0001`, because no installation exists yet.
 
+To rebuild a table that a `readable_` view reads, drop the view first and create it again afterwards. Otherwise SQLite
+refuses the rename.
+
 A new table also goes into a list in `backup.rs`: copied, or left out because it holds what people wrote (tested).
 
 ## Rules
@@ -74,9 +77,10 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
 - **What Dobby says** is a `Message`. It cannot ping anyone, and it removes every URL from its text. Add links with `Link`
   or `LinkPolicy`, and sources with `cite`. It can be any length: sending splits it. Only `dobby/src/discord/render.rs`
   turns it into Discord messages.
-- **Approvals**: a card shows what will happen with `Message::exact`, never shortened. Everything a write needs is in its
+- **Approvals**: a card shows what will happen with `Message::exact`, never shortened and in messages of its own. Everything a write needs is in its
   parameters, also the channel. Give `ApprovedCall::key` to services that ignore a repeat.
-- **HTTP** goes through `dobby_app::http`, which maps failures to an `ErrorKind` and never repeats a write.
+- **HTTP** goes through `dobby_app::http`, which maps failures to an `ErrorKind` and never repeats a write. `Http::new`
+  follows no redirect; `Http::following_results` is for the model only.
 - **What the model gets** is `RedactedText`, from a `RedactionScope` made for that one request. What it returns is
   untrusted: check it, and restore placeholders only for the audience that will see them.
 - **Remembered messages**: ask `Discord::visible_channels` first and pass the result to the query. Never cache it. Read

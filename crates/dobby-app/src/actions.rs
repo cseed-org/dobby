@@ -21,7 +21,7 @@ const CARD_LIFETIME: SignedDuration = SignedDuration::from_hours(24);
 /// A write that takes longer may or may not have happened.
 const TIME_LIMIT: Duration = Duration::from_secs(2 * 60);
 const EXECUTING: &str = "executing an action";
-const UNSURE: &str = "Dobby can't tell whether that worked. Check before you ask for it again.";
+const UNSURE: &str = ErrorKind::Unsure.user_text();
 
 /// A stored action and the card that shows it.
 #[derive(Debug)]

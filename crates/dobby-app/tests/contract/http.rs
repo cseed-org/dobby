@@ -15,8 +15,10 @@ async fn send(http: &Http, verb: Method, url: String) -> Result<Value> {
     Http::json("testing", request).await
 }
 
+const LIMIT: Duration = Duration::from_secs(5);
+
 fn http() -> Http {
-    Http::new(Duration::from_secs(5)).unwrap()
+    Http::new(LIMIT).unwrap()
 }
 
 #[tokio::test]
@@ -71,11 +73,40 @@ async fn a_result_elsewhere_is_fetched_and_a_write_is_never_sent_twice() {
         .respond_with(to(303, "/loop"))
         .mount(&server)
         .await;
-    let post = async |place: &str| send(&http(), Method::POST, server.uri() + place).await;
+    let http = Http::following_results(LIMIT).unwrap();
+    let post = async |place: &str| send(&http, Method::POST, server.uri() + place).await;
     assert_eq!(post("/start").await.unwrap(), json!({"id": 7}));
     for place in ["/moved", "/moved-too", "/away", "/loop"] {
         let error = post(place).await.unwrap_err();
         assert!(!error.kind().had_no_effect(), "{place}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn an_accepted_write_never_counts_as_undone_whatever_comes_after() {
+    let result = |status| ResponseTemplate::new(status);
+    let late = result(200).set_delay(Duration::from_secs(60));
+    let broken = result(200).set_body_string("not JSON");
+    let answers = [401, 404, 410, 429, 500].map(result).into_iter().chain([late, broken]);
+    for (number, answer) in answers.enumerate() {
+        let server = MockServer::start().await;
+        let moved = result(303).insert_header("location", "/result");
+        Mock::given(method("POST")).respond_with(moved.clone()).expect(2).mount(&server).await;
+        let fetched = Mock::given(method("GET")).and(path("/result")).respond_with(answer);
+        fetched.expect(1).mount(&server).await;
+        let list = Mock::given(method("GET")).and(path("/list")).respond_with(moved);
+        list.expect(1).mount(&server).await;
+
+        // Whether the client goes on to the result or not.
+        let limit = Duration::from_secs(2);
+        for http in [Http::new(limit), Http::following_results(limit)] {
+            let error = send(&http.unwrap(), Method::POST, server.uri()).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Unsure, "answer {number}: {error}");
+            assert!(!error.kind().had_no_effect() && !error.kind().may_pass());
+        }
+        // Reading changes nothing, so it can be tried again.
+        let error = send(&http(), Method::GET, server.uri() + "/list").await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unavailable);
     }
 }
 
