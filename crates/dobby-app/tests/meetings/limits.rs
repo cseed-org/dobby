@@ -147,7 +147,8 @@ async fn notes_wait_for_a_channel_that_can_be_read() {
     written(&test, "", &[(1, "The mixer is on the lawn")]);
     write_after(&app, &test, 5).await;
     assert!(!is_waiting(&test).await);
-    assert_eq!(filed(&test)[1], "[mixer] decision: The mixer is on the lawn");
+    // There are two mixers, so it is linked to neither.
+    assert_eq!(filed(&test)[1], "[] decision: The mixer is on the lawn");
 }
 
 #[tokio::test]
