@@ -1,0 +1,563 @@
+//! `/api/agent/dobby/*` over HTTP. Reads are tried again. A write is sent again only after a 429,
+//! with the same key, so it can't happen twice.
+
+use super::limits::Limits;
+use crate::http::{Http, Reply};
+use async_trait::async_trait;
+use dobby_core::{
+    Error, ErrorKind, ExposeSecret, Result, SecretString,
+    clock::Clock,
+    ids::UserId,
+    ports::dashboard::{
+        Approved, Changes, Dashboard, Design, Event, EventChange, EventQuery, Meeting,
+        MeetingChange, Moment, NewDesign, NewMeeting, NewNote, NewPurchase, Officer, Program,
+        Project, ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision,
+    },
+};
+use jiff::civil::Date;
+use reqwest::{
+    Method, RequestBuilder, StatusCode, Url,
+    header::{CONTENT_TYPE, HeaderValue},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{borrow::Cow, net::IpAddr, sync::Arc, time::Duration};
+use tokio::time::Instant;
+
+const TIME_LIMIT: Duration = Duration::from_secs(15);
+/// A receipt goes on to Google Drive before the dashboard answers.
+const UPLOAD_TIME_LIMIT: Duration = Duration::from_secs(60);
+const MAX_ANSWER: u64 = 10 * 1024 * 1024;
+const READ_TRIES: u32 = 3;
+const WRITE_TRIES: u32 = 3;
+const PAGE: &str = "100";
+/// A thousand events are more than any question needs.
+const MAX_PAGES: usize = 10;
+/// No try of a write begins later than this after the first one: an approved action has two minutes.
+const LAST_TRY: Duration = Duration::from_secs(45);
+const USUAL_WAIT: Duration = Duration::from_secs(10);
+
+const NOT_SET_UP: Error = Error::new(ErrorKind::NotConfigured, "asking the dashboard: not set up");
+
+/// Where the dashboard is, and what Dobby shows to get in.
+#[derive(Debug)]
+pub struct Connection {
+    /// For example `https://dashboard.example.org`.
+    pub url: String,
+    pub token: SecretString,
+    /// When the dashboard is behind Cloudflare Access.
+    pub access: Option<Access>,
+}
+
+/// Of a Cloudflare Access service token.
+#[derive(Debug)]
+pub struct Access {
+    pub id: SecretString,
+    pub secret: SecretString,
+}
+
+pub struct Client {
+    http: Http,
+    uploads: Http,
+    limits: Limits,
+    connection: Option<Ready>,
+    pause: Duration,
+}
+
+struct Ready {
+    base: Url,
+    token: HeaderValue,
+    access: Option<(HeaderValue, HeaderValue)>,
+}
+
+fn header(value: &str) -> Result<HeaderValue> {
+    let mut value = HeaderValue::from_str(value).map_err(|error| {
+        Error::new(ErrorKind::NotConfigured, "reading the dashboard's secrets").caused_by(error)
+    })?;
+    // Keeps it out of the HTTP library's own logs.
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+impl Ready {
+    fn new(connection: &Connection) -> Result<Self> {
+        let wrong = || Error::new(ErrorKind::NotConfigured, "reading the dashboard's address");
+        let base = connection.url.trim_end_matches('/');
+        let base = Url::parse(&format!("{base}/api/agent/dobby/"))
+            .map_err(|error| wrong().caused_by(error))?;
+        // The token must not cross a network in the open.
+        let host = base.host_str().unwrap_or_default().trim_matches(['[', ']']);
+        let is_here = host == "localhost"
+            || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback());
+        if base.scheme() != "https" && !(base.scheme() == "http" && is_here) {
+            return Err(wrong());
+        }
+        let access = connection.access.as_ref().map(|access| {
+            Ok::<_, Error>((
+                header(access.id.expose_secret())?,
+                header(access.secret.expose_secret())?,
+            ))
+        });
+        let token = header(&format!("Bearer {}", connection.token.expose_secret()))?;
+        Ok(Self { base, token, access: access.transpose()? })
+    }
+}
+
+/// One call, which can be sent more than once.
+struct Call<'a> {
+    context: &'static str,
+    method: Method,
+    path: &'a [&'a str],
+    query: Vec<(&'static str, String)>,
+    officer: Option<UserId>,
+    key: Option<Cow<'a, str>>,
+    body: Body<'a>,
+}
+
+enum Body<'a> {
+    None,
+    Json(Value),
+    File(&'a Receipt),
+}
+
+impl<'a> Call<'a> {
+    fn read(context: &'static str, path: &'a [&'a str], reader: Reader) -> Self {
+        let officer = match reader {
+            Reader::Officer(officer) => Some(officer),
+            Reader::Dobby => None,
+        };
+        let (method, query) = (Method::GET, vec![]);
+        Self { context, method, path, query, officer, key: None, body: Body::None }
+    }
+
+    fn write(
+        context: &'static str,
+        method: Method,
+        path: &'a [&'a str],
+        by: Approved<'a>,
+        body: Body<'a>,
+    ) -> Self {
+        let (officer, key) = (Some(by.officer()), Some(by.into_key()));
+        Self { context, method, path, query: vec![], officer, key, body }
+    }
+}
+
+impl Client {
+    /// Without a connection, every call says that the dashboard isn't set up. `pause` is the wait
+    /// before a read is tried again; it grows with each try.
+    pub fn new(
+        connection: Option<&Connection>,
+        pause: Duration,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
+        Ok(Self {
+            http: Http::new(TIME_LIMIT)?,
+            uploads: Http::new(UPLOAD_TIME_LIMIT)?,
+            limits: Limits::new(clock),
+            connection: connection.map(Ready::new).transpose()?,
+            pause,
+        })
+    }
+
+    fn request(&self, call: &Call<'_>) -> Result<RequestBuilder> {
+        let ready = self.connection.as_ref().ok_or(NOT_SET_UP)?;
+        let mut url = ready.base.clone();
+        // Escapes whatever an ID holds, so it can't lead to another route.
+        url.path_segments_mut()
+            .map_err(|()| Error::internal(call.context))?
+            .pop_if_empty()
+            .extend(call.path);
+        if !call.query.is_empty() {
+            url.query_pairs_mut().extend_pairs(&call.query);
+        }
+        let http = if matches!(call.body, Body::File(_)) { &self.uploads } else { &self.http };
+        let mut request = http
+            .request(call.method.clone(), url.as_str())
+            .header("Authorization", ready.token.clone());
+        if let Some((id, secret)) = &ready.access {
+            request = request
+                .header("CF-Access-Client-Id", id.clone())
+                .header("CF-Access-Client-Secret", secret.clone());
+        }
+        if let Some(officer) = call.officer {
+            request = request.header("X-Dobby-Officer", officer.to_string());
+        }
+        if let Some(key) = &call.key {
+            request = request.header("Idempotency-Key", &**key);
+        }
+        Ok(match &call.body {
+            Body::None => request,
+            Body::Json(json) => request.json(json),
+            Body::File(receipt) => {
+                let (kind, body) = form(receipt);
+                request.header(CONTENT_TYPE, kind).body(body)
+            }
+        })
+    }
+
+    async fn send(&self, call: &Call<'_>) -> Result<Reply> {
+        let request = self.request(call)?;
+        if let (None, Some(officer)) = (&call.key, call.officer) {
+            self.limits.spend(officer)?;
+        }
+        Http::reply(call.context, request, MAX_ANSWER).await
+    }
+
+    async fn get<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<T> {
+        let mut tries = 0;
+        loop {
+            let error = match self.send(&call).await.and_then(|reply| read(&call, &reply)) {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            tries += 1;
+            // Not after a 429: another try would use up more of everyone's share.
+            let may_help = matches!(error.kind(), ErrorKind::Unavailable | ErrorKind::Timeout);
+            if tries == READ_TRIES || !may_help {
+                return Err(error);
+            }
+            tokio::time::sleep(self.pause * tries * tries).await;
+        }
+    }
+
+    /// As [`get`](Self::get), and `None` for something that isn't there.
+    async fn find<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<Option<T>> {
+        match self.get(call).await {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn write<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<T> {
+        let start = Instant::now();
+        for tries_left in (0..WRITE_TRIES).rev() {
+            let reply = self.send(&call).await?;
+            if reply.status != StatusCode::TOO_MANY_REQUESTS {
+                return read(&call, &reply);
+            }
+            let wait = reply.retry_after.unwrap_or(USUAL_WAIT);
+            if tries_left == 0 || start.elapsed() + wait > LAST_TRY {
+                break;
+            }
+            tokio::time::sleep(wait).await;
+        }
+        // A repeat is refused like this too, so an earlier try may have been saved.
+        Err(Error::new(ErrorKind::Unsure, call.context).code(429).told(
+            "The dashboard is too busy, and Dobby can't tell whether that was saved. Check there \
+             before you ask again.",
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    error: RefusalCode,
+}
+
+#[derive(Deserialize)]
+struct RefusalCode {
+    code: String,
+}
+
+fn read<T: DeserializeOwned>(call: &Call<'_>, reply: &Reply) -> Result<T> {
+    let Some(kind) = reply.kind() else {
+        // A write has happened by now, so this is not a kind without an effect.
+        return serde_json::from_slice(&reply.body)
+            .map_err(|error| Error::new(ErrorKind::Unavailable, call.context).caused_by(error));
+    };
+    let refusal = serde_json::from_slice::<Refusal>(&reply.body).ok();
+    let code = refusal.as_ref().map(|refusal| refusal.error.code.as_str());
+    let error = |kind| Error::new(kind, call.context).code(reply.status.as_u16().into());
+    // Cloudflare Access answers before the dashboard sees anything: a login page, or a plain 401
+    // or 403.
+    let at_the_door = reply.status.is_redirection()
+        || code.is_none() && matches!(kind, ErrorKind::NotConfigured | ErrorKind::NotAllowed);
+    if at_the_door {
+        return Err(error(ErrorKind::NotConfigured).told(
+            "Cloudflare Access didn't let Dobby through to the dashboard. Ask an admin to check \
+             Dobby's Access token.",
+        ));
+    }
+    Err(match (kind, code) {
+        (_, Some("not_configured")) => error(ErrorKind::NotConfigured)
+            .told("The dashboard isn't set up for that yet. Ask an admin."),
+        (_, Some("storage_quota")) => error(ErrorKind::InvalidInput)
+            .told("The dashboard's file storage is full or busy, so the file was not saved. Try again later."),
+        (ErrorKind::NotConfigured, _) => error(kind).told(
+            "The dashboard no longer accepts Dobby's token. Ask an admin to make a new one and run \
+             Dobby's setup again.",
+        ),
+        (_, Some("onboarding_required")) => {
+            error(kind).told("Finish setting up your account on the dashboard first, then ask again.")
+        }
+        (ErrorKind::NotAllowed, _) => error(kind).told(
+            "The dashboard doesn't allow that. Check that your Discord account is linked there and \
+             that you may do this.",
+        ),
+        (ErrorKind::Conflict, _) => error(kind).told(
+            "That changed on the dashboard in the meantime, so nothing was saved. Look at it again, \
+             then ask again.",
+        ),
+        (ErrorKind::InvalidInput, _) => {
+            error(kind).told("The dashboard didn't accept that. Check the details and try again.")
+        }
+        _ => error(kind),
+    })
+}
+
+/// A form with one file. The boundary doesn't occur in the file.
+fn form(receipt: &Receipt) -> (String, Vec<u8>) {
+    let mut number = 0_u32;
+    let boundary = loop {
+        let boundary = format!("dobby-receipt-{number:08}");
+        let bytes = boundary.as_bytes();
+        if !receipt.bytes.windows(bytes.len()).any(|part| part == bytes) {
+            break boundary;
+        }
+        number += 1;
+    };
+    let is_plain = |c: &char| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ');
+    let name: String = receipt.name.expose().chars().filter(is_plain).take(100).collect();
+    let kind = receipt.content_type;
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\nreceipt\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+         Content-Type: {kind}\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(&receipt.bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+fn json<'a>(context: &'static str, value: &impl Serialize) -> Result<Body<'a>> {
+    let json = serde_json::to_value(value);
+    json.map(Body::Json).map_err(|error| Error::internal(context).caused_by(error))
+}
+
+/// A change with the revision it is based on.
+fn change<'a>(context: &'static str, value: &impl Serialize, seen: &Revision) -> Result<Body<'a>> {
+    let mut body = json(context, value)?;
+    if let Body::Json(Value::Object(fields)) = &mut body {
+        fields.insert("expectedUpdatedAt".into(), seen.as_str().into());
+    }
+    Ok(body)
+}
+
+/// The dashboard wraps each answer in an object that names it.
+macro_rules! wrapped {
+    ($($name:ident { $field:ident: $kind:ty })*) => {$(
+        #[derive(Deserialize)]
+        struct $name {
+            $field: $kind,
+        }
+    )*};
+}
+wrapped! {
+    OfficersAnswer { officers: Vec<Officer> }
+    EventAnswer { event: Event }
+    ProgramsAnswer { programs: Vec<Program> }
+    ProjectsAnswer { projects: Vec<Project> }
+    ProjectAnswer { project: Project }
+    CalendarAnswer { items: Vec<Meeting> }
+    MeetingAnswer { meeting: Meeting }
+    PurchasesAnswer { requests: Vec<Purchase> }
+    PurchaseAnswer { request: Purchase }
+    DesignsAnswer { requests: Vec<Design> }
+    DesignAnswer { request: Design }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EventsAnswer {
+    items: Vec<Event>,
+    next_cursor: Option<String>,
+}
+
+/// For an answer that says nothing more than that it worked.
+#[derive(Deserialize)]
+struct Done {}
+
+#[async_trait]
+impl Dashboard for Client {
+    async fn changes(&self, cursor: Option<&str>) -> Result<Changes> {
+        let mut call = Call::read("asking what changed", &["changes"], Reader::Dobby);
+        call.query.extend(cursor.map(|cursor| ("cursor", cursor.to_owned())));
+        self.get(call).await
+    }
+
+    async fn officers(&self) -> Result<Vec<Officer>> {
+        let call = Call::read("reading the officers", &["officers"], Reader::Dobby);
+        Ok(self.get::<OfficersAnswer>(call).await?.officers)
+    }
+
+    async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>> {
+        let mut events = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut call = Call::read("reading events", &["events"], reader);
+            call.query = vec![("when", query.when.as_str().into()), ("limit", PAGE.into())];
+            let search =
+                query.search.as_ref().map(|text| text.expose().chars().take(100).collect());
+            let optional = [
+                ("q", search),
+                ("from", query.from.map(|day| day.to_string())),
+                ("to", query.to.map(|day| day.to_string())),
+                ("cursor", cursor),
+            ];
+            call.query
+                .extend(optional.into_iter().filter_map(|(name, value)| Some((name, value?))));
+            let page: EventsAnswer = self.get(call).await?;
+            events.extend(page.items);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(events)
+    }
+
+    async fn event(&self, reader: Reader, id: &str) -> Result<Option<Event>> {
+        let path = ["events", id];
+        let found = self.find::<EventAnswer>(Call::read("reading an event", &path, reader));
+        Ok(found.await?.map(|answer| answer.event))
+    }
+
+    async fn programs(&self, reader: Reader) -> Result<Vec<Program>> {
+        let call = Call::read("reading programs", &["programs"], reader);
+        Ok(self.get::<ProgramsAnswer>(call).await?.programs)
+    }
+
+    async fn projects(&self, reader: Reader) -> Result<Vec<Project>> {
+        let call = Call::read("reading projects", &["projects"], reader);
+        Ok(self.get::<ProjectsAnswer>(call).await?.projects)
+    }
+
+    async fn calendar(&self, reader: Reader, from: Date, to: Date) -> Result<Vec<Meeting>> {
+        let mut call = Call::read("reading the calendar", &["calendar"], reader);
+        call.query = vec![("from", from.to_string()), ("to", to.to_string())];
+        Ok(self.get::<CalendarAnswer>(call).await?.items)
+    }
+
+    async fn change_event(
+        &self,
+        by: Approved<'_>,
+        id: &str,
+        seen: &Revision,
+        new: &EventChange,
+    ) -> Result<Event> {
+        let context = "changing an event";
+        let (path, body) = (["events", id], change(context, new, seen)?);
+        let call = Call::write(context, Method::PATCH, &path, by, body);
+        Ok(self.write::<EventAnswer>(call).await?.event)
+    }
+
+    async fn change_project(
+        &self,
+        by: Approved<'_>,
+        id: &str,
+        seen: &Revision,
+        new: &ProjectChange,
+    ) -> Result<Project> {
+        let context = "changing a project";
+        let (path, body) = (["projects", id], change(context, new, seen)?);
+        let call = Call::write(context, Method::PATCH, &path, by, body);
+        Ok(self.write::<ProjectAnswer>(call).await?.project)
+    }
+
+    /// The dashboard has no route for this yet: `POST /events/{id}/notes` and
+    /// `POST /projects/{id}/notes` are planned.
+    async fn add_note(&self, _: Approved<'_>, _: &NewNote) -> Result<()> {
+        Err(Error::not_built("adding a note on the dashboard"))
+    }
+
+    async fn create_meeting(&self, by: Approved<'_>, new: &NewMeeting) -> Result<Meeting> {
+        let context = "adding a meeting";
+        let mut body = json(context, new)?;
+        if let (Body::Json(Value::Object(fields)), Some(Moment::On(_))) = (&mut body, new.starts_at)
+        {
+            // It takes a date without this for a wrong time.
+            fields.insert("allDay".into(), true.into());
+        }
+        let call = Call::write(context, Method::POST, &["meetings"], by, body);
+        Ok(self.write::<MeetingAnswer>(call).await?.meeting)
+    }
+
+    async fn change_meeting(
+        &self,
+        by: Approved<'_>,
+        id: &str,
+        seen: &Revision,
+        new: &MeetingChange,
+    ) -> Result<Meeting> {
+        let context = "changing a meeting";
+        let (path, body) = (["meetings", id], change(context, new, seen)?);
+        let call = Call::write(context, Method::PATCH, &path, by, body);
+        Ok(self.write::<MeetingAnswer>(call).await?.meeting)
+    }
+
+    async fn delete_meeting(&self, by: Approved<'_>, id: &str, seen: &Revision) -> Result<()> {
+        let path = ["meetings", id];
+        let mut call = Call::write("deleting a meeting", Method::DELETE, &path, by, Body::None);
+        call.query = vec![("expectedUpdatedAt", seen.as_str().to_owned())];
+        self.write::<Done>(call).await.map(drop)
+    }
+
+    async fn request_options(&self, officer: UserId) -> Result<RequestOptions> {
+        let reader = Reader::Officer(officer);
+        self.get(Call::read("reading a request's choices", &["request-options"], reader)).await
+    }
+
+    async fn purchases(&self, officer: UserId) -> Result<Vec<Purchase>> {
+        let reader = Reader::Officer(officer);
+        let call = Call::read("reading purchase requests", &["purchase-requests"], reader);
+        Ok(self.get::<PurchasesAnswer>(call).await?.requests)
+    }
+
+    async fn purchase(&self, officer: UserId, id: &str) -> Result<Option<Purchase>> {
+        let path = ["purchase-requests", id];
+        let call = Call::read("reading a purchase request", &path, Reader::Officer(officer));
+        Ok(self.find::<PurchaseAnswer>(call).await?.map(|answer| answer.request))
+    }
+
+    async fn create_purchase(&self, by: Approved<'_>, new: &NewPurchase) -> Result<Purchase> {
+        let context = "making a purchase request";
+        let body = json(context, new)?;
+        let call = Call::write(context, Method::POST, &["purchase-requests"], by, body);
+        Ok(self.write::<PurchaseAnswer>(call).await?.request)
+    }
+
+    async fn submit_purchase(&self, by: Approved<'_>, id: &str) -> Result<Purchase> {
+        let path = ["purchase-requests", id, "submit"];
+        let context = "submitting a purchase request";
+        let call = Call::write(context, Method::POST, &path, by, Body::None);
+        Ok(self.write::<PurchaseAnswer>(call).await?.request)
+    }
+
+    async fn attach_receipt(&self, by: Approved<'_>, id: &str, receipt: &Receipt) -> Result<()> {
+        let path = ["purchase-requests", id, "attachments"];
+        let body = Body::File(receipt);
+        let call = Call::write("adding a receipt", Method::POST, &path, by, body);
+        self.write::<Done>(call).await.map(drop)
+    }
+
+    async fn designs(&self, officer: UserId) -> Result<Vec<Design>> {
+        let reader = Reader::Officer(officer);
+        let call = Call::read("reading design requests", &["design-requests"], reader);
+        Ok(self.get::<DesignsAnswer>(call).await?.requests)
+    }
+
+    async fn design(&self, officer: UserId, id: &str) -> Result<Option<Design>> {
+        let path = ["design-requests", id];
+        let call = Call::read("reading a design request", &path, Reader::Officer(officer));
+        Ok(self.find::<DesignAnswer>(call).await?.map(|answer| answer.request))
+    }
+
+    async fn create_design(&self, by: Approved<'_>, new: &NewDesign) -> Result<Design> {
+        let context = "making a design request";
+        let body = json(context, new)?;
+        let call = Call::write(context, Method::POST, &["design-requests"], by, body);
+        Ok(self.write::<DesignAnswer>(call).await?.request)
+    }
+}
