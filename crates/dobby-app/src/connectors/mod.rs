@@ -3,6 +3,7 @@
 pub mod actions;
 mod answer;
 pub mod client;
+pub mod documents;
 pub mod health;
 mod posts;
 
@@ -14,7 +15,7 @@ use dobby_core::{
 use serde_json::Value;
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    vec![Box::new(posts::Posts)]
+    vec![Box::new(posts::Posts), Box::new(documents::Documents)]
 }
 
 impl App {

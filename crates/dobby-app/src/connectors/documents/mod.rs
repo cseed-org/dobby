@@ -1,0 +1,157 @@
+//! Pages in Notion and files in Google Drive. For officers: Dobby sees everything that was shared
+//! with its accounts, and can't tell which officer may see what.
+//!
+//! Titles and content were written by anyone. They are shown to the person who asked and never go
+//! to the chat model.
+
+mod changes;
+mod places;
+
+use crate::{
+    App, Feature,
+    tool::{Effect, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
+};
+use async_trait::async_trait;
+use dobby_core::{
+    Error, ErrorKind, Result, access::AccessLevel, action::ApprovalRule, output::Message,
+    ports::model::ToolDefinition,
+};
+use dobby_store::Setting;
+use places::Place;
+use serde_json::{Value, json};
+
+/// The ID of the Notion page that new pages go under, unless someone names another.
+pub const NOTION_PARENT: Setting<String> = Setting::new("notion.parent_page");
+
+pub struct Documents;
+
+impl Feature for Documents {
+    fn name(&self) -> &'static str {
+        "documents"
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        let text = |description: &str| json!({"type": "string", "description": description});
+        let title = text("The exact title of the document");
+        let place = json!({"type": "string", "enum": ["notion", "google"]});
+        let tool = |name, description, properties: Value, required: Value, effect| ToolSpec {
+            definition: ToolDefinition {
+                name,
+                description,
+                parameters: json!({
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                    "additionalProperties": false,
+                }),
+            },
+            access: AccessLevel::Officer,
+            effect,
+        };
+        vec![
+            tool(
+                "find_documents",
+                "Shows documents in Notion and Google Drive whose title has these words",
+                json!({"words": text("Words from the title")}),
+                json!(["words"]),
+                Effect::Read(Box::new(Find)),
+            ),
+            tool(
+                "create_document",
+                "Drafts a new Notion page or Google Doc",
+                json!({
+                    "place": place,
+                    "title": text("The new document's title"),
+                    "text": text("The complete text"),
+                    "parent": text("Notion only: the exact title of the page to put it under"),
+                }),
+                json!(["place", "title", "text"]),
+                confirmed(changes::Create),
+            ),
+            tool(
+                "add_to_document",
+                "Drafts text to add at the end of a Notion page or Google Doc",
+                json!({"place": place, "title": title, "text": text("The complete text to add")}),
+                json!(["place", "title", "text"]),
+                confirmed(changes::Add),
+            ),
+            tool(
+                "share_document",
+                "Drafts sharing a file in Google Drive with one person",
+                json!({
+                    "title": title,
+                    "email": text("That person's email address"),
+                    "role": {"type": "string", "enum": ["reader", "commenter", "writer"]},
+                }),
+                json!(["title", "email", "role"]),
+                confirmed(changes::Share),
+            ),
+            tool(
+                "trash_document",
+                "Drafts moving a file in Google Drive to the trash",
+                json!({"title": title}),
+                json!(["title"]),
+                confirmed(changes::Trash),
+            ),
+        ]
+    }
+}
+
+fn confirmed(tool: impl WriteTool + 'static) -> Effect {
+    Effect::Write(ApprovalRule::Requester, Box::new(tool))
+}
+
+const CONTEXT: &str = "working with documents";
+
+fn invalid(told: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidInput, CONTEXT).told(told)
+}
+
+/// An argument's text. Empty is the same as missing.
+fn argument<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
+    arguments[name].as_str().map(str::trim).filter(|text| !text.is_empty())
+}
+
+struct Find;
+
+#[async_trait]
+impl ReadTool for Find {
+    async fn run(&self, app: &App, call: ToolCall) -> Result<ToolOutput> {
+        let words = argument(&call.arguments.0, "words").ok_or(invalid("Say what to look for."))?;
+        let (notion, google) =
+            tokio::join!(Place::Notion.search(app, words), Place::Google.search(app, words));
+        // With one of the two connected, it is no news that the other is not.
+        let is_news = |error: &Error| error.kind() != ErrorKind::NotConfigured;
+        let (notion, google) = match (notion, google) {
+            (Err(notion), Err(google)) => {
+                return Err(if is_news(&notion) { notion } else { google });
+            }
+            both => both,
+        };
+        let failed =
+            [(Place::Notion, notion.as_ref().err()), (Place::Google, google.as_ref().err())]
+                .into_iter()
+                .find_map(|(place, error)| error.filter(|error| is_news(error)).map(|_| place));
+        let mut message = Message::default();
+        for (place, found) in [(Place::Notion, notion), (Place::Google, google)] {
+            let Ok(found) = found else { continue };
+            if found.is_empty() {
+                continue;
+            }
+            message = message.then(format!("{}:", place.name()));
+            for document in found {
+                let title = document.title.replace(['\n', '\r'], " ");
+                message = message.then(format!("\n- {title} ")).cite(document.link()?);
+            }
+            message = message.then("\n");
+        }
+        if message == Message::default() {
+            message = message.then("Dobby found no document with those words in its title.\n");
+        }
+        if let Some(place) = failed {
+            message =
+                message.then(format!("{} didn't answer, so this may not be all.", place.name()));
+        }
+        Ok(message.into())
+    }
+}
