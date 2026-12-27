@@ -8,6 +8,8 @@
     "crates/dobby-app/src/agent/lanes.rs": 95,
     "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
+    "crates/dobby-app/src/connectors/relay/answers.rs": 95,
+    "crates/dobby-app/src/connectors/relay/incoming.rs": 95,
     "crates/dobby-app/src/conversation.rs": 95,
     "crates/dobby-app/src/events.rs": 95,
     "crates/dobby-app/src/features/tasks/offers.rs": 90,

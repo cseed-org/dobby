@@ -11,7 +11,8 @@ const FILES: &[(&str, &str)] = &[
     ("0001_base.sql", include_str!("../migrations/0001_base.sql")),
     ("0002_connector_health.sql", include_str!("../migrations/0002_connector_health.sql")),
     ("0003_tasks.sql", include_str!("../migrations/0003_tasks.sql")),
-    ("0004_memory.sql", include_str!("../migrations/0004_memory.sql")),
+    ("0004_instagram_dms.sql", include_str!("../migrations/0004_instagram_dms.sql")),
+    ("0005_memory.sql", include_str!("../migrations/0005_memory.sql")),
 ];
 
 fn all() -> Migrations<'static> {
