@@ -25,7 +25,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Summaries and decisions made from them | Until removed, or until an admin turns off their channel, which also deletes its messages at once. [A backup made before that](#when-you-edit-or-delete-a-message) still holds them. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
-| An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it |
+| An action that waits for approval, with its exact content, such as a post's text or an event's guests | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | Messages passed on by the Instagram DM relay, if an admin turns it on; it is off by default | **To fill in** (connections stage) |
 | The messages that `/meeting start` reads in a channel that isn't remembered | **To fill in** (meetings stage) |
 | Meeting audio | In memory only, until the notes are made |

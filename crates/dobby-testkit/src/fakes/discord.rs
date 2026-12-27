@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
     ids::{ChannelId, MessageId, UserId},
-    output::Message,
+    output::{File, Message},
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
         MessageRef, PostedMessage, RoleInfo,
@@ -60,6 +60,11 @@ const DOBBY: UserId = UserId::new(999);
 /// Of Dobby's first message. Use smaller ones for what people post.
 const FIRST_SENT: u64 = 1_000_000;
 
+/// Where the fake keeps a file that Dobby sent.
+fn address(at: MessageRef, file: &File) -> String {
+    format!("https://cdn.discordapp.com/attachments/{}/{}/{}", at.channel, at.message, file.name())
+}
+
 impl DiscordState {
     /// A channel's messages, oldest first, with Dobby's own.
     fn history(&self, channel: ChannelId) -> Vec<PostedMessage> {
@@ -77,7 +82,17 @@ impl DiscordState {
             sent_at: Timestamp::UNIX_EPOCH,
             edited_at: (sent.edits > 0).then_some(Timestamp::UNIX_EPOCH),
             content: sent.message.text().into(),
-            attachments: vec![],
+            attachments: sent
+                .message
+                .files()
+                .iter()
+                .map(|file| Attachment {
+                    name: file.name().into(),
+                    url: address(sent.at, file).into(),
+                    content_type: None,
+                    bytes: file.bytes().len() as u64,
+                })
+                .collect(),
         });
         let mut all: Vec<_> = self.posted.iter().cloned().chain(own).collect();
         all.retain(|message| message.at.channel == channel);
@@ -110,6 +125,9 @@ impl Discord for FakeDiscord {
             let mut last = MessageRef { channel, message: MessageId::new(0) };
             for message in message.split() {
                 last.message = MessageId::new(FIRST_SENT + state.sent.len() as u64);
+                for file in message.files() {
+                    state.files.insert(address(last, file), file.bytes().to_vec());
+                }
                 state.sent.push(SentMessage { to, at: last, message, edits: 0 });
             }
             Ok(last)
@@ -123,7 +141,9 @@ impl Discord for FakeDiscord {
             }
             let sent = state.sent.iter_mut().find(|sent| sent.at == at);
             let sent = sent.ok_or(Error::new(ErrorKind::NotFound, "editing a message"))?;
-            sent.message = message.clone();
+            // The files of the old message stay.
+            let files = sent.message.files().to_vec();
+            sent.message = files.into_iter().fold(message.clone(), Message::file);
             sent.edits += 1;
             Ok(())
         })

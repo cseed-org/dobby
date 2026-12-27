@@ -10,8 +10,9 @@ use dobby_core::{
     Error, ErrorKind, Hidden, Result,
     action::{ActionOutcome, ActionState, NewAction, Parameters},
     output::Message,
+    ports::discord::Attachment,
 };
-use dobby_store::{ClaimedAction, ProposedAction};
+use dobby_store::{ActionRecord, ClaimedAction, ProposedAction};
 use jiff::SignedDuration;
 use serde_json::Value;
 use std::time::Duration;
@@ -38,6 +39,17 @@ fn unsure(error: Error) -> (ActionState, Result<ToolOutput>) {
 impl App {
     /// Stores a change for approval. Nothing happens until then.
     pub async fn propose(&self, tool: &str, caller: Caller, arguments: Value) -> Result<Proposed> {
+        self.propose_with(tool, caller, arguments, vec![]).await
+    }
+
+    /// The same, with files that the person attached.
+    pub(crate) async fn propose_with(
+        &self,
+        tool: &str,
+        caller: Caller,
+        arguments: Value,
+        files: Vec<Attachment>,
+    ) -> Result<Proposed> {
         let refuse = |kind| Error::new(kind, "proposing an action");
         let spec = self.registry.tool(tool).ok_or_else(|| refuse(ErrorKind::NotFound))?;
         let Effect::Write(approval, handler) = &spec.effect else {
@@ -46,7 +58,7 @@ impl App {
         if spec.access > caller.level {
             return Err(refuse(ErrorKind::NotAllowed));
         }
-        let call = ToolCall { caller, arguments: Hidden(arguments) };
+        let call = ToolCall { caller, arguments: Hidden(arguments), files };
         let Proposal { parameters: Hidden(parameters), card } = handler.prepare(self, call).await?;
         let now = self.now();
         let action = NewAction {
@@ -92,6 +104,13 @@ impl App {
         }
     }
 
+    /// Read afresh, because the addresses of files in Discord work only for a day or so.
+    pub(crate) async fn files_on_card(&self, action: &ActionRecord) -> Result<Vec<Attachment>> {
+        let Some(card) = action.card else { return Ok(vec![]) };
+        let card = self.services.discord.message(card).await?;
+        Ok(card.map(|card| card.attachments).unwrap_or_default())
+    }
+
     async fn run_approved(&self, claimed: &ClaimedAction) -> Result<ToolOutput> {
         let action = claimed.action();
         let refuse = |kind| Error::new(kind, EXECUTING);
@@ -112,12 +131,17 @@ impl App {
         if handler.target(&parameters).map_err(unreadable)? != action.target {
             return Err(refuse(ErrorKind::NotAllowed));
         }
+        let files = self.files_on_card(action).await.unwrap_or_else(|error| {
+            tracing::warn!(action = %action.id, %error, "a card's files could not be read");
+            vec![]
+        });
         let call = ApprovedCall {
             action: action.id,
             key: action.key.clone(),
             requester: action.requester,
             level,
             parameters: Hidden(parameters),
+            files,
         };
         let (app, name) = (self.clone(), action.tool.clone());
         // In a task of its own, so that a panic ends only this action.

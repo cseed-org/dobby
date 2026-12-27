@@ -267,7 +267,12 @@ async fn a_private_answer_goes_to_a_dm_and_none_goes_to_the_model() {
 async fn a_change_is_only_proposed() {
     let chat = Chat::with_tools().await;
     chat.model_says([picks("change", &["book"]), calls(&["book"])]);
-    assert_eq!(chat.ask(1, "book the room").await, "Book it?");
+    let sent = chat.hear(mention(1, "book the room")).await;
+    // The card with its buttons goes to them alone.
+    assert_eq!(sent[0], (IN_DM, "Book it?".into()));
+    assert!(sent[1].0 == IN_DM && sent[1].1.contains("Shall I?"), "{sent:?}");
+    assert!(sent[2].0 == IN_CHANNEL && sent[2].1.contains("sent you a DM"), "{sent:?}");
+    assert_eq!(sent.len(), 3);
     // Without buttons nobody could approve it, so it is not even offered.
     let chat = Chat::new(vec![Box::new(Tools)]).await;
     chat.model_says([picks("change", &["book"]), calls(&["book"])]);

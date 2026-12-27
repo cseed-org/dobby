@@ -84,7 +84,7 @@ impl CommandHandler for Posts {
     async fn run(&self, app: &App, call: CommandCall) -> Result<Message> {
         let caller = call.caller;
         let text = call.options::<PostCommand>()?.text;
-        app.ask_approval("post", caller, json!({"text": text})).await
+        app.ask_approval("post", caller, json!({"text": text}), vec![]).await
     }
 }
 

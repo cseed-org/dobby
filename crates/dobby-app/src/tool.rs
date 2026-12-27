@@ -10,7 +10,7 @@ use dobby_core::{
     form::{Answers, Field},
     ids::{ActionId, UserId},
     output::{Message, Visibility},
-    ports::model::ToolDefinition,
+    ports::{discord::Attachment, model::ToolDefinition},
     redaction::RedactedText,
 };
 use serde_json::Value;
@@ -72,6 +72,8 @@ pub trait WriteTool: Send + Sync {
 pub struct ToolCall {
     pub caller: Caller,
     pub arguments: Hidden<Value>,
+    /// What the person attached to their message or command. Code fills it in, never the model.
+    pub files: Vec<Attachment>,
 }
 
 /// What people are asked to approve.
@@ -80,7 +82,9 @@ pub struct Proposal {
     /// All that [`WriteTool::run`] will get.
     pub parameters: Hidden<Value>,
     /// Shows every parameter that matters, and for a change the old value too. Use
-    /// [`Message::exact`] for what will be posted or sent. The buttons are added later.
+    /// [`Message::exact`] for what will be posted or sent, [`Message::link`] for a document that people
+    /// should open first, and [`Message::file`] for a file that is part of it. The buttons are added
+    /// later.
     pub card: Message,
 }
 
@@ -94,6 +98,9 @@ pub struct ApprovedCall {
     /// The requester's level now.
     pub level: AccessLevel,
     pub parameters: Hidden<Value>,
+    /// The files on the card, exactly as the approvers saw them, with addresses that work now. Empty if
+    /// the card is gone or can't be read: a tool that needs one then does nothing.
+    pub files: Vec<Attachment>,
 }
 
 #[derive(Clone, Debug)]

@@ -133,6 +133,8 @@ impl Reply<'_> {
             .content(Some(&first.content))
             .components(Some(&first.components))
             .allowed_mentions(Some(&first.allowed_mentions));
+        let request =
+            if first.files.is_empty() { request } else { request.attachments(&first.files) };
         send(context, request).await?;
         for part in more {
             self.follow(part, is_private).await?;
@@ -159,7 +161,8 @@ impl Reply<'_> {
             .content(&part.content)
             .components(&part.components)
             .allowed_mentions(Some(&part.allowed_mentions))
-            .flags(part.flags | private);
+            .flags(part.flags | private)
+            .attachments(&part.files);
         send("sending the rest of an answer", request).await
     }
 

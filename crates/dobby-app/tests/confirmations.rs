@@ -16,9 +16,9 @@ use dobby_core::{
     action::{ActionState, ApprovalRule},
     form::{AnswerValue, Answers, Field, FieldKind, Form},
     ids::{ActionId, ChannelId, GuildId, UserId},
-    output::Message,
+    output::{ButtonId, File, LinkPolicy, Message},
     ports::{
-        discord::{Destination, Member},
+        discord::{Attachment, Destination, Member},
         model::ToolDefinition,
     },
     visibility::{ChannelAccess, Place},
@@ -57,12 +57,20 @@ impl Feature for Posts {
 
 #[async_trait]
 impl WriteTool for Posts {
-    async fn prepare(&self, _: &App, call: ToolCall) -> Result<Proposal> {
+    async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
         let text = call.arguments.0["text"].as_str().unwrap_or_default().to_owned();
         if text.is_empty() {
             return Err(Error::new(ErrorKind::InvalidInput, "preparing a post"));
         }
-        let card = Message::new("I'd post this:").exact(&text);
+        let mut card = Message::new("I'd post this:").exact(&text);
+        for file in &call.files {
+            let bytes = app.services.discord.download(file, 100).await?;
+            card = card.file(File::new(file.name.expose(), bytes));
+        }
+        if text == "a page" {
+            let site = LinkPolicy::new(["example.com".to_owned()]);
+            card = card.link(site.link("The page", "https://example.com/a")?);
+        }
         Ok(Proposal { parameters: call.arguments, card })
     }
 
@@ -79,14 +87,21 @@ impl WriteTool for Posts {
         Ok(json!({"text": answers.text("text").unwrap_or_default()}))
     }
 
-    async fn run(&self, _: &App, call: ApprovedCall) -> Result<ToolOutput> {
+    async fn run(&self, app: &App, call: ApprovedCall) -> Result<ToolOutput> {
         let text = call.parameters.0["text"].as_str().unwrap().to_owned();
         match &*text {
             "refused" => return Err(Error::new(ErrorKind::InvalidInput, "posting")),
             "lost" => return Err(Error::new(ErrorKind::Timeout, "posting")),
+            "long" => return Ok(Message::new("word ".repeat(700)).into()),
             _ => {}
         }
-        self.0.lock().unwrap().push(text);
+        let mut posted = text;
+        for file in &call.files {
+            // As the other service would, from the address.
+            let bytes = app.services.discord.download(file, 100).await?;
+            posted.push_str(&format!(" with {}", String::from_utf8(bytes).unwrap()));
+        }
+        self.0.lock().unwrap().push(posted);
         Ok(Message::new("Posted.").into())
     }
 }
@@ -118,7 +133,7 @@ impl Test {
 
     async fn ask(&self, tool: &str, text: &str) -> Message {
         let arguments = json!({"text": text});
-        self.test.app.ask_approval(tool, Self::in_server(), arguments).await.unwrap()
+        self.test.app.ask_approval(tool, Self::in_server(), arguments, vec![]).await.unwrap()
     }
 
     fn sent(&self) -> Vec<SentMessage> {
@@ -248,7 +263,7 @@ async fn cards_for_two_go_to_the_approvals_channel_if_the_asker_sees_it() {
         settings.set(&confirmations::APPROVALS_CHANNEL, &channel, None, app.now()).await.unwrap();
     };
     let dm = TestApp::caller(AccessLevel::Officer);
-    let ask = |caller| app.ask_approval("post", caller, json!({"text": "hello"}));
+    let ask = |caller| app.ask_approval("post", caller, json!({"text": "hello"}), vec![]);
     assert_eq!(ask(dm).await.unwrap_err().kind(), ErrorKind::NotConfigured);
     set(APPROVALS).await;
     assert_eq!(ask(Test::in_server()).await.unwrap_err().kind(), ErrorKind::NotAllowed);
@@ -321,7 +336,7 @@ async fn closed_dms_leave_no_card_behind() {
     let test = Test::new().await;
     test.test.discord.edit(|state| state.closed_dms.insert(ASKER));
     let arguments = json!({"text": "hello"});
-    let asked = test.test.app.ask_approval("note", Test::in_server(), arguments).await;
+    let asked = test.test.app.ask_approval("note", Test::in_server(), arguments, vec![]).await;
     assert!(asked.unwrap_err().user_text().contains("Allow DMs"));
     let actions = test.test.app.services.store.actions();
     let state = actions.get(ActionId::new(1)).await.unwrap().unwrap().state;
@@ -404,4 +419,126 @@ async fn a_private_answer_moves_to_dms_only_from_the_server() {
     let answer = app.answer_in_dm(Test::in_server(), Message::new("private")).await.unwrap();
     assert!(!answer.text().contains("private"));
     assert_eq!(test.dms(ASKER), ["private"]);
+}
+
+impl Test {
+    /// Asks for a post with a picture that someone attached.
+    async fn ask_with_picture(&self, text: &str) {
+        let url = "https://cdn.discordapp.com/synthetic.jpg";
+        self.test.discord.edit(|state| state.files.insert(url.into(), b"a picture".to_vec()));
+        let picture = Attachment {
+            name: "synthetic.jpg".into(),
+            url: url.into(),
+            content_type: None,
+            bytes: 9,
+        };
+        let (app, arguments) = (&self.test.app, json!({"text": text}));
+        app.ask_approval("post", Self::in_server(), arguments, vec![picture]).await.unwrap();
+        // What they attached may be gone by the time of the approval.
+        self.test.discord.edit(|state| state.files.remove(url));
+    }
+
+    async fn edit(&self, card: &SentMessage, text: &str) -> Outcome {
+        let Outcome::Form(form) = self.press(ASKER, card, "Edit").await else { panic!() };
+        let answers = Answers::new([("text".to_owned(), AnswerValue::Text(text.into()))]);
+        let kind = RequestKind::Form { id: form.id.to_string(), answers, message: Some(card.at) };
+        self.plan(ASKER, card, kind).await
+    }
+
+    async fn approve_twice(&self, card: &SentMessage) -> String {
+        self.press(ASKER, card, "Approve").await.card();
+        assert_eq!(self.card().message.files(), card.message.files(), "both see the same files");
+        self.press(SECOND, card, "Approve").await.card()
+    }
+}
+
+#[tokio::test]
+async fn the_picture_on_the_card_is_the_one_that_is_posted_also_after_an_edit() {
+    let test = Test::new().await;
+    test.ask_with_picture("helo").await;
+    let old = test.card();
+    assert_eq!(old.message.files()[0].bytes(), b"a picture");
+    assert!(test.edit(&old, "hello").await.card().contains("new card"));
+    let new = test.card();
+    assert_ne!(new.at, old.at);
+    assert_eq!(test.approve_twice(&new).await, "Posted.");
+    assert_eq!(*test.posts.0.lock().unwrap(), ["hello with a picture"]);
+}
+
+#[tokio::test]
+async fn a_picture_that_is_gone_is_not_made_up() {
+    let test = Test::new().await;
+    test.ask_with_picture("hello").await;
+    let card = test.card();
+    test.press(ASKER, &card, "Approve").await.card();
+    let nonce = dobby_store::Nonce::new(
+        card.message.buttons()[0].id.to_string().rsplit(':').next().unwrap(),
+    );
+    let (app, id) = (&test.test.app, ActionId::new(1));
+    let actions = app.services.store.actions();
+    let approved = actions.approve(id, nonce, SECOND, AccessLevel::Officer, app.now());
+    let dobby_store::Approval::Claimed(claimed) = approved.await.unwrap() else { panic!() };
+    // Someone deletes the card before it runs.
+    test.test.discord.edit(|state| state.sent.retain(|sent| sent.at != card.at));
+    app.execute(claimed).await.1.unwrap();
+    assert_eq!(*test.posts.0.lock().unwrap(), ["hello"], "the tool sees that there is none");
+}
+
+#[tokio::test]
+async fn a_link_on_a_card_is_still_there_for_the_second_officer() {
+    let test = Test::new().await;
+    test.ask("post", "a page").await;
+    test.press(ASKER, &test.card(), "Approve").await.card();
+    let shown: Vec<_> = test.sent().iter().map(|sent| sent.message.text()).collect();
+    assert!(shown.iter().any(|text| text.contains("(<https://example.com/a>)")), "{shown:?}");
+}
+
+#[tokio::test]
+async fn a_long_result_follows_the_card() {
+    let test = Test::new().await;
+    test.ask("note", "long").await;
+    let card = test.card();
+    // The card can't be changed while it runs, which stops nothing.
+    test.test.discord.fail_next(ErrorKind::Unavailable);
+    assert_eq!(test.press(ASKER, &card, "Approve").await.card(), "Done.");
+    assert!(test.sent().last().unwrap().message.text().contains("word"));
+}
+
+#[tokio::test]
+async fn a_new_card_that_cannot_be_sent_closes_the_old_one() {
+    let test = Test::new().await;
+    test.ask("post", "helo").await;
+    let old = test.card();
+    test.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::Unavailable));
+    let told = test.edit(&old, "hello").await.card();
+    assert!(told.contains("This card is closed"), "{told}");
+    assert!(test.press(ASKER, &old, "Approve").await.private().contains("already handled"));
+}
+
+#[tokio::test]
+async fn made_up_buttons_do_nothing() {
+    let test = Test::new().await;
+    test.ask("post", "hello").await;
+    let card = test.card();
+    let real = card.message.buttons()[0].id.clone();
+    for (action, argument) in
+        [("other", &*real.argument), ("approve", "x"), ("approve", "x:y"), ("approve", "1:y")]
+    {
+        let id = ButtonId::new("confirmations", action, argument).unwrap().to_string();
+        test.plan(ASKER, &card, RequestKind::Button { id, message: card.at }).await.private();
+    }
+    assert!(test.posts.0.lock().unwrap().is_empty());
+    assert!(test.press(ASKER, &card, "Approve").await.card().contains("second officer has to"));
+}
+
+#[tokio::test]
+async fn an_expired_card_that_was_deleted_still_gets_its_asker_told() {
+    let test = Test::new().await;
+    test.ask("post", "hello").await;
+    let card = test.card();
+    test.test.discord.edit(|state| state.sent.retain(|sent| sent.at != card.at));
+    test.later(24 * 60).await;
+    test.later(2).await;
+    let told = test.dms(ASKER);
+    assert!(told.len() == 1 && told[0].contains("in time"), "{told:?}");
 }
