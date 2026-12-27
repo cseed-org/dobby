@@ -110,7 +110,7 @@ Not promises to people, but still missing before 1.0:
 | --- | --- |
 | Dobby's page in a real browser: sign-in, settings, who sees what | The page |
 | A form in the real program | A tool that opens one |
-| Long random runs every night | The nightly workflow |
+| Long random runs every night | Written (`nightly.yml`). GitHub starts it once it is on `main` |
 
 ## Before a release
 
