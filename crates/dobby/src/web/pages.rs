@@ -129,7 +129,7 @@ fn service_row(health: &ServiceHealth, zone: &TimeZone) -> Markup {
         Some(ConnectionStatus::NotConnected) => ("Not connected", false),
         None => ("No answer", true),
     };
-    let at = |time: Timestamp| time.to_zoned(zone.clone()).strftime("%H:%M").to_string();
+    let at = |time: Timestamp| time.to_zoned_datetime(zone.clone()).strftime("%H:%M").to_string();
     html! {
         tr {
             th scope="row" { (health.service.name()) }
@@ -301,7 +301,7 @@ pub fn audit(
                 tbody {
                     @for entry in entries {
                         tr {
-                            td { (entry.at.to_zoned(zone.clone()).strftime("%Y-%m-%d %H:%M")) }
+                            td { (entry.at.to_zoned_datetime(zone.clone()).strftime("%Y-%m-%d %H:%M")) }
                             td {
                                 @match entry.actor {
                                     None => "Dobby",
