@@ -16,8 +16,8 @@ async fn an_admin_turns_channels_on_and_off_and_each_change_is_recorded_once() {
     let since_the_first_time = [(first, at(1)), (second, at(1))].into();
     assert_eq!(store.channels().remembered().await.unwrap(), since_the_first_time);
 
-    store.channels().forget([first].into(), ADMIN, at(3)).await.unwrap();
-    store.channels().forget([first].into(), ADMIN, at(4)).await.unwrap();
+    store.channels().forget([first].into(), Some(ADMIN), at(3)).await.unwrap();
+    store.channels().forget([first].into(), Some(ADMIN), at(4)).await.unwrap();
     assert_eq!(store.channels().remembered().await.unwrap(), [(second, at(1))].into());
     let log = store.audit().latest(10).await.unwrap();
     let log: Vec<_> = log.iter().map(|entry| (&*entry.action, &*entry.subject)).collect();
@@ -58,7 +58,7 @@ async fn forgetting_a_channel_leaves_none_of_its_words_and_keeps_the_others() {
         .await
         .unwrap();
 
-    store.channels().forget([gone].into(), ADMIN, at(2)).await.unwrap();
+    store.channels().forget([gone].into(), Some(ADMIN), at(2)).await.unwrap();
     let count = |table: &'static str| {
         store.read("counting", move |db| {
             db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, i64>(0))
@@ -105,7 +105,7 @@ async fn tasks_stay_without_their_sources_and_an_older_decision_stays_replaced()
         .await
         .unwrap();
     // It was never turned on, and what is there still goes.
-    store.channels().forget([ChannelId::new(7)].into(), ADMIN, at(9)).await.unwrap();
+    store.channels().forget([ChannelId::new(7)].into(), Some(ADMIN), at(9)).await.unwrap();
     assert_eq!(count(&store, "SELECT count(*) FROM tasks").await, 3);
     assert_eq!(count(&store, "SELECT sum(task_id) FROM task_sources").await, 3);
     assert_eq!(count(&store, "SELECT sum(id) FROM decisions").await, 1 + 3);
@@ -132,7 +132,7 @@ async fn what_nobody_accepted_goes_also_from_a_thread_whose_messages_are_gone() 
         })
         .await
         .unwrap();
-    store.channels().forget([ChannelId::new(7)].into(), ADMIN, at(9)).await.unwrap();
+    store.channels().forget([ChannelId::new(7)].into(), Some(ADMIN), at(9)).await.unwrap();
     assert_eq!(count(&store, "SELECT sum(id) FROM tasks").await, 2 + 8 + 16);
     assert_eq!(count(&store, "SELECT sum(task_id) FROM task_sources").await, 16);
     let with_a_place = "SELECT sum(id) FROM tasks WHERE channel_id IS NOT NULL";
