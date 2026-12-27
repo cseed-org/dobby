@@ -17,8 +17,7 @@ const MESSAGE_CONTENT: u64 = 1 << 15;
 #[derive(Default)]
 pub struct Sessions {
     known: BTreeMap<String, Session>,
-    /// What to do with each open connection.
-    open: BTreeMap<u64, Option<Kick>>,
+    open: BTreeMap<u64, Connection>,
     counter: u64,
     /// No new connection is accepted.
     pub is_down: bool,
@@ -28,6 +27,14 @@ pub struct Sessions {
     pub not_allowed: u64,
     pub identified: usize,
     pub resumed: usize,
+}
+
+#[derive(Default)]
+struct Connection {
+    /// What to do with it.
+    kick: Option<Kick>,
+    /// It began or resumed one. Until then it gets no events.
+    has_session: bool,
 }
 
 struct Session {
@@ -46,7 +53,7 @@ pub enum Kick {
 
 impl Sessions {
     pub fn kick(&mut self, how: Kick) {
-        self.open.values_mut().for_each(|kick| *kick = Some(how));
+        self.open.values_mut().for_each(|connection| connection.kick = Some(how));
     }
 
     /// No client can resume: what happens until it identifies again is missed.
@@ -55,7 +62,7 @@ impl Sessions {
     }
 
     pub fn is_connected(&self) -> bool {
-        !self.open.is_empty() && !self.known.is_empty()
+        self.open.values().any(|connection| connection.has_session && connection.kick.is_none())
     }
 
     pub fn intents(&self) -> Vec<u64> {
@@ -68,6 +75,12 @@ impl Sessions {
         self.known.insert(id.clone(), Session { intents, log: Vec::new() });
         self.identified += 1;
         id
+    }
+
+    fn has_session(&mut self, connection: u64) {
+        if let Some(connection) = self.open.get_mut(&connection) {
+            connection.has_session = true;
+        }
     }
 
     fn log(&mut self, session: &str, event: &str, data: Value) {
@@ -135,7 +148,7 @@ pub async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
     let (id, heartbeat) = shared.change(|world| {
         world.sessions.counter += 1;
         let id = world.sessions.counter;
-        world.sessions.open.insert(id, None);
+        world.sessions.open.insert(id, Connection::default());
         (id, world.sessions.heartbeat.unwrap_or(41_250))
     });
     let hello = json!({"op": 10, "d": {"heartbeat_interval": heartbeat}});
@@ -159,12 +172,14 @@ async fn talk(
             let events = current.as_ref().and_then(|(session, sent)| {
                 Some(world.sessions.known.get(session)?.log[*sent..].to_vec())
             });
-            (world.sessions.open.get(&id).copied().flatten(), events.unwrap_or_default())
+            (world.sessions.open.get(&id).and_then(|known| known.kick), events.unwrap_or_default())
         });
         match kick {
             Some(Kick::Drop) => return,
             Some(Kick::Reconnect) => {
-                shared.change(|world| world.sessions.open.insert(id, None));
+                shared.change(|world| {
+                    world.sessions.open.entry(id).and_modify(|known| known.kick = None);
+                });
                 if !send(socket, &json!({"op": 7, "d": null})).await {
                     return;
                 }
@@ -190,7 +205,7 @@ async fn talk(
         let Ok(frame) = serde_json::from_str::<Value>(&text) else {
             return close(socket, 4002, "Error while decoding payload.").await;
         };
-        match heard(shared, &frame, &mut current) {
+        match heard(shared, &frame, &mut current, id) {
             Reply::Nothing => {}
             Reply::Send(answer) => {
                 if !send(socket, &answer).await {
@@ -208,7 +223,12 @@ enum Reply {
     Close(u16, &'static str),
 }
 
-fn heard(shared: &Shared, frame: &Value, current: &mut Option<(String, usize)>) -> Reply {
+fn heard(
+    shared: &Shared,
+    frame: &Value,
+    current: &mut Option<(String, usize)>,
+    connection: u64,
+) -> Reply {
     let data = &frame["d"];
     let is_authorized = || {
         let token = data["token"].as_str().unwrap_or_default();
@@ -236,6 +256,7 @@ fn heard(shared: &Shared, frame: &Value, current: &mut Option<(String, usize)>) 
                     let guild = json::guild_created(world);
                     world.sessions.log(&session, "GUILD_CREATE", guild);
                 }
+                world.sessions.has_session(connection);
                 *current = Some((session, 0));
                 Reply::Nothing
             })
@@ -248,6 +269,7 @@ fn heard(shared: &Shared, frame: &Value, current: &mut Option<(String, usize)>) 
                 (Some(length), Some(seen)) if seen <= length => {
                     world.sessions.log(session, "RESUMED", json!({}));
                     world.sessions.resumed += 1;
+                    world.sessions.has_session(connection);
                     *current = Some((session.to_owned(), seen));
                     Reply::Nothing
                 }
@@ -274,4 +296,24 @@ async fn send(socket: &mut WebSocket, frame: &Value) -> bool {
 
 async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
     let _ = socket.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After a restart, the old session is still known. What a test sends before the new one began
+    /// would never arrive.
+    #[test]
+    fn a_connection_counts_only_once_it_has_its_session() {
+        let mut sessions = Sessions::default();
+        sessions.begin(GUILDS);
+        sessions.open.insert(7, Connection::default());
+        assert!(!sessions.is_connected(), "it has only said hello");
+        sessions.begin(GUILDS);
+        sessions.has_session(7);
+        assert!(sessions.is_connected());
+        sessions.kick(Kick::Drop);
+        assert!(!sessions.is_connected(), "it is about to break");
+    }
 }

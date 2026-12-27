@@ -170,8 +170,7 @@ async fn the_meeting_is_never_guessed() {
     }
     let same = json!({"meeting": "Workshop", "title": "Workshop"});
     assert!(ask(&world, "change_meeting", same).await.is_err());
-    // The fake counts days in UTC.
-    let chosen = json!({"meeting": "Planning", "day": "2027-01-20"});
+    let chosen = json!({"meeting": "Planning", "day": "2027-01-19"});
     assert!(ask(&world, "delete_meeting", chosen).await.unwrap().contains("Jan 19, 2027"));
 }
 
