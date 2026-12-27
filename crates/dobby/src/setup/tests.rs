@@ -5,7 +5,7 @@ use wiremock::{
     matchers::{header, path},
 };
 
-const ALL_PERMISSIONS: &str = "309237713920";
+const ALL_PERMISSIONS: &str = "326417583104";
 
 /// An empty installation, with every service simulated by one server.
 struct Club {
