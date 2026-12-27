@@ -7,6 +7,7 @@ use dobby_testkit::{
     discord::Seen,
     purchase,
 };
+use serde_json::json;
 
 #[test]
 fn a_new_officer_is_welcomed_once_also_after_a_crash() {
@@ -104,5 +105,61 @@ fn a_purchase_that_a_crash_interrupted_is_sent_once_and_the_person_told() {
     let seen = a_day_later(&dashboard, &mut club, sam, &card);
     // On the card, and in a message of its own, because an edit notifies nobody.
     assert_eq!((count(&seen, UNSURE), count(&seen, "About request")), (2, 1), "{seen:?}");
+    club.end();
+}
+
+#[test]
+fn a_design_request_is_sent_and_its_news_come_once() {
+    let (dashboard, mut club, [sam, _]) = purchase::club(env!("CARGO_BIN_EXE_dobby"));
+    let gala = dashboard.event("Gala", &json!({"startsAt": "2027-01-20T02:00:00Z"}));
+    let (channel, dm) = (club.discord.channel("general"), club.discord.dm(sam));
+    let asked = club.discord.command(sam, channel, "request", &json!({"kind": "design"}));
+    assert_eq!(club.discord.answer(asked).private_to, Some(sam));
+    for (question, answer) in [
+        ("What kind of design", "1"),
+        ("What is it?", "Narwhal poster"),
+        ("What should it show", "Big letters"),
+        ("Which sizes", "11x17"),
+        ("When do you need it", "Jan 12"),
+        ("one of these events", "1"),
+        ("How urgent", "2"),
+    ] {
+        let asked = club.discord.seen_by(sam, dm).pop().unwrap().text;
+        assert!(asked.contains(question), "{asked}");
+        club.say(sam, dm, answer);
+    }
+    let card = club.discord.wait_for_message(dm, "Shall I?");
+    assert_eq!(dashboard.designs(), [""; 0], "not before Sam said yes");
+    club.discord.press(sam, card.at.message, "Approve");
+    club.discord.wait_for_message(dm, "The designers have your request!");
+    let [design] = dashboard.designs().try_into().unwrap();
+    let saved = dashboard.record(&design).unwrap();
+    let expected = json!({"title": "Narwhal poster", "type": "poster", "dueDate": "2027-01-12",
+        "urgency": "high", "eventId": gala});
+    for (field, value) in expected.as_object().unwrap() {
+        assert_eq!(&saved[field], value, "{field}");
+    }
+
+    let later = |club: &mut Simulation, time: &str| {
+        dashboard.set_time(time);
+        club.set_time(time);
+    };
+    later(&mut club, "2026-12-26T20:06:00Z");
+    // It changes while Dobby is off.
+    club.dobby.kill();
+    dashboard.edit(&design, &json!({"stage": "accepted"}));
+    club.start();
+    let news = "Your design request **Narwhal poster** was accepted!";
+    later(&mut club, "2026-12-26T20:12:00Z");
+    assert_eq!(count(&club.discord.seen_by(sam, dm), news), 1);
+    // A designer changes it, but it is no further.
+    dashboard.edit(&design, &json!({"urgency": "normal"}));
+    later(&mut club, "2026-12-26T20:18:00Z");
+    assert_eq!(count(&club.discord.seen_by(sam, dm), news), 1);
+    dashboard.edit(&design, &json!({"stage": "delivered"}));
+    later(&mut club, "2026-12-26T20:24:00Z");
+    let done = "Your design request **Narwhal poster** is done!";
+    assert_eq!(count(&club.discord.seen_by(sam, dm), done), 1);
+    assert_eq!((dashboard.designs().len(), dashboard.unexpected()), (1, vec![]));
     club.end();
 }
