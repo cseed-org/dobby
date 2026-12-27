@@ -46,6 +46,8 @@ async fn a_refusal_is_told_from_an_endpoint_that_is_down() {
     let model = FakeModel::default();
     model.fail_next(ErrorKind::Internal);
     assert_eq!(try_model(&model).await.unwrap(), ModelCheck::Refused);
+    model.edit(|state| state.replies = vec![ModelReply::default()].into());
+    assert_eq!(try_model(&model).await.unwrap_err().kind(), ErrorKind::Unavailable, "empty");
     model.fail_next(ErrorKind::Timeout);
     assert_eq!(try_model(&model).await.unwrap_err().kind(), ErrorKind::Timeout);
 }
