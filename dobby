@@ -147,8 +147,11 @@ restore() {
   compose stop
   terminal=-T
   if [ -t 0 ] && [ -t 1 ]; then terminal=; fi
+  # In the background, because Docker outlives a closed terminal, and the shell would first wait for it.
+  exec 3<&0
   # shellcheck disable=SC2086 # one word or none
-  compose run --rm --name "dobby-restore-$$" $terminal dobby restore "$@"
+  compose run --rm --name "dobby-restore-$$" $terminal dobby restore "$@" <&3 &
+  wait "$!"
 }
 
 # shellcheck disable=SC2329 # the trap in restore runs it
