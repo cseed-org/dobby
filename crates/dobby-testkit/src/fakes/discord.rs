@@ -6,13 +6,13 @@ use dobby_core::{
     output::{File, Message},
     ports::discord::{
         Attachment, ChannelInfo, ChannelPlace, Destination, Discord, Member, MessageRange,
-        MessageRef, PostedMessage, RoleInfo,
+        MessageRef, PostedMessage, RoleInfo, ThreadInfo,
     },
     visibility::{ChannelAccess, VisibleChannels},
 };
 use jiff::Timestamp;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     sync::Arc,
     time::Duration,
 };
@@ -36,6 +36,8 @@ pub struct DiscordState {
     /// With their channel, and since when they are archived. Those that Dobby archives are archived
     /// later than any other.
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
+    /// Those of them that Dobby started.
+    pub dobbys_threads: BTreeSet<ChannelId>,
     /// Of the threads on a message.
     pub thread_names: BTreeMap<ChannelId, String>,
     /// Makes the next thread on a message fail.
@@ -108,6 +110,7 @@ impl DiscordState {
             author_roles: None,
             author_is_bot: true,
             is_system: false,
+            in_dobbys_thread: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: Timestamp::UNIX_EPOCH,
@@ -127,6 +130,8 @@ impl DiscordState {
         });
         let mut all: Vec<_> = self.posted.iter().cloned().chain(own).collect();
         all.retain(|message| message.at.channel == channel);
+        let in_dobbys_thread = self.dobbys_threads.contains(&channel);
+        all.iter_mut().for_each(|message| message.in_dobbys_thread = in_dobbys_thread);
         if self.no_texts {
             all.iter_mut().for_each(|message| message.content = "".into());
         }
@@ -359,12 +364,16 @@ impl Discord for FakeDiscord {
         self.0.call(|state| Ok(state.channels.clone()))
     }
 
-    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ChannelPlace>> {
+    async fn threads(&self, channel: ChannelId, since: Timestamp) -> Result<Vec<ThreadInfo>> {
         self.0.call(|state| {
             let here = state.threads.iter().filter(|(_, (parent, archived))| {
                 *parent == channel && archived.is_none_or(|at| at >= since)
             });
-            Ok(here.map(|(id, _)| ChannelPlace { id: *id, parent: Some(channel) }).collect())
+            let info = |id: &ChannelId| ThreadInfo {
+                place: ChannelPlace { id: *id, parent: Some(channel) },
+                is_dobbys: state.dobbys_threads.contains(id),
+            };
+            Ok(here.map(|(id, _)| info(id)).collect())
         })
     }
 
@@ -376,6 +385,7 @@ impl Discord for FakeDiscord {
         self.0.call(|state| {
             let id = ChannelId::new(FIRST_SENT + state.threads.len() as u64);
             state.threads.insert(id, (channel, None));
+            state.dobbys_threads.insert(id);
             Ok(id)
         })
     }
@@ -391,7 +401,10 @@ impl Discord for FakeDiscord {
             }
             // As on Discord, it has the message's ID.
             let id = ChannelId::new(message.message.get());
-            state.threads.entry(id).or_insert((message.channel, None));
+            if let Entry::Vacant(new) = state.threads.entry(id) {
+                new.insert((message.channel, None));
+                state.dobbys_threads.insert(id);
+            }
             state.thread_names.entry(id).or_insert_with(|| name.into());
             Ok(id)
         })
