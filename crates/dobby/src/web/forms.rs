@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 pub struct Fields(Vec<(String, String)>);
 
 impl Fields {
-    pub fn parse(text: &str) -> Self {
-        Self(url::form_urlencoded::parse(text.as_bytes()).into_owned().collect())
+    pub fn parse(text: &[u8]) -> Self {
+        Self(url::form_urlencoded::parse(text).into_owned().collect())
     }
 
     /// Empty when it is missing.

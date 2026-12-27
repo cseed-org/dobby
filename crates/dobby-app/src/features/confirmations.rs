@@ -26,7 +26,8 @@ use serde_json::Value;
 
 /// Where cards go that a second person has to approve. While it is unset, they stay in the channel
 /// where someone asked. Change it with [`App::set_approvals_channel`].
-pub const APPROVALS_CHANNEL: Setting<Option<ChannelId>> = Setting::new("approvals_channel");
+pub const APPROVALS_CHANNEL: Setting<Option<ChannelId>> =
+    Setting::new("approvals_channel").logged();
 
 const NAME: &str = "confirmations";
 const APPROVE: &str = "approve";

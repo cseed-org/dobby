@@ -12,7 +12,7 @@ use aws_lc_rs::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use dobby_core::{Error, Result, ids::UserId};
-use dobby_store::{Session, TokenHash};
+use dobby_store::TokenHash;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
@@ -25,6 +25,9 @@ const CLOCKS_APART: SignedDuration = SignedDuration::from_secs(30);
 /// Short, because Dobby hears only at the next sign-in that someone stopped being an officer.
 /// Signing in again needs no click while the dashboard's own session lasts.
 pub const SESSION_LIFE: SignedDuration = SignedDuration::from_hours(1);
+
+/// Shorter still for the right to change settings. After that, Settings asks the dashboard again.
+pub const ADMIN_LIFE: SignedDuration = SignedDuration::from_mins(10);
 
 const LONGEST_CODE: usize = 2048;
 
@@ -57,11 +60,6 @@ impl Token {
     /// What the dashboard gets to see of a sign-in's token.
     pub fn state(&self) -> String {
         BASE64.encode(self.hash())
-    }
-
-    /// Goes into every form of a session. Another site can't know it.
-    pub fn form_key(&self) -> String {
-        BASE64.encode(sha256(&["form.", &self.0]))
     }
 }
 
@@ -97,7 +95,8 @@ pub struct CheckedCode {
     pub id: String,
     /// Until when to remember that it was used.
     pub expires: Timestamp,
-    pub session: Session,
+    pub user: UserId,
+    pub is_admin: bool,
 }
 
 /// Checks codes for one Dobby.
@@ -137,7 +136,8 @@ impl Checker {
         is_right.then_some(CheckedCode {
             id: payload.jti,
             expires: forgotten,
-            session: Session { user: payload.discord_id, is_admin: payload.admin },
+            user: payload.discord_id,
+            is_admin: payload.admin,
         })
     }
 }

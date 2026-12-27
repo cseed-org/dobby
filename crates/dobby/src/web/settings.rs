@@ -3,12 +3,15 @@
 use super::{
     Shared, Site, Visitor, ask_to_sign_in, failed,
     forms::Fields,
+    log::Names,
+    names::Channels,
     page, pages, posted,
     sign_in::{same, sha256},
 };
 use axum::{
+    body::Body,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::Response,
 };
 use dobby_app::{
@@ -19,19 +22,24 @@ use dobby_app::{
     memory,
 };
 use dobby_core::{
-    ErrorKind, Result,
+    Error, ErrorKind, Result,
     access::{AccessLevel, AccessPolicy},
     ids::{ChannelId, RoleId, UserId},
+    ports::discord::RoleInfo,
 };
 use dobby_store::{LastDigest, SettingChange};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use tokio::{task::JoinSet, time::timeout};
 
 const AUDIT_ENTRIES: u32 = 50;
 
 /// Everything that the page shows, as it is now.
 pub struct Current {
     pub discord_answers: bool,
-    pub channels: BTreeMap<ChannelId, String>,
+    pub channels: Channels,
     /// Without `@everyone`, which would let everyone in.
     pub roles: BTreeMap<RoleId, String>,
     pub policy: AccessPolicy,
@@ -50,15 +58,10 @@ impl Current {
         let settings = services.store.settings();
         let (channels, roles) = tokio::join!(services.discord.channels(), services.discord.roles());
         let discord_answers = channels.is_ok() && roles.is_ok();
-        let channels = channels.unwrap_or_default().into_iter();
-        let roles = roles.unwrap_or_default().into_iter();
         Ok(Self {
             discord_answers,
-            channels: channels.map(|one| (one.id, one.name.into_exposed())).collect(),
-            roles: roles
-                .map(|one| (one.id, one.name.into_exposed()))
-                .filter(|(_, name)| name != "@everyone")
-                .collect(),
+            channels: Channels::new(channels.unwrap_or_default()),
+            roles: names_of(roles.unwrap_or_default()),
             policy: settings.get(&ACCESS_POLICY).await?.unwrap_or_default(),
             remembered: services.store.channels().remembered().await?.into_keys().collect(),
             digest: DigestPlan::read(&services.store).await?,
@@ -83,6 +86,21 @@ impl Current {
         };
         sha256(&[what, " ", &value]).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
     }
+
+    /// Why a channel or role can't be chosen that Discord didn't list.
+    const fn unless_away(&self, text: &'static str) -> &'static str {
+        if self.discord_answers { text } else { AWAY }
+    }
+
+    const fn no_channel(&self) -> &'static str {
+        self.unless_away(NO_CHANNEL)
+    }
+}
+
+/// Without `@everyone`.
+fn names_of(roles: Vec<RoleInfo>) -> BTreeMap<RoleId, String> {
+    let names = roles.into_iter().map(|role| (role.id, role.name.into_exposed()));
+    names.filter(|(_, name)| name != "@everyone").collect()
 }
 
 fn not_admin() -> Response {
@@ -90,123 +108,192 @@ fn not_admin() -> Response {
     page(StatusCode::FORBIDDEN, pages::message("Settings", text))
 }
 
+/// Who may see `page` now, or what to answer instead. Whoever was an admin a while ago goes to the
+/// dashboard and back, which needs no click.
+async fn admin(
+    site: &Site,
+    headers: &HeaderMap,
+    page: &str,
+) -> Result<std::result::Result<Visitor, Response>> {
+    let Some(visitor) = site.visitor(headers).await? else {
+        return Ok(Err(ask_to_sign_in(site, page)?));
+    };
+    Ok(match visitor.session.admin_until {
+        None => {
+            // What they sent while they were an admin doesn't count any more.
+            site.take_form(visitor.session.user);
+            Err(not_admin())
+        }
+        Some(until) if until <= site.app.now() => Err(ask_to_sign_in(site, page)?),
+        Some(_) => Ok(visitor),
+    })
+}
+
 pub async fn show(State(site): Shared, headers: HeaderMap) -> Response {
     let shown = async {
-        match site.visitor(&headers).await? {
-            None => ask_to_sign_in(&site, "/settings"),
-            Some(visitor) if !visitor.session.is_admin => Ok(not_admin()),
-            Some(visitor) => {
-                let current = Current::read(&site).await?;
-                Ok(page(StatusCode::OK, pages::settings(&visitor, &current, None)))
-            }
+        let visitor = match admin(&site, &headers, "/settings").await? {
+            Ok(visitor) => visitor,
+            Err(instead) => return Ok(instead),
+        };
+        if let Some(form) = site.take_form(visitor.session.user) {
+            return apply(&site, &visitor, &form.what, &form.fields).await;
         }
+        let current = Current::read(&site).await?;
+        Ok(page(StatusCode::OK, pages::settings(&visitor, &current, None)))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
 }
 
 pub async fn audit(State(site): Shared, headers: HeaderMap) -> Response {
     let shown = async {
-        let Some(visitor) = site.visitor(&headers).await? else {
-            return ask_to_sign_in(&site, "/audit");
+        let visitor = match admin(&site, &headers, "/audit").await? {
+            Ok(visitor) => visitor,
+            Err(instead) => return Ok(instead),
         };
-        if !visitor.session.is_admin {
-            return Ok(not_admin());
-        }
-        let services = &site.app.services;
-        let entries = services.store.audit().latest(AUDIT_ENTRIES).await?;
-        let actors: BTreeSet<UserId> = entries.iter().filter_map(|entry| entry.actor).collect();
-        let mut names = BTreeMap::new();
-        for actor in actors {
-            // Without an answer, the ID is shown.
-            if let Ok(Some(member)) = services.discord.member(actor).await {
-                names.insert(actor, member.display_name.into_exposed());
-            }
-        }
+        let entries = site.app.services.store.audit().latest(AUDIT_ENTRIES).await?;
+        let actors = entries.iter().filter_map(|entry| entry.actor).collect();
+        let (people, names) = tokio::join!(people(&site, actors), names(&site));
         let zone = site.app.time_zone().await?;
-        Ok(page(StatusCode::OK, pages::audit(&visitor, &entries, &names, &zone)))
+        Ok(page(StatusCode::OK, pages::audit(&visitor, &entries, &people, &names, &zone)))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
+}
+
+/// Names from Discord, as many as come in time. The page shows an ID for the others.
+async fn people(site: &Site, ids: BTreeSet<UserId>) -> BTreeMap<UserId, String> {
+    let mut asked = JoinSet::new();
+    for id in ids {
+        let app = Arc::clone(&site.app);
+        asked.spawn(async move { app.services.discord.member(id).await });
+    }
+    let mut names = BTreeMap::new();
+    let _ = timeout(site.wait_for_names, async {
+        while let Some(answer) = asked.join_next().await {
+            if let Ok(Ok(Some(member))) = answer {
+                names.insert(member.user, member.display_name.into_exposed());
+            }
+        }
+    })
+    .await;
+    names
+}
+
+async fn names(site: &Site) -> Names {
+    let discord = &site.app.services.discord;
+    let (channels, roles) = tokio::join!(
+        timeout(site.wait_for_names, discord.channels()),
+        timeout(site.wait_for_names, discord.roles())
+    );
+    Names {
+        channels: Channels::new(channels.ok().and_then(Result::ok).unwrap_or_default()),
+        roles: names_of(roles.ok().and_then(Result::ok).unwrap_or_default()),
+    }
 }
 
 pub async fn save(
     State(site): Shared,
     Path(what): Path<String>,
     headers: HeaderMap,
-    body: String,
+    body: Body,
 ) -> Response {
     let saved = async {
-        let (visitor, fields) = match posted(&site, &headers, &body).await? {
+        let (visitor, fields) = match posted(&site, &headers, body).await? {
             Ok(posted) => posted,
             Err(refused) => return Ok(refused),
         };
-        if !visitor.session.is_admin {
-            return Ok(not_admin());
-        }
-        let current = Current::read(&site).await?;
-        let answer = |status, current: &Current, text: &str| {
-            page(status, pages::settings(&visitor, current, Some(text)))
-        };
-        if !same(&current.version(&what), fields.get("was")) {
-            let text = "Someone changed this in the meantime. Nothing was saved. Look again.";
-            return Ok(answer(StatusCode::CONFLICT, &current, text));
-        }
-        let outcome = match what.as_str() {
-            "memory" => change_memory(&site, &visitor, &current, &fields).await?,
-            "approvals" => match chosen_channel(&current, &fields, current.approvals) {
-                Ok(channel) => {
-                    match site.app.set_approvals_channel(channel, visitor.session.user).await {
-                        Err(error) if error.kind() == ErrorKind::NotAllowed => {
-                            Outcome::Refused(error.user_text())
-                        }
-                        saved => {
-                            saved?;
-                            Outcome::Saved
-                        }
-                    }
-                }
-                Err(text) => Outcome::Refused(text),
-            },
-            "relay" => match chosen_channel(&current, &fields, current.relay) {
-                // Everything remembered from it would go, and only turning it off asks first.
-                Ok(Some(channel)) if current.remembered.contains(&channel) => {
-                    Outcome::Refused(REMEMBERED)
-                }
-                Ok(channel) => {
-                    site.app.set_dm_relay(channel, visitor.session.user).await?;
-                    // Someone may have turned its memory on just now.
-                    memory::keep_relay_out(&site.app).await?;
-                    Outcome::Saved
-                }
-                Err(text) => Outcome::Refused(text),
-            },
-            _ => match change(&site, &current, &what, &fields).await? {
-                Ok(changes) => {
-                    let store = &site.app.services.store;
-                    let by = Some(visitor.session.user);
-                    store.settings().apply(changes, by, site.app.now()).await?;
-                    Outcome::Saved
-                }
-                Err(text) => Outcome::Refused(text),
-            },
-        };
-        Ok(match outcome {
-            Outcome::Saved => answer(StatusCode::OK, &Current::read(&site).await?, "Saved."),
-            // Of several channels, some may be on now.
-            Outcome::Refused(text) => {
-                answer(StatusCode::BAD_REQUEST, &Current::read(&site).await?, text)
+        let user = visitor.session.user;
+        match visitor.session.admin_until {
+            None => Ok(not_admin()),
+            Some(until) if until <= site.app.now() => {
+                site.keep_form(user, what, fields);
+                let mut response = page(StatusCode::OK, pages::renewing());
+                let to_settings = HeaderValue::from_static("0;url=/settings");
+                response.headers_mut().insert(HeaderName::from_static("refresh"), to_settings);
+                Ok(response)
             }
-            Outcome::Ask(question) => question,
-        })
+            Some(_) => apply(&site, &visitor, &what, &fields).await,
+        }
     };
     saved.await.unwrap_or_else(|error| failed(&error))
 }
 
+/// Saves one setting for an admin and shows the page again.
+async fn apply(site: &Site, visitor: &Visitor, what: &str, fields: &Fields) -> Result<Response> {
+    let _alone = site.saving.lock().await;
+    let by = visitor.session.user;
+    let current = Current::read(site).await?;
+    let answer = |status, current: &Current, text: &str| {
+        page(status, pages::settings(visitor, current, Some(text)))
+    };
+    if !same(&current.version(what), fields.get("was")) {
+        let text = "Someone changed this in the meantime. Nothing was saved. Look again.";
+        return Ok(answer(StatusCode::CONFLICT, &current, text));
+    }
+    let outcome = match what {
+        "memory" => change_memory(site, visitor, &current, fields).await?,
+        "approvals" => match chosen_channel(&current, fields, current.approvals) {
+            Ok(channel) => match site.app.set_approvals_channel(channel, by).await {
+                Err(error) if error.kind() == ErrorKind::NotAllowed => {
+                    Outcome::refused(error.user_text())
+                }
+                Err(error) if no_answer(&error) => Outcome::refused(AWAY),
+                saved => {
+                    saved?;
+                    Outcome::Saved
+                }
+            },
+            Err(text) => Outcome::refused(text),
+        },
+        "relay" => match chosen_channel(&current, fields, current.relay) {
+            // Everything remembered from it would go, and only turning it off asks first.
+            Ok(Some(channel)) if current.remembered.contains(&channel) => {
+                Outcome::refused(REMEMBERED)
+            }
+            Ok(channel) => {
+                site.app.set_dm_relay(channel, by).await?;
+                // Something other than this page may have turned its memory on just now.
+                memory::keep_relay_out(&site.app).await?;
+                Outcome::Saved
+            }
+            Err(text) => Outcome::refused(text),
+        },
+        _ => match change(site, &current, what, fields).await? {
+            Ok(changes) => {
+                let settings = site.app.services.store.settings();
+                settings.apply(changes, Some(by), site.app.now()).await?;
+                Outcome::Saved
+            }
+            Err(text) => Outcome::refused(text),
+        },
+    };
+    Ok(match outcome {
+        Outcome::Saved => answer(StatusCode::OK, &Current::read(site).await?, "Saved."),
+        // Of several channels, some may be on now.
+        Outcome::Refused(status, text) => answer(status, &Current::read(site).await?, &text),
+        Outcome::Ask(question) => question,
+    })
+}
+
 enum Outcome {
     Saved,
-    Refused(&'static str),
+    Refused(StatusCode, String),
     Ask(Response),
 }
 
+impl Outcome {
+    fn refused(text: &str) -> Self {
+        let status =
+            if text == AWAY { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::BAD_REQUEST };
+        Self::Refused(status, text.to_owned())
+    }
+}
+
+fn no_answer(error: &Error) -> bool {
+    matches!(error.kind(), ErrorKind::Unavailable | ErrorKind::Timeout)
+}
+
+const AWAY: &str =
+    "Discord doesn't answer Dobby, so nothing was saved. Try again in a few minutes.";
 const NOT_ONLY_OFFICERS: &str = "People who aren't officers can read that channel, or Dobby can't tell. \
      What is late for an event would show there, so nothing was saved.";
 const REMEMBERED: &str = "Dobby remembers that channel, and may never remember what people outside the \
@@ -223,9 +310,8 @@ fn chosen_channel(
         return Ok(None);
     }
     let chosen: Option<ChannelId> = text.parse().ok();
-    let is_known =
-        chosen.is_some_and(|one| current.channels.contains_key(&one)) || chosen == before;
-    if is_known && chosen.is_some() { Ok(chosen) } else { Err(NO_CHANNEL) }
+    let is_known = chosen.is_some_and(|one| current.channels.has(one)) || chosen == before;
+    if is_known && chosen.is_some() { Ok(chosen) } else { Err(current.no_channel()) }
 }
 
 /// What to save, or why not. Only what Discord has now can be chosen, or what was chosen before.
@@ -239,10 +325,12 @@ async fn change(
     let channel = |before| chosen_channel(current, fields, before);
     match what {
         "late-events" => match channel(current.late_events) {
-            Ok(Some(chosen)) if !site.app.only_officers_see(chosen).await? => {
-                Ok(Err(NOT_ONLY_OFFICERS))
-            }
-            Ok(Some(chosen)) => Ok(Ok(vec![SettingChange::set(&LATE_EVENT_CHANNEL, &chosen)?])),
+            Ok(Some(chosen)) => match site.app.only_officers_see(chosen).await {
+                Ok(true) => Ok(Ok(vec![SettingChange::set(&LATE_EVENT_CHANNEL, &chosen)?])),
+                Ok(false) => Ok(Err(NOT_ONLY_OFFICERS)),
+                Err(error) if no_answer(&error) => Ok(Err(AWAY)),
+                Err(error) => Err(error),
+            },
             Ok(None) => Ok(Ok(vec![SettingChange::clear(&LATE_EVENT_CHANNEL)])),
             Err(text) => Ok(Err(text)),
         },
@@ -281,7 +369,7 @@ fn policy(current: &Current, fields: &Fields) -> std::result::Result<AccessPolic
     for (role, choice) in fields.roles().ok_or(WRONG)? {
         let level = pages::LEVELS.into_iter().find(|(name, _)| *name == choice);
         let (Some((_, level)), true) = (level, current.roles.contains_key(&role)) else {
-            return Err(WRONG);
+            return Err(current.unless_away(WRONG));
         };
         for (roles, gives) in [
             (&mut policy.member, AccessLevel::Member),
@@ -306,12 +394,12 @@ async fn change_memory(
     fields: &Fields,
 ) -> Result<Outcome> {
     let Some(ticked) = fields.channels("channel") else {
-        return Ok(Outcome::Refused(NO_CHANNEL));
+        return Ok(Outcome::refused(NO_CHANNEL));
     };
     let on: BTreeSet<_> = ticked.difference(&current.remembered).copied().collect();
     let off: BTreeSet<_> = current.remembered.difference(&ticked).copied().collect();
-    if on.iter().any(|channel| !current.channels.contains_key(channel)) {
-        return Ok(Outcome::Refused(NO_CHANNEL));
+    if on.iter().any(|channel| !current.channels.has(*channel)) {
+        return Ok(Outcome::refused(current.no_channel()));
     }
     if !off.is_empty() && fields.get("sure") != "yes" {
         let (ticked, off): (Vec<_>, Vec<_>) =
@@ -322,15 +410,20 @@ async fn change_memory(
     let by = visitor.session.user;
     if !on.is_empty() {
         let Some(guild) = site.guild else {
-            return Ok(Outcome::Refused("Run dobby setup first, and choose the server there."));
+            return Ok(Outcome::refused("Run dobby setup first, and choose the server there."));
         };
-        for channel in on {
-            match memory::turn_on(&site.app, guild, channel, by).await {
-                Err(error) if error.kind() == ErrorKind::InvalidInput => {
-                    return Ok(Outcome::Refused(error.user_text()));
+        let mut problem = None;
+        for channel in &on {
+            if let Err(error) = memory::turn_on(&site.app, guild, *channel, by).await {
+                let is_only_this_one = error.kind() == ErrorKind::InvalidInput;
+                problem = Some(error);
+                if !is_only_this_one {
+                    break;
                 }
-                turned_on => turned_on?,
             }
+        }
+        if let Some(error) = problem {
+            return not_all(site, current, &on, &off, &error).await;
         }
     }
     for channel in off {
@@ -344,4 +437,32 @@ async fn change_memory(
         })?;
     }
     Ok(Outcome::Saved)
+}
+
+/// Says what was turned on and what wasn't.
+async fn not_all(
+    site: &Site,
+    current: &Current,
+    on: &BTreeSet<ChannelId>,
+    off: &BTreeSet<ChannelId>,
+    error: &Error,
+) -> Result<Outcome> {
+    let remembered = site.app.services.store.channels().remembered().await?;
+    let (done, not): (Vec<_>, Vec<_>) =
+        on.iter().partition(|channel| remembered.contains_key(channel));
+    let names = &current.channels;
+    let mut text = String::new();
+    if !done.is_empty() {
+        text += &format!("Turned on: {}. ", names.names(done));
+    }
+    if !not.is_empty() {
+        text += &format!("Not turned on: {}. ", names.names(not));
+    }
+    if !off.is_empty() {
+        text += &format!("Not turned off: {}. ", names.names(off));
+    }
+    let is_refused = error.kind() == ErrorKind::InvalidInput;
+    text += if no_answer(error) { "Discord doesn't answer Dobby." } else { error.user_text() };
+    let status = if is_refused { StatusCode::BAD_REQUEST } else { StatusCode::SERVICE_UNAVAILABLE };
+    Ok(Outcome::Refused(status, text))
 }

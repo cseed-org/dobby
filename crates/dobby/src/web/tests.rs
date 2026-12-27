@@ -1,3 +1,5 @@
+mod saving;
+
 use super::{
     sign_in::tests::{Dashboard, ORIGIN},
     *,
@@ -26,6 +28,7 @@ const GENERAL: ChannelId = ChannelId::new(7);
 struct Browser {
     test: TestApp,
     dashboard: Dashboard,
+    site: Arc<Site>,
     router: Router,
     cookies: Vec<(String, String)>,
 }
@@ -42,6 +45,10 @@ impl Browser {
     }
 
     async fn of(server: Option<GuildId>) -> Self {
+        Self::with(server, |_| {}).await
+    }
+
+    async fn with(server: Option<GuildId>, change: impl FnOnce(&mut Site)) -> Self {
         let test = TestApp::new(&memory::features()).await;
         test.discord.edit(|state| {
             state.channels = [(7, "general"), (8, "<b>board</b>")]
@@ -75,19 +82,26 @@ impl Browser {
         config.site.url = Some(format!("{ORIGIN}/"));
         config.dashboard.url = Some(DASHBOARD.into());
         config.dashboard.sign_in_key = Some(dashboard.public_key());
-        let router = routes(&config, Arc::clone(&test.app)).unwrap();
-        Self { test, dashboard, router, cookies: Vec::new() }
+        let mut site = Site::new(&config, Arc::clone(&test.app)).unwrap().unwrap();
+        change(&mut site);
+        let site = Arc::new(site);
+        let router = pages_of(Arc::clone(&site));
+        Self { test, dashboard, site, router, cookies: Vec::new() }
     }
 
-    async fn send(&mut self, method: Method, to: &str, origin: &str, body: String) -> Shown {
+    fn request(&self, method: Method, to: &str, origin: &str, body: Body) -> Request {
         let cookies = self.cookies.iter().map(|(name, value)| format!("{name}={value}"));
-        let request = Request::builder()
+        Request::builder()
             .method(method)
             .uri(to)
             .header(header::COOKIE, cookies.collect::<Vec<_>>().join("; "))
             .header(header::ORIGIN, origin)
-            .body(Body::from(body))
-            .unwrap();
+            .body(body)
+            .unwrap()
+    }
+
+    async fn send(&mut self, method: Method, to: &str, origin: &str, body: String) -> Shown {
+        let request = self.request(method, to, origin, Body::from(body));
         let response = self.router.clone().oneshot(request).await.unwrap();
         for cookie in response.headers().get_all(header::SET_COOKIE) {
             let cookie = cookie.to_str().unwrap();
@@ -292,6 +306,8 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     assert!(!page.contains("@everyone"));
     assert!(page.contains("Best choose one"), "an approvals channel is recommended");
     assert!(page.contains("time zone in the officer dashboard"), "the two have to be the same");
+    assert!(page.contains("The same as Officer for now."), "what each level may do");
+    assert!(page.contains("the dashboard doesn't sign you out here"));
 
     for (what, fields) in [
         ("roles", vec![("role-50", "Leadership"), ("role-51", "Member")]),
@@ -315,7 +331,21 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     assert!(store.channels().remembered().await.unwrap().contains_key(&ChannelId::new(8)));
 
     let log = browser.get("/audit").await.text;
-    assert!(log.contains("Sam") && log.contains("memory.on channel:8"), "{log}");
+    let board = "#&lt;b&gt;board&lt;/b&gt;";
+    assert!(log.contains("Sam") && log.contains("Done"), "{log}");
+    for says in [
+        "Officers: Officer → Leadership, Members: No access → Member",
+        "Channel for Instagram messages: not set → #general",
+        &format!("Channel for late events: not set → {board}"),
+        &format!("Channel for approvals: not set → {board}"),
+        &format!("Channel of the weekly digest: not set → {board}"),
+        "not set → Friday 16:30 (America/Los_Angeles)",
+        "Friday 16:30 (America/Los_Angeles) → Friday 16:30 (Europe/Vienna)",
+        "Time zone: not set → Europe/Vienna",
+        &format!("Turned on memory of {board}"),
+    ] {
+        assert!(log.contains(says), "{says}: {log}");
+    }
     let saved = browser.save("relay", &[("channel", "")]).await;
     assert!(saved.text.contains("Saved."));
     assert_eq!(browser.test.app.dm_relay().await.unwrap(), None);
@@ -358,6 +388,9 @@ async fn turning_a_channel_off_asks_first() {
         "{}",
         asked.text
     );
+    for says in ["threads are included", "nobody accepted", "from meetings stay", "last 90 days"] {
+        assert!(asked.text.contains(says), "{says}");
+    }
     assert_eq!(store.channels().remembered().await.unwrap().len(), 1);
 
     let (key, was) = (hidden(&asked.text, "key"), hidden(&asked.text, "was"));
@@ -538,6 +571,7 @@ async fn while_discord_is_away_the_pages_say_so_and_still_open() {
     let mut browser = Browser::new().await;
     browser.sign_in(true).await;
     browser.save("relay", &[("channel", "7")]).await;
+    browser.test.discord.edit(|state| state.member_lookups_left = Some(0));
     for (place, says) in [
         ("/", "Discord doesn"),
         ("/settings", "names are missing"),

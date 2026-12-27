@@ -49,7 +49,7 @@ fn a_right_code_says_who_it_is() {
     let checked =
         checker(&dashboard).check(&dashboard.code("a", "mine", true, now()), "mine", now());
     let checked = checked.unwrap();
-    assert_eq!(checked.session, Session { user: UserId::new(1), is_admin: true });
+    assert_eq!((checked.user, checked.is_admin), (UserId::new(1), true));
     assert_eq!(checked.id, "a");
     assert_eq!(checked.expires, now() + SignedDuration::from_secs(90));
 }
@@ -101,7 +101,6 @@ fn tokens_differ_and_only_real_ones_are_read() {
     let (one, other) = (Token::new().unwrap(), Token::new().unwrap());
     assert_ne!(one.expose(), other.expose());
     assert_eq!(Token::parse(one.expose()).unwrap().hash(), one.hash());
-    assert_ne!(one.state(), one.form_key());
     for wrong in ["", "short", "; Path=/", &"A".repeat(44)] {
         assert!(Token::parse(wrong).is_none(), "{wrong}");
     }

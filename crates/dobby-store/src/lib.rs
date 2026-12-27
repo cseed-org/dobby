@@ -37,7 +37,7 @@ pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use messages::{Fingerprint, KnownMessage, MESSAGES_KEPT, Messages};
 pub use restore::{Checked, Restore};
 pub use settings::{Setting, SettingChange, Settings};
-pub use sign_in::{Session, SignIn, TokenHash};
+pub use sign_in::{NewSession, Session, SignIn, TokenHash};
 
 use connection::Worker;
 use dobby_core::{Error, Result};

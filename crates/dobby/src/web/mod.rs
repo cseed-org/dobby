@@ -6,6 +6,8 @@
 //!   microphone to a framed page only if the site around it allows that.
 
 mod forms;
+mod log;
+mod names;
 mod pages;
 mod settings;
 pub mod sign_in;
@@ -13,25 +15,44 @@ pub mod sign_in;
 use crate::config::Config;
 use axum::{
     Router,
+    body::{Body, to_bytes},
     extract::{RawQuery, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use dobby_app::App;
-use dobby_core::{Error, ErrorKind, Result, ids::GuildId};
-use dobby_store::Session;
+use dobby_core::{
+    Error, ErrorKind, Result,
+    ids::{GuildId, UserId},
+};
+use dobby_store::{NewSession, Session};
 use forms::Fields;
+use jiff::{SignedDuration, Timestamp};
 use maud::Markup;
-use sign_in::{Checker, SESSION_LIFE, Token};
-use std::sync::Arc;
+use sign_in::{ADMIN_LIFE, Checker, SESSION_LIFE, Token};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, PoisonError},
+    time::Duration,
+};
+use tokio::sync::{Mutex, Semaphore};
 
 /// `__Host-` cookies are only for this host, and only over HTTPS. `Partitioned` ones work in a frame,
 /// and only under the site that they were set under.
 const SESSION: &str = "__Host-dobby-session";
 const SIGNING_IN: &str = "__Host-dobby-sign-in";
 const COOKIE: &str = "Path=/; Secure; HttpOnly; SameSite=None; Partitioned";
+
+/// The settings page of a big server sends a few kilobytes.
+const LONGEST_FORM: usize = 64 * 1024;
+/// Anyone on the internet can ask for a page, and Dobby's memory is small. More than this at once get
+/// told to try again. Headers that never end aren't counted here: axum has no limit for them, and they
+/// hold little memory.
+const REQUESTS_AT_ONCE: usize = 64;
+/// How long a form waits for the dashboard to say again that its sender is an admin.
+const FORM_KEPT: SignedDuration = SignedDuration::from_mins(5);
 
 pub struct Site {
     app: Arc<App>,
@@ -40,6 +61,22 @@ pub struct Site {
     checker: Checker,
     /// The club's server.
     guild: Option<GuildId>,
+    requests: Semaphore,
+    /// How long a browser may take to send a form.
+    wait_for_form: Duration,
+    /// How long the audit log waits for names from Discord.
+    wait_for_names: Duration,
+    /// Held from looking at the settings until one is saved, so that two admins can't overwrite each
+    /// other.
+    saving: Mutex<()>,
+    kept: std::sync::Mutex<BTreeMap<UserId, KeptForm>>,
+}
+
+/// Sent by someone who has to be confirmed as an admin again. It is saved right after that.
+struct KeptForm {
+    what: String,
+    fields: Fields,
+    until: Timestamp,
 }
 
 type Shared = State<Arc<Site>>;
@@ -67,6 +104,11 @@ impl Site {
                 key: Checker::parse_key(key).ok_or(wrong("reading dashboard.sign_in_key"))?,
             },
             guild: config.discord.guild_id,
+            requests: Semaphore::new(REQUESTS_AT_ONCE),
+            wait_for_form: Duration::from_secs(10),
+            wait_for_names: Duration::from_secs(5),
+            saving: Mutex::new(()),
+            kept: std::sync::Mutex::default(),
         }))
     }
 
@@ -76,6 +118,19 @@ impl Site {
         };
         let session = self.app.services.store.sign_in().session(token.hash(), self.app.now());
         Ok(session.await?.map(|session| Visitor { session, token }))
+    }
+
+    fn keep_form(&self, user: UserId, what: String, fields: Fields) {
+        let until = self.app.now() + FORM_KEPT;
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.insert(user, KeptForm { what, fields, until });
+    }
+
+    fn take_form(&self, user: UserId) -> Option<KeptForm> {
+        let now = self.app.now();
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|_, form| now < form.until);
+        kept.remove(&user)
     }
 }
 
@@ -89,18 +144,23 @@ pub fn routes(config: &Config, app: Arc<App>) -> Result<Router> {
     let Some(site) = Site::new(config, app)? else {
         return Ok(Router::new().route("/", get(async || pages::not_set_up())));
     };
-    let site = Arc::new(site);
-    Ok(Router::new()
+    Ok(pages_of(Arc::new(site)))
+}
+
+fn pages_of(site: Arc<Site>) -> Router {
+    // Whoever reloads the page after sending a form asks for the form's address.
+    let to = |place: &'static str| async move || go(place, &[]);
+    Router::new()
         .route("/", get(home))
         .route("/settings", get(settings::show))
-        .route("/settings/{what}", post(settings::save))
+        .route("/settings/{what}", get(to("/settings")).post(settings::save))
         .route("/audit", get(settings::audit))
         .route("/recorder", get(recorder))
         .route("/sign-in", get(signed_in))
-        .route("/sign-out", post(sign_out))
+        .route("/sign-out", get(to("/")).post(sign_out))
         .route("/style.css", get(style))
         .layer(from_fn_with_state(Arc::clone(&site), protect))
-        .with_state(site))
+        .with_state(site)
 }
 
 /// Holds for every answer, also for errors.
@@ -114,7 +174,13 @@ async fn protect(State(site): Shared, request: Request, next: Next) -> Response 
          frame-ancestors {frame}"
     );
     let permissions = format!("camera=(), geolocation=(), microphone={microphone}");
-    let mut response = next.run(request).await;
+    let mut response = match site.requests.try_acquire() {
+        Ok(_one) => next.run(request).await,
+        Err(_) => {
+            let text = "Too many people are asking for Dobby's page. Try again in a minute.";
+            page(StatusCode::SERVICE_UNAVAILABLE, pages::message("Busy", text))
+        }
+    };
     let headers = response.headers_mut();
     for (name, value) in [
         (header::CONTENT_SECURITY_POLICY, policy.as_str()),
@@ -178,7 +244,7 @@ fn ask_to_sign_in(site: &Site, back: &str) -> Result<Response> {
 
 /// The dashboard sent someone back.
 async fn signed_in(State(site): Shared, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
-    finish_sign_in(&site, &Fields::parse(query.as_deref().unwrap_or_default()), &headers)
+    finish_sign_in(&site, &Fields::parse(query.as_deref().unwrap_or_default().as_bytes()), &headers)
         .await
         .unwrap_or_else(|error| failed(&error))
 }
@@ -211,13 +277,17 @@ async fn finish_sign_in(site: &Site, query: &Fields, headers: &HeaderMap) -> Res
     };
     let token = Token::new()?;
     let store = &site.app.services.store;
-    let redeemed = store.sign_in().redeem(
-        (code.id, code.expires),
-        (token.hash(), now + SESSION_LIFE),
-        code.session,
-        now,
-    );
-    if !redeemed.await? {
+    let new = NewSession {
+        token: token.hash(),
+        expires: now + SESSION_LIFE,
+        session: Session {
+            user: code.user,
+            admin_until: code.is_admin.then(|| now + ADMIN_LIFE),
+            form_key: Token::new()?.expose().to_owned(),
+        },
+        replaces: cookie(headers, SESSION).and_then(Token::parse).map(|token| token.hash()),
+    };
+    if !store.sign_in().redeem((code.id, code.expires), new, now).await? {
         return Ok(refused("That sign-in was used already."));
     }
     let life = SESSION_LIFE.as_secs();
@@ -230,9 +300,9 @@ async fn finish_sign_in(site: &Site, query: &Fields, headers: &HeaderMap) -> Res
     ))
 }
 
-async fn sign_out(State(site): Shared, headers: HeaderMap, body: String) -> Response {
+async fn sign_out(State(site): Shared, headers: HeaderMap, body: Body) -> Response {
     let ended = async {
-        match posted(&site, &headers, &body).await? {
+        match posted(&site, &headers, body).await? {
             Ok((visitor, _)) => {
                 site.app.services.store.sign_in().sign_out(visitor.token.hash()).await?;
                 let mut response =
@@ -249,11 +319,12 @@ async fn sign_out(State(site): Shared, headers: HeaderMap, body: String) -> Resp
     ended.await.unwrap_or_else(|error| failed(&error))
 }
 
-/// Who sent a form, and what is in it. A form from anywhere but Dobby's own page is refused.
+/// Who sent a form, and what is in it. A form from anywhere but Dobby's own page is refused. Only the
+/// form of someone who is signed in is read at all.
 async fn posted(
     site: &Site,
     headers: &HeaderMap,
-    body: &str,
+    body: Body,
 ) -> Result<std::result::Result<(Visitor, Fields), Response>> {
     let refused = |status, text| Ok(Err(page(status, pages::sign_in_problem(text))));
     let from = headers.get(header::ORIGIN).and_then(|origin| origin.to_str().ok());
@@ -263,8 +334,15 @@ async fn posted(
     let Some(visitor) = site.visitor(headers).await? else {
         return refused(StatusCode::UNAUTHORIZED, "You were signed out. Nothing was changed.");
     };
-    let fields = Fields::parse(body);
-    if !sign_in::same(&visitor.token.form_key(), fields.get("key")) {
+    let Ok(body) = tokio::time::timeout(site.wait_for_form, to_bytes(body, LONGEST_FORM)).await
+    else {
+        return refused(StatusCode::REQUEST_TIMEOUT, "That took too long. Nothing was changed.");
+    };
+    let Ok(body) = body else {
+        return refused(StatusCode::PAYLOAD_TOO_LARGE, "That was too much. Nothing was changed.");
+    };
+    let fields = Fields::parse(&body);
+    if !sign_in::same(&visitor.session.form_key, fields.get("key")) {
         return refused(StatusCode::FORBIDDEN, "That page is too old. Nothing was changed.");
     }
     Ok(Ok((visitor, fields)))

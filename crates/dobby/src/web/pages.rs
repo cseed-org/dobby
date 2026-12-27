@@ -1,6 +1,10 @@
 //! The HTML. maud escapes everything that is put in.
 
-use super::{Visitor, settings::Current};
+use super::{
+    Visitor,
+    log::{self, Names},
+    settings::Current,
+};
 use dobby_app::{connectors::health::ServiceHealth, features::digest::DigestPlan};
 use dobby_core::{
     access::AccessLevel,
@@ -32,6 +36,22 @@ pub const LEVELS: [(&str, AccessLevel); 5] = [
     ("Leadership", AccessLevel::Leadership),
 ];
 
+/// What a level may do. Everyone gets answers only from channels that they can see.
+const fn may(level: AccessLevel) -> &'static str {
+    match level {
+        AccessLevel::Guest => "Dobby doesn't answer their questions.",
+        AccessLevel::Member => "Can ask Dobby questions in chat.",
+        AccessLevel::Officer => {
+            "Can also use everything else, such as tasks, documents, posts and Instagram messages, and \
+             approve what another officer asked for."
+        }
+        AccessLevel::Director => "The same as Officer for now.",
+        AccessLevel::Leadership => {
+            "Can also see and delete the open tasks of people who aren't officers any more."
+        }
+    }
+}
+
 fn frame(title: &str, visitor: Option<(&Visitor, &str)>, content: &Markup) -> Markup {
     html! {
         (DOCTYPE)
@@ -46,7 +66,7 @@ fn frame(title: &str, visitor: Option<(&Visitor, &str)>, content: &Markup) -> Ma
                 @if let Some((visitor, here)) = visitor {
                     nav aria-label="Dobby" {
                         (tab("/", "Status", here))
-                        @if visitor.session.is_admin {
+                        @if visitor.session.admin_until.is_some() {
                             (tab("/settings", "Settings", here))
                             (tab("/audit", "Audit log", here))
                         }
@@ -55,6 +75,7 @@ fn frame(title: &str, visitor: Option<(&Visitor, &str)>, content: &Markup) -> Ma
                         form method="post" action="/sign-out" {
                             (key(visitor))
                             button { "Sign out" }
+                            small { "Only of Dobby. Signing out of the dashboard doesn't sign you out here." }
                         }
                     }
                 }
@@ -69,11 +90,20 @@ fn tab(to: &str, name: &str, here: &str) -> Markup {
 }
 
 fn key(visitor: &Visitor) -> Markup {
-    html! { input type="hidden" name="key" value=(visitor.token.form_key()); }
+    html! { input type="hidden" name="key" value=(visitor.session.form_key); }
 }
 
 pub fn message(title: &str, text: &str) -> Markup {
     frame(title, None, &html! { p { (text) } p { a href="/" { "Back to Dobby's page" } } })
+}
+
+/// The answer to a form while the dashboard is asked again. The browser goes on by itself.
+pub fn renewing() -> Markup {
+    let content = html! {
+        p { "Asking the dashboard if you are still an admin. Your change is saved right after that." }
+        p { a href="/settings" { "Go on" } }
+    };
+    frame("One moment", None, &content)
 }
 
 pub fn sign_in_problem(text: &str) -> Markup {
@@ -158,21 +188,16 @@ fn setting(visitor: &Visitor, to: &str, title: &str, was: &str, content: &Markup
     }
 }
 
-/// The names Discord gave, or the ID of a channel that it doesn't show.
-pub fn channel_name(names: &BTreeMap<ChannelId, String>, channel: ChannelId) -> String {
-    names.get(&channel).map_or_else(|| format!("Channel {channel}"), |name| format!("#{name}"))
-}
-
 fn channel_choice(current: &Current, label: &str, chosen: Option<ChannelId>, none: &str) -> Markup {
-    let unknown = chosen.filter(|chosen| !current.channels.contains_key(chosen));
+    let unknown = chosen.filter(|chosen| !current.channels.has(*chosen));
     html! {
         label {
             (label)
             select name="channel" {
                 option value="" selected[chosen.is_none()] { (none) }
-                @for channel in current.channels.keys().copied().chain(unknown) {
+                @for channel in current.channels.ids().chain(unknown) {
                     option value=(channel) selected[chosen == Some(channel)] {
-                        (channel_name(&current.channels, channel))
+                        (current.channels.name(channel))
                     }
                 }
             }
@@ -227,6 +252,9 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
 fn roles(current: &Current) -> Markup {
     let level = |role: &RoleId| current.policy.level(&[*role].into());
     html! {
+        dl {
+            @for (name, level) in LEVELS { dt { (name) } dd { (may(level)) } }
+        }
         @for (role, name) in &current.roles {
             label {
                 (name)
@@ -241,15 +269,15 @@ fn roles(current: &Current) -> Markup {
 }
 
 fn memory(current: &Current) -> Markup {
-    let unknown = current.remembered.iter().filter(|on| !current.channels.contains_key(on));
+    let unknown = current.remembered.iter().copied().filter(|on| !current.channels.has(*on));
     html! {
         p { "Dobby keeps messages from the ticked channels for up to 90 days, and summaries of them." }
         fieldset {
-            @for channel in current.channels.keys().chain(unknown) {
+            @for channel in current.channels.ids().chain(unknown) {
                 label class="tick" {
                     input type="checkbox" name="channel" value=(channel)
-                        checked[current.remembered.contains(channel)];
-                    (channel_name(&current.channels, *channel))
+                        checked[current.remembered.contains(&channel)];
+                    (current.channels.name(channel))
                 }
             }
         }
@@ -305,8 +333,16 @@ pub fn confirm_forget(
 ) -> Markup {
     let content = html! {
         p { "Dobby will delete the messages, summaries and decisions it keeps from:" }
-        ul { @for channel in off { li { (channel_name(&current.channels, *channel)) } } }
-        p { "This can't be undone. Discord itself keeps its messages." }
+        ul { @for channel in off { li { (current.channels.name(*channel)) } } }
+        p {
+            "Their threads are included, and so are tasks that Dobby found there and nobody accepted. \
+             Accepted tasks and decisions from meetings stay. Older backups still hold the summaries and \
+             decisions."
+        }
+        p {
+            "This can't be undone. Discord itself keeps its messages, but if you turn a channel on again, \
+             Dobby reads at most the last 90 days."
+        }
         form method="post" action="/settings/memory" {
             (key(visitor))
             input type="hidden" name="was" value=(current.version("memory"));
@@ -324,6 +360,7 @@ pub fn audit(
     visitor: &Visitor,
     entries: &[AuditEntry],
     who: &BTreeMap<UserId, String>,
+    names: &Names,
     zone: &TimeZone,
 ) -> Markup {
     let content = html! {
@@ -342,8 +379,8 @@ pub fn audit(
                                         .unwrap_or_else(|| actor.to_string())),
                                 }
                             }
-                            td { (entry.action) " " (entry.subject) }
-                            td { (entry.outcome) }
+                            td { (log::what(entry, names)) }
+                            td { (log::outcome(entry)) }
                         }
                     }
                 }

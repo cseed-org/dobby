@@ -365,6 +365,7 @@ dependencies = [
  "dobby-core",
  "dobby-store",
  "dobby-testkit",
+ "futures-util",
  "getrandom 0.4.4",
  "jiff",
  "maud",
