@@ -195,6 +195,8 @@ pub struct NewAction {
     pub target: String,
     pub parameters: Parameters,
     pub approval: ApprovalRule,
+    /// How many files its card shows.
+    pub files: u32,
     pub expires_at: Timestamp,
 }
 

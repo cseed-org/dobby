@@ -98,6 +98,7 @@ async fn refused(test: &TestApp, tool: &str, rule: ApprovalRule, event: Value, k
         target: "event:42".into(),
         parameters: Parameters::new(&json!({"event": event})),
         approval: rule,
+        files: 0,
         expires_at: test.app.now() + SignedDuration::from_mins(10),
     };
     let actions = test.app.services.store.actions();

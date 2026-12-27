@@ -13,6 +13,8 @@ const FILES: &[(&str, &str)] = &[
     ("0003_tasks.sql", include_str!("../migrations/0003_tasks.sql")),
     ("0004_instagram_dms.sql", include_str!("../migrations/0004_instagram_dms.sql")),
     ("0005_action_cards.sql", include_str!("../migrations/0005_action_cards.sql")),
+    ("0006_memory.sql", include_str!("../migrations/0006_memory.sql")),
+    ("0007_action_files.sql", include_str!("../migrations/0007_action_files.sql")),
 ];
 
 fn all() -> Migrations<'static> {
@@ -122,7 +124,7 @@ mod tests {
         assert_eq!((found("mixer"), found("picnic")), (0, 1));
         db.execute("DELETE FROM messages WHERE id = 1", []).unwrap();
         assert_eq!(found("picnic"), 0);
-        for index in ["messages_fts", "topics_fts"] {
+        for index in ["messages_fts", "topics_fts", "decisions_fts"] {
             let on: i64 = db
                 .query_row(
                     &format!("SELECT v FROM {index}_config WHERE k = 'secure-delete'"),

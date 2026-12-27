@@ -26,7 +26,8 @@ impl Channels<'_> {
             .await
     }
 
-    /// Starts to remember these channels. One that is remembered already stays as it is.
+    /// Starts to remember these channels. One that is remembered already stays as it is. Pass channels
+    /// that Discord just listed: if one was taken for deleted before, that was wrong.
     pub async fn remember(
         self,
         channels: BTreeSet<ChannelId>,
@@ -41,6 +42,10 @@ impl Channels<'_> {
                          VALUES (?1, ?2, ?3)",
                         params![to_db(channel.get()), to_db(by.get()), to_ms(now)],
                     )?;
+                    db.execute(
+                        "DELETE FROM deleted_channels WHERE channel_id = ?1",
+                        [to_db(channel.get())],
+                    )?;
                     if added > 0 {
                         let subject = format!("channel:{channel}");
                         audit::insert(db, now, Some(by), "memory.on", &subject, "done")?;
@@ -53,8 +58,9 @@ impl Channels<'_> {
 
     /// Stops remembering these channels and removes what is kept from them and their threads: the
     /// messages, the summaries and decisions made from them, and tasks found in them that nobody
-    /// accepted. Accepted tasks stay, but no longer say where they came from: they are their owners'.
-    /// After an error, call it again: the channels can be off already.
+    /// accepted. Accepted tasks stay, but no longer say where they came from: they are their owners'. A
+    /// meeting's decisions stay too. `by` is who turned them off, or `None` for Dobby itself. After an
+    /// error, call it again: the channels can be off already.
     ///
     /// Work that is running meanwhile can still hold a channel's text. Whatever stores something made
     /// from messages must check, in the transaction that stores it, that the channel is remembered since
@@ -62,25 +68,34 @@ impl Channels<'_> {
     pub async fn forget(
         self,
         channels: BTreeSet<ChannelId>,
-        by: UserId,
+        by: impl Into<Option<UserId>>,
         now: Timestamp,
     ) -> Result<()> {
+        let by = by.into();
         self.0
             .purge("turning memory off", Reindex::Now, move |db| {
-                channels.iter().try_for_each(|channel| forget_one(db, *channel, by, now))
+                for channel in channels {
+                    if remove(db, channel, false, now)? {
+                        let subject = format!("channel:{channel}");
+                        audit::insert(db, now, by, "memory.off", &subject, "done")?;
+                    }
+                }
+                Ok(())
             })
             .await
     }
 }
 
-fn forget_one(
+/// Removes all that came from a channel and its threads, also for a channel that is off: something may
+/// have been stored since. Returns whether it was on. A meeting's decisions are the meeting's, and only
+/// go with a channel that is gone from Discord.
+pub(crate) fn remove(
     db: &Connection,
     channel: ChannelId,
-    by: UserId,
+    with_meetings: bool,
     now: Timestamp,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     let id = to_db(channel.get());
-    // Also for a channel that is off: something may have been stored since.
     let was_on = db.execute("DELETE FROM memory_channels WHERE channel_id = ?1", [id])? > 0;
     // Before the messages, which tell what came from them.
     tasks::forget_channel(db, id)?;
@@ -88,17 +103,20 @@ fn forget_one(
     db.execute(
         "UPDATE decisions SET hidden_at = ?2
          WHERE hidden_at IS NULL AND superseded_by IN (
-             SELECT id FROM decisions WHERE channel_id = ?1 OR parent_id = ?1
+             SELECT id FROM decisions WHERE (channel_id = ?1 OR parent_id = ?1)
+                 AND (?3 OR meeting_id IS NULL)
          )",
-        [id, to_ms(now)],
+        params![id, to_ms(now), with_meetings],
     )?;
-    for table in ["messages", "topics", "decisions"] {
+    db.execute(
+        "DELETE FROM decisions WHERE (channel_id = ?1 OR parent_id = ?1)
+             AND (?2 OR meeting_id IS NULL)",
+        params![id, with_meetings],
+    )?;
+    for table in ["messages", "topics"] {
         db.execute(&format!("DELETE FROM {table} WHERE channel_id = ?1 OR parent_id = ?1"), [id])?;
     }
-    if was_on {
-        audit::insert(db, now, Some(by), "memory.off", &format!("channel:{channel}"), "done")?;
-    }
-    Ok(())
+    Ok(was_on)
 }
 
 #[cfg(test)]
