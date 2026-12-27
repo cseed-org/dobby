@@ -364,6 +364,39 @@ async fn what_the_model_claims_to_have_done_is_never_left_to_stand() {
 }
 
 #[tokio::test]
+async fn what_code_adds_stands_there_once() {
+    let first = "Nothing is done yet. Dobby needs to know first:\n";
+    let correction = "(This answer changed nothing. Whether something was done is on its card.)";
+    let chat = Chat::with_tools().await;
+    // The model copies it from its earlier answers.
+    chat.model_says([picks("chat", &[]), says(&format!("Dobby has booked it.\n{correction}"))]);
+    let answer = chat.ask(1, "is it booked?").await;
+    assert_eq!(answer, format!("Dobby has booked it.\n{correction}"));
+    // Where nothing was claimed, it goes.
+    chat.model_says([picks("chat", &[]), says(&format!("Which room? {correction}"))]);
+    assert_eq!(chat.ask(2, "and now?").await, "Which room?");
+    let copied = format!("{first}Which room?");
+    chat.model_says([picks("clarify", &[]), says(&copied)]);
+    assert_eq!(chat.ask(3, "that thing").await, copied);
+    chat.model_says([picks("change", &["book"]), asks(&copied)]);
+    assert_eq!(chat.ask(4, "book it").await, copied);
+    chat.model_says([picks("change", &["book"]), asks(first)]);
+    assert!(chat.ask(5, "book it").await.contains("empty-handed"));
+}
+
+#[tokio::test]
+async fn a_plain_fact_is_corrected_only_after_a_card() {
+    let chat = Chat::with_tools().await;
+    let fact = "The room was booked for Friday at noon.";
+    chat.model_says([picks("chat", &[]), says(fact)]);
+    assert_eq!(chat.ask(1, "what about the room?").await, fact);
+    chat.model_says([picks("change", &["book"]), calls(&["book"])]);
+    chat.ask(2, "book the room").await;
+    chat.model_says([picks("chat", &[]), says(fact)]);
+    assert!(chat.ask(3, "is it booked?").await.contains("(This answer changed nothing."));
+}
+
+#[tokio::test]
 async fn a_change_is_only_proposed() {
     let chat = Chat::with_tools().await;
     chat.model_says([picks("change", &["book"]), calls(&["book"])]);
