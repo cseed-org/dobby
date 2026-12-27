@@ -193,7 +193,9 @@ say "swap on a Raspberry Pi goes to compressed memory once, and nothing restarts
 mkdir /tmp/pi
 printf '#!/bin/sh\ncase "$*" in *rpi-swap*) echo install ok installed ;; *) exec /usr/bin/dpkg-query "$@" ;; esac\n' >/tmp/pi/dpkg-query
 chmod +x /tmp/pi/dpkg-query
-if [ "$(wc -l </proc/swaps)" -gt 1 ]; then
+# The installer's own question: some of GitHub's computers have only compressed memory as swap.
+eval "$(sed -n '/^swap_is_on_a_disk() {$/,/^}$/p' /work/install.sh)"
+if swap_is_on_a_disk; then
   for _ in 1 2; do
     robin "PATH=/tmp/pi:\$PATH $INSTALL --yes"
     says "restart this machine"
@@ -202,7 +204,10 @@ if [ "$(wc -l </proc/swaps)" -gt 1 ]; then
     : >/etc/rpi/swap.conf.d/80-dobby.conf
   done
 else
-  echo "NOT TESTED: this computer has no swap"
+  robin "PATH=/tmp/pi:\$PATH $INSTALL --yes"
+  says "never on a disk"
+  [ ! -e /etc/rpi ] || fail "it changed the swap settings"
+  echo "NOT TESTED: this computer has no swap on a disk"
 fi
 
 say "the short commands"
