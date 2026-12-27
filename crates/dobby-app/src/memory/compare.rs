@@ -21,6 +21,8 @@ pub const JOB: &str = "memory_compare";
 const PAGES: u32 = 5;
 /// Known messages looked at per page. More than a page has, for when many of them are gone.
 const KNOWN: u32 = 500;
+/// Messages looked up one by one, in place of a page.
+const SINGLE: u32 = 4;
 /// Discord's IDs count milliseconds from here.
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 
@@ -44,7 +46,13 @@ struct Step {
 pub async fn plan_all(app: &App, reach: Reach) -> Result<()> {
     let messages = app.services.store.messages();
     let reach = if messages.has_unchecked().await? { Reach::Everything } else { reach };
-    for place in messages.places().await? {
+    let places = messages.places().await?;
+    for channel in messages.places_of_tasks().await? {
+        if !places.iter().any(|place| place.id == channel) {
+            plan(app, ChannelPlace { id: channel, parent: None }, reach).await?;
+        }
+    }
+    for place in places {
         plan(app, place, reach).await?;
     }
     Ok(())
@@ -120,6 +128,10 @@ async fn plan_new_threads(app: &App, channel: ChannelId, occurrence: Timestamp) 
 /// Compares one page and returns where the next one starts, or `None` at the end.
 async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     let (store, discord, now) = (&app.services.store, &app.services.discord, app.now());
+    let remembered = store.messages().remembered().await?;
+    if !remembered.contains(&step.parent.unwrap_or(step.channel)) {
+        return look_up(app, step).await;
+    }
     // What is known comes first: a message stored after the page was read is not missing from it.
     let known = store.messages().known(step.channel, step.after, KNOWN).await?;
     // Nothing older than the 90 days and than what is known matters, so skip it.
@@ -146,12 +158,14 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
         let at = MessageRef { channel: step.channel, message: known.id };
         match found.get(&known.id) {
             None => changes.push(MessageChange::Deleted(at)),
-            Some(now_says) if *now_says != known.fingerprint => {
+            Some(now_says) if known.fingerprint.as_ref().is_some_and(|then| then != now_says) => {
                 changes.push(MessageChange::Edited(at))
             }
             Some(_) => {}
         }
     }
+    // One message can be known in more than one way.
+    changes.dedup();
     if !changes.is_empty() {
         tracing::info!(count = changes.len(), "found changes that Dobby had not heard of");
         store.changes().begin(changes, now).await?;
@@ -168,4 +182,31 @@ async fn compare_page(app: &App, step: &Step) -> Result<Option<MessageId>> {
     store.messages().save(missed, now).await?;
     store.messages().checked(step.channel, step.after, until).await?;
     Ok((!is_end).then_some(until))
+}
+
+/// The same where Dobby does not remember: only a meeting's decision or a task came from there, so it
+/// asks for their messages alone and does not read what else was said.
+async fn look_up(app: &App, step: &Step) -> Result<Option<MessageId>> {
+    let messages = app.services.store.messages();
+    let known = messages.known(step.channel, step.after, SINGLE).await?;
+    let mut changes = Vec::new();
+    for known in &known {
+        let at = MessageRef { channel: step.channel, message: known.id };
+        let Some(message) = app.services.discord.message(at).await? else {
+            changes.push(MessageChange::Deleted(at));
+            continue;
+        };
+        let now_says = Fingerprint::of(known.id, message.content.expose());
+        if known.fingerprint.as_ref().is_some_and(|then| *then != now_says) {
+            changes.push(MessageChange::Edited(at));
+        }
+    }
+    changes.dedup();
+    if !changes.is_empty() {
+        app.services.store.changes().begin(changes, app.now()).await?;
+    }
+    let next = known.last().filter(|_| known.len() >= SINGLE as usize).map(|last| last.id);
+    let until = next.unwrap_or(MessageId::new(i64::MAX.unsigned_abs()));
+    messages.checked(step.channel, step.after, until).await?;
+    Ok(next)
 }

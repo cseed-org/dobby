@@ -404,3 +404,19 @@ async fn forgetting_a_channel_reaches_what_points_to_it_from_elsewhere() {
     assert_eq!(all(&store, "SELECT message_id || '' FROM task_sources").await, ["9"]);
     assert_eq!(all(&store, "SELECT title FROM tasks").await, ["chairs"]);
 }
+
+#[tokio::test]
+async fn sources_of_tasks_are_compared_and_give_no_place_to_answers() {
+    let (store, _folder) = remembering().await;
+    let elsewhere = ChannelId::new(80);
+    let add = "INSERT INTO tasks (id, title, created_by, owner_id, state, channel_id, created_at,
+                   updated_at) VALUES (1, 'chairs', 1, 1, 'accepted', 80, 0, 0),
+                   (2, 'typed in', 1, 1, 'accepted', 81, 0, 0);
+               INSERT INTO task_sources VALUES (1, 5, x'00');";
+    store.write("adding", |db| db.execute_batch(add)).await.unwrap();
+    assert_eq!(store.messages().places_of_tasks().await.unwrap(), [elsewhere]);
+    assert!(!store.messages().places().await.unwrap().iter().any(|place| place.id == elsewhere));
+    let known = store.messages().known(elsewhere, MessageId::new(0), 9).await.unwrap();
+    let source = KnownMessage { id: MessageId::new(5), fingerprint: None, is_stored: false };
+    assert_eq!(known, [source]);
+}

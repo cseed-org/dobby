@@ -37,7 +37,8 @@ impl Fingerprint {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnownMessage {
     pub id: MessageId,
-    pub fingerprint: Fingerprint,
+    /// `None` if only a task came from it.
+    pub fingerprint: Option<Fingerprint>,
     /// False when only a summary or decision points to it.
     pub is_stored: bool,
 }
@@ -100,6 +101,21 @@ impl Messages<'_> {
                          WHERE channel_id IS NOT NULL",
                 )?
                 .query_map([], |row| place(row, 0))?
+                .collect()
+            })
+            .await
+    }
+
+    /// Channels and threads with messages that a task came from, remembered or not. For comparing with
+    /// Discord only: it is not known which of them are threads.
+    pub async fn places_of_tasks(self) -> Result<Vec<ChannelId>> {
+        self.0
+            .read("listing the places of tasks", |db| {
+                db.prepare_cached(
+                    "SELECT DISTINCT channel_id FROM tasks WHERE channel_id IS NOT NULL
+                         AND id IN (SELECT task_id FROM task_sources)",
+                )?
+                .query_map([], |row| Ok(ChannelId::new(from_db(row.get(0)?))))?
                 .collect()
             })
             .await
@@ -191,12 +207,15 @@ impl Messages<'_> {
                          UNION ALL SELECT s.message_id, s.content_hash, 0 FROM decision_sources AS s
                              JOIN decisions AS d ON d.id = s.decision_id
                              WHERE d.channel_id = ?1 AND s.message_id > ?2
+                         UNION ALL SELECT s.message_id, NULL, 0 FROM task_sources AS s
+                             JOIN tasks AS t ON t.id = s.task_id
+                             WHERE t.channel_id = ?1 AND s.message_id > ?2
                      ) GROUP BY id, content_hash ORDER BY id LIMIT ?3",
                 )?
                 .query_map(params![to_db(channel.get()), to_db(after.get()), limit], |row| {
                     Ok(KnownMessage {
                         id: MessageId::new(from_db(row.get(0)?)),
-                        fingerprint: Fingerprint(row.get(1)?),
+                        fingerprint: row.get::<_, Option<_>>(1)?.map(Fingerprint),
                         is_stored: row.get(2)?,
                     })
                 })?

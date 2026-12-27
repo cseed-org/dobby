@@ -78,7 +78,9 @@ impl Store {
                  SELECT s.message_id, t.channel_id FROM topic_messages AS s
                      JOIN topics AS t ON t.id = s.topic_id
                  UNION SELECT s.message_id, d.channel_id FROM decision_sources AS s
-                     JOIN decisions AS d ON d.id = s.decision_id WHERE d.channel_id IS NOT NULL",
+                     JOIN decisions AS d ON d.id = s.decision_id WHERE d.channel_id IS NOT NULL
+                 UNION SELECT s.message_id, t.channel_id FROM task_sources AS s
+                     JOIN tasks AS t ON t.id = s.task_id WHERE t.channel_id IS NOT NULL",
                 [],
             )?;
             db.execute(

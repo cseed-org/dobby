@@ -116,6 +116,26 @@ impl Store {
         self.0.failures.store(times, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// A task that came from these messages of a channel or thread.
+    #[cfg(feature = "testing")]
+    pub async fn add_task_from(
+        &self,
+        channel: dobby_core::ids::ChannelId,
+        messages: Vec<MessageId>,
+    ) -> Result<()> {
+        self.write("adding a test's task", move |db| {
+            db.execute(
+                "INSERT INTO tasks (title, created_by, owner_id, state, channel_id, created_at,
+                     updated_at) VALUES ('chairs', 1, 1, 'accepted', ?1, 0, 0)",
+                [to_db(channel.get())],
+            )?;
+            let task = db.last_insert_rowid();
+            let mut add = db.prepare("INSERT INTO task_sources VALUES (?1, ?2, x'00')")?;
+            messages.iter().try_for_each(|id| add.execute([task, to_db(id.get())]).map(drop))
+        })
+        .await
+    }
+
     #[cfg(feature = "testing")]
     fn fails(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;

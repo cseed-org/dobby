@@ -1,8 +1,10 @@
 //! Remembering channels: what is stored, and staying in step with Discord.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
+use async_trait::async_trait;
 use dobby_app::{
-    App,
+    App, Feature,
+    feature::EventListener,
     jobs::{JobRunner, Runner},
     memory,
 };
@@ -18,7 +20,10 @@ use dobby_core::{
 use dobby_store::{KnownMessage, MESSAGES_KEPT};
 use dobby_testkit::TestApp;
 use jiff::{SignedDuration, Timestamp};
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 const CHANNEL: ChannelId = TestApp::CHANNEL;
 const GUILD: GuildId = GuildId::new(9);
@@ -112,7 +117,7 @@ async fn it_catches_up_after_a_disconnect() {
     let ids: Vec<_> = known.iter().map(|known| known.id).collect();
     assert_eq!(ids, [kept.at.message, changed.at.message, missed.at.message]);
     let after = dobby_store::Fingerprint::of(changed.at.message, "after");
-    assert_eq!(known[1].fingerprint, after);
+    assert_eq!(known[1].fingerprint, Some(after));
 }
 
 #[tokio::test]
@@ -228,6 +233,87 @@ async fn a_restored_backup_is_compared_with_discord() {
     let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
     while runner.tick(&restored).await.unwrap() {}
     assert_eq!(known(&restored, CHANNEL).await.len(), 1);
+}
+
+/// Another feature, such as tasks, and what it hears is gone.
+#[derive(Clone, Default)]
+struct Other(Arc<Mutex<Vec<DiscordEvent>>>);
+
+impl Feature for Other {
+    fn name(&self) -> &'static str {
+        "other"
+    }
+
+    fn listener(&self) -> Option<Box<dyn EventListener>> {
+        Some(Box::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl EventListener for Other {
+    async fn hear(&self, _: &App, event: &DiscordEvent) -> Result<()> {
+        if *event != DiscordEvent::Reconnected {
+            self.0.lock().unwrap().push(event.clone());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn after_a_restore_every_feature_hears_which_sources_of_tasks_are_gone() {
+    let test = world().await;
+    // One where Dobby does not remember, one where it does, and one that is gone itself.
+    let [elsewhere, gone] = [80, 81].map(ChannelId::new);
+    let at = |channel, message: &PostedMessage| MessageRef { channel, ..message.at };
+    let old = MESSAGES_KEPT + HOUR;
+    let there: Vec<_> = (1..=6)
+        .map(|number| posted(&test, old, number, "a"))
+        .map(|message| PostedMessage { at: at(elsewhere, &message), ..message })
+        .collect();
+    let here = [7, 8].map(|number| posted(&test, old, number, "a"));
+    let store = &test.app.services.store;
+    let ids = |messages: &[PostedMessage]| messages.iter().map(|one| one.at.message).collect();
+    store.add_task_from(elsewhere, ids(&there)).await.unwrap();
+    store.add_task_from(CHANNEL, ids(&here)).await.unwrap();
+    store.add_task_from(gone, vec![MessageId::new(9)]).await.unwrap();
+    // Deleted after the backup: the first and last there, and the first here.
+    let mut left = there[1..5].to_vec();
+    left.push(here[1].clone());
+    test.discord.edit(|state| state.posted = left);
+
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("copy.sqlite3");
+    store.backup(&copy).await.unwrap();
+    let store = dobby_store::Store::open(&copy).unwrap();
+    store.finish_restore(test.app.now()).await.unwrap();
+    let services = dobby_app::Services { store: store.clone(), ..test.app.services.clone() };
+    let other = Other::default();
+    let mut features = memory::features();
+    features.push(Box::new(other.clone()));
+    let restored = Arc::new(App::new(services, dobby_app::Registry::new(&features).unwrap()));
+    restored.receive(DiscordEvent::Reconnected).await;
+    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    for _ in 0..2 {
+        while runner.tick(&restored).await.unwrap() {}
+        test.clock.advance(SignedDuration::from_mins(1));
+    }
+    let mut heard: Vec<_> = other
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| match event {
+            DiscordEvent::Deleted { channel, messages } => (*channel, messages.clone()),
+            other => panic!("nothing else happened: {other:?}"),
+        })
+        .collect();
+    heard.sort();
+    let one = |message: &PostedMessage| (message.at.channel, vec![message.at.message]);
+    let mut expected =
+        vec![one(&here[0]), one(&there[0]), one(&there[5]), (gone, vec![MessageId::new(9)])];
+    expected.sort();
+    assert_eq!(heard, expected, "each once, and nothing about those that are still there");
+    assert!(!store.messages().has_unchecked().await.unwrap());
 }
 
 fn open(place: Place) -> ChannelAccess {
