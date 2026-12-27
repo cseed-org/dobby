@@ -2,11 +2,18 @@
 //! replies alike. Never build a message body anywhere else.
 
 use dobby_app::router::Plan;
-use dobby_core::output::{Button, ButtonStyle, Message, Visibility};
+use dobby_core::{
+    Sensitive,
+    form::{Field, FieldKind, Form},
+    output::{Button, ButtonStyle, Message, Visibility},
+};
 use twilight_model::{
     channel::message::{
         AllowedMentions, Component, MessageFlags,
-        component::{ActionRow, Button as DiscordButton, ButtonStyle as DiscordStyle},
+        component::{
+            ActionRow, Button as DiscordButton, ButtonStyle as DiscordStyle, FileUpload, Label,
+            TextInput, TextInputStyle,
+        },
     },
     http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
 };
@@ -59,6 +66,55 @@ fn button(button: &Button) -> Component {
     })
 }
 
+fn form_data(form: &Form) -> InteractionResponseData {
+    let filled_in =
+        |text: &Sensitive| Some(text.expose().to_owned()).filter(|text| !text.is_empty());
+    let input = |field: &Field| {
+        let custom_id = field.name.to_owned();
+        let required = Some(field.required);
+        let (style, text) = match &field.kind {
+            FieldKind::Line(text) => (TextInputStyle::Short, text),
+            FieldKind::Text(text) => (TextInputStyle::Paragraph, text),
+            FieldKind::File => {
+                return Component::FileUpload(FileUpload {
+                    custom_id,
+                    id: None,
+                    max_values: Some(1),
+                    min_values: Some(field.required.into()),
+                    required,
+                    file_types: None,
+                });
+            }
+        };
+        #[expect(deprecated, reason = "the struct has no other way to leave the label out")]
+        Component::TextInput(TextInput {
+            custom_id,
+            id: None,
+            label: None,
+            max_length: None,
+            min_length: None,
+            placeholder: None,
+            required,
+            style,
+            value: filled_in(text),
+        })
+    };
+    let label = |field: &Field| {
+        Component::Label(Label {
+            component: Box::new(input(field)),
+            description: None,
+            id: None,
+            label: field.label.clone(),
+        })
+    };
+    InteractionResponseData {
+        custom_id: Some(form.id.to_string()),
+        title: Some(form.title.clone()),
+        components: Some(form.fields().iter().map(label).collect()),
+        ..InteractionResponseData::default()
+    }
+}
+
 /// The answer Discord needs within three seconds.
 pub fn first_response(plan: &Plan<'_>) -> InteractionResponse {
     let (kind, data) = match plan {
@@ -74,6 +130,7 @@ pub fn first_response(plan: &Plan<'_>) -> InteractionResponse {
             };
             (InteractionResponseType::ChannelMessageWithSource, Some(data))
         }
+        Plan::Ask(form) => (InteractionResponseType::Modal, Some(form_data(form))),
         Plan::Reply(visibility, _) => {
             let flags = (*visibility == Visibility::Private).then_some(MessageFlags::EPHEMERAL);
             let data = InteractionResponseData { flags, ..InteractionResponseData::default() };
@@ -133,6 +190,27 @@ mod tests {
             })
             .collect();
         assert_eq!(sizes, [5, 2]);
+    }
+
+    #[test]
+    fn a_form_becomes_what_discord_expects() {
+        let title = Field::new("title", "Title", FieldKind::Line("Mixer".into()));
+        let text = Field::new("text", "Text", FieldKind::Text("".into())).optional();
+        let receipt = Field::new("receipt", "Receipt", FieldKind::File);
+        let id = ButtonId::new("tasks", "edit", "4").unwrap();
+        let form = Form::new(id, "Edit", vec![title, text, receipt]).unwrap();
+        let response = first_response(&Plan::Ask(form));
+        let sent = serde_json::to_value(response).unwrap();
+        assert_eq!(
+            (&sent["type"], &sent["data"]["custom_id"]),
+            (&9.into(), &"tasks:edit:4".into())
+        );
+        let fields = sent["data"]["components"].as_array().unwrap();
+        let kinds: Vec<_> = fields.iter().map(|field| &field["component"]["type"]).collect();
+        assert_eq!(kinds, [4, 4, 19]);
+        assert_eq!(fields[0]["component"]["value"], "Mixer");
+        assert!(fields[1]["component"].get("value").is_none());
+        assert_eq!(fields[1]["component"]["required"], false);
     }
 
     #[derive(CommandModel, CreateCommand)]

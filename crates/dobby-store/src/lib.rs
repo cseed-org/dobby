@@ -11,6 +11,8 @@ mod channels;
 mod connection;
 mod connector_health;
 pub mod decisions;
+mod digests;
+mod dms;
 mod jobs;
 pub mod meetings;
 pub mod messages;
@@ -27,6 +29,8 @@ pub use backup::RESTORED_AT;
 pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
 pub use connector_health::{ConnectorHealth, HealthHour};
+pub use digests::{DigestEnd, Digests, LastDigest};
+pub use dms::{DmConversation, DmThread, Dms, SeenDm};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use settings::{Setting, SettingChange, Settings};
 
@@ -112,6 +116,10 @@ impl Store {
         tasks::Tasks(self)
     }
 
+    pub fn digests(&self) -> Digests<'_> {
+        Digests(self)
+    }
+
     pub fn meetings(&self) -> meetings::Meetings<'_> {
         meetings::Meetings(self)
     }
@@ -122,6 +130,10 @@ impl Store {
 
     pub fn connector_health(&self) -> ConnectorHealth<'_> {
         ConnectorHealth(self)
+    }
+
+    pub fn dms(&self) -> Dms<'_> {
+        Dms(self)
     }
 
     /// Fails when the database no longer answers. For the readiness check.

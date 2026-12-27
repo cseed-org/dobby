@@ -1,4 +1,4 @@
-use crate::{Registry, events::Turn};
+use crate::{Registry, events::Turn, jobs::Answering};
 use dobby_core::{
     Error, Result,
     access::{AccessLevel, AccessPolicy},
@@ -9,7 +9,11 @@ use dobby_core::{
 };
 use dobby_store::{Setting, Store};
 use jiff::{Timestamp, tz::TimeZone};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, atomic::AtomicUsize},
+};
+use tokio_util::task::TaskTracker;
 
 /// Which Discord roles give which access.
 pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy");
@@ -36,7 +40,12 @@ pub struct Services {
 pub struct App {
     pub services: Services,
     pub registry: Registry,
+    /// Answers and approved actions that are under way. Dobby waits for them a moment when it stops.
+    pub tasks: TaskTracker,
     pub(crate) turn: Turn,
+    /// How many [`Hiding`](crate::events::Hiding) exist.
+    pub(crate) hiding: Arc<AtomicUsize>,
+    pub(crate) answering: Arc<Answering>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -51,7 +60,14 @@ pub struct Caller {
 
 impl App {
     pub fn new(services: Services, registry: Registry) -> Self {
-        Self { services, registry, turn: Turn::default() }
+        Self {
+            services,
+            registry,
+            tasks: TaskTracker::new(),
+            turn: Turn::default(),
+            hiding: Arc::default(),
+            answering: Arc::default(),
+        }
     }
 
     pub fn now(&self) -> Timestamp {

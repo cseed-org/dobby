@@ -19,7 +19,10 @@ use dobby_core::{
     },
     redaction::FromModel,
 };
-use dobby_testkit::TestApp;
+use dobby_testkit::{
+    TestApp,
+    fakes::{FakeDiscord, FakeModel},
+};
 use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -179,6 +182,13 @@ fn calls(names: &[&str]) -> ModelReply {
     ModelReply { tool_calls: names.iter().map(call).collect(), ..ModelReply::default() }
 }
 
+fn asks(question: &str) -> ModelReply {
+    let mut reply = calls(&["ask"]);
+    let arguments = json!({"question": question}).to_string();
+    reply.tool_calls[0].arguments = FromModel::received(arguments);
+    reply
+}
+
 #[tokio::test]
 async fn small_talk_needs_one_question_and_knows_what_dobby_can_do() {
     let chat = Chat::new(vec![]).await;
@@ -220,19 +230,53 @@ async fn a_conversation_goes_on_with_only_the_askers_own_messages() {
     assert!(saw.contains("Them: our demo day is October 3rd\nDobby: Noted!"), "{saw}");
     assert!(!saw.contains("planted"));
 
-    // A deleted question goes, with its answer. An edited one is read as it is now.
-    chat.test.discord.edit(|state| {
-        state.posted.retain(|message| message.at.message.get() != 1);
-        state.posted.last_mut().unwrap().content = "<@999> edited words".into();
-    });
-    chat.ask(4, "and now?").await;
-    let saw = chat.model_saw().pop().unwrap();
-    assert!(!saw.contains("our demo day") && !saw.contains("Noted!"), "{saw}");
-    assert!(saw.contains("Them: edited words\nDobby: October 3rd."), "{saw}");
-
     chat.test.clock.advance(SignedDuration::from_mins(31));
-    chat.ask(5, "still there?").await;
+    chat.ask(4, "still there?").await;
     assert!(!chat.model_saw().pop().unwrap().contains("Them:"));
+}
+
+#[tokio::test]
+async fn deleted_and_edited_words_are_gone_from_later_answers_too() {
+    let chat = Chat::new(vec![]).await;
+    chat.model_says(["Noted!", "It is 4411.", "Hm?", "Well.", "What?", "Oh."].map(says));
+    chat.ask(1, "my locker code is 4411").await;
+    chat.test.clock.advance(SignedDuration::from_mins(20));
+    chat.ask(2, "what was my code?").await;
+    assert!(chat.model_saw().pop().unwrap().contains("Dobby: Noted!"));
+
+    // The first exchange is too old to be used, but the second was made from it.
+    chat.test.clock.advance(SignedDuration::from_mins(15));
+    chat.test.discord.edit(|state| state.posted.retain(|message| message.at.message.get() != 1));
+    chat.ask(3, "and now?").await;
+    let saw = chat.model_saw().pop().unwrap();
+    assert!(!saw.contains("4411") && !saw.contains("Them:"), "{saw}");
+
+    chat.ask(4, "go on").await;
+    assert!(chat.model_saw().pop().unwrap().contains("Them: and now?\nDobby: Hm?"));
+    chat.test.discord.edit(|state| {
+        let message = state.posted.iter_mut().find(|message| message.at.message.get() == 3);
+        let message = message.unwrap();
+        message.content = "<@999> other words".into();
+        message.edited_at = Some("2026-12-26T12:36:00Z".parse().unwrap());
+    });
+    chat.ask(5, "and then?").await;
+    let saw = chat.model_saw().pop().unwrap();
+    assert!(!saw.contains("Hm?") && !saw.contains("Well."), "{saw}");
+    chat.ask(6, "and?").await;
+    assert!(chat.model_saw().pop().unwrap().contains("Them: and then?\nDobby: What?"));
+}
+
+#[tokio::test]
+async fn nobody_can_ask_all_day() {
+    let chat = Chat::new(vec![]).await;
+    chat.model_says((0..21).map(|_| says("Hm.")));
+    for id in 1..=20 {
+        assert_eq!(chat.ask(id, "hm?").await, "Hm.");
+    }
+    assert!(chat.ask(21, "hm?").await.contains("a lot of questions"));
+    assert_eq!(chat.model_saw().len(), 20);
+    chat.test.clock.advance(SignedDuration::from_hours(1));
+    assert_eq!(chat.ask(22, "hm?").await, "Hm.");
 }
 
 #[tokio::test]
@@ -261,6 +305,55 @@ async fn a_private_answer_goes_to_a_dm_and_none_goes_to_the_model() {
     chat.model_says([picks("read", &["budget"]), calls(&["budget"])]);
     let answer = chat.ask(5, "how much is left for shirts?").await;
     assert!(answer.contains("Allow DMs") && !answer.contains("4321"), "{answer}");
+
+    // It may have arrived, so their settings are not to blame.
+    chat.test.discord.edit(|state| {
+        state.closed_dms.clear();
+        state.fail_next_send = Some(ErrorKind::Timeout);
+    });
+    chat.model_says([picks("read", &["budget"]), calls(&["budget"])]);
+    let answer = chat.ask(6, "how much is left for shirts?").await;
+    assert!(answer.contains("If it isn't there") && !answer.contains("Allow DMs"), "{answer}");
+}
+
+#[tokio::test]
+async fn someone_who_lost_the_role_while_waiting_gets_nothing() {
+    struct Slow(Arc<FakeDiscord>, Arc<FakeModel>);
+    #[async_trait]
+    impl Model for Slow {
+        async fn complete(&self, request: &ModelRequest) -> Result<ModelReply> {
+            self.0.edit(|state| state.members.clear());
+            self.1.complete(request).await
+        }
+    }
+    let chat = Chat::with_tools().await;
+    let slow = Arc::new(Slow(chat.test.discord.clone(), chat.test.model.clone()));
+    let services = Services { model: slow, ..chat.app.services.clone() };
+    let mut features = agent::features();
+    features.push(Box::new(Tools));
+    let registry = Registry::new(&features).unwrap();
+    let chat = Chat { test: chat.test, app: Arc::new(App::new(services, registry)) };
+    chat.model_says([picks("read", &["budget"]), calls(&["budget"])]);
+    let answer = chat.ask(1, "how much is left for shirts?").await;
+    assert_eq!(answer, ErrorKind::NotAllowed.user_text());
+}
+
+#[tokio::test]
+async fn what_the_model_claims_to_have_done_is_never_left_to_stand() {
+    let chat = Chat::with_tools().await;
+    // Plain text where a tool was due, and a claim worded as a question.
+    chat.model_says([picks("change", &["book"]), says("Done! Dobby has booked it.")]);
+    let answer = chat.ask(1, "book the room").await;
+    assert!(answer.contains("empty-handed") && !answer.contains("booked"), "{answer}");
+    chat.model_says([picks("change", &["book"]), asks("Booked! Anything else?")]);
+    let answer = chat.ask(2, "book the room").await;
+    assert_eq!(answer, "Nothing is done yet. Dobby needs to know first:\nBooked! Anything else?");
+    // In small talk, code adds the truth.
+    chat.model_says([picks("chat", &[]), says("Done! Dobby has booked it.")]);
+    let answer = chat.ask(3, "yes, go ahead").await;
+    assert!(answer.ends_with("(That was only talk: Dobby has changed nothing.)"), "{answer}");
+    chat.model_says([picks("change", &["book"]), asks(" ")]);
+    assert!(chat.ask(4, "book the room").await.contains("empty-handed"));
 }
 
 #[tokio::test]
@@ -285,11 +378,15 @@ async fn the_model_gets_only_the_tools_of_its_lane() {
 
     chat.model_says([picks("change", &["book"]), calls(&["book", "book"])]);
     assert!(chat.ask(2, "book both rooms").await.contains("one by one"));
-    chat.model_says([picks("change", &["book"]), says("Which room?")]);
-    assert_eq!(chat.ask(3, "book it").await, "Which room?");
-    chat.model_says([picks("clarify", &[]), says("Which one do you mean?")]);
-    assert_eq!(chat.ask(4, "that thing").await, "Which one do you mean?");
-    assert!(chat.model_saw().pop().unwrap().contains("Ask one short question"));
+    chat.model_says([picks("change", &["book"]), asks("Which room?")]);
+    let which = "Nothing is done yet. Dobby needs to know first:\nWhich room?";
+    assert_eq!(chat.ask(3, "book it").await, which);
+    // Unclear, or no tool of its lane named: it asks, and offers no other tools.
+    for (id, picked) in [(4, picks("clarify", &[])), (5, picks("read", &["book"]))] {
+        chat.model_says([picked, says("Which room?")]);
+        assert_eq!(chat.ask(id, "that thing").await, which);
+        assert!(chat.model_saw().pop().unwrap().contains("Ask one short question"));
+    }
 }
 
 #[tokio::test]
@@ -330,23 +427,29 @@ async fn private_values_come_back_and_invented_ones_do_not() {
     assert_eq!(echo.ask(1, "write to robin@example.org").await, "write to robin@example.org");
     // Their own link comes back as a link made by code.
     let answer = echo.ask(2, "open https://example.org/form now").await;
-    assert_eq!(answer, "open  [1](<https://example.org/form>) now");
+    assert_eq!(answer, "open example.org [1](<https://example.org/form>) now");
 
     let chat = Chat::new(vec![]).await;
     chat.model_says([says("Write to [[email:00000001:1]]")]);
     assert!(chat.ask(1, "hi").await.contains("empty-handed"));
     chat.model_says([says("A matrix: [[1, 2], [3, 4]]")]);
     assert_eq!(chat.ask(2, "show a matrix").await, "A matrix: [[1, 2], [3, 4]]");
+    chat.model_says([says(&"a".repeat(4001))]);
+    assert!(chat.ask(3, "talk on").await.contains("empty-handed"));
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     #[derive(Default)]
-    struct Slow(tokio::sync::Notify);
+    struct Slow {
+        asked: tokio::sync::Notify,
+        answer: tokio::sync::Notify,
+    }
     #[async_trait]
     impl Model for Slow {
         async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
-            self.0.notified().await;
+            self.asked.notify_one();
+            self.answer.notified().await;
             Ok(says("Awake now."))
         }
     }
@@ -356,13 +459,19 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     let registry = Registry::new(&agent::features()).unwrap();
     let app = Arc::new(App::new(services, registry));
     let first = app.receive(DiscordEvent::Posted(mention(1, "hi"))).await.unwrap();
+    // Time stands still only for this step. Otherwise it would run ahead whenever everything waits for
+    // the database, past the limit for the whole answer.
+    model.asked.notified().await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::time::resume();
     while test.messages_sent() == 0 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
     }
     for id in [2, 3] {
         app.receive(DiscordEvent::Posted(mention(id, "hi?"))).await.unwrap().await.unwrap();
     }
-    model.0.notify_one();
+    model.answer.notify_one();
     first.await.unwrap();
     let sent = test
         .discord
@@ -371,4 +480,21 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
     assert!(sent[0].contains("waking up"), "{sent:?}");
     assert!(sent[1].contains("One moment") && sent[2].contains("One moment"), "{sent:?}");
     assert_eq!(sent[3], "Awake now.");
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_waits_longer_than_ten_minutes() {
+    struct Asleep;
+    #[async_trait]
+    impl Model for Asleep {
+        async fn complete(&self, _: &ModelRequest) -> Result<ModelReply> {
+            std::future::pending().await
+        }
+    }
+    let chat = Chat::new(vec![]).await;
+    let services = Services { model: Arc::new(Asleep), ..chat.app.services.clone() };
+    let registry = Registry::new(&agent::features()).unwrap();
+    let chat = Chat { test: chat.test, app: Arc::new(App::new(services, registry)) };
+    let sent = chat.hear(mention(1, "hi")).await;
+    assert!(sent.last().unwrap().1.contains("isn't answering"), "{sent:?}");
 }
