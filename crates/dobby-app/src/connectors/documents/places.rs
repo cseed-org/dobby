@@ -229,11 +229,15 @@ impl Document {
     }
 }
 
+pub fn notion_address(id: &str) -> String {
+    format!("https://www.notion.so/{}", id.replace('-', ""))
+}
+
 /// Made from the ID, so an answer can't lead anywhere else.
 pub fn link(place: Place, id: &str) -> Result<Link> {
     let sites = ["www.notion.so", "drive.google.com"].map(str::to_owned);
     let url = match place {
-        Place::Notion => format!("https://www.notion.so/{}", id.replace('-', "")),
+        Place::Notion => notion_address(id),
         Place::Google => format!("https://drive.google.com/open?id={id}"),
     };
     LinkPolicy::new(sites).link("Open the document", &url)
