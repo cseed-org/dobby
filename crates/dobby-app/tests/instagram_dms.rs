@@ -86,6 +86,12 @@ impl World {
         while self.runner.tick(&self.test.app).await.unwrap() {}
     }
 
+    /// The poll that is this late is skipped, and the next one is on time.
+    async fn an_hour_later(&self) {
+        self.test.clock.advance(SignedDuration::from_hours(1));
+        self.poll(vec![]).await;
+    }
+
     /// The usual poll: one conversation, whose messages come newest first.
     async fn poll_one(&self, changed: &str, messages: Vec<Value>) {
         let conversations = list(vec![conversation("c1", changed)]);
@@ -468,7 +474,7 @@ async fn what_a_run_did_not_reach_is_passed_on_by_the_next_one() {
     answers.extend((11..=20).map(messages));
     world.poll(answers).await;
     // Twenty have a thread, which is enough for an hour.
-    world.test.clock.advance(SignedDuration::from_hours(1));
+    world.an_hour_later().await;
     let mut answers = vec![list(page(6, 25)), account()];
     answers.extend((21..=25).map(messages));
     world.poll(answers).await;
@@ -508,7 +514,7 @@ async fn many_new_people_get_their_threads_later_and_the_others_go_on() {
     assert_eq!(world.shown(WAITS), 1, "once is enough");
 
     // Later all that waited have their turn, in order, though Instagram lists them no more.
-    world.test.clock.advance(SignedDuration::from_hours(1));
+    world.an_hour_later().await;
     let mut answers = vec![list(vec![]), account()];
     answers.extend((21..=23).map(|n| first_dm(n).1));
     answers.push(list(vec![dm("m24", "12:03:30", "p24", "Hello 24.")]));
