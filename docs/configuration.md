@@ -36,7 +36,7 @@ was off run, except those that must not happen twice, such as sending a reminder
 
 | Setting | Default |
 | --- | --- |
-| Channels Dobby remembers | None. An admin turns on each one |
+| Channels Dobby remembers | None. An admin turns on each one, which includes its threads and the last 90 days. Turning one off removes what Dobby remembers of it |
 | The club's time zone, for due dates, quiet hours and the digest | `America/Los_Angeles` |
 | Weekly digest: channel and time | **To fill in**. It uses only channels that everyone who can see the digest's channel can also see |
 | Reminders | One combined DM a day, and none from 21:00 to 09:00. Each person can snooze or mute theirs |

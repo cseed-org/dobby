@@ -31,6 +31,8 @@ async fn world() -> TestApp {
     });
     memory::turn_on(&test.app, CHANNEL, TestApp::OFFICER).await.unwrap();
     work(&test).await;
+    // Whatever is asked for next is not the same comparison.
+    test.clock.advance(SignedDuration::from_secs(1));
     test
 }
 

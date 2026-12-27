@@ -8,7 +8,8 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 
 ## In short
 
-- Dobby remembers only channels that an admin turned on. `/meeting start` also reads the channel it is used in.
+- Dobby remembers only channels that an admin turned on, with their threads. It then also reads what was posted there in the
+  last 90 days. `/meeting start` also reads the channel it is used in.
 - It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
 - It answers you only from channels you can see at that moment.
 - Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. Dobby never writes it to
@@ -21,7 +22,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | What | Kept |
 | --- | --- |
 | Messages in remembered channels | 90 days. Never in a backup |
-| Which messages were deleted | Only their IDs, so that a restored summary can be checked |
+| Which messages, channels and threads were deleted | Only their IDs and when, so that nothing late brings them back and a restored summary can be checked. For the whole server |
 | Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
@@ -92,10 +93,15 @@ This describes how Dobby works. It is not legal advice.
   their other messages are still kept. Otherwise the parts that used it are removed.
 - **Edit:** summaries and decisions that used it are rebuilt in the same way.
 - **Backups:** they hold no messages. A summary in an older backup can still rest on a message you deleted since. After a
-  restore, Dobby reads recent messages from Discord again and checks the summaries against the deletions it knows of.
-  This check comes with the memory stage.
+  restore, Dobby reads recent messages from Discord again and compares the summaries' messages with it.
 
-**To fill in** (memory stage): how Dobby finds messages that were edited or deleted while it was offline.
+**While Dobby is offline** it hears nothing. When it is back, it compares the last 90 days of every remembered channel with
+Discord and handles what changed as above. Until that is done, which can take a few minutes, an answer can still use a
+message you deleted meanwhile. Older messages, which only a summary points to, are compared once a week. After a restore,
+summaries and decisions stay hidden until their messages were compared.
+
+**When an admin turns a channel off**, Dobby removes its messages, summaries and decisions at once. Decisions from a meeting
+stay.
 
 ## Have your data removed
 
