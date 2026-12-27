@@ -369,7 +369,7 @@ async fn a_change_is_only_proposed() {
     chat.model_says([picks("change", &["book"]), calls(&["book"])]);
     let sent = chat.hear(mention(1, "book the room")).await;
     // The card with its buttons goes to them alone.
-    assert_eq!(sent[0], (IN_DM, "Book it?".into()));
+    assert_eq!(sent[0], (IN_DM, "**Request 1**\nBook it?".into()));
     assert!(sent[1].0 == IN_DM && sent[1].1.contains("Shall I?"), "{sent:?}");
     assert!(sent[2].0 == IN_CHANNEL && sent[2].1.contains("sent you a DM"), "{sent:?}");
     assert_eq!(sent.len(), 3);
