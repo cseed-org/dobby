@@ -54,6 +54,8 @@ pub struct ActionRecord {
     pub key: String,
     pub state: ActionState,
     pub approvers: Vec<UserId>,
+    /// How many files the card showed.
+    pub files: u32,
     pub expires_at: Timestamp,
     /// The message with the buttons, once it was sent.
     pub card: Option<MessageRef>,
@@ -90,8 +92,8 @@ impl Actions<'_> {
                 db.execute(
                     "INSERT INTO pending_actions
                          (requester_id, tool, target, parameters, approval, nonce, created_at,
-                          expires_at, key)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                          expires_at, key, files)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         to_db(action.requester.get()),
                         action.tool,
@@ -102,6 +104,7 @@ impl Actions<'_> {
                         to_ms(now),
                         to_ms(action.expires_at),
                         key,
+                        action.files,
                     ],
                 )?;
                 let id = ActionId::new(db.last_insert_rowid());
@@ -347,7 +350,7 @@ fn load(db: &Connection, id: ActionId) -> rusqlite::Result<Option<ActionRecord>>
     let action = db
         .query_row(
             "SELECT requester_id, tool, target, parameters, approval, state, expires_at, key,
-                    card_channel_id, card_message_id
+                    card_channel_id, card_message_id, files
              FROM pending_actions WHERE id = ?1",
             [id.get()],
             |row| read(row, id),
@@ -378,6 +381,7 @@ fn read(row: &Row<'_>, id: ActionId) -> rusqlite::Result<ActionRecord> {
         approval: serde_json::from_value(json(4)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
         state: ActionState::parse(&state).ok_or(rusqlite::Error::InvalidQuery)?,
         approvers: Vec::new(),
+        files: row.get(10)?,
         expires_at: from_ms(row.get(6)?)?,
         key: row.get(7)?,
         card: match (row.get(8)?, row.get(9)?) {

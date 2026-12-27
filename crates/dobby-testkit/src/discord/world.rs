@@ -379,12 +379,13 @@ pub fn pings(content: &str, allowed: Option<&Value>) -> Vec<String> {
     found
 }
 
-/// Discord's limits for a message's body. `files` counts as content.
+/// Discord's limits for a message's body. `files` counts as content: see [`files`](super::files).
 pub fn check_body(body: &Value) -> Result<(), Refusal> {
     let content = body["content"].as_str().unwrap_or_default();
     let rows = body["components"].as_array().map_or(&[][..], Vec::as_slice);
     let has_embeds = body["embeds"].as_array().is_some_and(|embeds| !embeds.is_empty());
-    if content.trim().is_empty() && rows.is_empty() && !has_embeds {
+    let has_files = body["files"].as_array().is_some_and(|files| !files.is_empty());
+    if content.trim().is_empty() && rows.is_empty() && !has_embeds && !has_files {
         return Err(refuse(400, 50006, "Cannot send an empty message"));
     }
     // Discord counts characters, not bytes.
