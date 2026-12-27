@@ -6,6 +6,7 @@ use dobby_app::{
     App, Feature,
     app::TIME_ZONE,
     conversation::{Conversation, ConversationCall, ConversationHandler, ConversationSpec},
+    events::changes,
     feature::EventListener,
     jobs::{IdleReport, JobHandler, JobRunner, JobSpec, Runner, When},
 };
@@ -404,4 +405,26 @@ async fn the_club_has_a_time_zone() {
         settings.set(&TIME_ZONE, &name.to_owned(), None, test.app.now()).await.unwrap();
         assert_eq!(zone().await.is_ok(), works);
     }
+}
+
+#[tokio::test]
+async fn the_idle_report_waits_for_a_deletion_that_is_only_hidden_so_far() {
+    let test = TestApp::new(&[]).await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("clock.idle");
+    let report = Some(Arc::new(IdleReport::new(file.clone())));
+    let runner = |kind| JobRunner::new(kind, Duration::ZERO).unwrap().reporting(report.clone());
+    let (everyday, model) = (runner(Runner::Everyday), runner(Runner::Model));
+    let look = async || {
+        for runner in [&everyday, &model, &everyday, &model] {
+            assert!(!runner.tick(&test.app).await.unwrap());
+        }
+        file.exists()
+    };
+    let deleted =
+        DiscordEvent::Deleted { channel: TestApp::CHANNEL, messages: vec![MessageId::new(1)] };
+    let hiding = test.app.hide(changes(&deleted));
+    assert!(!look().await, "nobody has heard of it yet");
+    test.app.receive_hidden(deleted, hiding).await;
+    assert!(look().await);
 }
