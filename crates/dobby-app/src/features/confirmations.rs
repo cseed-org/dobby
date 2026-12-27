@@ -5,6 +5,7 @@
 
 use crate::{
     App, Caller, Feature,
+    app::SENT_A_DM,
     command::{Answer, ButtonCall, ButtonHandler, ButtonSpec, FormCall},
     jobs::{JobHandler, JobSpec, Runner, When},
     tool::Effect,
@@ -91,7 +92,8 @@ impl App {
         let proposed = self.propose_with(tool, caller, arguments, files).await?;
         let sent = send_card(self, &proposed.action, proposed.card, to, caller, None).await?;
         Ok(match (to, caller.guild) {
-            (Destination::Person(_), Some(_)) => Message::new("I sent you a DM to confirm it."),
+            // The same as when it can't be asked for: the difference would show others what exists.
+            (Destination::Person(_), Some(_)) => Message::new(SENT_A_DM),
             // Where it is, not where it was meant to go: a thread may have taken no messages.
             (Destination::Channel(_), guild) if sent.channel != caller.answered_in() => {
                 let answer =
@@ -361,7 +363,18 @@ impl ButtonHandler for Card {
             APPROVE => match actions.approve(id, nonce.clone(), user, level, now).await? {
                 Approval::NeedsSecond => {
                     let action = actions.pending(id, nonce.clone(), now).await?;
-                    Ok(waiting(app, &action, &nonce)?.into())
+                    let card = waiting(app, &action, &nonce)?;
+                    if let Err(error) = app.services.discord.edit(call.message, &card).await {
+                        tracing::warn!(%error, "a card could not be changed");
+                        return Ok(card.into());
+                    }
+                    // Someone may have ended it meanwhile, and this just covered what their press showed.
+                    match actions.get(id).await? {
+                        Some(now) if now.state.is_final() => {
+                            Ok(about(id, how_it_ended(&now, now.state)).into())
+                        }
+                        _ => Ok(Answer::Handled),
+                    }
                 }
                 Approval::Claimed(claimed) => {
                     let action = claimed.action().clone();

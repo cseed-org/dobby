@@ -105,6 +105,6 @@ fn every_command_has_a_limit_for_each_person() {
     let commands = features::all().into_iter().flat_map(|feature| feature.commands());
     let free: Vec<_> =
         commands.filter(|spec| !spec.is_counted).map(|spec| spec.command.name).collect();
-    // `/help` asks nobody, and `/ask` counts with the questions in chat.
-    assert_eq!(BTreeSet::from_iter(free), ["ask", "help"].map(String::from).into());
+    // It asks nobody.
+    assert_eq!(free, ["help"]);
 }

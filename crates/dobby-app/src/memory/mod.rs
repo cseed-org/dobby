@@ -67,7 +67,7 @@ impl Feature for Memory {
         let private = Visibility::Private;
         vec![
             CommandSpec::new::<catch_up::CatchUp>(ACCESS, private, catch_up::CatchUpCommand),
-            CommandSpec::new::<ask::Ask>(ACCESS, private, ask::AskCommand).uncounted(),
+            CommandSpec::new::<ask::Ask>(ACCESS, private, ask::AskCommand),
         ]
     }
 

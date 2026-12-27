@@ -60,9 +60,12 @@ pub struct App {
     pub(crate) sending_card: Arc<tokio::sync::Mutex<()>>,
     /// How much was asked, in chat and with `/ask` together.
     pub(crate) questions: Arc<Questions>,
-    /// How many other commands were used.
+    /// How many commands were used.
     pub(crate) commands: Arc<Commands>,
 }
+
+/// What others see in the channel, whatever the DM says.
+pub(crate) const SENT_A_DM: &str = "I sent you a DM.";
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +155,7 @@ impl App {
             return Ok(message);
         }
         self.send_dm(caller, &message).await?;
-        Ok(Message::new("I sent you a DM."))
+        Ok(Message::new(SENT_A_DM))
     }
 
     /// Only to the person who is asking now.

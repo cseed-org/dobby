@@ -115,7 +115,7 @@ knows what you two said in the last 30 minutes. A new mention in the channel sta
 In chat, Dobby answers 20 questions an hour and 60 a day for each person, and 300 a day for the whole club, because every
 question costs time on the endpoint. A question that never went to the model doesn't count, and a restart starts the count
 again. Questions with `/ask` count too, and other commands still work after that. So that nobody uses up a connected service for
-all, each person can use 60 other commands an hour and 200 a day. `/help` always works. An answer that isn't there within ten
+all, each person can use 60 commands an hour and 200 a day, `/ask` among them. `/help` always works. An answer that isn't there within ten
 minutes is given up.
 
 ## What each officer may do

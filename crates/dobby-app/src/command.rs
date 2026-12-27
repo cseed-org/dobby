@@ -38,7 +38,7 @@ impl CommandSpec {
         Self { command: T::create_command().into(), access, reply, is_counted: true, handler }
     }
 
-    /// For one that asks no other service, or that has a limit of its own.
+    /// For one that asks no other service.
     #[must_use]
     pub fn uncounted(self) -> Self {
         Self { is_counted: false, ..self }

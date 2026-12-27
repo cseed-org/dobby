@@ -446,7 +446,10 @@ async fn a_change_is_only_proposed() {
     // The card with its buttons goes to them alone.
     assert_eq!(sent[0], (IN_DM, "**Request 1**\nBook it?".into()));
     assert!(sent[1].0 == IN_DM && sent[1].1.contains("Shall I?"), "{sent:?}");
-    assert!(sent[2].0 == IN_THREAD && sent[2].1.contains("sent you a DM"), "{sent:?}");
+    assert!(
+        sent[2].0 == IN_THREAD && sent[2].1 == "I sent you a DM.",
+        "as when it fails: {sent:?}"
+    );
     assert_eq!(sent.len(), 3);
     // Nobody could see a card in a closed DM. Nothing is booked, and they hear why.
     chat.test.discord.edit(|state| state.closed_dms.insert(TestApp::OFFICER));

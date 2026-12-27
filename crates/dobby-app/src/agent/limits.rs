@@ -1,5 +1,5 @@
 //! How much people can ask in chat and with `/ask`, where every question costs time on the club's endpoint and
-//! keeps it awake, and how many other commands they can use, which ask services with limits of their own. The docs name the same numbers (tested).
+//! keeps it awake, and how many commands they can use, which ask services with limits of their own. The docs name the same numbers (tested).
 
 use dobby_core::ids::UserId;
 use jiff::{SignedDuration, Timestamp};
@@ -23,7 +23,10 @@ pub const TOO_MANY_BY_ALL: &str = "The club has asked Dobby all he can answer in
 pub const COMMANDS_PER_HOUR: usize = 60;
 pub const COMMANDS_PER_DAY: usize = 200;
 
-pub const TOO_MANY_COMMANDS: &str = "That was a lot of commands! Please try again later.";
+pub const TOO_MANY_COMMANDS_THIS_HOUR: &str =
+    "That was a lot of commands! Please try again in an hour at most. /help still works.";
+pub const TOO_MANY_COMMANDS_TODAY: &str = "That was a lot of commands for one day! Please try again in a few hours, or tomorrow. /help still \
+     works.";
 
 /// When people last used something, oldest first. In memory: a restart starts again at zero.
 #[derive(Default)]
@@ -82,9 +85,10 @@ pub struct Commands(Uses);
 impl Commands {
     /// Counts one more, or returns what to tell the person instead.
     pub fn count(&self, person: UserId, now: Timestamp) -> Option<&'static str> {
-        self.0.count(person, now, |before| {
-            let is_too_many = before.hour >= COMMANDS_PER_HOUR || before.day >= COMMANDS_PER_DAY;
-            is_too_many.then_some(TOO_MANY_COMMANDS)
+        self.0.count(person, now, |before| match before {
+            Before { day: COMMANDS_PER_DAY.., .. } => Some(TOO_MANY_COMMANDS_TODAY),
+            Before { hour: COMMANDS_PER_HOUR.., .. } => Some(TOO_MANY_COMMANDS_THIS_HOUR),
+            _ => None,
         })
     }
 }
@@ -128,7 +132,9 @@ mod tests {
                 used += 1;
             }
             assert_eq!(used, in_all);
-            assert_eq!(use_one(1, hour), Some(TOO_MANY_COMMANDS));
+            let refusal =
+                if hour < 3 { TOO_MANY_COMMANDS_THIS_HOUR } else { TOO_MANY_COMMANDS_TODAY };
+            assert_eq!(use_one(1, hour), Some(refusal));
             assert_eq!(use_one(2, hour), None, "others can go on");
         }
         assert_eq!(use_one(1, 24), None, "the first ones are a day old");
@@ -151,8 +157,7 @@ mod tests {
             "{EACH_PER_HOUR} questions an hour and {EACH_PER_DAY} a day for each person, and {ALL_PER_DAY} a day"
         );
         assert!(docs.contains(&line), "{line}");
-        let line =
-            format!("{COMMANDS_PER_HOUR} other commands an hour and {COMMANDS_PER_DAY} a day");
+        let line = format!("{COMMANDS_PER_HOUR} commands an hour and {COMMANDS_PER_DAY} a day");
         assert!(docs.contains(&line), "{line}");
     }
 }

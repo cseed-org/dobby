@@ -32,6 +32,26 @@ async fn an_officer_rejects_a_card_for_two_and_the_asker_hears_from_whom() {
 }
 
 #[tokio::test]
+async fn a_card_rejected_while_the_asker_confirms_does_not_look_open_again() {
+    let test = Test::new().await;
+    test.ask("post", "hello").await;
+    let card = test.card();
+    let hold = Arc::new(Barrier::new(2));
+    test.test.discord.edit(|state| state.hold_next_edit = Some(Arc::clone(&hold)));
+    let rejects = async {
+        // The asker's approval is stored, and the card doesn't show it yet.
+        hold.wait().await;
+        test.press(SECOND, &card, "Reject").await.card();
+        hold.wait().await;
+    };
+    let (confirmed, ()) = tokio::join!(test.press(ASKER, &card, "Approve"), rejects);
+    let shown = confirmed.card();
+    assert!(shown.contains(&format!("<@{SECOND}> rejected this")), "{shown}");
+    let last = test.sent().into_iter().find(|sent| sent.at == card.at).unwrap();
+    assert!(last.message.text().contains("rejected this") && last.message.buttons().is_empty());
+}
+
+#[tokio::test]
 async fn nothing_can_be_rejected_after_it_was_carried_out() {
     let test = Test::new().await;
     test.ask("post", "hello").await;

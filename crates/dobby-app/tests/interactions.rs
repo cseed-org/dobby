@@ -325,7 +325,9 @@ async fn commands_have_a_limit_for_each_person_and_help_has_none() {
         assert_eq!(refusal(TestApp::OFFICER, "open").await, None);
     }
     let refused = refusal(TestApp::OFFICER, "broken").await;
-    assert_eq!(refused.unwrap(), "That was a lot of commands! Please try again later.");
+    let expected =
+        "That was a lot of commands! Please try again in an hour at most. /help still works.";
+    assert_eq!(refused.unwrap(), expected);
     assert_eq!(refusal(TestApp::OFFICER, "help").await, None);
     assert_eq!(refusal(TestApp::STRANGER, "broken").await, None, "others can go on");
     test.clock.advance(jiff::SignedDuration::from_hours(1));
