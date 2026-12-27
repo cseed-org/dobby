@@ -41,7 +41,12 @@ pub fn tools() -> Vec<ToolSpec> {
         definition: ToolDefinition {
             name,
             description: "Only for Dobby's own form. Never call it: use start_request instead.",
-            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+            }),
         },
         access: AccessLevel::Officer,
         effect: Effect::Write(ApprovalRule::Requester, handler),

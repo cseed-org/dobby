@@ -177,6 +177,29 @@ async fn a_change_that_changes_nothing_is_not_asked() {
     assert!(refusal.contains("changes nothing"));
 }
 
+/// The model gives every field, and `null` for what nobody said.
+#[tokio::test]
+async fn null_is_the_same_as_not_said() {
+    let world = with(vec![meeting("m1", "Planning")]).await;
+    let new = json!({
+        "title": "Retro", "start": "2027-01-12T18:00", "end": null, "location": null,
+        "description": null, "guests": null, "email_guests": null, "calendar": null
+    });
+    let card = ask(&world, "create_meeting", new).await.unwrap();
+    let expected = "Title: Retro\nWhen: Tue, Jan 12, 2027, 6:00 PM to 7:00 PM (UTC-08:00)\n\
+                    Calendar: internal";
+    assert!(card.contains(expected) && !card.contains("Location"), "{card}");
+    let change = json!({
+        "meeting": "Planning", "day": null, "title": "Retro", "start": null, "end": null,
+        "location": null, "description": null, "email_guests": null
+    });
+    let card = ask(&world, "change_meeting", change).await.unwrap();
+    assert!(card.contains("New title: Retro"), "{card}");
+    assert!(!card.contains("New time") && !card.contains("New location"), "{card}");
+    let gone = json!({"meeting": "Planning", "day": null});
+    assert!(ask(&world, "delete_meeting", gone).await.unwrap().contains("Meeting: Planning"));
+}
+
 #[tokio::test]
 async fn email_says_where_to_change_it() {
     let world = World::new().await;

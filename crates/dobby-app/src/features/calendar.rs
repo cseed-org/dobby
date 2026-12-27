@@ -97,27 +97,38 @@ fn create_definition() -> ToolDefinition {
     ToolDefinition {
         name: "create_meeting",
         description: "Proposes a new meeting on the club calendar. The person confirms it on a card. \
-                      Only single meetings with a start time. Ask if the day or time is unclear.",
+                      Only single meetings with a start time. Ask if the day or time is unclear. \
+                      Give null for what the person didn't say.",
         parameters: json!({
             "type": "object",
             "properties": {
                 "title": {"type": "string"},
                 "start": {"type": "string", "description": START},
-                "end": {"type": "string", "description": "As start. One hour later if left out."},
-                "location": {"type": "string"},
-                "description": {"type": "string"},
+                "end": {
+                    "type": ["string", "null"],
+                    "description": "As start. One hour later if null."
+                },
+                "location": {"type": ["string", "null"]},
+                "description": {"type": ["string", "null"]},
                 "guests": {
-                    "type": "array",
+                    "type": ["array", "null"],
                     "items": {"type": "string"},
                     "description": "Officers by full name or @mention, and teams by name. Never emails."
                 },
                 "email_guests": {
-                    "type": "boolean",
-                    "description": "Whether guests get an invitation by email. Yes if left out."
+                    "type": ["boolean", "null"],
+                    "description": "Whether guests get an invitation by email. Yes if null."
                 },
-                "calendar": {"type": "string", "enum": ["internal", "external"]}
+                "calendar": {
+                    "type": ["string", "null"],
+                    "enum": ["internal", "external", null],
+                    "description": "Internal if null."
+                }
             },
-            "required": ["title", "start"],
+            "required": [
+                "title", "start", "end", "location", "description", "guests", "email_guests",
+                "calendar"
+            ],
             "additionalProperties": false
         }),
     }
@@ -127,23 +138,37 @@ fn change_definition() -> ToolDefinition {
     ToolDefinition {
         name: "change_meeting",
         description: "Proposes a change to one meeting on the club calendar. The person confirms it \
-                      on a card. Give only what changes. Guests can't be changed.",
+                      on a card. Give null for what stays as it is. Guests can't be changed.",
         parameters: json!({
             "type": "object",
             "properties": {
                 "meeting": {"type": "string", "description": "Its title now."},
-                "day": {"type": "string", "description": "The day it is on now, such as 2027-01-12."},
-                "title": {"type": "string", "description": "The new title."},
-                "start": {"type": "string", "description": START},
-                "end": {"type": "string", "description": "As start. It keeps its length if left out."},
-                "location": {"type": "string"},
-                "description": {"type": "string"},
+                "day": {
+                    "type": ["string", "null"],
+                    "description": "The day it is on now, such as 2027-01-12. Null if nobody said it."
+                },
+                "title": {"type": ["string", "null"], "description": "The new title."},
+                "start": {"type": ["string", "null"], "description": START},
+                "end": {
+                    "type": ["string", "null"],
+                    "description": "As start. It keeps its length if null."
+                },
+                "location": {
+                    "type": ["string", "null"],
+                    "description": "The new one. Empty only to remove it."
+                },
+                "description": {
+                    "type": ["string", "null"],
+                    "description": "The new one. Empty only to remove it."
+                },
                 "email_guests": {
-                    "type": "boolean",
-                    "description": "Whether guests get emails about it. As now if left out."
+                    "type": ["boolean", "null"],
+                    "description": "Whether guests get emails about it. As now if null."
                 }
             },
-            "required": ["meeting"],
+            "required": [
+                "meeting", "day", "title", "start", "end", "location", "description", "email_guests"
+            ],
             "additionalProperties": false
         }),
     }
@@ -158,9 +183,12 @@ fn delete_definition() -> ToolDefinition {
             "type": "object",
             "properties": {
                 "meeting": {"type": "string", "description": "Its title."},
-                "day": {"type": "string", "description": "The day it is on, such as 2027-01-12."}
+                "day": {
+                    "type": ["string", "null"],
+                    "description": "The day it is on, such as 2027-01-12. Null if nobody said it."
+                }
             },
-            "required": ["meeting"],
+            "required": ["meeting", "day"],
             "additionalProperties": false
         }),
     }
@@ -240,8 +268,7 @@ struct CreateArguments {
     end: Option<DateTime>,
     location: Option<String>,
     description: Option<String>,
-    #[serde(default)]
-    guests: Vec<String>,
+    guests: Option<Vec<String>>,
     email_guests: Option<bool>,
     calendar: Option<CalendarName>,
 }
@@ -303,10 +330,11 @@ impl WriteTool for Create {
         let start = at(wanted.start, &zone)?;
         let end = wanted.end.map_or(Ok(start + USUAL_LENGTH), |end| at(end, &zone))?;
         check_times(start, end, app)?;
-        let (invitees, names) = if wanted.guests.is_empty() {
+        let wanted_guests = wanted.guests.unwrap_or_default();
+        let (invitees, names) = if wanted_guests.is_empty() {
             (vec![], vec![])
         } else {
-            guests(&wanted.guests, &app.services.dashboard.officers().await?)?
+            guests(&wanted_guests, &app.services.dashboard.officers().await?)?
         };
         let send_invites = !invitees.is_empty() && wanted.email_guests.unwrap_or(true);
         let calendar = wanted.calendar.unwrap_or(CalendarName::Internal);
