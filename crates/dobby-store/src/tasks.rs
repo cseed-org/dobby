@@ -71,7 +71,7 @@ pub struct NewTask {
     /// Where it was made. A task without a place is never in the digest.
     pub place: Option<ChannelPlace>,
     pub meeting: Option<MeetingId>,
-    /// The messages it came from, each with the hash of its text.
+    /// The messages it came from, each with its `Fingerprint`.
     pub sources: Vec<(MessageId, Vec<u8>)>,
     /// If the messages are from a channel that Dobby remembers: since when it did as the work on them
     /// began, from [`Channels::remembered`](crate::Channels::remembered).
@@ -550,6 +550,7 @@ fn sources_gone(db: &Connection, new: &NewTask) -> rusqlite::Result<bool> {
         "SELECT 1 FROM deleted_messages WHERE message_id = ?1
          UNION ALL SELECT 1 FROM message_changes
              WHERE message_id = ?1 OR (kind = 'channel_deleted' AND channel_id IN (?3, ?4))
+         UNION ALL SELECT 1 FROM deleted_channels WHERE channel_id IN (?3, ?4)
          UNION ALL SELECT 1 FROM messages WHERE id = ?1 AND content_hash <> ?2",
     )?;
     for (message, hash) in &new.sources {

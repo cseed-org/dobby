@@ -39,6 +39,8 @@ pub enum Runner {
     Everyday,
     /// Work that waits for the model, which can take minutes to wake.
     Model,
+    /// Reading much from Discord, which can take long and must hold up neither of the others.
+    Reading,
 }
 
 pub enum When {
@@ -71,6 +73,24 @@ impl App {
         let (name, max_attempts) = (spec.name, spec.max_attempts);
         let job = NewJob { name, key, occurrence, run_at, payload, max_attempts };
         self.services.store.jobs().add(job).await
+    }
+
+    /// Adds runs of an `OnDemand` job that are due now, all or none. A key that has a run waiting
+    /// gets no second one.
+    pub async fn add_jobs(&self, name: &str, runs: Vec<(String, Value)>) -> Result<()> {
+        let unknown = Error::new(ErrorKind::NotFound, "adding jobs");
+        let spec = self.registry.job(name).ok_or(unknown)?;
+        let (name, max_attempts, now) = (spec.name, spec.max_attempts, self.now());
+        let job = |(key, payload)| NewJob {
+            name,
+            key,
+            occurrence: now,
+            run_at: now,
+            payload,
+            max_attempts,
+        };
+        let jobs = runs.into_iter().map(job).collect();
+        self.services.store.jobs().add_unless_waiting(jobs).await
     }
 }
 
@@ -133,10 +153,10 @@ impl Drop for Answer {
 /// it reported, the time, and the last message that Dobby heard. It reports only while Dobby answers
 /// nobody.
 ///
-/// For each report the everyday runner looks first, because looking can add jobs for the other: it
-/// plans the schedules and tries missed changes again. The model's runner looks after it. Both look
-/// again for the next report. So once a second new report is there, both saw everything the test did
-/// before it began to wait, such as a new schedule.
+/// For each report the everyday runner looks first, because looking can add jobs for the others: it
+/// plans the schedules and tries missed changes again. The others look after it. All look again for the
+/// next report. So once a second new report is there, all saw everything the test did before it began
+/// to wait, such as a new schedule.
 pub struct IdleReport {
     file: PathBuf,
     state: Mutex<IdleState>,
@@ -150,6 +170,9 @@ struct IdleState {
     /// The everyday runner found nothing due at this time, in the round before. Every message that was
     /// heard until then had its answer when it began to look.
     everyday: Option<(Timestamp, Heard)>,
+    /// The runners besides the everyday one, and which of them found nothing since.
+    others: Vec<Runner>,
+    looked: Vec<Runner>,
 }
 
 impl IdleReport {
@@ -161,7 +184,7 @@ impl IdleReport {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A finished job may have added another, for either runner.
+    /// A finished job may have added another, for any runner.
     fn worked(&self) {
         self.state().begin_round(None);
     }
@@ -178,7 +201,13 @@ impl IdleReport {
             Runner::Everyday if state.everyday != Some((now, heard)) => {
                 state.begin_round(Some((now, heard)));
             }
-            Runner::Model if state.everyday == Some((now, heard)) => {
+            Runner::Model | Runner::Reading if state.everyday == Some((now, heard)) => {
+                if !state.looked.contains(&runner) {
+                    state.looked.push(runner);
+                }
+                if state.looked.len() < state.others.len() {
+                    return;
+                }
                 state.begin_round(None);
                 state.reports += 1;
                 // Not `clock.new`: the tests move the clock with that one.
@@ -189,7 +218,7 @@ impl IdleReport {
                     tracing::warn!("the idle report could not be written");
                 }
             }
-            Runner::Everyday | Runner::Model => {}
+            Runner::Everyday | Runner::Model | Runner::Reading => {}
         }
     }
 }
@@ -198,6 +227,7 @@ impl IdleState {
     fn begin_round(&mut self, everyday: Option<(Timestamp, Heard)>) {
         self.round += 1;
         self.everyday = everyday;
+        self.looked.clear();
     }
 }
 
@@ -217,6 +247,9 @@ impl JobRunner {
 
     #[must_use]
     pub fn reporting(self, report: Option<Arc<IdleReport>>) -> Self {
+        if let Some(report) = report.as_ref().filter(|_| self.runner != Runner::Everyday) {
+            report.state().others.push(self.runner);
+        }
         Self { report, ..self }
     }
 
@@ -254,11 +287,12 @@ impl JobRunner {
             });
             self.plan(app).await?;
         }
-        let for_model = app.registry.jobs().filter(|spec| spec.runner == Runner::Model);
-        let for_model = for_model.map(|spec| spec.name).collect();
+        let of = |mine: &dyn Fn(Runner) -> bool| {
+            app.registry.jobs().filter(|spec| mine(spec.runner)).map(|spec| spec.name).collect()
+        };
         let names = match self.runner {
-            Runner::Everyday => JobNames::AllBut(for_model),
-            Runner::Model => JobNames::Only(for_model),
+            Runner::Everyday => JobNames::AllBut(of(&|runner| runner != Runner::Everyday)),
+            Runner::Model | Runner::Reading => JobNames::Only(of(&|runner| runner == self.runner)),
         };
         let Some(job) = jobs.claim(&self.owner, app.now(), LEASE, names).await? else {
             if let (Some(report), Some(round), Some(heard)) = (&self.report, round, quiet)
