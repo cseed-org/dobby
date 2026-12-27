@@ -1,6 +1,6 @@
 //! Which channels Dobby remembers. An admin turns each one on, on Dobby's page.
 
-use crate::{Reindex, Store, audit, from_db, from_ms, to_db, to_ms};
+use crate::{Reindex, Store, audit, from_db, from_ms, tasks, to_db, to_ms};
 use dobby_core::{
     Result,
     ids::{ChannelId, UserId},
@@ -52,8 +52,9 @@ impl Channels<'_> {
     }
 
     /// Stops remembering these channels and removes what is kept from them and their threads: the
-    /// messages, the summaries and decisions made from them, and which of them a task came from. Tasks
-    /// stay: they are their owners'. After an error, call it again: the channels can be off already.
+    /// messages, the summaries and decisions made from them, and tasks found in them that nobody
+    /// accepted. Accepted tasks stay, but no longer say where they came from: they are their owners'.
+    /// After an error, call it again: the channels can be off already.
     ///
     /// Work that is running meanwhile can still hold a channel's text. Whatever stores something made
     /// from messages must check, in the transaction that stores it, that the channel is remembered since
@@ -81,12 +82,8 @@ fn forget_one(
     let id = to_db(channel.get());
     // Also for a channel that is off: something may have been stored since.
     let was_on = db.execute("DELETE FROM memory_channels WHERE channel_id = ?1", [id])? > 0;
-    db.execute(
-        "DELETE FROM task_sources
-         WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = ?1)
-            OR message_id IN (SELECT id FROM messages WHERE channel_id = ?1 OR parent_id = ?1)",
-        [id],
-    )?;
+    // Before the messages, which tell what came from them.
+    tasks::forget_channel(db, id)?;
     // Another channel's decision that one of these replaced is not current again.
     db.execute(
         "UPDATE decisions SET hidden_at = ?2
