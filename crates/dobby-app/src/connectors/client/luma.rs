@@ -1,7 +1,7 @@
 use super::{QUICK, TIME_LIMIT, address, expired, is_refused, secret_header};
 use crate::{connectors::actions::Effect, http::Http};
 use dobby_core::{
-    Error, ErrorKind, Result, SecretString,
+    ErrorKind, Result, SecretString,
     ports::connectors::{ConnectionStatus, ConnectorCall},
 };
 use reqwest::{Method, header::HeaderValue};
