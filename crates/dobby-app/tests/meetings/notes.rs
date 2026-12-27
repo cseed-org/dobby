@@ -13,7 +13,7 @@ use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-fn say(test: &TestApp, id: u64, name: &str, text: &str) {
+pub fn say(test: &TestApp, id: u64, name: &str, text: &str) {
     // After Dobby's announcement, whose IDs begin at a million.
     let at = MessageRef { channel: HERE.id, message: MessageId::new(1_000_000 + id) };
     let (author, sent_at) = (UserId::new(100 + id), test.clock.now());
@@ -23,7 +23,7 @@ fn say(test: &TestApp, id: u64, name: &str, text: &str) {
 }
 
 /// A meeting in which this was said, after a message from before it.
-async fn held(test: &TestApp, about: Option<&str>, said: &[(&str, &str)]) {
+pub async fn held(test: &TestApp, about: Option<&str>, said: &[(&str, &str)]) {
     let before = TestApp::posted(5, "an earlier secret");
     test.discord.edit(|state| state.posted.push(before));
     start(test, about).await;
@@ -34,7 +34,7 @@ async fn held(test: &TestApp, about: Option<&str>, said: &[(&str, &str)]) {
 }
 
 /// Lets it end by itself.
-async fn end(test: &TestApp) {
+pub async fn end(test: &TestApp) {
     test.clock.advance(SignedDuration::from_hours(3));
     super::work(test).await;
 }
@@ -51,7 +51,7 @@ async fn later(test: &TestApp, minutes: i64) {
     write(test).await;
 }
 
-fn item(
+pub fn item(
     kind: &str,
     status: &str,
     text: &str,
@@ -64,11 +64,11 @@ fn item(
            "sources": [{"source": source, "quote": quote}]})
 }
 
-fn found(test: &TestApp, items: &[Value]) {
+pub fn found(test: &TestApp, items: &[Value]) {
     test.model.will_say(json!({"items": items}).to_string());
 }
 
-fn written(test: &TestApp, summary: &str, lines: &[(usize, &str)]) {
+pub fn written(test: &TestApp, summary: &str, lines: &[(usize, &str)]) {
     let lines: Vec<_> =
         lines.iter().map(|(source, text)| json!({"source": source, "text": text})).collect();
     let summary = json!({"text": summary, "sources": [1]});
@@ -76,7 +76,7 @@ fn written(test: &TestApp, summary: &str, lines: &[(usize, &str)]) {
 }
 
 /// The last message in the channel.
-fn last(test: &TestApp) -> String {
+pub fn last(test: &TestApp) -> String {
     test.discord.edit(|state| state.sent.last().unwrap().message.text())
 }
 
@@ -88,7 +88,7 @@ fn when(test: &TestApp) -> String {
 }
 
 /// What the model got, one text for each request.
-fn requests(test: &TestApp) -> Vec<String> {
+pub fn requests(test: &TestApp) -> Vec<String> {
     use dobby_core::ports::model::ModelMessage;
     test.model.edit(|state| {
         let user = |message: &ModelMessage| match message {
@@ -99,11 +99,11 @@ fn requests(test: &TestApp) -> Vec<String> {
     })
 }
 
-const LAWN: &str = "we agreed: the mixer is on the lawn";
+pub const LAWN: &str = "we agreed: the mixer is on the lawn";
 const FAIR: &str = "maybe the career fair could start at 6";
-const ROOM: &str = "I will book the room by Friday";
+pub const ROOM: &str = "I will book the room by Friday";
 
-async fn is_waiting(test: &TestApp) -> bool {
+pub async fn is_waiting(test: &TestApp) -> bool {
     !test.app.services.store.meetings().without_notes().await.unwrap().is_empty()
 }
 
