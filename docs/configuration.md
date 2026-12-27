@@ -59,10 +59,11 @@ doesn't see anyone's personal calendar.
 | Notion | [Composio](https://composio.dev) | Share each page Dobby may use with the integration, inside Notion |
 | Google Drive and Google Docs | Composio, as two connections | Sign in to both with the club's Google account. Dobby can open only what that account can |
 | Instagram | Composio | A Business or Creator account, linked to a Facebook Page, and your own Meta app with `instagram_basic` and `instagram_content_publish` |
-| LinkedIn | Composio | Your own LinkedIn app with **Share on LinkedIn** (`w_member_social`) |
-| Luma | Directly | A Luma key. Used only for what the dashboard doesn't cover |
+| LinkedIn | Composio | Your own LinkedIn app with **Share on LinkedIn** (`w_member_social`) and **Sign In with LinkedIn using OpenID Connect** (`openid`, `profile`), which tells Dobby whom it posts as |
+| Luma | Directly | A key of the club's Luma calendar, which needs a **Luma Plus** subscription. Used only for what the dashboard doesn't cover |
 
 Every Instagram or LinkedIn post needs the requester's confirmation and then a different officer's approval.
 
-In Composio, connect each service for the user ID `dobby`: Dobby uses no other. Composio keeps these sign-ins, so revoking one
+In Composio, connect each service for the user ID `dobby`: Dobby uses no other. Keep the connections private, which is
+the default: Dobby doesn't see shared ones. Composio keeps these sign-ins, so revoking one
 there cuts Dobby off.

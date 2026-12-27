@@ -1,10 +1,16 @@
 //! Whether each connection works now, and how its calls went in the last 24 hours. For Dobby's page.
 
-use crate::App;
+use crate::{
+    App, Feature,
+    jobs::{JobHandler, JobSpec, Runner, When},
+};
+use async_trait::async_trait;
 use dobby_core::{
     Error, Result,
     ports::connectors::{ConnectionStatus, Service},
+    schedule::{MissedRun, Schedule},
 };
+use dobby_store::ClaimedJob;
 use jiff::{SignedDuration, Timestamp};
 use tokio::task::JoinSet;
 
@@ -14,9 +20,11 @@ const HOUR: SignedDuration = SignedDuration::from_hours(1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceHealth {
     pub service: Service,
-    /// Asked for just now. `None` when there was no answer, so it is not known.
+    /// At most a minute old. `None` when there was no answer, so it is not known.
     pub status: Option<ConnectionStatus>,
+    /// With none that failed either, nobody used it: say "no calls", not that it is fine.
     pub worked: u32,
+    /// Calls without a result, whoever was at fault.
     pub failed: u32,
     pub last_worked: Option<Timestamp>,
     pub last_failed: Option<Timestamp>,
@@ -28,6 +36,37 @@ pub struct ServiceHealth {
 pub struct HourCount {
     pub worked: u32,
     pub failed: u32,
+}
+
+/// Has no commands: it only removes old counts.
+pub(super) struct Health;
+
+impl Feature for Health {
+    fn name(&self) -> &'static str {
+        "connector_health"
+    }
+
+    fn jobs(&self) -> Vec<JobSpec> {
+        let time = jiff::civil::time(0, 30, 0, 0);
+        vec![JobSpec {
+            name: "connector_health_tidy",
+            when: When::Every(Schedule::Day { zone: "UTC".into(), time }),
+            missed: MissedRun::RunOnce,
+            max_attempts: 3,
+            runner: Runner::Everyday,
+            handler: Box::new(Tidy),
+        }]
+    }
+}
+
+struct Tidy;
+
+#[async_trait]
+impl JobHandler for Tidy {
+    async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
+        // What is left is at most a day older when this runs again.
+        app.services.store.connector_health().forget_before(app.now() - HOUR * 23).await
+    }
 }
 
 impl App {

@@ -10,7 +10,9 @@ use dobby_testkit::{contract, fakes::FakeConnectors};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
-    matchers::{body_json, header, method, path, query_param, query_param_is_missing},
+    matchers::{
+        body_json, body_partial_json, header, method, path, query_param, query_param_is_missing,
+    },
 };
 
 const KEY: &str = "synthetic-key";
@@ -171,6 +173,119 @@ async fn a_reported_failure_of_a_change_is_not_taken_for_nothing_happened() {
     assert!(!format!("{error} {}", error.user_text()).contains("synthetic"));
     let error = call(&port, Service::LinkedIn, actions::linkedin::ACCOUNT).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Unavailable);
+}
+
+#[tokio::test]
+async fn a_change_that_composio_refused_may_still_have_been_made() {
+    for (status, read) in [
+        (400, ErrorKind::InvalidInput),
+        (403, ErrorKind::NotAllowed),
+        (413, ErrorKind::InvalidInput),
+        (429, ErrorKind::RateLimited),
+    ] {
+        let server = MockServer::start().await;
+        accounts(&server, "googledocs", json!([account("googledocs", "ca_1", "ACTIVE")])).await;
+        for action in [actions::docs::CREATE, actions::docs::READ] {
+            let answer = ResponseTemplate::new(status);
+            executed(action).respond_with(answer).expect(1).mount(&server).await;
+        }
+        let port = composio(&server);
+        let error = call(&port, Service::GoogleDocs, actions::docs::CREATE).await.unwrap_err();
+        assert!(may_have_happened(&error) && !error.kind().may_pass(), "{status}");
+        let error = call(&port, Service::GoogleDocs, actions::docs::READ).await.unwrap_err();
+        assert_eq!(error.kind(), read, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_composio_refuses_has_to_be_replaced() {
+    for status in [401, 403] {
+        let server = MockServer::start().await;
+        let answer = ResponseTemplate::new(status);
+        Mock::given(method("GET")).respond_with(answer).mount(&server).await;
+        let port = composio(&server);
+        assert_eq!(port.status(Service::Notion).await.unwrap(), ConnectionStatus::Expired);
+        for action in [actions::notion::SEARCH, actions::notion::CREATE_PAGE] {
+            let error = call(&port, Service::Notion, action).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::NotConfigured);
+            assert!(error.user_text().contains("expired"), "{}", error.user_text());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_status_is_asked_for_once_a_minute() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(query_param("toolkit_slugs", "notion"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let port = composio(&server);
+    for _ in 0..3 {
+        let error = port.status(Service::Notion).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unavailable);
+    }
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    tokio::time::resume();
+    assert!(port.status(Service::Notion).await.is_err());
+}
+
+#[tokio::test]
+async fn a_slow_status_is_not_waited_for() {
+    let server = MockServer::start().await;
+    let slow = ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60));
+    Mock::given(method("GET")).respond_with(slow).mount(&server).await;
+    let port = composio(&server);
+    // Time jumps ahead while the program waits.
+    tokio::time::pause();
+    let before = tokio::time::Instant::now();
+    assert_eq!(port.status(Service::Notion).await.unwrap_err().kind(), ErrorKind::Timeout);
+    assert!(before.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// Written out again, so that a slip in the list is noticed.
+#[tokio::test]
+async fn every_action_goes_to_its_service_by_name_and_version() {
+    let server = MockServer::start().await;
+    let expected = [
+        (Service::Notion, "notion", "20261211_00", "NOTION_SEARCH_NOTION_PAGE"),
+        (Service::Notion, "notion", "20261211_00", "NOTION_GET_PAGE_MARKDOWN"),
+        (Service::Notion, "notion", "20261211_00", "NOTION_CREATE_NOTION_PAGE"),
+        (Service::Notion, "notion", "20261211_00", "NOTION_APPEND_TEXT_BLOCKS"),
+        (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_FIND_FILE"),
+        (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_TRASH_FILE"),
+        (Service::GoogleDrive, "googledrive", "20261208_00", "GOOGLEDRIVE_CREATE_PERMISSION"),
+        (Service::GoogleDocs, "googledocs", "20261214_00", "GOOGLEDOCS_GET_DOCUMENT_PLAINTEXT"),
+        (Service::GoogleDocs, "googledocs", "20261214_00", "GOOGLEDOCS_CREATE_DOCUMENT"),
+        (Service::GoogleDocs, "googledocs", "20261214_00", "GOOGLEDOCS_INSERT_TEXT_ACTION"),
+        (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_GET_USER_INFO"),
+        (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_GET_IG_USER_MEDIA"),
+        (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_POST_IG_USER_MEDIA"),
+        (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH"),
+        (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_LIST_ALL_CONVERSATIONS"),
+        (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_LIST_ALL_MESSAGES"),
+        (Service::Instagram, "instagram", "20261211_00", "INSTAGRAM_SEND_TEXT_MESSAGE"),
+        (Service::LinkedIn, "linkedin", "20261210_00", "LINKEDIN_GET_MY_INFO"),
+        (Service::LinkedIn, "linkedin", "20261210_00", "LINKEDIN_CREATE_LINKED_IN_POST"),
+    ];
+    for toolkit in ["notion", "googledrive", "googledocs", "instagram", "linkedin"] {
+        accounts(&server, toolkit, json!([account(toolkit, toolkit, "ACTIVE")])).await;
+    }
+    let port = composio(&server);
+    for (service, toolkit, version, action) in expected {
+        let sent = json!({"connected_account_id": toolkit, "version": version});
+        let answer = json!({"data": {}, "successful": true});
+        executed(action)
+            .and(body_partial_json(sent))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        call(&port, service, action).await.unwrap_or_else(|error| panic!("{action}: {error}"));
+    }
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-use super::{QUICK, TIME_LIMIT, address, expired, secret_header};
+use super::{QUICK, TIME_LIMIT, address, expired, is_refused, secret_header};
 use crate::{connectors::actions::Effect, http::Http};
 use dobby_core::{
     Error, ErrorKind, Result, SecretString,
@@ -67,8 +67,4 @@ impl Luma {
             if error.kind() == ErrorKind::NotConfigured { expired(CONTEXT) } else { error }
         })
     }
-}
-
-fn is_refused(error: &Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotConfigured | ErrorKind::NotAllowed)
 }
