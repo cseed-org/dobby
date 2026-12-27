@@ -126,7 +126,57 @@ async fn of_two_admins_at_the_same_time_one_has_to_look_again() {
         tokio::join!(send("role-50=No+access"), send("role-50=Officer&role-51=Member"));
     let mut answers = [one.unwrap().status(), other.unwrap().status()];
     answers.sort();
-    assert_eq!(answers, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(answers, [StatusCode::SEE_OTHER, StatusCode::CONFLICT]);
+}
+
+#[tokio::test]
+async fn reloading_after_saving_does_not_send_the_form_again() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    let (key, was) = form(&browser.get("/settings").await.text, "time-zone");
+    let body = Body::from(format!("key={key}&was={was}&zone=Europe/Vienna"));
+    let request = browser.request(Method::POST, "/settings/time-zone", ORIGIN, body);
+    let saved = browser.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let to = saved.headers()[header::LOCATION].to_str().unwrap();
+    for _ in 0..2 {
+        let shown = browser.get(to).await;
+        assert!(shown.text.contains("Saved.") && shown.text.contains("Europe/Vienna"));
+    }
+}
+
+#[tokio::test]
+async fn what_was_refused_is_still_in_its_field() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    for (what, field, typed) in
+        [("time-zone", "zone", "Moon/Base"), ("notion", "page", "https://www.notion.so/Notes")]
+    {
+        let refused = browser.save(what, &[(field, typed)]).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+        assert!(refused.text.contains(&format!("value=\"{typed}\"")), "{}", refused.text);
+        assert!(!browser.get("/settings").await.text.contains(typed), "it isn't kept");
+    }
+
+    // Someone else changed the welcome while this one was written.
+    let (key, was) = form(&browser.get("/settings").await.text, "welcome");
+    browser.save("welcome", &[("steps", "Theirs")]).await;
+    let fields = [("key", &*key), ("was", &*was), ("steps", "Mine, and it took long")];
+    let refused = browser.post("/settings/welcome", &fields).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    for says in ["Mine, and it took long", "1. Theirs", "Saving again replaces theirs."] {
+        assert!(refused.text.contains(says), "{says}: {}", refused.text);
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_channels_is_not_an_empty_list() {
+    const SAYS: &str = "Dobby sees no channels";
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    assert!(!browser.get("/settings").await.text.contains(SAYS));
+    browser.test.discord.edit(|state| state.channels.clear());
+    assert!(browser.get("/settings").await.text.contains(SAYS));
 }
 
 #[tokio::test]

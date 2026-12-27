@@ -58,26 +58,37 @@ macro_rules! fake {
 use fake;
 
 /// A clock that moves only when told to.
-pub struct FakeClock(Mutex<Timestamp>);
+pub struct FakeClock(Mutex<(Timestamp, SignedDuration)>);
 
 impl FakeClock {
     pub fn at(now: Timestamp) -> Self {
-        Self(Mutex::new(now))
+        Self(Mutex::new((now, SignedDuration::ZERO)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (Timestamp, SignedDuration)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn set(&self, now: Timestamp) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = now;
+        self.lock().0 = now;
     }
 
     pub fn advance(&self, by: SignedDuration) {
-        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *now += by;
+        self.lock().0 += by;
+    }
+
+    /// From now on it moves by this much whenever someone looks at it, as a real one moves during work.
+    pub fn move_when_read(&self, by: SignedDuration) {
+        self.lock().1 = by;
     }
 }
 
 impl Clock for FakeClock {
     fn now(&self) -> Timestamp {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        let mut clock = self.lock();
+        let (now, by) = *clock;
+        clock.0 += by;
+        now
     }
 }
 

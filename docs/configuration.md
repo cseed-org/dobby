@@ -83,7 +83,7 @@ dashboard.
 | Where Dobby says that something for an event is late | Nowhere. Only a channel that just officers can read, and where Dobby can write, can be chosen. Each late thing is posted once, between 9:00 and 20:00. Dobby checks before each post that only officers can see the channel, and posts nothing if others can or if it can't tell. Drafts are never named |
 | Welcome for new officers: what to do first, and links. The page shows the message as it arrives | A short list, and no links. Sent once by DM to officers who are added to the dashboard after Dobby's first start |
 | Notion page that new notes go under | None, so everyone names a page for each note. Paste the page's link. Dobby saves it only if the club's Notion account can open it |
-| Instagram DM relay | Off. Dobby never remembers its channel, so turn that channel's memory off first |
+| Instagram DM relay | Off. Dobby never remembers its channel, so turn that channel's memory off first. It opens at most 20 new threads an hour. Conversations with an open thread go on, the others get theirs later, and the channel is told how many wait. If more than 100 conversations have news at once, some messages may not arrive, and the channel is told that too |
 | Connections | The page shows whether each one works now and did over the last 24 hours |
 
 **Audit log** lists who changed a setting, asked for something, approved it or changed a task, and what came of it, but never

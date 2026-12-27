@@ -121,8 +121,13 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
 **In a frame:** the dashboard shows Dobby's page in a frame, so its `frame-src` needs Dobby's origin and its own, and
 `/api/dobby/sign-in` may be framed by the dashboard itself. Dobby lets only the dashboard's origin frame it.
 
-- The dashboard's API sends `X-Frame-Options: DENY` and `frame-ancestors 'none'` with every answer. The sign-in route needs an
-  exception from both, also for its errors.
+- **Dobby and the dashboard have to be on the same domain**, such as `dobby.example.org` and `dashboard.example.org`. On
+  different ones, the first sign-in works, but after 10 minutes the browser no longer sends the dashboard's `SameSite=Lax`
+  cookie when Dobby asks again, and the person looks signed out.
+- The dashboard's API sends `X-Frame-Options: DENY` and `frame-ancestors 'none'` with every answer. Browsers ignore both on a
+  redirect, so the sign-in route must always answer with one, also for its errors. Any other answer needs an exception from both.
+- Dobby's page has no scripts, so it can't tell the dashboard how high it is. Give the frame the height that is left in the
+  window; Dobby's page scrolls inside it.
 - If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-popups` and
   `allow-popups-to-escape-sandbox`. Without them, Dobby refuses every form and the recorder doesn't open.
 
