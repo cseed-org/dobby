@@ -145,6 +145,12 @@ stored in UTC. Schedules also keep their time zone and local time, so 9:00 stays
 
 ## Meetings
 
+A meeting in writing is a row with the place, the organizer, and the IDs of Dobby's messages that say that it began and ended.
+What people wrote is not stored: Dobby reads what stands between those messages once the meeting has ended. A job ends one that
+nobody stopped, and a restart changes nothing.
+
+A recorded meeting:
+
 1. The recorder is its own HTTPS page, `/recorder?meeting=<id>`, opened from the dashboard's Meeting Notes tab. It is the only
    page of Dobby's with scripts, exactly two of them. It makes 16 kHz mono 16-bit samples itself, so Dobby never reads a
    browser's audio format, and sends them in numbered pieces of five seconds. Each one stays in the page's memory until Dobby

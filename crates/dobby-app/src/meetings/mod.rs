@@ -1,9 +1,262 @@
-//! Recording a meeting, its transcript and its notes.
+//! Noting a meeting that is held in writing. What people write is not stored: Dobby keeps where the meeting
+//! began and ended, and reads what stands between in Discord. So an edit or a deletion before the end counts,
+//! and a restart loses nothing.
 
+mod about;
 pub mod recording;
 
-use crate::Feature;
+use crate::{
+    App, Caller, Feature, HelpEntry,
+    command::{CommandCall, CommandHandler, CommandSpec},
+    feature::EventListener,
+    features::tasks::{may_be_told, plain},
+    jobs::{JobHandler, JobSpec, Runner, When},
+};
+use async_trait::async_trait;
+use dobby_core::{
+    Error, ErrorKind, Result,
+    access::AccessLevel,
+    ids::MeetingId,
+    output::{Message, Visibility},
+    ports::discord::{ChannelPlace, Destination, DiscordEvent, MessageRange, MessageRef},
+    schedule::MissedRun,
+};
+use dobby_store::{
+    ClaimedJob,
+    meetings::{Meeting, NewMeeting},
+};
+use jiff::{SignedDuration, Timestamp};
+use serde_json::json;
+use twilight_interactions::command::{CommandModel, CreateCommand};
+
+const ACCESS: AccessLevel = AccessLevel::Officer;
+/// Then a forgotten meeting ends by itself.
+const LONGEST: SignedDuration = SignedDuration::from_hours(3);
+const END: &str = "meeting_end";
+
+const ENDED: &str =
+    "**Dobby has stopped noting this meeting.** What you write from now on is not part of it.";
+const NOT_STARTED: &str = "This meeting is not being noted: something went wrong at the start.";
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    vec![Box::new(recording::Recordings)]
+    vec![Box::new(Meetings), Box::new(recording::Recordings)]
+}
+
+struct Meetings;
+
+impl Feature for Meetings {
+    fn name(&self) -> &'static str {
+        "meetings"
+    }
+
+    fn help(&self) -> Vec<HelpEntry> {
+        let entry = |usage, description| HelpEntry { usage, description, access: ACCESS };
+        vec![
+            entry("/meeting start [about]", "Note the meeting that you hold in this channel"),
+            entry("/meeting stop", "End it"),
+        ]
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        // Private, because the announcement is a message of its own: its place marks the beginning.
+        vec![CommandSpec::new::<MeetingCommand>(ACCESS, Visibility::Private, Handler)]
+    }
+
+    fn jobs(&self) -> Vec<JobSpec> {
+        vec![JobSpec {
+            name: END,
+            when: When::OnDemand,
+            missed: MissedRun::RunOnce,
+            // Safe to repeat: a meeting ends once.
+            max_attempts: 5,
+            runner: Runner::Everyday,
+            handler: Box::new(EndForgotten),
+        }]
+    }
+
+    fn listener(&self) -> Option<Box<dyn EventListener>> {
+        Some(Box::new(Self))
+    }
+}
+
+#[async_trait]
+impl EventListener for Meetings {
+    async fn hear(&self, app: &App, event: &DiscordEvent) -> Result<()> {
+        match event {
+            DiscordEvent::ChannelDeleted { channel } => {
+                app.services.store.meetings().channel_deleted(*channel, app.now()).await
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Notes of a meeting that you hold in this channel
+#[derive(CommandModel, CreateCommand)]
+#[command(name = "meeting", desc = "Notes of a meeting that you hold in this channel")]
+enum MeetingCommand {
+    #[command(name = "start")]
+    Start(Start),
+    #[command(name = "stop")]
+    Stop(Stop),
+}
+
+#[derive(CommandModel, CreateCommand)]
+#[command(name = "start", desc = "Note what is written here from now on. Dobby tells the channel")]
+struct Start {
+    /// The event or project it is about, as on the dashboard
+    #[command(max_length = 200)]
+    about: Option<String>,
+}
+
+#[derive(CommandModel, CreateCommand)]
+#[command(name = "stop", desc = "End the meeting that Dobby is noting here")]
+struct Stop;
+
+struct Handler;
+
+#[async_trait]
+impl CommandHandler for Handler {
+    async fn run(&self, app: &App, call: CommandCall) -> Result<Message> {
+        let caller = call.caller;
+        match call.options()? {
+            MeetingCommand::Start(Start { about }) => start(app, &caller, about.as_deref()).await,
+            MeetingCommand::Stop(Stop) => stop(app, &caller).await,
+        }
+    }
+}
+
+fn refuse(told: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidInput, "starting a meeting").told(told)
+}
+
+async fn start(app: &App, caller: &Caller, about: Option<&str>) -> Result<Message> {
+    if caller.guild.is_none() {
+        return Err(refuse("Use this in the channel or thread where you meet."));
+    }
+    let place = ChannelPlace { id: caller.channel, parent: caller.parent };
+    if !may_be_told(app, place).await? {
+        return Err(refuse(
+            "Dobby takes no notes here. Either Instagram messages from people outside the club arrive \
+             here, or Dobby can't tell which channel this thread belongs to.",
+        ));
+    }
+    // Better now than at the end, when nothing could be read.
+    let readable = app.services.discord.messages(place.id, MessageRange::Latest).await;
+    readable.map_err(|error| match error.kind() {
+        ErrorKind::NotAllowed => error
+            .told("Dobby can't read this channel. Someone who manages the server can allow it."),
+        _ => error,
+    })?;
+    let topic = match about {
+        Some(name) => Some(about::find(app, caller.user, name).await?),
+        None => None,
+    };
+    let (started_at, ends_at) = (app.now(), app.now() + LONGEST);
+    let (title, target) = match topic {
+        Some(topic) => (topic.name, Some(topic.target)),
+        None => ("Meeting".into(), None),
+    };
+    let announcement = announcement(target.is_some().then(|| title.expose()), ends_at);
+    let (organizer, place) = (caller.user, Some(place));
+    let new = NewMeeting { organizer, place, title, target, started_at, ends_at };
+    let Some(id) = app.services.store.meetings().open(new).await? else {
+        return Err(refuse("A meeting is being noted here already. /meeting stop ends it."));
+    };
+    if let Err(error) = announce(app, caller, id, ends_at, &announcement).await {
+        app.services.store.meetings().cancel(id, app.now()).await?;
+        return Err(error);
+    }
+    Ok(Message::new(format!(
+        "Dobby is noting this meeting. End it here with `/meeting stop`. Otherwise it ends by itself \
+         <t:{}:t>.",
+        ends_at.as_second()
+    )))
+}
+
+/// Says openly that the meeting is noted. Only what is written after this message counts.
+async fn announce(
+    app: &App,
+    caller: &Caller,
+    id: MeetingId,
+    ends_at: Timestamp,
+    announcement: &Message,
+) -> Result<()> {
+    // First, so that no crash leaves a meeting that never ends.
+    app.add_job(END, format!("{END}:{id}"), ends_at, ends_at, json!({"meeting": id})).await?;
+    let discord = &app.services.discord;
+    let sent = discord.send(Destination::Channel(caller.channel), announcement).await;
+    let at = sent.map_err(|error| match error.kind() {
+        ErrorKind::NotAllowed => error
+            .told("Dobby can't write in this channel, so it can't tell people about the notes."),
+        _ => error,
+    })?;
+    let noted = app.services.store.meetings().announced(id, at.message).await;
+    if matches!(noted, Ok(true)) {
+        return Ok(());
+    }
+    // The channel must not go on believing it.
+    if let Err(error) = discord.edit(at, &Message::new(NOT_STARTED)).await {
+        tracing::warn!(%error, "a wrong announcement of a meeting stays");
+    }
+    noted.and(Err(refuse("The meeting was ended before it began. Start it again.")))
+}
+
+fn announcement(about: Option<&str>, ends_at: Timestamp) -> Message {
+    let about = about.map(|name| format!(" about **{}**", plain(name))).unwrap_or_default();
+    Message::new(format!(
+        "**Dobby is noting this meeting{about}.** That is everything written here from now until an \
+         officer uses `/meeting stop`, at the latest until <t:{0}:t> (<t:{0}:R>).\nThe text goes to the \
+         club's language model, which writes short notes for the officers. If something should not be in \
+         them, don't write it here, or delete it before the end.",
+        ends_at.as_second()
+    ))
+}
+
+async fn stop(app: &App, caller: &Caller) -> Result<Message> {
+    let nothing = || {
+        Error::new(ErrorKind::NotFound, "ending a meeting")
+            .told("No meeting is being noted here. Use this where it was started.")
+    };
+    let meetings = app.services.store.meetings();
+    let open = meetings.open_in(caller.channel).await?.ok_or_else(nothing)?;
+    let ended = meetings.end(open.id, app.now()).await?.ok_or_else(nothing)?;
+    if ended.first_message.is_none() {
+        return Ok(Message::new(NOT_STARTED));
+    }
+    say_ended(app, &ended).await;
+    Ok(Message::new(
+        "The meeting has ended. Dobby can't write its notes yet: that part is still being built.",
+    ))
+}
+
+/// Tells the channel. The meeting has ended all the same if this fails.
+async fn say_ended(app: &App, meeting: &Meeting) {
+    let Some(place) = meeting.place else { return };
+    let said = async {
+        let to = Destination::Channel(place.id);
+        let MessageRef { message, .. } =
+            app.services.discord.send(to, &Message::new(ENDED)).await?;
+        app.services.store.meetings().end_announced(meeting.id, message).await
+    };
+    if let Err(error) = said.await {
+        tracing::warn!(meeting = %meeting.id, %error, "a channel wasn't told that a meeting ended");
+    }
+}
+
+/// Ends a meeting that nobody stopped.
+struct EndForgotten;
+
+#[async_trait]
+impl JobHandler for EndForgotten {
+    async fn run(&self, app: &App, job: &ClaimedJob) -> Result<()> {
+        let id: MeetingId = serde_json::from_value(job.payload["meeting"].clone())
+            .map_err(|error| Error::internal("reading which meeting to end").caused_by(error))?;
+        if let Some(meeting) = app.services.store.meetings().end(id, app.now()).await?
+            && meeting.first_message.is_some()
+        {
+            say_ended(app, &meeting).await;
+        }
+        Ok(())
+    }
 }
