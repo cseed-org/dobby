@@ -248,6 +248,11 @@ printf 'OTHER=kept' >>/home/robin/dobby/.env
 refused 'dobby/dobby setup page'
 grep -qx COMPOSE_PROFILES=tunnel /home/robin/dobby/.env || fail "the tunnel is off"
 grep -qx OTHER=kept /home/robin/dobby/.env || fail "another setting is gone"
+# As after a setup whose terminal went away: the token is there, and the line isn't.
+sed -i '/COMPOSE_PROFILES/d' /home/robin/dobby/.env
+robin 'dobby/dobby start'
+grep -qx COMPOSE_PROFILES=tunnel /home/robin/dobby/.env || fail "start leaves the tunnel off"
+[ -n "$(docker ps --all --quiet --filter name=dobby-tunnel-1)" ] || fail "start leaves the tunnel out"
 robin 'dobby/dobby restart'
 # The real one reads the token as Dobby's user, and says that this isn't one.
 for _ in $(seq 30); do
@@ -295,7 +300,7 @@ say "an image from other files is not started, and the right one is"
 # In place of the registry: what it would send is here already. With /tmp/cut, the power goes instead.
 mkdir /tmp/registry
 # shellcheck disable=SC2016 # for the script that this writes
-printf '#!/bin/sh\n[ "$1" != pull ] || { [ ! -e /tmp/cut ] || kill -9 "$PPID"; exit 0; }\nexec /usr/bin/docker "$@"\n' >/tmp/registry/docker
+printf '#!/bin/sh\n[ "$1" != pull ] || { [ ! -e /tmp/cut ] || kill -9 "$PPID"; case "$2" in cloudflare/*) exit 1 ;; esac; exit 0; }\nexec /usr/bin/docker "$@"\n' >/tmp/registry/docker
 chmod +x /tmp/registry/docker
 # shellcheck disable=SC2016
 echo 'export PATH=/tmp/registry:$PATH' >>/home/robin/.profile
@@ -312,6 +317,13 @@ for command in start doctor 'update 99.0.0'; do
 done
 git -C /home/robin/dobby checkout --quiet "v$VERSION"
 published 99.0.0 "$(git -C /srv/dobby.git rev-parse 'v99.0.0^{commit}')"
+# Its tunnel can't be downloaded, so nothing of it starts.
+echo COMPOSE_PROFILES=tunnel >>/home/robin/dobby/.env
+refused 'dobby/dobby update 99.0.0'
+says "The tunnel's image can't be downloaded"
+says "Dobby is still $VERSION"
+[ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "the files changed without the tunnel"
+sed -i '/COMPOSE_PROFILES/d' /home/robin/dobby/.env
 types 'dobby/dobby update' <<<n
 [ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "it updated without a yes"
 touch /tmp/cut

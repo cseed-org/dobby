@@ -2,6 +2,7 @@
 
 use super::{Existing, Setup, live};
 use crate::config::TUNNEL_TOKEN;
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use dobby_core::{ExposeSecret, Result, SecretString};
 
 const TUNNEL: &str = "tunnel";
@@ -46,7 +47,9 @@ impl Setup<'_, '_> {
 
     async fn tunnel(&mut self) -> Result<()> {
         self.console.say(
-            "Make a tunnel of its own for Dobby. The dashboard's stays as it is.\n  \
+            "Make a tunnel of its own for Dobby. Never use the command of the dashboard's tunnel: \
+             Cloudflare would then send some of the dashboard's visitors here, where they get an \
+             error.\n  \
              1. Open https://dash.cloudflare.com, then Networking > Tunnels.\n  \
              2. Press Create a tunnel, name it dobby, and press Create Tunnel.\n  \
              3. Cloudflare shows a command to install it. Don't run it: copy it. The token is in it.",
@@ -94,12 +97,18 @@ impl Setup<'_, '_> {
     }
 }
 
-/// Cloudflare's commands all end with it. It says nothing about how a token looks, so this only leaves
-/// out what can't be one.
+/// Cloudflare's commands all end with it. It is JSON in Base64, with the account, the tunnel and its
+/// secret: `cloudflared` refuses anything else, but only once it runs.
 fn token_in(copied: &str) -> Option<&str> {
     let last = copied.split_whitespace().last()?;
-    let is_base64 = |byte: u8| byte.is_ascii_alphanumeric() || b"+/=-_".contains(&byte);
-    (last.len() >= 40 && last.bytes().all(is_base64)).then_some(last)
+    let token: serde_json::Value = serde_json::from_slice(&BASE64.decode(last).ok()?).ok()?;
+    ["a", "t", "s"].iter().all(|part| token[part].is_string()).then_some(last)
+}
+
+/// A token of the right form that opens nothing.
+#[cfg(test)]
+pub fn synthetic_token() -> String {
+    BASE64.encode(r#"{"a":"synthetic-account","t":"synthetic-tunnel","s":"c3ludGhldGlj"}"#)
 }
 
 #[cfg(test)]
@@ -108,7 +117,7 @@ mod tests {
 
     #[test]
     fn the_token_is_found_in_what_people_copy() {
-        let token = "synthetic0".repeat(8);
+        let token = synthetic_token();
         for copied in [
             token.clone(),
             format!("sudo cloudflared service install {token}"),
@@ -122,6 +131,10 @@ mod tests {
             "",
             "sudo cloudflared service install",
             "https://dash.cloudflare.com/example/tunnels/of/the/club",
+            // Such as another token of Cloudflare's, and half a one.
+            &"synthetic0".repeat(4),
+            &token[..token.len() - 8],
+            &BASE64.encode(r#"{"a":"synthetic-account"}"#),
         ] {
             assert_eq!(token_in(copied), None, "{copied}");
         }

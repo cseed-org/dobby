@@ -54,7 +54,7 @@ agree() {
 # token: 3 is no, and anything else is no answer.
 use_tunnel() {
   result=0
-  compose run --rm -T dobby has-tunnel </dev/null >/dev/null 2>&1 || result=$?
+  said=$(compose run --rm -T dobby has-tunnel </dev/null 2>&1) || result=$?
   if [ "$result" -eq 0 ]; then
     if ! grep -qsx "$PROFILE" .env; then
       # A file that someone wrote may end in the middle of a line.
@@ -66,6 +66,9 @@ use_tunnel() {
     others=$(grep -vx "$PROFILE" .env || true)
     printf '%s' "${others:+$others
 }" >.env
+  elif [ "$result" -ne 3 ]; then
+    say "$said"
+    say "Dobby doesn't say whether it has a tunnel, so nothing about that was changed."
   fi
 }
 
@@ -77,12 +80,12 @@ setup() {
   return "$ended"
 }
 
-# The image that the files of this commit name.
+# The image that the files of this commit name, for Dobby or for the tunnel.
 image_of() {
   if [ "$1" = HEAD ]; then
-    compose config --images dobby
+    compose config --images "$2"
   else
-    git show "$1:compose.yaml" | compose --file - config --images dobby
+    git show "$1:compose.yaml" | compose --file - config --images "$2"
   fi
 }
 
@@ -98,7 +101,7 @@ can_read_the_files() {
 }
 
 pull() {
-  image=$(image_of "$1") && [ -n "$image" ] || return 1
+  image=$(image_of "$1" dobby) && [ -n "$image" ] || return 1
   case $image in
     "$IMAGE":*) ;;
     *) say "Not downloaded: DOBBY_IMAGE names an image of your own."; return ;;
@@ -108,11 +111,19 @@ pull() {
     say "The image $image was not built from the files of this version, so it isn't started."
     return 1
   }
+  if grep -qsx "$PROFILE" .env; then
+    # Its checksum is in the files.
+    tunnel=$(image_of "$1" tunnel) && [ -n "$tunnel" ] || return 1
+    docker_ image inspect "$tunnel" >/dev/null 2>&1 || docker_ pull "$tunnel" || {
+      say "The tunnel's image can't be downloaded."
+      return 1
+    }
+  fi
 }
 
 # Compose would download a missing image by itself, and look at nothing.
 ready() {
-  image=$(image_of HEAD) && [ -n "$image" ] || exit 1
+  image=$(image_of HEAD dobby) && [ -n "$image" ] || exit 1
   case $image in "$IMAGE":*) ;; *) return 0 ;; esac
   can_read_the_files
   is_from "$image" HEAD || pull HEAD || exit 1
@@ -120,7 +131,9 @@ ready() {
 
 start() {
   ready
-  compose up -d
+  # Also here: a setup that lost its terminal saved the token, and nothing more.
+  use_tunnel
+  compose up -d "$@"
 }
 
 newest() {
@@ -235,7 +248,7 @@ main() {
     start) start ;;
     stop) compose stop ;;
     # Not `compose restart`: that would leave a new tunnel out.
-    restart) ready; compose up -d --force-recreate ;;
+    restart) start --force-recreate ;;
     status) compose ps ;;
     logs) compose logs --tail 100 "$@" ;;
     pull) pull HEAD ;;

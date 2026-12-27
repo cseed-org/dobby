@@ -455,12 +455,14 @@ async fn a_dashboard_that_is_away_for_a_moment_does_not_close_dobbys_page() {
 async fn a_tunnel_beside_dobby_is_set_up_and_taken_away_with_its_address() {
     let club = Club::new().await;
     let uri = club.services.uri();
-    let token = "synthetic0".repeat(8);
+    let token = page::synthetic_token();
     let command = format!("sudo cloudflared service install {token}");
     let (ended, said) =
         club.setup(Some(Step::Page), &["Tunnel", "synthetic", &command, &uri]).await;
     ended.unwrap();
+    assert!(said.contains("Never use the command of the dashboard's tunnel"), "{said}");
     assert!(said.contains("There is no token in that") && !said.contains("synthetic"), "{said}");
+    assert!(!said.contains(&token), "{said}");
     assert!(
         said.contains("http://dobby:8080") && said.contains("before the tunnel runs"),
         "{said}"

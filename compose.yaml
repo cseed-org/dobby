@@ -64,7 +64,7 @@ services:
       - tunnel:/tunnel:ro
     environment:
       TUNNEL_TOKEN_FILE: /tunnel/token
-      # Only Dobby can ask it whether it is connected.
+      # Whether it is connected, for doctor. Whatever is on Dobby's network can ask it. It holds no secret.
       TUNNEL_METRICS: 0.0.0.0:20241
       NO_AUTOUPDATE: "true"
     healthcheck:

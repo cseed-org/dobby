@@ -176,33 +176,38 @@ the internet without a proxy. Use a subdomain **of the dashboard's domain**, suc
 #### The dashboard's tunnel, on the same machine
 
 If the officer dashboard runs on this machine with its own Cloudflare Tunnel, add Dobby's address to that one. The dashboard
-itself isn't changed. Its tunnel runs in a container and can't reach `localhost`, so Dobby also listens on that container's
-network. That address is private to this machine, and your router doesn't know it.
+itself isn't changed. Its tunnel runs in a container and can't reach `localhost`, so Dobby also opens its page on the address
+that this machine has on that container's network. Other programs on this machine can then open it there too. They see what
+anyone on the internet sees: a page that asks them to sign in.
 
-1. Look up the gateway of the tunnel's network:
+1. In Dobby's folder, paste this. It looks up that address and writes it to `compose.override.yaml`, which Docker Compose reads
+   by itself:
 
    ```sh
-   docker network inspect officer-dashboard_tunnel --format '{{(index .IPAM.Config 0).Gateway}}'
+   gateway=$(docker network inspect officer-dashboard_tunnel --format '{{(index .IPAM.Config 0).Gateway}}') &&
+     printf 'services:\n  dobby:\n    ports:\n      - "%s:8080:8080"\n' "$gateway" >compose.override.yaml &&
+     cat compose.override.yaml
    ```
 
-   If there is no such network, `docker network ls` lists the names there are.
-2. In Dobby's folder, write a file `compose.override.yaml` with that address in place of `10.250.89.1`:
+   The last line shows the address, such as `10.250.89.1:8080:8080`. If it says that there is no such network,
+   `docker network ls` lists the names there are. If another program uses port 8080, change the first `8080` in the file to a free number,
+   such as `8081`, and use that number in the next step too.
+2. In [Cloudflare's dashboard](https://dash.cloudflare.com), open **Networking > Tunnels** and the dashboard's tunnel. On its
+   **Routes** tab, press **Add route**, then **Published application**. Choose the subdomain and the domain. As the
+   **Service URL**, enter `http://` and the address from step 1 with its first number, such as `http://10.250.89.1:8080`. Don't
+   put Cloudflare Access in front of it: officers sign in through the dashboard.
+3. Run `./dobby setup page`, enter the new address, and run `./dobby restart`. Then `./dobby doctor page` checks it from outside.
 
-   ```yaml
-   services:
-     dobby:
-       ports:
-         - "10.250.89.1:8080:8080"
-   ```
+**If Dobby doesn't start afterwards**, delete the file and start it again. It then runs as before, without the page:
 
-3. In [Cloudflare's dashboard](https://dash.cloudflare.com), open **Networking > Tunnels** and the dashboard's tunnel. On its
-   **Routes** tab, press **Add route**, then **Published application**. Choose the subdomain and the domain, and enter
-   `http://10.250.89.1:8080` as the **Service URL**, with the same address. Don't put Cloudflare Access in front of it:
-   officers sign in through the dashboard.
-4. Run `./dobby setup page`, enter the new address, and run `./dobby restart`.
+```sh
+rm compose.override.yaml
+./dobby start
+```
 
-If someone removes the dashboard's network, Dobby starts again only once it is back. A firewall on this machine has to let that
-network reach the port.
+Without the dashboard's network, Dobby can't start either, and Docker doesn't try again. If that network was gone, for example
+after a restart of the machine, bring the dashboard back first, then run `./dobby start`. A firewall on this machine has to let
+the network reach the port.
 
 #### A tunnel of Dobby's own
 
@@ -211,7 +216,8 @@ Without another tunnel on this machine, Dobby can run one. Your domain has to be
 1. Run `./dobby setup page` and type `tunnel`.
 2. In [Cloudflare's dashboard](https://dash.cloudflare.com), open **Networking > Tunnels**, press **Create a tunnel**, name it
    `dobby` and press **Create Tunnel**. Copy the command that Cloudflare shows, but don't run it. Paste it into `setup`, which
-   keeps only the token in it.
+   keeps only the token in it. **Never paste the command of the dashboard's tunnel:** Cloudflare would then send some of the
+   dashboard's visitors to Dobby's machine, where they get an error.
 3. On the tunnel's **Routes** tab, press **Add route**, then **Published application**. Choose the subdomain and the domain, and
    enter `http://dobby:8080` as the **Service URL**. Don't put Cloudflare Access in front of it: officers sign in through the
    dashboard.
@@ -223,8 +229,9 @@ using it, run `./dobby setup page` again and choose **Remove it**, and delete th
 
 #### Another tunnel or proxy
 
-Send the address to `http://localhost:8080` on Dobby's machine. One that runs in a container can't reach that: put it on
-Dobby's Docker network and use `http://dobby:8080`. Then run `./dobby setup page`, enter the address, and run
+Send the address to `http://localhost:8080` on Dobby's machine. If the file `.env` in Dobby's folder has a line `DOBBY_PORT=`,
+use the number there instead of 8080. A tunnel or proxy that runs in a container can't reach `localhost`: put it on Dobby's
+Docker network and use `http://dobby:8080`. Then run `./dobby setup page`, enter the address, and run
 `./dobby restart`.
 
 ## Check it
