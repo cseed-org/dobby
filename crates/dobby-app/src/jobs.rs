@@ -112,7 +112,8 @@ impl IdleReport {
             Runner::Model => state.model = Some(now),
         }
         if state.everyday == state.model {
-            let new = self.file.with_extension("new");
+            // Not `clock.new`: the tests move the clock with that one.
+            let new = self.file.with_extension("idle.new");
             let written = std::fs::write(&new, now.to_string());
             if written.and_then(|()| std::fs::rename(new, &self.file)).is_err() {
                 tracing::warn!("the idle report could not be written");

@@ -178,7 +178,9 @@ async fn work_for_the_model_does_not_hold_up_the_rest_and_the_idle_report_waits_
     ])
     .await;
     let folder = tempfile::tempdir().unwrap();
-    let file = folder.path().join("idle");
+    let file = folder.path().join("clock.idle");
+    let moving = folder.path().join("clock.new");
+    std::fs::write(&moving, "the test's").unwrap();
     let report = Some(Arc::new(IdleReport::new(file.clone())));
     let runner = |kind| JobRunner::new(kind, Duration::ZERO).unwrap().reporting(report.clone());
     let (everyday, model) = (runner(Runner::Everyday), runner(Runner::Model));
@@ -194,6 +196,7 @@ async fn work_for_the_model_does_not_hold_up_the_rest_and_the_idle_report_waits_
     assert!(!file.exists(), "the slow job may have added a quick one");
     assert!(!everyday.tick(&test.app).await.unwrap());
     assert_eq!(std::fs::read_to_string(file).unwrap(), now.to_string());
+    assert_eq!(std::fs::read_to_string(moving).unwrap(), "the test's");
     assert_eq!(test.messages_sent(), 2);
 }
 

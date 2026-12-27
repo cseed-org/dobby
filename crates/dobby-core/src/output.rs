@@ -570,7 +570,7 @@ mod tests {
             let block = exact.replace("```", "[U+0060][U+0060][U+0060]");
             let block = format!("```\n{block}\n```\n");
             assert_eq!(parts[..4], [odd.clone(), block.clone(), odd, block]);
-            assert!(parts.len() == 5 && parts[4].starts_with(" [1](<https://discord.com/"));
+            assert!(parts.len() == 5 && parts[4].starts_with("[1](<https://discord.com/"));
         }
     }
 
