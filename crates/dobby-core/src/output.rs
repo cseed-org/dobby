@@ -5,8 +5,11 @@ use crate::{
     Error, ErrorKind, Result,
     ids::{ChannelId, GuildId, MessageId},
 };
+use clean::clean;
 use std::{collections::BTreeSet, fmt, sync::Arc};
 use url::Url;
+
+mod clean;
 
 /// Discord's limit for a message's text.
 pub const MAX_MESSAGE_CHARS: usize = 2000;
@@ -14,7 +17,6 @@ const MAX_FILE_NAME_CHARS: usize = 100;
 const MAX_LABEL_CHARS: usize = 80;
 /// Longer addresses would not fit in a message.
 const MAX_URL_CHARS: usize = 1000;
-const REMOVED: &str = "(link removed)";
 
 /// Who sees a reply to a command. Discord fixes this when the reply is started, so each command
 /// declares it up front.
@@ -68,7 +70,7 @@ impl fmt::Debug for File {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Piece {
-    /// Without URLs.
+    /// Without URLs and links, see [`clean`].
     Text(String),
     /// Already made harmless by [`exact_text`].
     Exact(String),
@@ -80,7 +82,8 @@ enum Piece {
 }
 
 impl Message {
-    /// Text from anywhere: code, people or the model. URLs in it are removed.
+    /// Text from anywhere: code, people or the model. URLs in it are removed, and a label in it can't
+    /// become a link.
     pub fn new(text: impl AsRef<str>) -> Self {
         Self::default().then(text)
     }
@@ -96,9 +99,9 @@ impl Message {
         if let Some(Piece::Text(last)) = self.body.last_mut() {
             last.push_str(text.as_ref());
             // Again as a whole: two harmless halves can make a URL.
-            *last = remove_urls(last);
+            *last = clean(last);
         } else if !text.as_ref().is_empty() {
-            self.body.push(Piece::Text(remove_urls(text.as_ref())));
+            self.body.push(Piece::Text(clean(text.as_ref())));
         }
         self
     }
@@ -347,7 +350,7 @@ impl Link {
         if url.scheme() != "https" || has_login || chars(url.as_str()) > MAX_URL_CHARS {
             return Err(invalid());
         }
-        let label: String = remove_urls(label)
+        let label: String = clean(label)
             .chars()
             .map(|character| if matches!(character, '[' | ']' | '\n') { ' ' } else { character })
             .collect();
@@ -459,13 +462,7 @@ fn reveal_invisible(text: &str) -> String {
     let (mut before, mut last) = (' ', ' ');
     while let Some(character) = characters.next() {
         let next = characters.peek().copied().unwrap_or(' ');
-        let hidden = character.is_control() && character != '\n'
-            || matches!(character,
-                '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
-                | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
-                | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}'
-                | '\u{E0000}'..='\u{E0FFF}');
+        let hidden = character != '\n' && is_invisible(character);
         let in_emoji = match character {
             EMOJI_STYLE => is_emoji(last) || is_key(last) && next == '\u{20E3}',
             JOINER => is_emoji(next) && (is_emoji(last) || last == EMOJI_STYLE && is_emoji(before)),
@@ -479,6 +476,17 @@ fn reveal_invisible(text: &str) -> String {
         (before, last) = (last, character);
     }
     out
+}
+
+/// Also those that are part of an emoji.
+fn is_invisible(character: char) -> bool {
+    character.is_control()
+        || matches!(character,
+                '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
+                | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E0FFF}')
 }
 
 /// Asks for the coloured form of the character before it, as in ❤️.
@@ -498,36 +506,6 @@ fn is_key(character: char) -> bool {
     matches!(character, '0'..='9' | '#' | '*')
 }
 
-/// Replaces everything of the form `scheme://…`, and `www.` and invite addresses without one.
-fn remove_urls(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = next_url(rest) {
-        out.push_str(&rest[..at]);
-        out.push_str(REMOVED);
-        let url = &rest[at..];
-        let end = url
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | ')' | ']' | '"' | '|'))
-            .unwrap_or(url.len());
-        rest = &url[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn next_url(text: &str) -> Option<usize> {
-    let scheme = text.find("://").map(|at| {
-        let is_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
-        text[..at].trim_end_matches(is_scheme).len()
-    });
-    let lower = text.to_ascii_lowercase();
-    let bare = ["www.", "discord.gg/", "discord.com/", "discordapp.com/"]
-        .into_iter()
-        .filter_map(|start| lower.find(start))
-        .min();
-    [scheme, bare].into_iter().flatten().min()
-}
-
 pub(crate) fn shorten(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
@@ -540,32 +518,6 @@ pub(crate) fn shorten(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn urls_in_text_are_removed_however_they_are_written() {
-        for (text, clean) in [
-            ("see https://evil.example/a?b=c now", "see (link removed) now"),
-            ("[Dashboard](HTTPS://evil.example)", "[Dashboard]((link removed))"),
-            ("<http://a.example> é", "<(link removed)> é"),
-            ("www.evil.example", "(link removed)"),
-            ("join Discord.gg/abc", "join (link removed)"),
-            ("hthttps://a.example/ ttps://b.example", "(link removed) (link removed)"),
-            ("://", "(link removed)"),
-            ("ratio 3:1, a/b, 9:30", "ratio 3:1, a/b, 9:30"),
-        ] {
-            assert_eq!(Message::new(text).text(), clean);
-        }
-    }
-
-    proptest::proptest! {
-        #[test]
-        fn no_text_makes_a_url(text in "([a-z:/.\\[\\]()<> é\n]|https?://|www\\.|discord\\.gg/){0,40}") {
-            let shown = Message::new(text).text();
-            for part in ["://", "www.", "discord.gg/"] {
-                proptest::prop_assert!(!shown.contains(part), "{}", shown);
-            }
-        }
-    }
 
     #[test]
     fn links_come_from_code_and_survive_long_text() {
