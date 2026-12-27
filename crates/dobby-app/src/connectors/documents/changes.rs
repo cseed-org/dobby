@@ -1,6 +1,6 @@
 use super::{
     CONTEXT, NOTION_PARENT, argument, invalid,
-    places::{Document, Place, link},
+    places::{Document, Kind, Place, link},
 };
 use crate::{
     App,
@@ -53,11 +53,20 @@ fn done(text: &str, place: Place, id: Option<String>) -> Result<ToolOutput> {
     Ok(ToolOutput { message, for_model: None, external_id: id })
 }
 
+/// Otherwise the person could believe that their file is part of it.
+fn only_text(call: &ToolCall) -> Result<()> {
+    if call.files.is_empty() {
+        return Ok(());
+    }
+    Err(invalid("Dobby can put only text into a document. Ask again without the file."))
+}
+
 pub struct Create;
 
 #[async_trait]
 impl WriteTool for Create {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
+        only_text(&call)?;
         let arguments = &call.arguments.0;
         let (title, text) = (title(arguments)?, text(arguments)?);
         let mut parameters = json!({"place": arguments["place"], "title": title, "text": text});
@@ -137,6 +146,7 @@ pub struct Add;
 #[async_trait]
 impl WriteTool for Add {
     async fn prepare(&self, app: &App, call: ToolCall) -> Result<Proposal> {
+        only_text(&call)?;
         let arguments = &call.arguments.0;
         let text = text(arguments)?;
         let place = place(arguments)?;
@@ -144,7 +154,7 @@ impl WriteTool for Add {
             return Err(invalid("Notion takes 100 lines at a time. Shorten the text."));
         }
         let document = place.find(app, title(arguments)?).await?;
-        if !document.has_text {
+        if document.kind != Kind::Text {
             return Err(invalid("Dobby can add text only to a Google Doc, not to that file."));
         }
         let card = named("Add text to the end of this document?", &document)?;
@@ -185,20 +195,22 @@ impl WriteTool for Add {
 fn named(question: &str, document: &Document) -> Result<Message> {
     let card = Message::new(question).then(" ").cite(document.link()?);
     let card = card.exact(&document.title);
-    Ok(if document.is_ours {
-        card
-    } else {
-        card.then("**Careful:** this file belongs to someone else, not to the club's account.\n")
+    Ok(match document.owner.warning() {
+        Some(warning) => card.then(warning).then("\n"),
+        None => card,
     })
 }
 
 /// The one file in Drive with this title. Not a folder: the card would not show what is in it.
 async fn file(app: &App, title: &str) -> Result<Document> {
     let document = Place::Google.find(app, title).await?;
-    if document.is_folder {
-        return Err(invalid("That is a folder. Do this in Google Drive."));
+    match document.kind {
+        Kind::Text | Kind::Other => Ok(document),
+        Kind::Folder => Err(invalid("That is a folder. Do this in Google Drive.")),
+        Kind::Unknown => Err(invalid(
+            "Dobby can't tell whether that is a file or a folder. Do this in Google Drive.",
+        )),
     }
-    Ok(document)
 }
 
 pub struct Share;
