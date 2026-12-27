@@ -5,16 +5,21 @@
 //! to the chat model.
 
 mod changes;
+mod commands;
 mod places;
 mod read;
 
 use crate::{
-    App, Feature,
+    App, Feature, HelpEntry,
+    command::CommandSpec,
     tool::{Effect, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use async_trait::async_trait;
 use dobby_core::{
-    Error, ErrorKind, Result, access::AccessLevel, action::ApprovalRule, output::Message,
+    Error, ErrorKind, Result,
+    access::AccessLevel,
+    action::ApprovalRule,
+    output::{Message, Visibility},
     ports::model::ToolDefinition,
 };
 use dobby_store::Setting;
@@ -29,6 +34,23 @@ pub struct Documents;
 impl Feature for Documents {
     fn name(&self) -> &'static str {
         "documents"
+    }
+
+    fn help(&self) -> Vec<HelpEntry> {
+        let entry =
+            |usage, description| HelpEntry { usage, description, access: AccessLevel::Officer };
+        vec![
+            entry("/notion search", "Find documents in Notion and Google Drive"),
+            entry("/notion note", "Create a Notion page, after you confirm it"),
+        ]
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![CommandSpec::new::<commands::Notion>(
+            AccessLevel::Officer,
+            Visibility::Private,
+            commands::NotionCommand,
+        )]
     }
 
     fn tools(&self) -> Vec<ToolSpec> {

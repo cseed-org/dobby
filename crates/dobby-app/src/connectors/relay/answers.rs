@@ -14,7 +14,10 @@ use dobby_core::{
     access::AccessLevel,
     ids::ChannelId,
     output::Message,
-    ports::{connectors::Service, discord::PostedMessage},
+    ports::{
+        connectors::Service,
+        discord::{Destination, PostedMessage},
+    },
 };
 use dobby_store::DmThread;
 use jiff::SignedDuration;
@@ -117,6 +120,21 @@ impl WriteTool for Reply {
         if let Err(error) = dms.end_answer(thread).await {
             tracing::warn!(%error, "an Instagram thread stays reserved for a while");
         }
+        let news = Message::new(format!("<@{}>", call.requester));
+        let text = parameters["text"].as_str().unwrap_or_default();
+        match &sent {
+            Ok(_) => {
+                tell_thread(app, thread, news.then(" answered on Instagram:").exact(text)).await
+            }
+            Err(error) if !error.kind().had_no_effect() => {
+                let news = news.then(
+                    " tried to answer, and Dobby can't tell whether it went out. Look on Instagram \
+                     before anyone answers again.",
+                );
+                tell_thread(app, thread, news).await;
+            }
+            Err(_) => {}
+        }
         let id = answer::text(&sent?, &["message_id", "id"]);
         let after = parameters["after"].as_str().map(str::to_owned);
         let message = match dms.close_thread(thread, after, app.now()).await {
@@ -133,6 +151,13 @@ impl WriteTool for Reply {
             }
         };
         Ok(ToolOutput { message, for_model: None, external_id: id })
+    }
+}
+
+/// The card is in one officer's DMs, so the others would not know, and might answer too.
+async fn tell_thread(app: &App, thread: ChannelId, news: Message) {
+    if let Err(error) = app.services.discord.send(Destination::Channel(thread), &news).await {
+        tracing::warn!(%error, "an Instagram thread was not told about an answer");
     }
 }
 

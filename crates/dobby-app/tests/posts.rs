@@ -1,17 +1,35 @@
 //! Public posts: two officers, exact cards, and never a second try.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use dobby_app::{actions::Proposed, connectors, connectors::actions, tool::ToolOutput};
+use dobby_app::{
+    Caller,
+    actions::Proposed,
+    command::Answer,
+    connectors::{self, actions},
+    router::{Plan, Request, RequestKind},
+    tool::ToolOutput,
+};
 use dobby_core::{
     ErrorKind, Result,
     access::AccessLevel,
     action::ActionState,
-    ids::UserId,
-    ports::connectors::{ConnectionStatus, Service},
+    ids::{ActionId, GuildId, RoleId, UserId},
+    output::{File, Message},
+    ports::{
+        connectors::{ConnectionStatus, Service},
+        discord::Attachment,
+    },
 };
-use dobby_store::{Approval, ClaimedAction};
-use dobby_testkit::TestApp;
+use dobby_store::{Approval, ClaimedAction, Nonce, ProposedAction};
+use dobby_testkit::{
+    TestApp,
+    fakes::{DiscordState, SentMessage},
+};
 use serde_json::{Value, json};
+use twilight_model::{
+    application::interaction::application_command::{CommandDataOption, CommandOptionValue},
+    id::Id,
+};
 
 const REQUESTER: UserId = TestApp::OFFICER;
 const SECOND: UserId = UserId::new(3);
@@ -112,19 +130,138 @@ async fn a_story_of_our_post_is_published_as_shown_after_a_second_officer_agreed
     }
 }
 
+/// A JPEG's header and nothing else.
+fn jpeg(width: u8) -> Vec<u8> {
+    vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 4, 0, width, 0, 1, 1, 0x11, 0]
+}
+
+/// A file that someone attached.
+fn attached(test: &TestApp, bytes: Vec<u8>) -> Attachment {
+    let url = "https://cdn.discordapp.com/synthetic.jpg";
+    let file = Attachment {
+        name: "synthetic.jpg".into(),
+        url: url.into(),
+        content_type: Some("image/jpeg".into()),
+        bytes: bytes.len() as u64,
+    };
+    test.discord.edit(|state| state.files.insert(url.into(), bytes));
+    file
+}
+
+/// Asks in a channel, as chat and commands do.
+async fn ask(
+    test: &TestApp,
+    tool: &str,
+    arguments: Value,
+    files: Vec<Attachment>,
+) -> Result<Message> {
+    let guild = Some(GuildId::new(9));
+    let caller = Caller { guild, ..TestApp::caller(AccessLevel::Officer) };
+    test.app.ask_approval(tool, caller, arguments, files).await
+}
+
+/// The card's last message, and the right to run what it shows.
+async fn approve_card(test: &TestApp) -> (SentMessage, ClaimedAction) {
+    let card = test.discord.edit(|state| state.sent.last().cloned().unwrap());
+    let (id, nonce) = card.message.buttons()[0].id.argument.split_once(':').unwrap();
+    let action =
+        ProposedAction { id: ActionId::new(id.parse().unwrap()), nonce: Nonce::new(nonce) };
+    let claimed = approve(test, Proposed { action, card: Message::default() }).await;
+    (card, claimed)
+}
+
 #[tokio::test]
-async fn a_picture_that_the_second_officer_cannot_see_is_not_taken() {
-    let test = world([posts(), instagram_account()]).await;
-    for (tool, arguments) in [
-        ("post_to_instagram", json!({"caption": "Hi"})),
-        ("post_to_instagram", json!({"image_url": IMAGE, "caption": "Hi"})),
-        ("post_instagram_story", json!({"image_url": IMAGE})),
-        ("post_instagram_story", json!({"post_number": null})),
+async fn the_picture_that_is_posted_is_the_one_on_the_card() {
+    for (tool, arguments, media) in [
+        (
+            "post_to_instagram",
+            json!({"caption": "Picnic! #example"}),
+            json!({"caption": "Picnic! #example"}),
+        ),
+        ("post_instagram_story", json!({"post_number": null}), json!({"media_type": "STORIES"})),
     ] {
-        let error = propose(&test, tool, arguments).await.unwrap_err();
-        assert!(error.user_text().contains("can't post new pictures yet"), "{tool}");
+        let answers = [instagram_account(), json!({"id": "55"}), json!({"id": "77"}), posts()];
+        let test = world(answers).await;
+        let file = attached(&test, jpeg(4));
+        ask(&test, tool, arguments, vec![file.clone()]).await.unwrap();
+        let shown = test
+            .discord
+            .edit(|state| state.sent.iter().map(|sent| sent.message.text()).collect::<String>());
+        assert!(shown.contains("@example_club") && !shown.contains("refuse its shape"), "{shown}");
+        let (card, claimed) = approve_card(&test).await;
+        assert_eq!(card.message.files()[0].bytes(), jpeg(4));
+        assert_eq!(changes(&test), 0, "nothing happens before both agreed");
+        let (state, output) = test.app.execute(claimed).await;
+        assert_eq!(state, ActionState::Done);
+        assert_eq!(output.unwrap().external_id.as_deref(), Some("77"));
+        let mut draft = calls(&test)[1].1.clone();
+        let url = draft["image_url"].take();
+        let url = url.as_str().unwrap();
+        // Not what the person attached: that is theirs to change.
+        assert_ne!(url, file.url.expose());
+        assert!(url.contains(&card.at.message.to_string()), "{url}");
+        let mut expected = media;
+        expected["ig_user_id"] = json!("17841");
+        expected["image_url"] = Value::Null;
+        assert_eq!(draft, expected);
     }
-    assert_eq!(calls(&test).len(), 0);
+}
+
+#[tokio::test]
+async fn without_its_picture_nothing_is_posted() {
+    let changes_to_the_card: [fn(&mut DiscordState); 3] = [
+        |state| state.sent.clear(),
+        |state| state.fail_next_read = Some(ErrorKind::Unavailable),
+        // Another file.
+        |state| {
+            let card = state.sent.last_mut().unwrap();
+            card.message = Message::new("Card").file(File::new("synthetic.jpg", *b"other"));
+        },
+    ];
+    for change in changes_to_the_card {
+        for tool in ["post_to_instagram", "post_instagram_story"] {
+            let test = world([instagram_account(), json!({"id": "55"}), json!({"id": "77"})]).await;
+            let file = attached(&test, jpeg(4));
+            ask(&test, tool, json!({"caption": "Hi"}), vec![file]).await.unwrap();
+            let (_, claimed) = approve_card(&test).await;
+            test.discord.edit(change);
+            let (state, result) = test.app.execute(claimed).await;
+            assert_eq!(state, ActionState::Failed);
+            assert!(result.is_err());
+            assert_eq!(changes(&test), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_picture_that_instagram_would_not_take_is_refused_before_anyone_is_asked() {
+    let test = world([]).await;
+    let good = attached(&test, jpeg(4));
+    let large = Attachment { bytes: 8_000_001, ..good.clone() };
+    let post = json!({"caption": "Hi"});
+    let address = json!({"caption": "Hi", "image_url": IMAGE});
+    for (tool, arguments, files, told) in [
+        ("post_to_instagram", &address, vec![], "Attach the picture"),
+        ("post_instagram_story", &address, vec![], "Attach the picture"),
+        ("post_to_instagram", &post, vec![good.clone(), good.clone()], "one picture at a time"),
+        ("post_to_instagram", &post, vec![large], "at most 8 MB"),
+        ("post_to_instagram", &json!({"caption": "a".repeat(2201)}), vec![good.clone()], "2,200"),
+        ("post_instagram_story", &json!({"post_number": 1}), vec![good], "either a picture"),
+    ] {
+        let error = ask(&test, tool, arguments.clone(), files).await.unwrap_err();
+        assert!(error.user_text().contains(told), "{told}: {}", error.user_text());
+    }
+    // It says that it is a JPEG.
+    let png = attached(&test, b"\x89PNG\r\n\x1a\n".to_vec());
+    let error = ask(&test, "post_to_instagram", post.clone(), vec![png]).await.unwrap_err();
+    assert!(error.user_text().contains("only JPEG"));
+    assert_eq!((calls(&test).len(), test.discord.edit(|state| state.sent.len())), (0, 0));
+
+    let test = world([instagram_account()]).await;
+    let upright = attached(&test, jpeg(2));
+    ask(&test, "post_to_instagram", post, vec![upright]).await.unwrap();
+    let shown = test.discord.edit(|state| state.sent[0].message.text());
+    assert!(shown.contains("may refuse its shape"), "{shown}");
 }
 
 #[tokio::test]
@@ -205,4 +342,85 @@ async fn what_cannot_be_posted_is_refused_before_anyone_is_asked() {
     let member = TestApp::caller(AccessLevel::Member);
     let refused = test.app.propose("post_to_linkedin", member, json!({"text": "Hi"})).await;
     assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotAllowed);
+}
+
+fn option(name: &str, value: CommandOptionValue) -> CommandDataOption {
+    CommandDataOption { name: name.into(), value }
+}
+
+/// Uses a slash command in a channel. Returns the reply.
+async fn command(
+    test: &TestApp,
+    (name, part): (&str, &str),
+    options: Vec<CommandDataOption>,
+    roles: &[RoleId],
+) -> String {
+    let file = json!({
+        "id": "77", "filename": "synthetic.jpg", "content_type": "image/jpeg", "size": 15,
+        "url": "https://cdn.discordapp.com/synthetic.jpg", "ephemeral": true,
+        "proxy_url": "https://media.discordapp.net/synthetic.jpg",
+    });
+    let request = Request {
+        user: REQUESTER,
+        roles: Some(roles.iter().copied().collect()),
+        channel: TestApp::CHANNEL,
+        guild: Some(GuildId::new(9)),
+        kind: RequestKind::Command {
+            name: name.into(),
+            options: vec![option(part, CommandOptionValue::SubCommand(options))],
+            resolved: Some(serde_json::from_value(json!({"attachments": {"77": file}})).unwrap()),
+        },
+    };
+    match test.app.plan(request).await {
+        Plan::Reply(_, run) => match run.run(&test.app).await {
+            Answer::Message(message) | Answer::Private(message) => message.text(),
+            Answer::Handled => panic!(),
+        },
+        Plan::Refuse(message) => message.text(),
+        Plan::Ask(_) | Plan::Update(_) => panic!(),
+    }
+}
+
+#[tokio::test]
+async fn commands_make_the_same_cards() {
+    let officer = &[TestApp::OFFICER_ROLE];
+    let text = |text: &str| CommandOptionValue::String(text.into());
+    let picture = || option("picture", CommandOptionValue::Attachment(Id::new(77)));
+    let linkedin = json!({"sub": "a1B2", "name": "Example Club"});
+    for (name, options, answers, on_card) in [
+        (
+            ("instagram", "post"),
+            vec![picture(), option("caption", text("Picnic!"))],
+            vec![instagram_account()],
+            "Picnic!",
+        ),
+        (("instagram", "story"), vec![picture()], vec![instagram_account()], "this story"),
+        (
+            ("instagram", "story"),
+            vec![option("post", CommandOptionValue::Integer(1))],
+            vec![posts(), instagram_account()],
+            "https://www.instagram.com/p/abc/",
+        ),
+        (("linkedin", "post"), vec![option("text", text("Hello"))], vec![linkedin], "Hello"),
+    ] {
+        let test = world(answers).await;
+        attached(&test, jpeg(4));
+        let refused = command(&test, name, options.clone(), &[]).await;
+        assert!(refused.contains("don't have access"), "{refused}");
+        assert_eq!(test.discord.edit(|state| state.sent.len()), 0);
+
+        let has_picture = options.iter().any(|option| option.name == "picture");
+        command(&test, name, options, officer).await;
+        let (texts, last) = test.discord.edit(|state| {
+            let texts: String = state.sent.iter().map(|sent| sent.message.text()).collect();
+            (texts, state.sent.last().unwrap().message.clone())
+        });
+        assert!(texts.contains(on_card), "{name:?}: {texts}");
+        assert_eq!(!last.files().is_empty(), has_picture, "{name:?}");
+        assert!(!last.buttons().is_empty());
+        assert_eq!(changes(&test), 0);
+    }
+    let test = world([posts()]).await;
+    let list = command(&test, ("instagram", "posts"), vec![], officer).await;
+    assert!(list.contains("1. Picnic!"), "{list}");
 }

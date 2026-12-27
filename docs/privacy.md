@@ -77,7 +77,8 @@ dashboard. Code writes those answers. Amounts and other details that people writ
   seconds at most.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
-  wait for approval. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
+  wait for approval. For a picture, Composio and Instagram get the address of the file on the approved card, which works
+  for about a day. The Instagram DM relay, if on, copies messages from people outside the club into Discord. They never
   go to the model.
 
 ## Who can see what

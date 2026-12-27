@@ -316,6 +316,8 @@ async fn a_confirmed_answer_is_sent_exactly_and_ends_the_thread() {
     assert_eq!(state, ActionState::Done);
     assert!(told.contains("Sent on Instagram") && told.contains("closed"), "{told}");
     assert_eq!(world.sent_to_instagram(), [json!({"recipient_id": "id-maya", "text": text})]);
+    // The other officers see it too.
+    assert_eq!(world.shown("answered on Instagram"), 1);
     // A little later, as the card is still being changed.
     assert!(!world.is_archived(thread));
     world.poll(vec![list(vec![])]).await;
@@ -333,6 +335,7 @@ async fn a_lost_answer_is_unknown_and_the_thread_stays_open() {
     let proposed = world.propose(thread, "Hi").await.unwrap();
     world.test.connectors.edit(|state| state.answers.clear());
     assert_eq!(world.confirm(proposed).await.0, ActionState::Unknown);
+    assert_eq!(world.shown("can't tell whether it went out"), 1);
     assert_eq!(world.sent_to_instagram().len(), 1);
     assert!(world.propose(thread, "Hi").await.is_ok());
 }
