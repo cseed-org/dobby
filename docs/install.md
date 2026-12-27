@@ -104,6 +104,10 @@ Then open **Dobby** in the officer dashboard's sidebar. Choose the channels Dobb
 goes. Until you choose a channel, Dobby remembers none. [Configuration](configuration.md) covers the rest. In Discord,
 `/help` lists what you can ask.
 
+The server's owner and administrators see every channel. For any channel to count as for officers only, which approvals and
+late events need, give the owner an officer role. Take the **Administrator** permission from each role that isn't for
+officers, or make the role Officer or higher on Dobby's page: everyone who has it then gets officer access in Dobby.
+
 When someone asks Dobby something in a channel, it answers in a thread on their message. Where it lacks **Create Public
 Threads** or **Send Messages in Threads**, it answers in the channel.
 
