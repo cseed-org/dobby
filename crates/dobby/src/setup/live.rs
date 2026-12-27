@@ -8,7 +8,7 @@ use dobby_core::{
     ExposeSecret, Result, SecretString,
     ids::{ChannelId, GuildId},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 use url::Url;
 
@@ -199,6 +199,42 @@ impl Live {
         }
     }
 
+    /// Whether the model uses a tool when it is told to, asked as Dobby asks it. A server that can't
+    /// do tools is an error.
+    pub async fn tools(&self, address: &str, key: &SecretString, name: &str) -> Checked<bool> {
+        let key = format!("Bearer {}", key.expose_secret());
+        let body = json!({
+            "model": name,
+            "messages": [{"role": "user", "content": "Use the tool to say that you are ready."}],
+            "max_tokens": 512,
+            "temperature": 0,
+            "tools": [{"type": "function", "function": {
+                "name": "report_ready",
+                "description": "Says that you are ready.",
+                "parameters": {"type": "object", "properties": {}},
+            }}],
+            "tool_choice": "auto",
+        });
+        let url = format!("{address}/chat/completions");
+        let headers = [("Authorization", &*key)];
+        let answer =
+            ask(&self.model, "The model", Method::POST, &url, &headers, Some(&body)).await?;
+        match answer.status {
+            200 => {
+                let choice = answer.list("choices").and_then(|choices| choices.first());
+                let choice = choice.ok_or_else(|| strange("The model"))?;
+                let calls = choice["message"]["tool_calls"].as_array();
+                Ok(calls.is_some_and(|calls| !calls.is_empty()))
+            }
+            400 | 422 => Err(refused(
+                "The model server refuses requests with tools, so Dobby can't look anything up",
+                "On vLLM, start the server with --enable-auto-tool-choice and --tool-call-parser: \
+                 see docs/configuration.md#the-model-server.",
+            )),
+            status => Err(failing("The model", status)),
+        }
+    }
+
     /// Tries Dobby's token with each of its three permissions. Changes nothing.
     pub async fn officers(
         &self,
@@ -284,7 +320,7 @@ impl Live {
             headers.push(("CF-Access-Client-Id", access.id.expose_secret()));
             headers.push(("CF-Access-Client-Secret", access.secret.expose_secret()));
         }
-        ask(&self.http, "The dashboard", method, &url, &headers).await
+        ask(&self.http, "The dashboard", method, &url, &headers, None).await
     }
 
     pub async fn composio(&self, key: &SecretString) -> Checked<()> {
@@ -355,7 +391,7 @@ fn lacks(permission: &str) -> Problem {
 }
 
 async fn get(http: &Http, service: &str, url: &str, headers: &[(&str, &str)]) -> Checked<Answer> {
-    ask(http, service, Method::GET, url, headers).await
+    ask(http, service, Method::GET, url, headers, None).await
 }
 
 async fn ask(
@@ -364,8 +400,12 @@ async fn ask(
     method: Method,
     url: &str,
     headers: &[(&str, &str)],
+    body: Option<&Value>,
 ) -> Checked<Answer> {
     let mut request = http.request(method, url);
+    if let Some(body) = body {
+        request = request.json(body);
+    }
     for (name, value) in headers {
         request = request.header(*name, *value);
     }

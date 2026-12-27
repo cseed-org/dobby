@@ -243,9 +243,18 @@ async fn model(config: &Config, live: &Live) -> Finding {
     else {
         return broken("not set up", NOT_SET_UP);
     };
-    match live.models(address.trim_end_matches('/'), key).await {
-        Ok(models) if models.is_empty() || models.contains(name) => Finding::Good("answers".into()),
-        Ok(_) => broken("it answers, but doesn't have the chosen model", NOT_SET_UP),
+    let address = address.trim_end_matches('/');
+    match live.models(address, key).await {
+        Ok(models) if models.is_empty() || models.contains(name) => {}
+        Ok(_) => return broken("it answers, but doesn't have the chosen model", NOT_SET_UP),
+        Err(problem) => return from_problem(&problem),
+    }
+    match live.tools(address, key, name).await {
+        Ok(true) => Finding::Good("answers and can use tools".into()),
+        Ok(false) => warning(
+            "it answers, but didn't use a tool when asked to, so Dobby may not look things up",
+            "try another model or tool parser: docs/configuration.md#the-model-server",
+        ),
         Err(problem) => from_problem(&problem),
     }
 }

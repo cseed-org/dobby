@@ -32,6 +32,7 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
             json!([{"id": "9", "name": "Club", "permissions": "326417583104"}]),
         ),
         ("/v1/models", json!({"data": [{"id": "small"}]})),
+        ("/v1/chat/completions", json!({"choices": [{"message": {"tool_calls": [{"id": "1"}]}}]})),
         (
             "/api/agent/dobby/officers",
             json!({"officers": [{"active": false, "discordId": null}, {"active": true, "discordId": "1"}]}),
@@ -102,12 +103,13 @@ async fn each_fault_is_named_with_its_fix() {
     let elsewhere = json!([{"id": "10", "name": "Other", "permissions": "8"}]);
     let no_intent = json!({"id": "42", "name": "Dobby", "flags": 0});
     let forbidden = json!({"error": {"code": "forbidden"}});
-    let cases: [(Check, &str, u16, Value, &str); 12] = [
+    let cases: [(Check, &str, u16, Value, &str); 13] = [
         (Check::Discord, "/api/v10/applications/@me", 401, json!({}), "bot token"),
         (Check::Discord, "/api/v10/applications/@me", 200, no_intent, "Message Content"),
         (Check::Discord, "/api/v10/users/@me/guilds", 200, lacking, "Send Messages"),
         (Check::Discord, "/api/v10/users/@me/guilds", 200, elsewhere, "not in its server"),
         (Check::Model, "/v1/models", 200, json!({"data": [{"id": "large"}]}), "chosen model"),
+        (Check::Model, "/v1/chat/completions", 400, json!({}), "--enable-auto-tool-choice"),
         (Check::Dashboard, "/api/agent/dobby/officers", 302, json!({}), "Cloudflare Access"),
         (
             Check::Dashboard,

@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -168,6 +167,41 @@ fn the_invite_asks_for_exactly_what_is_checked() {
 #[test]
 fn a_name_cannot_steer_the_terminal() {
     assert_eq!(readable(&"Club\u{1b}[2J\n\u{9b}".into()), "Club[2J");
+}
+
+#[tokio::test]
+async fn a_model_server_without_tools_is_told_from_a_model_that_ignores_them() {
+    let called = json!({"choices": [{"message": {"tool_calls": [{"id": "1"}]}}]});
+    let ignored = json!({"choices": [{"message": {"content": "ready", "tool_calls": []}}]});
+    for (status, body, found) in [
+        (200, called, Ok(true)),
+        (200, ignored, Ok(false)),
+        (
+            400,
+            json!({"error": {"message": "synthetic-secret"}}),
+            Err("refuses requests with tools"),
+        ),
+        (200, json!({}), Err("can't read")),
+        (503, json!({}), Err("503")),
+    ] {
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("Authorization", "Bearer synthetic-secret"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(&mock)
+            .await;
+        let live = Live::new(&Config::default()).unwrap();
+        let answer = live.tools(&format!("{}/v1", mock.uri()), &secret(), "small").await;
+        match (answer, found) {
+            (Ok(answer), Ok(found)) => assert_eq!(answer, found),
+            (Err(problem), Err(says)) => {
+                assert!(problem.what.contains(says), "{problem:?}");
+                assert!(!problem.what.contains("synthetic"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// The dashboard answers a wrong permission and an officer who can't be used with the same status.

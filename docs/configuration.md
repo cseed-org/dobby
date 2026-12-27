@@ -23,6 +23,16 @@ In the container, everything is in the `data` volume, at `/data`:
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |
 
+## The model server
+
+Dobby needs an OpenAI-compatible server that can call tools. vLLM does that only if it is started with both of these options:
+
+- `--enable-auto-tool-choice`
+- `--tool-call-parser <parser>`, with the parser for its model, such as `hermes` for Qwen2.5.
+  [vLLM's list](https://docs.vllm.ai/en/latest/features/tool_calling/) has the others.
+
+`setup` and `doctor` send one small request with a tool and say so if the server can't do it.
+
 ## Backups
 
 `docker compose run --rm dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. To put the copy
