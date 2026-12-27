@@ -1,0 +1,114 @@
+use super::*;
+
+#[test]
+fn words_and_numbers_count_only_whole() {
+    assert!(has_words("we meet robin, on friday", "robin"));
+    assert!(!has_words("robins nest", "robin") && !has_words("robin", ""));
+    assert!(has_words("robins and robin", "robin"));
+    assert!(has_numbers_of("At 6 for $200", "200 dollars, 6 pm"));
+    assert!(!has_numbers_of("For 20 dollars", "200 dollars"));
+}
+
+#[test]
+fn numbers_are_compared_whole() {
+    for (text, proof) in [
+        ("It costs 1200", "it costs 1,200"),
+        ("It costs 1,200,000", "it costs 1200000"),
+        ("Starts at 6:30", "starts at 6.30, ok?"),
+        ("Starts at 6", "it starts at 6:00."),
+        ("On 4/11", "it is on 4/11."),
+        ("At 6, 7 or 8", "8,7 no, 8, 7 or 6"),
+        ("Rooms 1, 2 and 3", "rooms 1,2,3"),
+        ("Rooms 1,2,3", "rooms 1, 2 and 3"),
+        ("At 6 or 7", "at 6/7pm"),
+        ("On 5/3", "on 5/3/2027"),
+        ("On 4/11", "on 4.11."),
+        ("On 4.11.", "on 4/11"),
+    ] {
+        assert!(has_numbers_of(text, proof), "{text} | {proof}");
+    }
+    for (text, proof) in [
+        ("It costs 200", "it costs 1,200"),
+        ("It costs 1", "it costs 1,200"),
+        ("Starts at 6", "starts at 6:30"),
+        ("Starts at 30", "starts at 6:30"),
+        ("It costs 50", "it costs 12.50"),
+        ("On 11", "on 4/11"),
+        ("It costs 12,00", "it costs 1200"),
+        ("Rooms 1 and 2", "rooms 1,2,3"),
+        ("On 5/3/2027", "on 5/3"),
+        ("On 4/11", "at 4:11"),
+        ("At 6/7", "6 or 7"),
+    ] {
+        assert!(!has_numbers_of(text, proof), "{text} | {proof}");
+    }
+}
+
+#[test]
+fn a_name_in_the_text_is_that_of_its_writer_or_was_said() {
+    let names =
+        ["Raj Patel", "Sam Lee", "Sam Fox", "Will", "The Boss", "maya"].map(Sensitive::from);
+    let everyone: Vec<&Sensitive> = names.iter().collect();
+    let sam = [&names[1]];
+    let is_wrong = |text: &str, proof: &str| names_another(text, proof, &sam, &everyone);
+    for text in [
+        "Raj books it",
+        "Raj Patel books it",
+        "raj's room",
+        "Maya books it",
+        "Sam Fox books it",
+        "Will books it",
+    ] {
+        assert!(is_wrong(text, "someone should book it"), "{text}");
+    }
+    for text in [
+        "Sam books it",
+        "Sam Lee books it",
+        "The room gets booked",
+        "Someone will book it",
+        "Rajasthan",
+    ] {
+        assert!(!is_wrong(text, "i book it"), "{text}");
+    }
+    assert!(!is_wrong("Raj Patel books it", "raj, can you book it?"));
+    assert!(is_wrong("The Boss books it", "someone should book it"));
+}
+
+#[test]
+fn an_ordinary_word_in_somebodys_name_is_not_them() {
+    let names =
+        ["Event Lead Maya", "President Sam", "Design Lead", "Don", "VP | Raj"].map(Sensitive::from);
+    let everyone: Vec<&Sensitive> = names.iter().collect();
+    let is_wrong = |text: &str, proof: &str| names_another(text, proof, &[], &everyone);
+    for (text, proof) in [
+        ("The event moves to Friday", "it moves to friday"),
+        ("Event moves to Friday", "it moves to friday"),
+        ("The president signs it", "someone signs it"),
+        ("The design is ready", "it is ready"),
+        ("Don't book the gym", "we won't book the gym"),
+        ("Don\u{2019}t book the gym", "we won't book the gym"),
+        ("Maya books it", "maya, can you?"),
+    ] {
+        assert!(!is_wrong(text, proof), "{text}");
+    }
+    for text in
+        ["Maya books it", "Event Lead Maya books it", "Raj's room", "Don books it", "Don'll do it"]
+    {
+        assert!(is_wrong(text, "someone should book it"), "{text}");
+    }
+}
+
+#[test]
+fn a_mention_is_the_name_of_whom_it_means() {
+    let names = ["Raj Patel", "Maya"].map(Sensitive::from);
+    let speakers = [
+        (&names[0], Some(UserId::new(123))),
+        (&names[1], Some(UserId::new(12))),
+        (&names[1], None),
+    ];
+    let of = |text: &str| mentioned(text, &speakers);
+    assert_eq!(of("<@123> can you book the room?"), [&names[0]]);
+    assert_eq!(of("<@!12> or <@123>?"), [&names[0], &names[1]]);
+    assert!(of("<@1234>, 123 and <#123>").is_empty());
+    assert_eq!(with_names("<@!12> or <@123> or <@5>", &speakers), "Maya or Raj Patel or <@5>");
+}

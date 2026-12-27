@@ -1,0 +1,60 @@
+//! What the notes say of what was said: names, the opposite, and what could not be proven.
+
+use super::{
+    notes::{LAWN, dms, end, filed, found, held, item, write, written},
+    world,
+};
+
+#[tokio::test]
+async fn what_could_not_be_proven_is_counted_and_never_called_nothing() {
+    let test = world().await;
+    held(&test, None, &[("Sam", LAWN)]).await;
+    end(&test).await;
+    let items = [
+        item("decision", "decided", "It is on the lawn at 6", None, 1, LAWN),
+        item("task", "decided", "Book the band", None, 1, "someone books the band"),
+        // Nobody would have seen it.
+        item("point", "decided", "The gym is closed", None, 1, "the gym is closed"),
+    ];
+    found(&test, &items);
+    write(&test).await;
+    assert_eq!(filed(&test), ["", "2 could not be proven with what was said."]);
+    let [dm] = &dms(&test)[..] else { panic!("one DM: {:?}", dms(&test)) };
+    assert!(dm.starts_with("**Your draft is ready.**") && !dm.contains("nothing"), "{dm}");
+}
+
+#[tokio::test]
+async fn somebody_who_was_asked_by_a_mention_keeps_their_task() {
+    let test = world().await;
+    // The second one to write is Raj, with the ID 102.
+    let asked = "<@102> can you book the room?";
+    held(&test, None, &[("Sam", asked), ("Raj", "sure")]).await;
+    end(&test).await;
+    let mut task = item("task", "decided", "Raj books the room", None, 1, asked);
+    task["owner"] = "Raj".into();
+    found(&test, &[task]);
+    written(&test, "", &[(1, "Raj books the room")]);
+    write(&test).await;
+    assert_eq!(filed(&test), ["", "[] task: Raj books the room, Raj"]);
+}
+
+#[tokio::test]
+async fn a_statement_that_says_the_opposite_becomes_what_was_said() {
+    let test = world().await;
+    let asked = "<@102> please don't book the gym";
+    held(&test, None, &[("Sam", "don't book the gym"), ("Raj", "ok"), ("Sam", asked)]).await;
+    end(&test).await;
+    let items = [
+        item("decision", "decided", "Book the gym", None, 1, "don't book the gym"),
+        item("task", "decided", "Raj books the gym", None, 3, asked),
+    ];
+    found(&test, &items);
+    written(&test, "", &[(1, "Book the gym"), (2, "Raj books the gym")]);
+    write(&test).await;
+    let said = [
+        "",
+        "[] decision: Sam: \"don't book the gym\"",
+        "[] task: Sam: \"Raj please don't book the gym\"",
+    ];
+    assert_eq!(filed(&test), said);
+}

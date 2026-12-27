@@ -9,6 +9,7 @@ mod about;
 mod budget;
 mod deliver;
 mod notes;
+mod proof;
 mod transcript;
 mod work;
 

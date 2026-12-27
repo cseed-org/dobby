@@ -4,6 +4,9 @@
 use super::{
     about::{Topic, choose, normal, says_nothing},
     budget,
+    proof::{
+        first_name, has_numbers_of, has_words, is_negated, mentioned, names_another, with_names,
+    },
     transcript::{CHUNK_CHARS, Piece, Transcript},
 };
 use crate::{
@@ -26,17 +29,6 @@ const MAX_NAME_CHARS: usize = 60;
 /// Of a statement with the names in front. The dashboard takes no longer one.
 const MAX_TEXT_CHARS: usize = 500;
 
-/// Not a name when it stands alone at the start of one.
-const NO_NAMES: [&str; 8] = ["the", "a", "an", "our", "my", "dr", "mr", "ms"];
-/// First names that are words too: they count only with a capital letter.
-const WORDS_TOO: [&str; 10] =
-    ["will", "may", "can", "mark", "art", "hope", "bill", "grant", "chase", "drew"];
-/// Beside all words that end in "n't".
-const NEGATIONS: [&str; 15] = [
-    "no", "not", "never", "none", "nobody", "nothing", "without", "cannot", "dont", "cant", "wont",
-    "isnt", "arent", "doesnt", "didnt",
-];
-
 const FIND: &str = "\
 You read what was said in a meeting of a student club, oldest first, and list what matters.
 kind is decision for something the group settled, proposed or left open; change for a fact that is now \
@@ -49,7 +41,7 @@ names, dates and numbers as they were written.
 about has the events and projects it belongs to, in the words used in the meeting: usually one, several only \
 if it holds for each of them, and none if that isn't clear.
 owner is who has to do a task: the name as written, or the speaker's name if they said that they do it \
-themselves. due is its date in the words used. Both are null unless someone said it.
+themselves. If someone agreed to what they were asked, cite both messages. due is its date in the words used. Both are null unless someone said it.
 Every item names its sources by number, each with an exact quote copied from it, long enough to prove it. \
 If nothing matters, return no items.";
 
@@ -194,8 +186,6 @@ struct WrittenLine {
 pub struct Notes {
     pub summary: Option<String>,
     pub sections: Vec<Section>,
-    /// What is missing, in order.
-    pub gaps: Vec<Gap>,
 }
 
 /// The decisions, changes and tasks that belong to the same events or projects, or to none.
@@ -246,13 +236,14 @@ async fn ask<T: DeserializeOwned>(
     }
 }
 
-/// What matters in one part of the meeting, and nothing that isn't proven there.
+/// What matters in one part of the meeting, and nothing that isn't proven there. Also how many decisions,
+/// changes and tasks were dropped for that.
 pub async fn find(
     app: &App,
     officer: UserId,
     transcript: &Transcript,
     chunk: Range<usize>,
-) -> Result<Vec<Item>> {
+) -> Result<(Vec<Item>, usize)> {
     let pieces = &transcript.pieces[chunk.clone()];
     // The draft is theirs alone, and it was their meeting.
     let mut sources = Sources::new(&*app.services.redactor, Audience::Person(officer))?;
@@ -263,32 +254,49 @@ pub async fn find(
         sources.add(&format!("{speaker}, {at}"), piece.text.expose())?;
     }
     let Found { items } = ask(app, &mut sources, &FOUND).await?;
-    let count = items.len();
     let speakers = transcript.speakers();
-    let items =
-        items.into_iter().filter_map(|item| check(&sources, pieces, &speakers, chunk.start, item));
-    let items: Vec<Item> = items.collect();
-    if items.len() < count {
-        tracing::info!(dropped = count - items.len(), "left out parts of a meeting without proof");
+    let (mut proven, mut dropped) = (Vec::new(), 0);
+    for item in items {
+        let kind = item.kind;
+        match check(&sources, pieces, &speakers, chunk.start, item) {
+            Some(item) => proven.push(item),
+            // Nobody misses a point: it is never shown.
+            None => dropped += usize::from(kind != Kind::Point),
+        }
     }
-    Ok(items)
+    if dropped > 0 {
+        tracing::info!(dropped, "left out parts of a meeting without proof");
+    }
+    Ok((proven, dropped))
 }
 
 fn check(
     sources: &Sources<'_>,
     pieces: &[Piece],
-    everyone: &[&Sensitive],
+    speakers: &[(&Sensitive, Option<UserId>)],
     start: usize,
     item: FoundItem,
 ) -> Option<Item> {
     let (text, cited) = sources.check(&item.text, &item.sources)?;
-    let said = |index: &usize| normal(pieces[*index].text.expose());
+    // People are often asked by a mention, which has no name in it.
+    let said = |index: &usize| {
+        let text = pieces[*index].text.expose();
+        let names = mentioned(text, speakers).into_iter().map(|name| name.expose());
+        normal(&std::iter::once(text).chain(names).collect::<Vec<_>>().join(" "))
+    };
     let proof = cited.iter().map(said).collect::<Vec<_>>().join("\n");
-    let speakers = || cited.iter().filter_map(|index| pieces[*index].speaker.as_ref());
-    let writers: Vec<_> = speakers().collect();
-    if !has_numbers_of(&text, &proof) || names_another(&text, &proof, &writers, everyone) {
+    let writers: Vec<_> =
+        cited.iter().filter_map(|index| pieces[*index].speaker.as_ref()).collect();
+    let everyone: Vec<_> = speakers.iter().map(|(name, _)| *name).collect();
+    let quotes: Vec<_> = item.sources.iter().map(|quote| quote.said().1).collect();
+    let text = if is_negated(&text) != is_negated(&quotes.join("\n")) {
+        // It may say the opposite. Their own words can't.
+        in_their_words(pieces, speakers, &item.sources)?
+    } else if has_numbers_of(&text, &proof) && !names_another(&text, &proof, &writers, &everyone) {
+        text
+    } else {
         return None;
-    }
+    };
     let is_task = item.kind == Kind::Task;
     let short = |text: Option<String>| {
         let text = one_line(&text?);
@@ -296,11 +304,11 @@ fn check(
     };
     let owner = short(item.owner).filter(|owner| {
         let owner = normal(owner);
-        let is_speaker = |name: &dobby_core::Sensitive| {
+        let is_writer = |name: &&Sensitive| {
             let name = normal(name.expose());
-            name == owner || name.split(' ').next() == Some(&owner)
+            name == owner || first_name(&name) == owner
         };
-        is_task && (has_words(&proof, &owner) || speakers().any(is_speaker))
+        is_task && (has_words(&proof, &owner) || writers.iter().any(is_writer))
     });
     let due = short(item.due).filter(|due| is_task && has_words(&proof, &normal(due)));
     // It can have been named much earlier than what is said about it.
@@ -311,6 +319,28 @@ fn check(
     let about = about.map(|name| About { called: Some(name), topic: None }).collect();
     let pieces = cited.into_iter().map(|index| start + index).collect();
     Some(Item { kind: item.kind, status: item.status, text, about, owner, due, pieces })
+}
+
+/// The quotes, each with the name of who said it.
+fn in_their_words(
+    pieces: &[Piece],
+    speakers: &[(&Sensitive, Option<UserId>)],
+    quotes: &[Quote],
+) -> Option<String> {
+    let mut said: Vec<String> = Vec::new();
+    for quote in quotes {
+        let (number, text) = quote.said();
+        let speaker = pieces.get(number.checked_sub(1)?)?.speaker.as_ref();
+        let text = format!("\"{}\"", with_names(&one_line(text), speakers));
+        let text = match speaker {
+            Some(name) => format!("{}: {text}", one_line(name.expose())),
+            None => text,
+        };
+        if !said.contains(&text) {
+            said.push(text);
+        }
+    }
+    Some(said.join(" ")).filter(|text| text.chars().count() <= MAX_TEXT_CHARS)
 }
 
 /// How a text begins that says nothing of its subject.
@@ -353,80 +383,6 @@ fn standing_alone(text: String, about: &[About]) -> String {
         names.push(name);
     }
     if names.is_empty() { text } else { format!("{}: {text}", names.join(" and ")) }
-}
-
-/// Whether the words stand there in this order, as whole words.
-pub fn has_words(text: &str, words: &str) -> bool {
-    let is_part = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    !words.is_empty()
-        && text.match_indices(words).any(|(at, _)| {
-            !is_part(text[..at].chars().next_back())
-                && !is_part(text[at + words.len()..].chars().next())
-        })
-}
-
-/// Whether the text names somebody from the meeting whom its proof doesn't name, and who didn't write it. "I"
-/// stands for the writer.
-fn names_another(text: &str, proof: &str, writers: &[&Sensitive], everyone: &[&Sensitive]) -> bool {
-    let first = |name: &str| name.split(' ').next().unwrap_or_default().to_owned();
-    let writers: Vec<String> = writers.iter().map(|name| normal(name.expose())).collect();
-    let lower = normal(text);
-    let says = |name: &str| {
-        if NO_NAMES.contains(&name) {
-            false
-        } else if WORDS_TOO.contains(&name) {
-            let capital: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
-            has_words(text, &(capital + name.get(1..).unwrap_or_default()))
-        } else {
-            has_words(&lower, name)
-        }
-    };
-    everyone.iter().any(|name| {
-        let full = normal(name.expose());
-        let short = first(&full);
-        let is_full = full != short && has_words(&lower, &full);
-        let is_known = has_words(proof, &full)
-            || has_words(proof, &short)
-            || writers.contains(&full)
-            // Two people can share a first name.
-            || !is_full && writers.iter().any(|writer| first(writer) == short);
-        (is_full || says(&short)) && !is_known
-    })
-}
-
-/// Whether each number in the text also stands in its proof: a wrong amount or date does the most harm.
-fn has_numbers_of(text: &str, proof: &str) -> bool {
-    let known = numbers(proof);
-    numbers(text).iter().all(|number| known.contains(number))
-}
-
-/// Each number whole, in one spelling: 1,200 is 1200, 6.30 is 6:30, and 6:00 is 6.
-fn numbers(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let is_digit = |index: usize| chars.get(index).is_some_and(char::is_ascii_digit);
-    let (mut found, mut number) = (Vec::new(), String::new());
-    for (index, c) in chars.iter().enumerate() {
-        let is_inside = !number.is_empty() && is_digit(index + 1);
-        let is_thousand = (index + 1..index + 4).all(is_digit) && !is_digit(index + 4);
-        match c {
-            '0'..='9' => number.push(*c),
-            ',' if is_inside && is_thousand => {}
-            ',' | '.' | ':' if is_inside => number.push(':'),
-            '/' if is_inside => number.push('/'),
-            _ => found.extend((!number.is_empty()).then(|| std::mem::take(&mut number))),
-        }
-    }
-    found.push(number);
-    found.retain(|number| !number.is_empty());
-    let short = |number: String| number.strip_suffix(":00").map(str::to_owned).unwrap_or(number);
-    found.into_iter().map(short).collect()
-}
-
-/// Whether it says that something is not so.
-fn is_negated(text: &str) -> bool {
-    let text = normal(text).replace('\u{2019}', "'");
-    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '\'');
-    words.any(|word| word.ends_with("n't") || NEGATIONS.contains(&word))
 }
 
 /// Finds the events and projects that are meant, and puts together what belongs to the same ones, in the

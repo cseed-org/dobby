@@ -141,3 +141,17 @@ async fn without_the_list_of_events_it_is_linked_to_nothing() {
     deliver(&test.app, &there, &transcript, &mut progress, soon()).await.unwrap();
     assert_eq!(filed(&test)[1], "[] decision: Robot arm starts at 6");
 }
+
+#[tokio::test]
+async fn what_a_recording_does_not_prove_is_counted_too() {
+    let test = world().await;
+    let there = on_the_dashboard(&test).await;
+    let transcript = Transcript { gaps: vec![], ..spoken(&test, &[SAID]) };
+    let wrong = |text: &str| item("decision", "decided", text, None, 1, "it starts at 6");
+    found(&test, &[wrong("It starts at 7"), wrong("It starts at 8")]);
+    let mut progress = Progress::default();
+    let done = deliver(&test.app, &there, &transcript, &mut progress, soon()).await.unwrap();
+    let url = draft(&test).note.url;
+    assert_eq!(done, Delivery::Filed { url, has_notes: true });
+    assert_eq!(filed(&test), ["", "2 could not be proven with what was said."]);
+}

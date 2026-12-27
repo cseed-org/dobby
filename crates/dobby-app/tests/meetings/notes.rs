@@ -453,7 +453,11 @@ async fn what_is_not_proven_is_left_out() {
     // No "gala" was named, nor Ada, nor Monday.
     assert_eq!(
         filed(&test),
-        ["The room gets booked.", "[mixer] task: Spring mixer: Book the room"]
+        [
+            "The room gets booked.",
+            "[mixer] task: Spring mixer: Book the room",
+            "3 more could not be proven with what was said.",
+        ]
     );
 }
 
@@ -497,7 +501,12 @@ async fn nobody_gets_a_task_that_only_the_model_gave_them() {
     found(&test, &items);
     written(&test, "", &[(1, "Someone books the room"), (2, "Maya orders the pizza")]);
     write(&test).await;
-    let left = ["", "[] task: Someone books the room", "[] task: Maya orders the pizza"];
+    let left = [
+        "",
+        "[] task: Someone books the room",
+        "[] task: Maya orders the pizza",
+        "1 more could not be proven with what was said.",
+    ];
     assert_eq!(filed(&test), left);
 }
 

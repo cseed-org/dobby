@@ -72,6 +72,8 @@ pub struct Progress {
 struct Part {
     pieces: Range<usize>,
     found: Vec<Item>,
+    /// How many more there were without proof.
+    unproven: usize,
     /// If it holds too much for one answer.
     gap: Option<Gap>,
 }
@@ -180,7 +182,9 @@ async fn write(
         let found = notes::find(app, draft.officer, &progress.transcript, part.clone()).await;
         todo.pop_front();
         match found {
-            Ok(found) => progress.read.push(Part { pieces: part, found, gap: None }),
+            Ok((found, unproven)) => {
+                progress.read.push(Part { pieces: part, found, unproven, gap: None });
+            }
             Err(error) if agent::is_cut_off(&error) => {
                 // Less text, fewer statements. What still is too much must not cost the other parts.
                 match progress.transcript.halves(&part).filter(|_| !is_half) {
@@ -190,7 +194,7 @@ async fn write(
                     }
                     None => {
                         let gap = progress.transcript.gap(&part);
-                        progress.read.push(Part { pieces: part, found: vec![], gap });
+                        progress.read.push(Part { pieces: part, found: vec![], unproven: 0, gap });
                     }
                 }
             }
@@ -217,7 +221,8 @@ async fn write(
     let mut gaps = progress.transcript.gaps.clone();
     gaps.extend(progress.read.iter().filter_map(|part| part.gap));
     gaps.sort_by_key(|gap| gap.from);
-    result(app, draft, &progress.transcript, notes, &gaps).await.map(Some)
+    let unproven = progress.read.iter().map(|part| part.unproven).sum();
+    result(app, draft, &progress.transcript, notes, &gaps, unproven).await.map(Some)
 }
 
 /// Whatever the dashboard answers, nothing is kept then. After an error, everything is.
@@ -261,6 +266,7 @@ async fn result(
     transcript: &Transcript,
     notes: Notes,
     gaps: &[Gap],
+    unproven: usize,
 ) -> Result<MeetingResult> {
     let zone = app.time_zone().await?;
     let clock = |at: Timestamp| at.to_zoned_datetime(zone.clone()).strftime("%H:%M").to_string();
@@ -281,7 +287,10 @@ async fn result(
     let left_out = left_out + items.len().saturating_sub(MeetingResult::MAX_ITEMS);
     let left_out = (left_out > 0)
         .then(|| format!("Left out to keep the notes short, the least certain first: {left_out}."));
-    let gaps = too_long.take(MeetingResult::MAX_GAPS - 1).chain(left_out);
+    let more = if items.is_empty() { "" } else { " more" };
+    let unproven =
+        (unproven > 0).then(|| format!("{unproven}{more} could not be proven with what was said."));
+    let gaps = too_long.take(MeetingResult::MAX_GAPS - 2).chain(left_out).chain(unproven);
     Ok(MeetingResult {
         starts_at: draft.starts_at,
         ends_at: draft.ends_at,

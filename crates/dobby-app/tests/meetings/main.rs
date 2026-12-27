@@ -3,6 +3,7 @@
 
 mod limits;
 mod notes;
+mod proof;
 mod recorded;
 mod unsent;
 

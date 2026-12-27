@@ -34,6 +34,7 @@
     "crates/dobby-app/src/meetings/deliver.rs": 95,
     "crates/dobby-app/src/meetings/mod.rs": 95,
     "crates/dobby-app/src/meetings/notes.rs": 95,
+    "crates/dobby-app/src/meetings/proof.rs": 95,
     "crates/dobby-app/src/meetings/transcript.rs": 95,
     "crates/dobby-app/src/meetings/work.rs": 95,
     "crates/dobby-app/src/memory/ask.rs": 95,

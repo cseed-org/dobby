@@ -156,15 +156,6 @@ fn what_belongs_to_two_events_counts_for_each() {
 }
 
 #[test]
-fn words_and_numbers_count_only_whole() {
-    assert!(has_words("we meet robin, on friday", "robin"));
-    assert!(!has_words("robins nest", "robin") && !has_words("robin", ""));
-    assert!(has_words("robins and robin", "robin"));
-    assert!(has_numbers_of("At 6 for $200", "200 dollars, 6 pm"));
-    assert!(!has_numbers_of("For 20 dollars", "200 dollars"));
-}
-
-#[test]
 fn what_nobody_named_belongs_to_what_the_meeting_is_about() {
     let topic =
         |id: &str, name: &str| Topic { target: NoteTarget::Event(id.into()), name: name.into() };
@@ -216,8 +207,8 @@ fn what_the_model_has_no_line_for_is_never_lost_in_silence() {
         assert_eq!(shown(&apply(&found, written("", vec![], lines))), all);
     }
     let left = |notes: &Notes| notes.sections.iter().map(|it| it.left_out).collect::<Vec<_>>();
-    let some = apply(&found, written("", vec![], &[(1, "At 6")]));
-    assert_eq!((shown(&some), left(&some)), ("Decided Decision: At 6".into(), vec![2]));
+    let some = apply(&found, written("", vec![], &[(1, "Meet at 6")]));
+    assert_eq!((shown(&some), left(&some)), ("Decided Decision: Meet at 6".into(), vec![2]));
 
     let mut two = found.clone();
     two.sections.push(section(vec![item(Kind::Decision, Status::Decided, "Invite alumni")]));
@@ -257,61 +248,6 @@ fn a_wording_never_turns_the_meaning_around() {
     let found = notes(vec![item(Kind::Decision, Status::Decided, "We don't book the old gym")]);
     let said = apply(&found, written("", vec![], &[(1, "Never book the old gym")]));
     assert_eq!(said.sections[0].items[0].text, "Never book the old gym");
-}
-
-#[test]
-fn numbers_are_compared_whole() {
-    for (text, proof) in [
-        ("It costs 1200", "it costs 1,200"),
-        ("It costs 1,200,000", "it costs 1200000"),
-        ("Starts at 6:30", "starts at 6.30, ok?"),
-        ("Starts at 6", "it starts at 6:00."),
-        ("On 4/11", "it is on 4/11."),
-        ("At 6, 7 or 8", "8,7 no, 8, 7 or 6"),
-    ] {
-        assert!(has_numbers_of(text, proof), "{text} | {proof}");
-    }
-    for (text, proof) in [
-        ("It costs 200", "it costs 1,200"),
-        ("It costs 1", "it costs 1,200"),
-        ("Starts at 6", "starts at 6:30"),
-        ("Starts at 30", "starts at 6:30"),
-        ("It costs 50", "it costs 12.50"),
-        ("On 11", "on 4/11"),
-        ("It costs 12,00", "it costs 1200"),
-    ] {
-        assert!(!has_numbers_of(text, proof), "{text} | {proof}");
-    }
-}
-
-#[test]
-fn a_name_in_the_text_is_that_of_its_writer_or_was_said() {
-    let names =
-        ["Raj Patel", "Sam Lee", "Sam Fox", "Will", "The Boss", "maya"].map(Sensitive::from);
-    let everyone: Vec<&Sensitive> = names.iter().collect();
-    let sam = [&names[1]];
-    let is_wrong = |text: &str, proof: &str| names_another(text, proof, &sam, &everyone);
-    for text in [
-        "Raj books it",
-        "Raj Patel books it",
-        "raj's room",
-        "Maya books it",
-        "Sam Fox books it",
-        "Will books it",
-    ] {
-        assert!(is_wrong(text, "someone should book it"), "{text}");
-    }
-    for text in [
-        "Sam books it",
-        "Sam Lee books it",
-        "The room gets booked",
-        "Someone will book it",
-        "Rajasthan",
-    ] {
-        assert!(!is_wrong(text, "i book it"), "{text}");
-    }
-    assert!(!is_wrong("Raj Patel books it", "raj, can you book it?"));
-    assert!(is_wrong("The Boss books it", "someone should book it"));
 }
 
 #[test]

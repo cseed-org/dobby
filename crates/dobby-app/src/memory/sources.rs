@@ -35,6 +35,13 @@ pub struct Quote {
     quote: String,
 }
 
+impl Quote {
+    /// The number of its source, and the words. They count only after [`Sources::check`].
+    pub fn said(&self) -> (usize, &str) {
+        (self.source, &self.quote)
+    }
+}
+
 impl<'a> Sources<'a> {
     /// `audience` can see every source, and is who will see the answer.
     pub fn new(redactor: &'a dyn Redactor, audience: Audience) -> Result<Self> {

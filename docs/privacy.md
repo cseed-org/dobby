@@ -165,7 +165,8 @@ In writing, with `/meeting start` in a channel or thread:
   club's list of events and projects isn't sent: code compares it with the words that people used. Only the name
   of the one that a statement is about can go with that statement.
 - Each statement in the notes needs an exact quote from a message of that meeting, and code checks it. The quotes and links
-  to the messages stay in Dobby's memory and aren't filed.
+  aren't in the notes, with one exception: where the model's sentence could say the opposite of its quote, the notes have
+  the quote itself, with the name of who said it.
 - **The notes go to the officer dashboard, never to the channel.** First they are a draft that only the officer who started
   the meeting sees. That officer checks it and can share it with all officers or keep it private. Dobby sends them a DM with
   the link, without anything from the notes.

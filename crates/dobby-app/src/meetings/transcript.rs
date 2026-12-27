@@ -96,10 +96,13 @@ impl Transcript {
         Some(Gap { from: pieces.first()?.at, until: Some(pieces.last()?.at) })
     }
 
-    /// Who said something, in the order in which they first did.
-    pub fn speakers(&self) -> Vec<&Sensitive> {
+    /// Who said something, with their IDs, in the order in which they first did.
+    pub fn speakers(&self) -> Vec<(&Sensitive, Option<UserId>)> {
         let mut speakers = Vec::new();
-        for speaker in self.pieces.iter().filter_map(|piece| piece.speaker.as_ref()) {
+        for piece in &self.pieces {
+            let Some(speaker) = piece.speaker.as_ref().map(|name| (name, piece.author)) else {
+                continue;
+            };
             if !speakers.contains(&speaker) {
                 speakers.push(speaker);
             }
