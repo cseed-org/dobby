@@ -43,7 +43,7 @@ async fn answerable(app: &App, thread: ChannelId) -> Result<(DmThread, String)> 
     let (Some(person), Some(at)) = (known.participant.clone(), known.last_inbound_at) else {
         return Err(refuse(ErrorKind::Conflict, "Dobby doesn't know who to answer here."));
     };
-    if app.now() > at + WINDOW {
+    if app.now() >= at + WINDOW {
         return Err(refuse(
             ErrorKind::Conflict,
             "Instagram allows answers for 24 hours after their last message, and that is over.",

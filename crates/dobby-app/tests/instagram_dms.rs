@@ -240,7 +240,7 @@ async fn a_failure_loses_nothing_and_repeats_nothing() {
     let messages =
         || vec![dm("m2", "12:02:00", "maya", "Two"), dm("m1", "12:01:00", "maya", "One")];
     // Discord fails at the second message.
-    world.poll_one("12:02:00", messages()[1..].to_vec()).await;
+    world.poll_one("12:01:00", messages()[1..].to_vec()).await;
     world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::Unavailable));
     world.poll_one("12:02:00", messages()).await;
     assert_eq!((world.shown("One"), world.shown("Two")), (1, 0));
