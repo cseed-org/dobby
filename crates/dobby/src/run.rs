@@ -69,7 +69,8 @@ async fn serve(config: &Config) -> Result<()> {
     };
     let idle = config.idle_file().map(|file| Arc::new(IdleReport::new(file)));
     let everyday = JobRunner::new(Runner::Everyday, pause)?.reporting(idle.clone());
-    let for_model = JobRunner::new(Runner::Model, pause)?.reporting(idle);
+    let for_model = JobRunner::new(Runner::Model, pause)?.reporting(idle.clone());
+    let reading = JobRunner::new(Runner::Reading, pause)?.reporting(idle);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Dobby is running");
 
     let sweeping = async {
@@ -89,10 +90,11 @@ async fn serve(config: &Config) -> Result<()> {
     };
 
     let work = async {
-        let (served, (), (), connected, ()) = tokio::join!(
+        let (served, (), (), (), connected, ()) = tokio::join!(
             server,
             everyday.run(&app, stopping.clone()),
             for_model.run(&app, stopping.clone()),
+            reading.run(&app, stopping.clone()),
             discord::run(config, &app, stopping.clone()),
             sweeping
         );

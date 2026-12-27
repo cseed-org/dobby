@@ -239,6 +239,23 @@ async fn each_idle_report_needs_a_new_look_by_both_runners() {
     }
 }
 
+#[tokio::test]
+async fn an_idle_report_waits_for_every_runner() {
+    let test = TestApp::new(&[]).await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("clock.idle");
+    let report = Some(Arc::new(IdleReport::new(file.clone())));
+    let runner = |kind| JobRunner::new(kind, Duration::ZERO).unwrap().reporting(report.clone());
+    let everyday = runner(Runner::Everyday);
+    let (model, reading) = (runner(Runner::Model), runner(Runner::Reading));
+    for runner in [&everyday, &model, &model] {
+        assert!(!runner.tick(&test.app).await.unwrap());
+        assert!(!file.exists(), "one has not looked yet");
+    }
+    assert!(!reading.tick(&test.app).await.unwrap());
+    assert!(file.exists());
+}
+
 /// Fails as often as this when it hears of a deletion, and then adds a job for the model.
 struct Rebuilding(u32);
 

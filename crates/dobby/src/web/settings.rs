@@ -16,9 +16,10 @@ use dobby_app::{
     features::{
         confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::DigestPlan,
     },
+    memory,
 };
 use dobby_core::{
-    Result,
+    ErrorKind, Result,
     access::{AccessLevel, AccessPolicy},
     ids::{ChannelId, RoleId, UserId},
 };
@@ -150,10 +151,16 @@ pub async fn save(
             return Ok(answer(StatusCode::CONFLICT, &current, text));
         }
         let outcome = match what.as_str() {
-            "memory" => memory(&site, &visitor, &current, &fields).await?,
+            "memory" => change_memory(&site, &visitor, &current, &fields).await?,
             "relay" => match chosen_channel(&current, &fields, current.relay) {
+                // Everything remembered from it would go, and only turning it off asks first.
+                Ok(Some(channel)) if current.remembered.contains(&channel) => {
+                    Outcome::Refused(REMEMBERED)
+                }
                 Ok(channel) => {
                     site.app.set_dm_relay(channel, visitor.session.user).await?;
+                    // Someone may have turned its memory on just now.
+                    memory::keep_relay_out(&site.app).await?;
                     Outcome::Saved
                 }
                 Err(text) => Outcome::Refused(text),
@@ -170,7 +177,10 @@ pub async fn save(
         };
         Ok(match outcome {
             Outcome::Saved => answer(StatusCode::OK, &Current::read(&site).await?, "Saved."),
-            Outcome::Refused(text) => answer(StatusCode::BAD_REQUEST, &current, text),
+            // Of several channels, some may be on now.
+            Outcome::Refused(text) => {
+                answer(StatusCode::BAD_REQUEST, &Current::read(&site).await?, text)
+            }
             Outcome::Ask(question) => question,
         })
     };
@@ -185,6 +195,8 @@ enum Outcome {
 
 const NOT_ONLY_OFFICERS: &str = "People who aren't officers can read that channel, or Dobby can't tell. \
      Officers' drafts and events would show there, so nothing was saved.";
+const REMEMBERED: &str = "Dobby remembers that channel, and may never remember what people outside the \
+     club write. Turn its memory off first, or choose another channel. Nothing was saved.";
 const NO_CHANNEL: &str = "Dobby can't see that channel. Nothing was saved.";
 
 fn chosen_channel(
@@ -275,7 +287,7 @@ fn policy(current: &Current, fields: &Fields) -> std::result::Result<AccessPolic
     Ok(policy)
 }
 
-async fn memory(
+async fn change_memory(
     site: &Site,
     visitor: &Visitor,
     current: &Current,
@@ -295,16 +307,24 @@ async fn memory(
         let question = pages::confirm_forget(visitor, current, &ticked, &off);
         return Ok(Outcome::Ask(page(StatusCode::OK, question)));
     }
-    let channels = site.app.services.store.channels();
-    let (by, now) = (visitor.session.user, site.app.now());
+    let by = visitor.session.user;
     if !on.is_empty() {
-        channels.remember(on, by, now).await?;
+        let Some(guild) = site.guild else {
+            return Ok(Outcome::Refused("Run dobby setup first, and choose the server there."));
+        };
+        for channel in on {
+            match memory::turn_on(&site.app, guild, channel, by).await {
+                Err(error) if error.kind() == ErrorKind::InvalidInput => {
+                    return Ok(Outcome::Refused(error.user_text()));
+                }
+                turned_on => turned_on?,
+            }
+        }
     }
-    if !off.is_empty() {
-        // The channels are off then, but someone read the database for so long that a copy of what
+    for channel in off {
+        // The channel is off then, but someone read the database for so long that a copy of what
         // was deleted may be left in its log.
-        let forgotten = channels.forget(off, Some(by), now).await;
-        forgotten.map_err(|error| {
+        memory::turn_off(&site.app, channel, by).await.map_err(|error| {
             error.told(
                 "Dobby may not have deleted everything yet. Look at Settings: if a channel is still \
                  ticked, turn it off again. Otherwise the rest goes within ten minutes.",

@@ -8,10 +8,12 @@ use dobby_app::{
     features::{
         confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::DigestPlan,
     },
+    memory,
 };
 use dobby_core::{
-    ids::{ChannelId, RoleId, UserId},
-    ports::discord::{ChannelAccess, ChannelInfo, Member, Place, RoleInfo},
+    ids::{ChannelId, GuildId, RoleId, UserId},
+    ports::discord::{ChannelInfo, Member, RoleInfo},
+    visibility::{ChannelAccess, Place},
 };
 use dobby_store::{DigestEnd, LastDigest};
 use dobby_testkit::TestApp;
@@ -36,7 +38,7 @@ struct Shown {
 
 impl Browser {
     async fn new() -> Self {
-        let test = TestApp::new(&[]).await;
+        let test = TestApp::new(&memory::features()).await;
         test.discord.edit(|state| {
             state.channels = [(7, "general"), (8, "<b>board</b>")]
                 .map(|(id, name)| ChannelInfo {
@@ -65,6 +67,7 @@ impl Browser {
         });
         let dashboard = Dashboard::new();
         let mut config = Config::default();
+        config.discord.guild_id = Some(GuildId::new(9));
         config.site.url = Some(format!("{ORIGIN}/"));
         config.dashboard.url = Some(DASHBOARD.into());
         config.dashboard.sign_in_key = Some(dashboard.public_key());
@@ -291,7 +294,7 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
         ("approvals", vec![("channel", "8")]),
         ("digest", vec![("channel", "8"), ("day", "Friday"), ("time", "16:30")]),
         ("time-zone", vec![("zone", "Europe/Vienna")]),
-        ("memory", vec![("channel", "7")]),
+        ("memory", vec![("channel", "8")]),
     ] {
         let saved = browser.save(what, &fields).await;
         assert!(saved.text.contains("Saved."), "{what}: {}", saved.text);
@@ -303,10 +306,10 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     let policy = settings.get(&ACCESS_POLICY).await.unwrap().unwrap();
     assert!(policy.officer.is_empty() && policy.leadership.contains(&RoleId::new(50)));
     assert_eq!(DigestPlan::read(store).await.unwrap().unwrap().channel, ChannelId::new(8));
-    assert!(store.channels().remembered().await.unwrap().contains_key(&GENERAL));
+    assert!(store.channels().remembered().await.unwrap().contains_key(&ChannelId::new(8)));
 
     let log = browser.get("/audit").await.text;
-    assert!(log.contains("Sam") && log.contains("memory.on channel:7"), "{log}");
+    assert!(log.contains("Sam") && log.contains("memory.on channel:8"), "{log}");
     let saved = browser.save("relay", &[("channel", "")]).await;
     assert!(saved.text.contains("Saved."));
     assert_eq!(browser.test.app.dm_relay().await.unwrap(), None);
@@ -405,4 +408,25 @@ async fn a_channel_that_others_than_officers_read_is_refused_for_what_only_offic
         assert_eq!(browser.save(what, &[("channel", "")]).await.status, StatusCode::OK);
         assert_eq!(store.settings().get(setting).await.unwrap(), None);
     }
+}
+
+#[tokio::test]
+async fn what_outsiders_write_on_instagram_is_never_remembered() {
+    let mut browser = Browser::new().await;
+    browser.sign_in(true).await;
+    let app = Arc::clone(&browser.test.app);
+    let remembered = async || app.services.store.channels().remembered().await.unwrap();
+    assert_eq!(browser.save("relay", &[("channel", "7")]).await.status, StatusCode::OK);
+    let refused = browser.save("memory", &[("channel", "7")]).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.text.contains("so I never remember it"), "{}", refused.text);
+    assert!(remembered().await.is_empty());
+
+    // The other way round: nothing is deleted without asking.
+    assert_eq!(browser.save("memory", &[("channel", "8")]).await.status, StatusCode::OK);
+    let refused = browser.save("relay", &[("channel", "8")]).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.text.contains("Turn its memory off first"), "{}", refused.text);
+    assert_eq!(app.dm_relay().await.unwrap(), Some(GENERAL));
+    assert!(remembered().await.contains_key(&ChannelId::new(8)));
 }

@@ -20,7 +20,7 @@ use axum::{
     routing::{get, post},
 };
 use dobby_app::App;
-use dobby_core::{Error, ErrorKind, Result};
+use dobby_core::{Error, ErrorKind, Result, ids::GuildId};
 use dobby_store::Session;
 use forms::Fields;
 use maud::Markup;
@@ -38,6 +38,8 @@ pub struct Site {
     /// Of the dashboard, where people sign in.
     dashboard: String,
     checker: Checker,
+    /// The club's server.
+    guild: Option<GuildId>,
 }
 
 type Shared = State<Arc<Site>>;
@@ -64,6 +66,7 @@ impl Site {
                 origin: origin(site).ok_or(wrong("reading site.url"))?,
                 key: Checker::parse_key(key).ok_or(wrong("reading dashboard.sign_in_key"))?,
             },
+            guild: config.discord.guild_id,
         }))
     }
 
