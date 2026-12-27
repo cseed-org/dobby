@@ -7,7 +7,13 @@ use dobby_core::{
 };
 use dobby_store::{MessageChange, PendingChange};
 use jiff::{SignedDuration, Timestamp};
-use std::{sync::Arc, time::Duration};
+use std::{
+    future::poll_fn,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+    task::Poll,
+    time::Duration,
+};
 use tokio::{sync::Mutex, task::JoinHandle, time::Instant};
 
 /// For one listener and event, and for reading one message again. Later events wait meanwhile.
@@ -39,9 +45,13 @@ impl App {
             let handled = self.hear(&event).await;
             match listed {
                 Ok(changes) if handled => self.finish(&changes).await,
-                Ok(_) if event != DiscordEvent::Reconnected => {}
                 _ if handled => {}
-                _ => *compare_at = Some(self.now() + COMPARE_AGAIN),
+                // The list brings it again.
+                Ok(changes) if !changes.is_empty() => {}
+                // Repeated failures don't put it off.
+                _ => {
+                    compare_at.get_or_insert(self.now() + COMPARE_AGAIN);
+                }
             }
         }
         let DiscordEvent::Posted(message) = event else { return None };
@@ -135,7 +145,16 @@ impl App {
     }
 
     async fn tell(&self, listener: &dyn EventListener, event: &DiscordEvent) -> Result<()> {
-        tokio::time::timeout(TIME_LIMIT, listener.hear(self, event))
+        let mut hearing = listener.hear(self, event);
+        // A panic counts as a failure of this listener alone. It must not end the connection or the
+        // job runner, which wait for it.
+        let hearing = poll_fn(|context| {
+            let poll = AssertUnwindSafe(|| hearing.as_mut().poll(context));
+            catch_unwind(poll).unwrap_or_else(|_| {
+                Poll::Ready(Err(Error::internal("handling a Discord event: it broke")))
+            })
+        });
+        tokio::time::timeout(TIME_LIMIT, hearing)
             .await
             .unwrap_or_else(|_| Err(Error::internal("handling a Discord event: too slow")))
     }

@@ -124,12 +124,16 @@ async fn what_is_gone_is_none_and_what_fails_is_an_error() {
     answer(&server, "GET", "guilds/9/members/2", 500, refusal(0)).await;
     answer(&server, "GET", "channels/7/messages/3", 404, refusal(10_008)).await;
     answer(&server, "GET", "channels/7/messages/4", 403, refusal(50_001)).await;
+    // The whole channel is gone.
+    answer(&server, "GET", "channels/8/messages/3", 404, refusal(10_003)).await;
     let rest = rest(&server).await;
     let at = |id| MessageRef { channel: CHANNEL, message: MessageId::new(id) };
     assert_eq!(rest.member(PERSON).await.unwrap(), None);
     let error = rest.member(UserId::new(2)).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Unavailable);
     assert_eq!(rest.message(at(3)).await.unwrap(), None);
+    let elsewhere = MessageRef { channel: ChannelId::new(8), message: MessageId::new(3) };
+    assert_eq!(rest.message(elsewhere).await.unwrap(), None);
     assert_eq!(rest.message(at(4)).await.unwrap_err().kind(), ErrorKind::NotAllowed);
     assert!(rest.member(UserId::new(0)).await.is_err(), "Discord has no such ID");
 }
