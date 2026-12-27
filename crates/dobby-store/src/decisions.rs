@@ -75,9 +75,9 @@ pub struct Decision {
 #[derive(Clone, Copy)]
 pub struct Decisions<'a>(pub(crate) &'a Store);
 
-// A successor that is hidden now does not count: whether it exists must not show either.
+// The view leaves out one whose successor can't be read, so it never looks current by mistake.
 const COLUMNS: &str = "d.id, d.channel_id, d.parent_id, d.subject, d.value, d.status, d.decided_at,
-    EXISTS (SELECT 1 FROM readable_decisions AS n WHERE n.id = d.superseded_by),
+    d.superseded_by IS NOT NULL,
     (SELECT group_concat(message_id) FROM decision_sources WHERE decision_id = d.id)";
 
 fn decision(row: &Row<'_>) -> rusqlite::Result<Decision> {
@@ -199,6 +199,20 @@ impl Decisions<'_> {
             })
             .await
     }
+}
+
+/// Whether a later decision replaced what exactly these messages said. If one more message says it, it
+/// was said again.
+pub(crate) fn was_replaced(db: &Connection, sources: &[Source]) -> rusqlite::Result<bool> {
+    let mut find = db.prepare_cached(
+        "SELECT 1 FROM replaced_sources WHERE message_id = ?1 AND content_hash = ?2",
+    )?;
+    for (message, hash, _) in sources {
+        if !find.exists(params![to_db(message.get()), hash])? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Of a topic, in its channel.

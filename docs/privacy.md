@@ -24,6 +24,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Messages in remembered channels | 90 days. Never in a backup |
 | Which messages, channels and threads were deleted | Only their IDs and when, so that nothing late brings them back and a restored summary can be checked. For the whole server |
 | Summaries and decisions made from them | Until removed. After 90 days they point to their messages only by ID and a fingerprint (hash), without quotes |
+| Which messages held a decision that a later one replaced | Only their IDs and fingerprints, so that an outdated decision doesn't come back. Until their channel is turned off or deleted |
 | Tasks, reminders and requests, with their receipts | Until removed |
 | The calendar email you give with `/email` | Until you remove it |
 | An action that waits for approval, with its exact content, such as a post's text or an event's guests | **To fill in** (confirmations stage) |

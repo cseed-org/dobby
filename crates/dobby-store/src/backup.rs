@@ -23,6 +23,7 @@ const COPIED: &[&str] = &[
     "memory_channels",
     "message_changes",
     "pending_actions",
+    "replaced_sources",
     "settings",
     "task_sources",
     "tasks",

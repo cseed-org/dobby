@@ -136,5 +136,7 @@ pub(super) fn forget_channel(
         params![id, with_meetings],
     )?;
     db.execute("DELETE FROM topics WHERE channel_id = ?1 OR parent_id = ?1", [id])?;
+    // Last, because removing a decision adds to it.
+    db.execute("DELETE FROM replaced_sources WHERE channel_id = ?1 OR parent_id = ?1", [id])?;
     Ok(db.execute("DELETE FROM memory_channels WHERE channel_id = ?1", [id])? == 1)
 }

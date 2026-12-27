@@ -63,7 +63,7 @@ impl Topics<'_> {
     /// Stores what the model made of `read`: all messages it was given, as they were then. With no
     /// topics, notes that there was nothing worth keeping in them.
     ///
-    /// Returns the new decisions, or `None` and stores nothing if a message was edited, deleted or
+    /// Returns the new decisions, without those that a later one had replaced before, or `None` and stores nothing if a message was edited, deleted or
     /// summarized meanwhile, or the channel was turned off. Then what is left is summarized again.
     pub async fn add(
         self,
@@ -96,6 +96,9 @@ impl Topics<'_> {
                     }
                     for decision in &topic.decisions {
                         let sources = read.sources(&decision.sources)?;
+                        if decisions::was_replaced(db, &sources).context(ADDING)? {
+                            continue;
+                        }
                         let new = decisions::insert(db, id, decision, &sources).context(ADDING)?;
                         decisions.push(new);
                     }

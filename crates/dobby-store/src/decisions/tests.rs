@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
-    Fingerprint, NewClaim, NewTopic, Quiet,
+    Fingerprint, MessageChange, NewClaim, NewTopic, Quiet,
     testing::{at, posted, seeing, with_messages},
 };
+use dobby_core::{ids::UserId, ports::discord::MessageRef};
 
 /// A decision that rests on one message.
 async fn decide(store: &Store, channel: u64, message: u64, value: &str) -> DecisionId {
@@ -35,7 +36,7 @@ async fn world() -> (Store, tempfile::TempDir, [DecisionId; 3]) {
 }
 
 #[tokio::test]
-async fn a_later_decision_closes_an_earlier_one_until_it_is_deleted() {
+async fn a_replaced_decision_never_looks_current_again() {
     let (store, _folder, [friday, monday, sunday]) = world().await;
     let decisions = store.decisions();
     // Whichever way round, the later one counts.
@@ -51,9 +52,14 @@ async fn a_later_decision_closes_an_earlier_one_until_it_is_deleted() {
     let open = decisions.open_in(ChannelId::new(2), 9).await.unwrap();
     assert_eq!(open.iter().map(|one| one.id).collect::<Vec<_>>(), [monday]);
 
-    let gone = vec![MessageId::new(6)];
-    store.messages().delete(ChannelId::new(2), gone, at(10)).await.unwrap();
-    assert_eq!(shown().await, [("Friday".to_owned(), false)]);
+    // Not while the later one's message is being deleted, and not afterwards.
+    let (channel, message) = (ChannelId::new(2), MessageId::new(6));
+    let gone = MessageChange::Deleted(MessageRef { channel, message });
+    let pending = store.changes().begin(vec![gone], at(10)).await.unwrap();
+    assert!(shown().await.is_empty());
+    store.messages().delete(channel, vec![message], at(10)).await.unwrap();
+    store.changes().done(&pending).await.unwrap();
+    assert!(shown().await.is_empty());
 }
 
 #[tokio::test]
@@ -80,4 +86,43 @@ fn a_status_is_named_only_when_it_is_not_settled() {
     use DecisionStatus::{Decided, Proposed, Unclear};
     let notes = [Decided, Proposed, Unclear].map(DecisionStatus::note);
     assert_eq!(notes, ["", " (proposed)", " (unclear)"]);
+}
+
+#[tokio::test]
+async fn an_outdated_decision_comes_back_only_from_another_message() {
+    let messages = [5, 6, 8, 9].map(|id| posted(id, 2, "a")).to_vec();
+    let (store, _folder) = with_messages(messages).await;
+    let channel = ChannelId::new(2);
+    let friday = decide(&store, 2, 5, "Friday").await;
+    let monday = decide(&store, 2, 6, "Monday").await;
+    store.decisions().same_matter(friday, monday).await.unwrap();
+    store.messages().delete(channel, vec![MessageId::new(6)], at(10)).await.unwrap();
+
+    // Its topic is built again, as after an edit of another message in it.
+    let remove = "DELETE FROM topics";
+    store.write("removing", |db| db.execute(remove, [])).await.unwrap();
+    let quiet = Quiet { channel, enabled_at: 0 };
+    let add = async |ids: &[u64]| {
+        let ids: Vec<_> = ids.iter().map(|id| MessageId::new(*id)).collect();
+        let decision = NewDecision {
+            subject: "Mixer date".into(),
+            value: "Friday".into(),
+            status: DecisionStatus::Decided,
+            sources: ids.clone(),
+        };
+        let claims = vec![NewClaim { text: "Friday".into(), sources: ids.clone() }];
+        let topic = NewTopic { title: "Mixer".into(), claims, decisions: vec![decision] };
+        let read = ids.iter().map(|id| (*id, Fingerprint::of(*id, "a"))).collect();
+        store.topics().add(quiet, read, vec![topic], at(11)).await.unwrap().unwrap().len()
+    };
+    assert_eq!(add(&[5]).await, 0, "not from its own old message");
+    store.write("removing", |db| db.execute(remove, [])).await.unwrap();
+    assert_eq!(add(&[5, 8]).await, 1, "a later message says it again");
+    assert_eq!(add(&[9]).await, 1);
+
+    // Forgetting the channel leaves no trace of it.
+    store.messages().turn_off(channel, UserId::new(1), at(12)).await.unwrap();
+    let left = "SELECT count(*) FROM replaced_sources";
+    let left = store.read("counting", |db| db.query_row(left, [], |row| row.get::<_, i64>(0)));
+    assert_eq!(left.await.unwrap(), 0);
 }
