@@ -144,6 +144,20 @@ fn only_an_approved_action_changes_the_dashboard() {
     assert_eq!(makers, 1, "the approval is made somewhere else now");
 }
 
+/// The one change without a card makes drafts, which only the officer sees whose meeting it was.
+#[test]
+fn only_meetings_file_without_an_approval() {
+    let make = ["Filing", "::new("].concat();
+    for (name, text) in sources() {
+        let is_test = name.contains("/tests/")
+            || name.ends_with("/tests.rs")
+            || name.starts_with("crates/dobby-testkit/");
+        let is_allowed = name.starts_with("crates/dobby-app/src/meetings/")
+            || name == "crates/dobby-core/src/ports/dashboard/notes.rs";
+        assert!(is_test || is_allowed || !text.contains(&make), "{name} files notes");
+    }
+}
+
 /// What the coverage job leaves out; the test below compares it with the workflow.
 const NOT_MEASURED: &str = r"dobby-testkit|/tests/|/tests\.rs$|/testing\.rs$";
 

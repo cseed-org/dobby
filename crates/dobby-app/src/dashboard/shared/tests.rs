@@ -1,5 +1,4 @@
 use super::*;
-use dobby_core::ports::dashboard::NoteTarget;
 use dobby_testkit::fakes::{FakeClock, FakeDashboard};
 
 const SAM: UserId = UserId::new(1);
@@ -132,16 +131,10 @@ async fn a_failure_is_not_kept() {
 }
 
 #[tokio::test]
-async fn programs_are_kept_and_notes_go_through() {
+async fn programs_are_kept() {
     let setup = setup();
     for _ in 0..2 {
         assert_eq!(setup.shared.programs(Reader::Officer(SAM)).await.unwrap(), []);
     }
     assert_eq!(setup.reads(), 1);
-    let note = NewNote { target: NoteTarget::Event("e1".into()), body: "Synthetic".into() };
-    let by = Approved::new(SAM, "synthetic-1");
-    setup.shared.add_note(by, &note).await.unwrap();
-    assert_eq!(setup.fake.edit(|state| state.notes.clone()), [note]);
-    setup.shared.programs(Reader::Officer(SAM)).await.unwrap();
-    assert_eq!(setup.reads(), 2);
 }

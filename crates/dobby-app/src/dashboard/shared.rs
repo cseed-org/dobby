@@ -7,9 +7,10 @@ use dobby_core::{
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
-        Approved, BotStatus, Changes, Dashboard, Design, Event, EventChange, EventQuery, Meeting,
-        MeetingChange, NewDesign, NewMeeting, NewNote, NewPurchase, Officer, Program, Project,
-        ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision, Told,
+        Approved, BotStatus, Changes, Dashboard, Design, Event, EventChange, EventQuery, Filing,
+        Meeting, MeetingChange, MeetingResult, NewDesign, NewMeeting, NewMeetingNote, NewPurchase,
+        NoteAnswer, NoteState, Officer, Program, Project, ProjectChange, Purchase, Reader, Receipt,
+        RequestOptions, Revision, Told,
     },
 };
 use jiff::{SignedDuration, Timestamp, civil::Date};
@@ -196,8 +197,31 @@ impl Dashboard for Shared {
         self.written(self.inner.change_project(by, id, seen, change)).await
     }
 
-    async fn add_note(&self, by: Approved<'_>, note: &NewNote) -> Result<()> {
-        self.written(self.inner.add_note(by, note)).await
+    async fn meeting_note(&self, officer: UserId, id: &str) -> Result<NoteAnswer> {
+        self.inner.meeting_note(officer, id).await
+    }
+
+    // Drafts change nothing that is kept here.
+    async fn new_meeting_note(&self, by: Filing<'_>, new: &NewMeetingNote) -> Result<NoteAnswer> {
+        self.inner.new_meeting_note(by, new).await
+    }
+
+    async fn set_note_state(
+        &self,
+        by: Filing<'_>,
+        id: &str,
+        state: &NoteState,
+    ) -> Result<NoteAnswer> {
+        self.inner.set_note_state(by, id, state).await
+    }
+
+    async fn file_meeting_result(
+        &self,
+        by: Filing<'_>,
+        id: &str,
+        result: &MeetingResult,
+    ) -> Result<NoteAnswer> {
+        self.inner.file_meeting_result(by, id, result).await
     }
 
     async fn create_meeting(&self, by: Approved<'_>, meeting: &NewMeeting) -> Result<Meeting> {

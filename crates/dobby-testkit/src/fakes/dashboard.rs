@@ -6,10 +6,12 @@ use dobby_core::{
     ids::UserId,
     ports::dashboard::{
         Approved, BotAnswer, BotStatus, Changes, Dashboard, Design, DesignNeeds, DesignStage,
-        DesignState, Event, EventChange, EventQuery, EventStatus, EventTime, Field, Meeting,
-        MeetingChange, MeetingKind, Moment, NewDesign, NewMeeting, NewNote, NewPurchase,
-        NoteTarget, Officer, Program, Project, ProjectChange, Purchase, PurchaseNeeds,
-        PurchaseStatus, Reader, Receipt, Ref, RequestOptions, Revision, Rsvps, Told,
+        DesignState, Event, EventChange, EventQuery, EventStatus, EventTime, Field, Filing,
+        Meeting, MeetingChange, MeetingKind, MeetingNote, MeetingResult, Moment, NewDesign,
+        NewMeeting, NewMeetingNote, NewPurchase, NoteAnswer, NoteDraft, NoteEnd, NoteItem,
+        NoteKind, NoteState, NoteStatus, Officer, Program, Project, ProjectChange, Purchase,
+        PurchaseNeeds, PurchaseStatus, Reader, Receipt, Recording, Ref, RequestOptions, Revision,
+        Rsvps, Told,
     },
 };
 use jiff::civil::Date;
@@ -36,7 +38,14 @@ pub struct DashboardState {
     pub projects: Vec<Project>,
     pub meetings: Vec<Meeting>,
     pub options: Option<RequestOptions>,
-    pub notes: Vec<NewNote>,
+    /// Under Meeting Notes. A test changes them as officers do there, and takes one out to delete it.
+    pub meeting_notes: Vec<NoteHere>,
+    /// Makes every call for them fail: `NotBuilt` for a dashboard from before them.
+    pub meeting_notes_fail: Option<ErrorKind>,
+    /// Takes the next result, but its answer gets lost.
+    pub lose_next_answer: bool,
+    /// What Dobby said of how far it is, each time.
+    pub note_states: Vec<Recording>,
     /// Whose it is, and the request.
     pub purchases: Vec<(UserId, Purchase)>,
     pub designs: Vec<(UserId, Design)>,
@@ -57,6 +66,16 @@ pub struct DashboardState {
     /// Each write's officer and key, what it was, and the ID of its result.
     pub keys: BTreeMap<(UserId, String), (String, String)>,
     revisions: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct NoteHere {
+    pub officer: UserId,
+    pub note: MeetingNote,
+    /// What Dobby filed last.
+    pub result: Option<MeetingResult>,
+    /// What Dobby last said of how far it is, if it failed.
+    pub reason: Option<&'static str>,
 }
 
 fn refuse(kind: ErrorKind) -> Error {
@@ -98,6 +117,28 @@ impl DashboardState {
         self.keys.insert((by.officer(), by.key().to_owned()), (what, id.to_owned()));
     }
 
+    fn check_notes(&self, officer: UserId) -> Result<()> {
+        self.meeting_notes_fail.map_or_else(|| self.check(officer), |kind| Err(refuse(kind)))
+    }
+
+    fn own_note(&mut self, officer: UserId, id: &str) -> Option<&mut NoteHere> {
+        self.meeting_notes.iter_mut().find(|it| it.officer == officer && it.note.id == id)
+    }
+
+    fn note(&mut self, officer: UserId, id: &str) -> NoteAnswer {
+        match self.own_note(officer, id) {
+            Some(here) => NoteAnswer::Now(Box::new(here.note.clone())),
+            None => NoteAnswer::Over(NoteEnd::Gone),
+        }
+    }
+
+    /// Unknown and inactive officers are left out.
+    fn active(&self, ids: &[String]) -> Vec<Ref> {
+        let officers = self.officers.iter().filter(|officer| officer.active);
+        let wanted = officers.filter(|officer| ids.contains(&officer.id));
+        wanted.map(|it| Ref { id: it.id.clone(), name: it.name.clone() }).collect()
+    }
+
     fn next(&mut self) -> Revision {
         self.revisions += 1;
         let minute = self.revisions;
@@ -130,6 +171,29 @@ fn found<'a, T>(
 ) -> Result<&'a mut T> {
     let item = list.iter_mut().find(|item| is_it(item)).ok_or(refuse(ErrorKind::NotFound))?;
     if revision(item) == seen { Ok(item) } else { Err(refuse(ErrorKind::Conflict)) }
+}
+
+/// As the dashboard checks it.
+fn is_right(result: &MeetingResult) -> bool {
+    let fits = |text: &str, most: usize| (1..=most).contains(&text.chars().count());
+    let is_plain =
+        |text: &str| !text.contains(['\n', '*', '_', '`', '[', ']']) && !text.contains("://");
+    let item = |item: &NoteItem| {
+        fits(&item.text, NoteItem::MAX_TEXT)
+            && is_plain(&item.text)
+            && [&item.owner, &item.due]
+                .into_iter()
+                .flatten()
+                .all(|it| fits(it, NoteItem::MAX_DETAIL))
+            && item.event_ids.len() <= NoteItem::MAX_LINKS
+            && item.project_ids.len() <= NoteItem::MAX_LINKS
+    };
+    result.summary.chars().count() <= 4000
+        && result.attendee_ids.len() <= MeetingResult::MAX_ATTENDEES
+        && result.gaps.len() <= MeetingResult::MAX_GAPS
+        && result.gaps.iter().all(|gap| fits(gap, MeetingResult::MAX_GAP))
+        && result.items.len() <= MeetingResult::MAX_ITEMS
+        && result.items.iter().all(item)
 }
 
 impl FakeDashboard {
@@ -369,23 +433,119 @@ impl Dashboard for FakeDashboard {
         })
     }
 
-    async fn add_note(&self, by: Approved<'_>, note: &NewNote) -> Result<()> {
+    async fn meeting_note(&self, officer: UserId, id: &str) -> Result<NoteAnswer> {
         self.0.call(|state| {
-            let what = what("note", "", note);
-            if state.repeated(&by, &what)?.is_none() {
-                let is_there = match &note.target {
-                    NoteTarget::Event(id) => state.events.iter().any(|event| event.id == *id),
-                    NoteTarget::Project(id) => {
-                        state.projects.iter().any(|project| project.id == *id)
-                    }
-                };
-                if !is_there {
-                    return Err(refuse(ErrorKind::NotFound));
-                }
-                state.notes.push(note.clone());
-                state.save(&by, what, "");
+            state.check_notes(officer)?;
+            Ok(state.note(officer, id))
+        })
+    }
+
+    async fn new_meeting_note(&self, by: Filing<'_>, new: &NewMeetingNote) -> Result<NoteAnswer> {
+        self.0.call(|state| {
+            state.check_notes(by.officer())?;
+            let ids = &new.attendee_ids;
+            let is_right = (1..=200).contains(&new.title.chars().count())
+                && !new.title.contains('\n')
+                && ids.len() <= MeetingResult::MAX_ATTENDEES
+                && matches!(new.recording, Recording::Recording | Recording::Processing);
+            if !is_right {
+                return Err(refuse(ErrorKind::InvalidInput));
             }
-            Ok(())
+            let (key, what) = (Approved::new(by.officer(), by.key()), what("new notes", "", new));
+            if let Some(id) = state.repeated(&key, &what)? {
+                return Ok(state.note(by.officer(), &id));
+            }
+            let id = state.next_id("notes");
+            let event = state.events.iter().find(|event| Some(&event.id) == new.event_id.as_ref());
+            let draft = NoteDraft {
+                title: new.title.as_str().into(),
+                kind: NoteKind::Discord,
+                starts_at: Some(new.starts_at),
+                ends_at: new.ends_at,
+                event: event.map(|event| Ref { id: event.id.clone(), name: event.name.clone() }),
+                attendees: state.active(ids),
+                restricted: new.restricted,
+                text_edited: false,
+            };
+            let note = MeetingNote {
+                id: id.clone(),
+                status: NoteStatus::Draft,
+                recording: Some(new.recording),
+                url: format!("https://dashboard.example.org/meeting-notes?id={id}"),
+                draft: Some(draft),
+            };
+            let (officer, result, reason) = (by.officer(), None, None);
+            state.meeting_notes.push(NoteHere { officer, note, result, reason });
+            state.save(&key, what, &id);
+            Ok(state.note(officer, &id))
+        })
+    }
+
+    async fn set_note_state(
+        &self,
+        by: Filing<'_>,
+        id: &str,
+        new: &NoteState,
+    ) -> Result<NoteAnswer> {
+        self.0.call(|state| {
+            state.check_notes(by.officer())?;
+            let fits = (new.recording == Recording::Failed) == new.reason.is_some();
+            if !fits || new.recording == Recording::Done {
+                return Err(refuse(ErrorKind::InvalidInput));
+            }
+            let (key, what) = (Approved::new(by.officer(), by.key()), what("notes state", id, new));
+            if state.repeated(&key, &what)?.is_none()
+                && let Some(here) = state.own_note(by.officer(), id)
+            {
+                if here.note.recording == Some(Recording::Done) {
+                    return Ok(NoteAnswer::Over(NoteEnd::Done));
+                }
+                here.note.recording = Some(new.recording);
+                here.reason = new.reason;
+                state.note_states.push(new.recording);
+                state.save(&key, what, id);
+            }
+            Ok(state.note(by.officer(), id))
+        })
+    }
+
+    async fn file_meeting_result(
+        &self,
+        by: Filing<'_>,
+        id: &str,
+        result: &MeetingResult,
+    ) -> Result<NoteAnswer> {
+        self.0.call(|state| {
+            state.check_notes(by.officer())?;
+            if !is_right(result) {
+                return Err(refuse(ErrorKind::InvalidInput));
+            }
+            let (key, what) = (Approved::new(by.officer(), by.key()), what("notes", id, result));
+            if state.repeated(&key, &what)?.is_none() {
+                let added = state.active(&result.attendee_ids);
+                let Some(here) = state.own_note(by.officer(), id) else {
+                    return Ok(NoteAnswer::Over(NoteEnd::Gone));
+                };
+                let Some(draft) = &mut here.note.draft else {
+                    return Ok(NoteAnswer::Over(NoteEnd::NotDraft));
+                };
+                // The first one is taken whatever the officer wrote.
+                if draft.text_edited && here.result.is_some() {
+                    return Ok(NoteAnswer::Over(NoteEnd::Edited));
+                }
+                draft.starts_at = result.starts_at.or(draft.starts_at);
+                draft.ends_at = result.ends_at.or(draft.ends_at);
+                let is_new = |one: &Ref| draft.attendees.iter().all(|known| known.id != one.id);
+                let added: Vec<_> = added.into_iter().filter(is_new).collect();
+                draft.attendees.extend(added);
+                here.note.recording = Some(Recording::Done);
+                here.result = Some(result.clone());
+                state.save(&key, what, id);
+            }
+            if std::mem::take(&mut state.lose_next_answer) {
+                return Err(refuse(ErrorKind::Timeout));
+            }
+            Ok(state.note(by.officer(), id))
         })
     }
 

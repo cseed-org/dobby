@@ -146,13 +146,6 @@ pub enum NoteTarget {
     Project(String),
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NewNote {
-    pub target: NoteTarget,
-    /// Markdown, at most 1,500 characters. The dashboard adds the heading "Discussed Dec 26".
-    pub body: String,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PurchaseType {
@@ -242,7 +235,6 @@ hidden!(
     Invitee,
     NewMeeting,
     MeetingChange,
-    NewNote,
     NewPurchase,
     NewDesign,
     Receipt

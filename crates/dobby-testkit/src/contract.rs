@@ -11,9 +11,11 @@ use dobby_core::{
         Connectors, Dashboard, Discord, Model, Transcriber,
         connectors::{ConnectionStatus, ConnectorCall, Service},
         dashboard::{
-            Approved, BotStatus, Check, DesignStage, DesignType, EventChange, EventQuery,
-            EventTime, Field, Invitee, MeetingChange, Moment, NewDesign, NewMeeting, NewPurchase,
-            ProjectChange, PurchaseStatus, PurchaseType, Reader, Receipt, Told, Urgency,
+            Approved, BotStatus, Certainty, Check, DesignStage, DesignType, EventChange,
+            EventQuery, EventTime, Field, Filing, Invitee, MeetingChange, MeetingResult, Moment,
+            NewDesign, NewMeeting, NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteItem,
+            NoteItemKind, NoteKind, NoteState, NoteStatus, ProjectChange, PurchaseStatus,
+            PurchaseType, Reader, Receipt, Recording, Told, Urgency,
         },
         discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage, ThreadInfo},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
@@ -53,6 +55,8 @@ pub async fn discord(port: &dyn Discord, channel: ChannelId, closed: UserId, str
     assert!(port.visible_channels(stranger, &place).await.unwrap().is_empty());
     assert!(port.visible_channels(closed, &[]).await.unwrap().is_empty());
     assert!(!port.seen_only_by(ChannelId::new(1), &[].into()).await.unwrap(), "no such channel");
+    assert!(!port.roles_can_read(ChannelId::new(1), &[].into()).await.unwrap(), "no such channel");
+    assert!(!port.roles_can_read(channel, &[].into()).await.unwrap(), "no role");
 
     assert!(port.can_write(channel).await.unwrap(), "it just did");
     assert!(!port.can_write(ChannelId::new(1)).await.unwrap(), "no such channel");
@@ -237,6 +241,78 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     for refused in refusals {
         assert_eq!(refused.kind(), ErrorKind::NotAllowed);
     }
+}
+
+/// Meeting notes, which the simulated dashboard doesn't have yet. `there` as for [`dashboard`].
+pub async fn meeting_notes(port: &dyn Dashboard, there: &OnDashboard) {
+    let officer = there.officer;
+    let by = |key| Filing::new(officer, key);
+    let now = |answer: NoteAnswer| match answer {
+        NoteAnswer::Now(note) => *note,
+        NoteAnswer::Over(end) => panic!("it ended: {end:?}"),
+    };
+    let new = NewMeetingNote {
+        title: "Synthetic weekly".into(),
+        starts_at: "2026-12-26T19:00:00Z".parse().unwrap(),
+        ends_at: None,
+        recording: Recording::Processing,
+        restricted: false,
+        attendee_ids: vec!["no-such-officer".into()],
+        event_id: Some("no-such-event".into()),
+    };
+    let made = now(port.new_meeting_note(by("contract-n1"), &new).await.unwrap());
+    assert_eq!((made.status, made.recording), (NoteStatus::Draft, Some(Recording::Processing)));
+    let draft = made.draft.clone().unwrap();
+    assert_eq!(draft.kind, NoteKind::Discord);
+    assert!(draft.event.is_none() && draft.attendees.is_empty(), "what is unknown is left out");
+    let again = now(port.new_meeting_note(by("contract-n1"), &new).await.unwrap());
+    assert_eq!(again, made, "a repeated key makes no second one");
+    let other = NewMeetingNote { restricted: true, ..new.clone() };
+    let reused = port.new_meeting_note(by("contract-n1"), &other).await.unwrap_err();
+    assert_eq!(reused.kind(), ErrorKind::Conflict);
+
+    let id = &*made.id;
+    assert_eq!(now(port.meeting_note(officer, id).await.unwrap()), made);
+    assert!(port.meeting_note(there.stranger, id).await.is_err());
+    let gone = port.meeting_note(officer, "no-such-meeting").await.unwrap();
+    assert_eq!(gone, NoteAnswer::Over(NoteEnd::Gone));
+
+    let failed = NoteState { recording: Recording::Failed, reason: Some("Synthetic") };
+    let state = now(port.set_note_state(by("contract-n2"), id, &failed).await.unwrap());
+    assert_eq!(state.recording, Some(Recording::Failed));
+    let unexplained = NoteState { reason: None, ..failed };
+    let refused = port.set_note_state(by("contract-n3"), id, &unexplained).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+
+    let item = NoteItem {
+        kind: NoteItemKind::Decision,
+        certainty: Certainty::Decided,
+        text: "The mixer moves to Friday.".into(),
+        owner: None,
+        due: None,
+        event_ids: vec![there.event.clone(), "deleted".into()],
+        project_ids: vec![there.project.clone()],
+    };
+    let result = MeetingResult {
+        starts_at: None,
+        ends_at: None,
+        attendee_ids: vec![],
+        summary: String::new(),
+        gaps: vec![],
+        items: vec![item.clone()],
+    };
+    let filed = now(port.file_meeting_result(by("contract-n4"), id, &result).await.unwrap());
+    assert_eq!(filed.recording, Some(Recording::Done));
+    let late = port.set_note_state(by("contract-n5"), id, &failed).await.unwrap();
+    assert_eq!(late, NoteAnswer::Over(NoteEnd::Done));
+    let linked = NoteItem { text: "See https://example.org".into(), ..item };
+    let wrong = MeetingResult { items: vec![linked], ..result.clone() };
+    let refused = port.file_meeting_result(by("contract-n6"), id, &wrong).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    let newer = MeetingResult { summary: "Synthetic".into(), ..result };
+    let reused = port.file_meeting_result(by("contract-n4"), id, &newer).await.unwrap_err();
+    assert_eq!(reused.kind(), ErrorKind::Conflict);
+    now(port.file_meeting_result(by("contract-n7"), id, &newer).await.unwrap());
 }
 
 async fn meetings(port: &dyn Dashboard, there: &OnDashboard) {
