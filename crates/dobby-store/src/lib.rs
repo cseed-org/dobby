@@ -7,6 +7,7 @@ mod actions;
 mod audit;
 mod backup;
 mod changes;
+mod channels;
 mod connection;
 pub mod decisions;
 mod jobs;
@@ -22,8 +23,9 @@ pub mod topics;
 pub use actions::{ActionRecord, Actions, Approval, ClaimedAction, Nonce, ProposedAction};
 pub use audit::{Audit, AuditEntry};
 pub use changes::{Changes, MessageChange, PendingChange};
+pub use channels::Channels;
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
-pub use settings::{Setting, Settings};
+pub use settings::{Setting, SettingChange, Settings};
 
 use connection::Worker;
 use dobby_core::{Error, Result};
@@ -71,6 +73,10 @@ impl Store {
         Actions(self)
     }
 
+    pub fn channels(&self) -> Channels<'_> {
+        Channels(self)
+    }
+
     pub fn changes(&self) -> Changes<'_> {
         Changes(self)
     }
@@ -116,8 +122,6 @@ impl Store {
 
     /// Like [`write`](Self::write), for work that removes what people wrote. Afterwards no copy of it
     /// is left in the files: neither in free pages nor in the write-ahead log.
-    // For the memory lane; its tests hold the promise until then.
-    #[allow(dead_code)]
     pub(crate) async fn purge<T: Send + 'static>(
         &self,
         context: &'static str,

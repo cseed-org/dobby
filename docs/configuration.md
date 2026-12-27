@@ -4,8 +4,8 @@ Settings live in three places:
 
 | Where | What | How to change it |
 | --- | --- | --- |
-| Secret files on the machine | Discord token, model key, dashboard token, optional Composio and Luma keys | Run `setup` again |
-| `dobby.toml` on the machine | The server's ID, and the addresses of the model and the dashboard | Run `setup` again |
+| Secret files on the machine | Discord token, model key, dashboard token, Cloudflare Access service token, optional Composio and Luma keys | Run `setup` again |
+| `dobby.toml` on the machine | The server's ID, and the addresses of the model, the dashboard and Dobby's page | Run `setup` again |
 | Dobby's page in the officer dashboard | Everything else | On the page, as an admin |
 
 Secrets are kept in files, not in environment variables, and Dobby never prints them. Dobby's page never asks for one.
@@ -17,8 +17,9 @@ In the container, everything is in the `data` volume, at `/data`:
 | `secrets/discord-token` | Discord bot token |
 | `secrets/model-api-key` | Key of the model endpoint |
 | `secrets/dashboard-token` | Dobby's token for the officer dashboard |
+| `secrets/dashboard-access-client-id`, `secrets/dashboard-access-client-secret` | The Cloudflare Access service token, if the dashboard is behind Cloudflare Access |
 | `secrets/composio-api-key`, `secrets/luma-api-key` | Optional keys |
-| `dobby.toml` | What isn't secret: the server's ID and the addresses of the model and the dashboard |
+| `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page |
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |
 

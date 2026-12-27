@@ -14,13 +14,26 @@ use std::{
 
 const DEFAULT_FILE: &str = "/data/dobby.toml";
 
-/// The variables that name a secret's file, and what the secret is.
-pub const SECRET_FILES: [(&str, &str); 5] = [
-    ("DISCORD_TOKEN_FILE", "Discord bot token"),
-    ("MODEL_API_KEY_FILE", "model key"),
-    ("DASHBOARD_TOKEN_FILE", "dashboard token"),
-    ("COMPOSIO_API_KEY_FILE", "Composio key"),
-    ("LUMA_API_KEY_FILE", "Luma key"),
+pub const DISCORD_TOKEN: &str = "DISCORD_TOKEN_FILE";
+pub const MODEL_API_KEY: &str = "MODEL_API_KEY_FILE";
+pub const DASHBOARD_TOKEN: &str = "DASHBOARD_TOKEN_FILE";
+/// The dashboard is behind Cloudflare Access: these two go into the headers `CF-Access-Client-Id` and
+/// `CF-Access-Client-Secret`. Without them, send neither.
+pub const DASHBOARD_ACCESS_ID: &str = "DASHBOARD_ACCESS_CLIENT_ID_FILE";
+pub const DASHBOARD_ACCESS_SECRET: &str = "DASHBOARD_ACCESS_CLIENT_SECRET_FILE";
+pub const COMPOSIO_API_KEY: &str = "COMPOSIO_API_KEY_FILE";
+pub const LUMA_API_KEY: &str = "LUMA_API_KEY_FILE";
+
+/// The variables that name a secret's file, what the secret is, and the file's name in the data
+/// folder's `secrets` when the variable is not set.
+pub const SECRET_FILES: [(&str, &str, &str); 7] = [
+    (DISCORD_TOKEN, "Discord bot token", "discord-token"),
+    (MODEL_API_KEY, "model key", "model-api-key"),
+    (DASHBOARD_TOKEN, "dashboard token", "dashboard-token"),
+    (DASHBOARD_ACCESS_ID, "Cloudflare Access client ID", "dashboard-access-client-id"),
+    (DASHBOARD_ACCESS_SECRET, "Cloudflare Access client secret", "dashboard-access-client-secret"),
+    (COMPOSIO_API_KEY, "Composio key", "composio-api-key"),
+    (LUMA_API_KEY, "Luma key", "luma-api-key"),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -34,6 +47,7 @@ pub struct Config {
     pub model: ModelConfig,
     pub dashboard: DashboardConfig,
     pub connectors: ConnectorsConfig,
+    pub site: SiteConfig,
     pub simulation: SimulationConfig,
     #[serde(skip)]
     pub secrets: Secrets,
@@ -59,6 +73,16 @@ pub struct ModelConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DashboardConfig {
+    /// Where officers open it, for example `https://dashboard.example.org`.
+    pub url: Option<String>,
+    /// Checks the codes with which the dashboard signs officers in to Dobby's page. Not a secret.
+    pub sign_in_key: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SiteConfig {
+    /// Where officers open Dobby's page, for example `https://dobby.example.org`.
     pub url: Option<String>,
 }
 
@@ -91,6 +115,7 @@ impl Default for Config {
             model: ModelConfig::default(),
             dashboard: DashboardConfig::default(),
             connectors: ConnectorsConfig::default(),
+            site: SiteConfig::default(),
             simulation: SimulationConfig::default(),
             secrets: Secrets::default(),
         }
@@ -108,7 +133,7 @@ impl Config {
             }
             Err(_) => return Err(ConfigError::Unreadable(path.to_owned())),
         };
-        config.secrets = Secrets::read(|name| std::env::var_os(name).map(PathBuf::from))?;
+        config.secrets = Secrets::read(|name| config.secret_file(name))?;
         Ok(config)
     }
 
@@ -147,17 +172,24 @@ impl Config {
         self.simulation.clock_file.as_ref().map(|file| file.with_extension("idle"))
     }
 
+    /// Where the secret of this variable is, or will be once `setup` wrote it.
+    pub fn secret_file(&self, name: &str) -> Option<PathBuf> {
+        let (_, _, file) = SECRET_FILES.iter().find(|(known, ..)| *known == name)?;
+        let named = std::env::var_os(name).map(PathBuf::from);
+        Some(named.unwrap_or_else(|| self.data_dir.join("secrets").join(file)))
+    }
+
     pub fn database(&self) -> PathBuf {
         self.data_dir.join("dobby.sqlite3")
     }
 }
 
 impl Secrets {
-    /// A variable that is not set, or whose file does not exist yet, leaves its secret unset.
-    fn read(variable: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, ConfigError> {
+    /// A file that does not exist yet leaves its secret unset.
+    fn read(file: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, ConfigError> {
         let mut secrets = BTreeMap::new();
-        for (name, _) in SECRET_FILES {
-            let Some(path) = variable(name) else { continue };
+        for (name, ..) in SECRET_FILES {
+            let Some(path) = file(name) else { continue };
             match std::fs::read_to_string(path) {
                 Ok(text) if text.trim().is_empty() => return Err(ConfigError::EmptySecret(name)),
                 Ok(text) => {
