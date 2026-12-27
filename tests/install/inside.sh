@@ -239,10 +239,10 @@ for _ in $(seq 60); do [ -z "$(docker ps --quiet --filter name=dobby-dobby-1)" ]
 [ -z "$(restoring)" ] || fail "the restore still waits"
 
 say "a tunnel starts beside it when it has a token, and goes with it"
-in_the_tunnels_folder() {
-  docker run --rm --volume dobby_tunnel:/tunnel --entrypoint "" --user 10001:10001 debian:trixie sh -c "$1"
-}
-in_the_tunnels_folder 'umask 077; echo synthetic >/tunnel/token'
+token=$(docker volume inspect --format '{{.Mountpoint}}' dobby_tunnel)/token
+echo synthetic >"$token"
+chown 10001:10001 "$token"
+chmod 600 "$token"
 printf 'OTHER=kept' >>/home/robin/dobby/.env
 # Nobody is there to answer, but it still looks for a token afterwards.
 refused 'dobby/dobby setup page'
@@ -259,7 +259,7 @@ says "token is not valid"
 [ -z "$(docker port dobby-tunnel-1)" ] || fail "the tunnel opens a port"
 refused 'dobby/dobby doctor tunnel'
 says "The tunnel isn't running"
-in_the_tunnels_folder 'rm /tunnel/token'
+rm "$token"
 refused 'dobby/dobby setup page'
 if grep -q COMPOSE_PROFILES /home/robin/dobby/.env; then fail "the tunnel is still on"; fi
 grep -qx OTHER=kept /home/robin/dobby/.env || fail "another setting is gone"
