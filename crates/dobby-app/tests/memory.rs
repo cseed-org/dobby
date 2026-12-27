@@ -15,10 +15,10 @@ use dobby_core::{
     redaction::Audience,
     visibility::{ChannelAccess, Place},
 };
-use dobby_store::{KnownMessage, MESSAGES_KEPT};
+use dobby_store::{Fingerprint, KnownMessage, MESSAGES_KEPT};
 use dobby_testkit::TestApp;
 use jiff::{SignedDuration, Timestamp};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 const CHANNEL: ChannelId = TestApp::CHANNEL;
 const GUILD: GuildId = GuildId::new(9);
@@ -32,15 +32,18 @@ async fn world() -> TestApp {
     });
     memory::turn_on(&test.app, GUILD, CHANNEL, TestApp::OFFICER).await.unwrap();
     work(&test).await;
-    // Whatever is asked for next is not the same comparison.
-    test.clock.advance(SignedDuration::from_secs(1));
     test
 }
 
 /// Does everything that is due.
 async fn work(test: &TestApp) {
-    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
-    while runner.tick(&test.app).await.unwrap() {}
+    work_of(&test.app).await;
+}
+
+async fn work_of(app: &Arc<App>) {
+    let runners = [Runner::Everyday, Runner::Reading];
+    let [everyday, reading] = runners.map(|one| JobRunner::new(one, Duration::ZERO).unwrap());
+    while everyday.tick(app).await.unwrap() || reading.tick(app).await.unwrap() {}
 }
 
 /// Lets a minute pass, after which found changes are handled.
@@ -100,7 +103,7 @@ async fn it_catches_up_after_a_disconnect() {
         edited_at: Some(test.clock.now()),
         ..changed.clone()
     };
-    test.discord.edit(|state| state.posted = vec![kept.clone(), edited, missed.clone()]);
+    test.discord.edit(|state| state.posted = vec![kept.clone(), edited.clone(), missed.clone()]);
     app.receive(DiscordEvent::Reconnected).await;
     // A failure is tried again.
     test.discord.fail_next(ErrorKind::Unavailable);
@@ -111,8 +114,7 @@ async fn it_catches_up_after_a_disconnect() {
     let known = known(app, CHANNEL).await;
     let ids: Vec<_> = known.iter().map(|known| known.id).collect();
     assert_eq!(ids, [kept.at.message, changed.at.message, missed.at.message]);
-    let after = dobby_store::Fingerprint::of(changed.at.message, "after");
-    assert_eq!(known[1].fingerprint, after);
+    assert_eq!(known[1].fingerprint, Fingerprint::of(&edited));
 }
 
 #[tokio::test]
@@ -186,10 +188,64 @@ async fn a_channel_that_went_while_offline_is_forgotten() {
     test.discord.edit(|state| state.posted = vec![message.clone()]);
     app.receive(DiscordEvent::Posted(message)).await;
     app.receive(DiscordEvent::Reconnected).await;
+    // It said so once by mistake: the channel is still in its list.
+    test.discord.fail_next(ErrorKind::NotFound);
+    work(&test).await;
+    a_minute(&test).await;
+    assert_eq!(known(app, CHANNEL).await.len(), 1);
+    test.discord.edit(|state| state.channels.clear());
+    app.receive(DiscordEvent::Reconnected).await;
     test.discord.fail_next(ErrorKind::NotFound);
     work(&test).await;
     a_minute(&test).await;
     assert!(app.services.store.messages().places().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_history_that_cannot_be_read_is_not_taken_for_deleted() {
+    let test = world().await;
+    let app = &test.app;
+    let message = posted(&test, HOUR, 1, "a");
+    test.discord.edit(|state| state.posted = vec![message.clone()]);
+    app.receive(DiscordEvent::Posted(message.clone())).await;
+    let forbid = |history: bool, texts: bool| {
+        test.discord.edit(|state| {
+            state.no_history = history.then_some(CHANNEL).into_iter().collect();
+            state.no_texts = texts;
+        });
+    };
+    for (history, texts) in [(true, false), (false, true)] {
+        forbid(history, texts);
+        app.receive(DiscordEvent::Reconnected).await;
+        work(&test).await;
+        for _ in 0..3 {
+            test.clock.advance(HOUR);
+            work(&test).await;
+        }
+        let kept = known(app, CHANNEL).await;
+        assert!(kept.len() == 1 && kept[0].has_words, "without history: {history}");
+    }
+    // With the permissions back, a deletion counts. No event tells of them, but a day is enough.
+    forbid(false, false);
+    test.discord.edit(|state| state.posted.clear());
+    test.clock.advance(SignedDuration::from_hours(24));
+    work(&test).await;
+    a_minute(&test).await;
+    assert!(known(app, CHANNEL).await.is_empty());
+}
+
+#[tokio::test]
+async fn reminders_do_not_wait_for_a_comparison() {
+    let test = world().await;
+    test.app.receive(DiscordEvent::Reconnected).await;
+    let runner = |one| JobRunner::new(one, Duration::ZERO).unwrap();
+    assert!(!runner(Runner::Everyday).tick(&test.app).await.unwrap());
+    // However often Discord reconnects, one comparison is enough.
+    test.clock.advance(SignedDuration::from_secs(1));
+    test.app.receive(DiscordEvent::Reconnected).await;
+    let reading = runner(Runner::Reading);
+    assert!(reading.tick(&test.app).await.unwrap());
+    assert!(!reading.tick(&test.app).await.unwrap());
 }
 
 #[tokio::test]
@@ -221,12 +277,11 @@ async fn a_restored_backup_is_compared_with_discord() {
     let store = dobby_store::Store::open(&copy).unwrap();
     let services = dobby_app::Services { store: store.clone(), ..app.services.clone() };
     let registry = dobby_app::Registry::new(&memory::features()).unwrap();
-    let restored = std::sync::Arc::new(App::new(services, registry));
+    let restored = Arc::new(App::new(services, registry));
     store.finish_restore(app.now()).await.unwrap();
     assert!(known(&restored, CHANNEL).await.is_empty());
     restored.receive(DiscordEvent::Reconnected).await;
-    let runner = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
-    while runner.tick(&restored).await.unwrap() {}
+    work_of(&restored).await;
     assert_eq!(known(&restored, CHANNEL).await.len(), 1);
 }
 

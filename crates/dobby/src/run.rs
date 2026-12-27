@@ -56,15 +56,17 @@ async fn serve(config: &Config) -> Result<()> {
     };
     let idle = config.idle_file().map(|file| Arc::new(IdleReport::new(file)));
     let everyday = JobRunner::new(Runner::Everyday, pause)?.reporting(idle.clone());
-    let for_model = JobRunner::new(Runner::Model, pause)?.reporting(idle);
+    let for_model = JobRunner::new(Runner::Model, pause)?.reporting(idle.clone());
+    let reading = JobRunner::new(Runner::Reading, pause)?.reporting(idle);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Dobby is running");
     tracing::warn!("the Discord connection is not built yet: only jobs and health checks run");
 
     let work = async {
-        let (served, (), ()) = tokio::join!(
+        let (served, (), (), ()) = tokio::join!(
             server,
             everyday.run(&app, stopping.clone()),
-            for_model.run(&app, stopping)
+            for_model.run(&app, stopping.clone()),
+            reading.run(&app, stopping)
         );
         served.map_err(|error| Error::internal("serving the site").caused_by(error))
     };

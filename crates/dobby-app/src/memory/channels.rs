@@ -25,7 +25,8 @@ pub async fn turn_on(app: &App, guild: GuildId, channel: ChannelId, by: UserId) 
         settings.set(&GUILD, &guild, Some(by), app.now()).await?;
     }
     app.services.store.messages().turn_on(channel, by, app.now()).await?;
-    compare::plan(app, ChannelPlace { id: channel, parent: None }, compare::Reach::Kept).await
+    let place = ChannelPlace { id: channel, parent: None };
+    compare::plan(app, vec![place], compare::Reach::Kept).await
 }
 
 /// Forgets a channel and its threads at once, with their summaries and decisions. Ask first: turning

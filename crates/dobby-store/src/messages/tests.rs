@@ -56,10 +56,8 @@ async fn words(store: &Store) -> Vec<String> {
 
 /// A topic of messages in one place, with a claim and a decision for each of `cited`.
 async fn topic(store: &Store, channel: ChannelId, messages: &[(u64, &str)], cited: &[u64]) {
-    let hash = |id: u64| {
-        let (_, content) = messages.iter().find(|(known, _)| *known == id).unwrap();
-        Fingerprint::of(MessageId::new(id), content).0
-    };
+    // As it was sent, unless an edited one is stored.
+    let hash = |id: u64| Fingerprint::of(&message(id, "")).0;
     let sources: Vec<_> = messages.iter().map(|(id, _)| (to_db(*id), hash(*id))).collect();
     let cited: Vec<_> = cited.iter().map(|id| (to_db(*id), hash(*id))).collect();
     let channel = to_db(channel.get());
@@ -75,7 +73,8 @@ async fn topic(store: &Store, channel: ChannelId, messages: &[(u64, &str)], cite
             let topic = db.last_insert_rowid();
             for (id, hash) in sources {
                 db.execute(
-                    "INSERT INTO topic_messages VALUES (?1, ?2, ?3)",
+                    "INSERT INTO topic_messages VALUES (?1, ?2, coalesce(
+                         (SELECT content_hash FROM messages WHERE id = ?2), ?3))",
                     params![topic, id, hash],
                 )?;
             }
@@ -87,7 +86,8 @@ async fn topic(store: &Store, channel: ChannelId, messages: &[(u64, &str)], cite
                 )?;
                 let claim = db.last_insert_rowid();
                 db.execute(
-                    "INSERT INTO claim_sources VALUES (?1, ?2, ?3)",
+                    "INSERT INTO claim_sources VALUES (?1, ?2, coalesce(
+                         (SELECT content_hash FROM messages WHERE id = ?2), ?3))",
                     params![claim, id, hash],
                 )?;
                 db.execute(
@@ -99,7 +99,8 @@ async fn topic(store: &Store, channel: ChannelId, messages: &[(u64, &str)], cite
                 )?;
                 let decision = db.last_insert_rowid();
                 db.execute(
-                    "INSERT INTO decision_sources VALUES (?1, ?2, ?3)",
+                    "INSERT INTO decision_sources VALUES (?1, ?2, coalesce(
+                         (SELECT content_hash FROM messages WHERE id = ?2), ?3))",
                     params![decision, id, hash],
                 )?;
             }
@@ -162,11 +163,13 @@ async fn a_late_edit_or_page_never_brings_a_deleted_message_back() {
     messages.delete_channel(THREAD, at(13)).await.unwrap();
     messages.save(late(), at(14)).await.unwrap();
     assert!(words(&store).await.is_empty());
-    // And for a channel, even if it is turned on again.
+    // And for a channel, until it is turned on again: then Discord listed it, so it is not gone.
     messages.delete_channel(CHANNEL, at(15)).await.unwrap();
-    messages.turn_on(CHANNEL, ADMIN, at(16)).await.unwrap();
     messages.save(vec![message(7, "late")], at(17)).await.unwrap();
     assert!(words(&store).await.is_empty());
+    messages.turn_on(CHANNEL, ADMIN, at(16)).await.unwrap();
+    messages.save(vec![message(7, "here"), message(1, "page")], at(17)).await.unwrap();
+    assert_eq!(words(&store).await, ["here"], "a deleted message stays deleted");
 }
 
 #[tokio::test]
@@ -189,7 +192,7 @@ async fn an_older_version_never_replaces_a_newer_one() {
 #[tokio::test]
 async fn a_change_sends_the_other_messages_of_a_topic_back_to_be_summarized() {
     let texts = [(1, "one"), (2, "two"), (3, "three")];
-    for change in ["delete the cited", "delete the uncited", "edit", "same words"] {
+    for change in ["delete the cited", "delete the uncited", "edit", "preview"] {
         let (store, _folder) = remembering().await;
         let messages = store.messages();
         let stored = texts.iter().map(|(id, text)| message(*id, text)).collect();
@@ -202,12 +205,12 @@ async fn a_change_sends_the_other_messages_of_a_topic_back_to_be_summarized() {
             "delete the uncited" => delete(3).await.unwrap(),
             "edit" => messages.edit(edited(2, "zwei", 11), at(11)).await.unwrap(),
             // Discord sends an edit when it adds a preview to a link.
-            _ => messages.edit(edited(2, "two", 11), at(11)).await.unwrap(),
+            _ => messages.edit(message(2, "two"), at(11)).await.unwrap(),
         }
         let left = all(&store, "SELECT message_id || '' FROM topic_messages").await.len();
         let topics = all(&store, TOPICS).await.len();
         let decisions = all(&store, DECISIONS).await.len();
-        let expected = if change == "same words" { (3, 1, 2) } else { (0, 0, 0) };
+        let expected = if change == "preview" { (3, 1, 2) } else { (0, 0, 0) };
         assert_eq!((left, topics, decisions), expected, "{change}");
     }
 }
@@ -304,7 +307,7 @@ async fn turning_a_channel_off_keeps_a_meetings_decision_and_deleting_it_does_no
 #[tokio::test]
 async fn a_meetings_decision_follows_an_edit_in_a_channel_that_is_not_remembered() {
     let (store, _folder) = store();
-    let hash = Fingerprint::of(MessageId::new(1), "hall").0;
+    let hash = Fingerprint::of(&message(1, "hall")).0;
     let add = store.write("adding a decision", move |db| {
         db.execute_batch(
             "INSERT INTO meetings (id, organizer_id, title, state, started_at)
@@ -315,7 +318,7 @@ async fn a_meetings_decision_follows_an_edit_in_a_channel_that_is_not_remembered
         db.execute("INSERT INTO decision_sources VALUES (1, 1, ?1)", [hash])
     });
     add.await.unwrap();
-    store.messages().edit(edited(1, "hall", 5), at(5)).await.unwrap();
+    store.messages().edit(message(1, "hall"), at(5)).await.unwrap();
     assert_eq!(all(&store, DECISIONS).await, ["venue"]);
     store.messages().edit(edited(1, "library", 6), at(6)).await.unwrap();
     assert!(all(&store, DECISIONS).await.is_empty() && words(&store).await.is_empty());
@@ -350,7 +353,7 @@ async fn a_restored_summary_is_hidden_until_its_sources_were_compared() {
     store.settings().set(&ANY, &true, None, at(1)).await.unwrap();
     let copy = folder.path().join("copy.sqlite3");
     store.backup(&copy).await.unwrap();
-    assert!(!store.messages().has_unchecked().await.unwrap());
+    assert!(store.messages().unchecked_places().await.unwrap().is_empty());
 
     let restored = Store::open(&copy).unwrap();
     restored.finish_restore(at(20)).await.unwrap();
@@ -358,9 +361,9 @@ async fn a_restored_summary_is_hidden_until_its_sources_were_compared() {
     let nothing = async || {
         all(&restored, TOPICS).await.is_empty() && all(&restored, DECISIONS).await.is_empty()
     };
-    assert!(nothing().await && messages.has_unchecked().await.unwrap());
+    assert!(nothing().await && !messages.unchecked_places().await.unwrap().is_empty());
     let known = messages.known(CHANNEL, MessageId::new(0), 10).await.unwrap();
-    let known: Vec<_> = known.iter().map(|known| (known.id.get(), known.is_stored)).collect();
+    let known: Vec<_> = known.iter().map(|known| (known.id.get(), known.has_words)).collect();
     assert_eq!(known, [(1, false), (2, false)]);
     messages.checked(CHANNEL, MessageId::new(0), MessageId::new(1)).await.unwrap();
     assert!(nothing().await, "the uncited message counts as well");
@@ -370,7 +373,7 @@ async fn a_restored_summary_is_hidden_until_its_sources_were_compared() {
     let change = vec![MessageChange::Deleted(at_second)];
     restored.changes().begin(change, at(21)).await.unwrap();
     messages.checked(CHANNEL, MessageId::new(1), MessageId::new(2)).await.unwrap();
-    assert!(!messages.has_unchecked().await.unwrap() && nothing().await);
+    assert!(messages.unchecked_places().await.unwrap().is_empty() && nothing().await);
 }
 
 #[tokio::test]
@@ -382,8 +385,7 @@ async fn known_messages_come_in_order_and_in_parts() {
     let known = store.messages().known(CHANNEL, MessageId::new(1), 3).await.unwrap();
     let ids: Vec<_> = known.iter().map(|known| known.id.get()).collect();
     assert_eq!(ids, [2, 3, 4]);
-    assert!(known.iter().all(|known| known.is_stored));
-    assert_ne!(known[0].fingerprint, known[1].fingerprint, "equal words do not show");
+    assert!(known.iter().all(|known| known.has_words));
 }
 
 #[tokio::test]
@@ -403,4 +405,61 @@ async fn forgetting_a_channel_reaches_what_points_to_it_from_elsewhere() {
     assert_eq!(all(&store, DECISIONS).await, ["venue"], "the replaced one is not current again");
     assert_eq!(all(&store, "SELECT message_id || '' FROM task_sources").await, ["9"]);
     assert_eq!(all(&store, "SELECT title FROM tasks").await, ["chairs"]);
+}
+
+#[tokio::test]
+async fn an_edit_in_a_thread_counts_without_its_parent() {
+    let (store, _folder) = remembering().await;
+    let first = in_thread(message(1, "door code 4821"), Some(CHANNEL));
+    store.messages().save(vec![first], at(5)).await.unwrap();
+    let now = in_thread(edited(1, "removed", 6), None);
+    store.messages().edit(now, at(6)).await.unwrap();
+    assert_eq!(words(&store).await, ["removed"]);
+    // And it still goes with its channel.
+    store.messages().turn_off(CHANNEL, ADMIN, at(7)).await.unwrap();
+    assert!(all(&store, "SELECT content FROM messages").await.is_empty());
+}
+
+#[tokio::test]
+async fn words_stay_when_discord_sends_none_without_an_edit() {
+    let (store, _folder) = remembering().await;
+    let messages = store.messages();
+    messages.save(vec![message(1, "a"), message(2, "")], at(5)).await.unwrap();
+    messages.edit(message(1, ""), at(6)).await.unwrap();
+    messages.save(vec![message(2, "b")], at(6)).await.unwrap();
+    assert_eq!(words(&store).await, ["a", "b"]);
+    messages.edit(edited(1, "", 7), at(7)).await.unwrap();
+    assert_eq!(words(&store).await, ["", "b"], "only a file is left in it");
+}
+
+#[tokio::test]
+async fn an_old_source_that_nothing_rests_on_is_not_asked_for() {
+    let (store, _folder) = remembering().await;
+    topic(&store, CHANNEL, &[(1, "a")], &[1]).await;
+    let add = "INSERT INTO unchecked_messages VALUES (1, 2), (2, 21)";
+    store.write("adding", |db| db.execute(add, [])).await.unwrap();
+    let place = ChannelPlace { id: CHANNEL, parent: None };
+    assert_eq!(store.messages().unchecked_places().await.unwrap(), [place]);
+    assert_eq!(all(&store, "SELECT message_id || '' FROM unchecked_messages").await, ["1"]);
+}
+
+#[tokio::test]
+async fn only_recent_places_are_listed_and_empty_topics_end_with_their_messages() {
+    let (store, _folder) = remembering().await;
+    let messages = store.messages();
+    messages.save(vec![in_thread(message(1, "a"), Some(CHANNEL))], at(5)).await.unwrap();
+    topic(&store, THREAD, &[(1, "a")], &[1]).await;
+    let hide = "INSERT INTO topics (id, channel_id, title, summary, first_message_at,
+                    last_message_at, created_at, hidden_at) VALUES (9, 2, '', '', 1, 1, 1, 1);
+                INSERT INTO topic_messages VALUES (9, 8, x'00');";
+    store.write("adding", |db| db.execute_batch(hide)).await.unwrap();
+    let thread = ChannelPlace { id: THREAD, parent: Some(CHANNEL) };
+    let recent = async |since| messages.places_since(at(since)).await.unwrap().contains(&thread);
+    assert!(recent(1).await && !recent(2).await);
+    let empty = "SELECT id || '' FROM topics WHERE hidden_at IS NOT NULL";
+    messages.expire(at(0) + MESSAGES_KEPT).await.unwrap();
+    assert_eq!(all(&store, empty).await, ["9"]);
+    messages.expire(at(1) + MESSAGES_KEPT).await.unwrap();
+    assert!(all(&store, empty).await.is_empty());
+    assert_eq!(all(&store, TOPICS).await.len(), 1);
 }

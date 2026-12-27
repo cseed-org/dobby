@@ -31,6 +31,11 @@ pub struct DiscordState {
     /// With their channel, and since when they are archived. Those that Dobby archives are archived
     /// later than any other.
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
+    /// Where Dobby lacks the permission to read the history. As in Discord, a page is then empty, and
+    /// only asking for one message is refused.
+    pub no_history: BTreeSet<ChannelId>,
+    /// Dobby lacks the permission to read what people write: every text comes empty.
+    pub no_texts: bool,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
@@ -70,6 +75,9 @@ impl DiscordState {
         });
         let mut all: Vec<_> = self.posted.iter().cloned().chain(own).collect();
         all.retain(|message| message.at.channel == channel);
+        if self.no_texts {
+            all.iter_mut().for_each(|message| message.content = "".into());
+        }
         all.sort_by_key(|message| message.at.message);
         all
     }
@@ -154,6 +162,9 @@ impl Discord for FakeDiscord {
 
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
         self.0.call(|state| {
+            if state.no_history.contains(&at.channel) {
+                return Err(Error::new(ErrorKind::NotAllowed, "reading a message"));
+            }
             Ok(state.history(at.channel).into_iter().find(|message| message.at == at))
         })
     }
@@ -165,6 +176,9 @@ impl Discord for FakeDiscord {
     ) -> Result<Vec<PostedMessage>> {
         self.0.call(|state| {
             let mut found = state.history(channel);
+            if state.no_history.contains(&channel) {
+                found.clear();
+            }
             match range {
                 MessageRange::Latest => {}
                 MessageRange::Before(id) => found.retain(|message| message.at.message < id),
