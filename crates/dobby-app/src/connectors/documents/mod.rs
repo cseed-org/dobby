@@ -8,6 +8,7 @@ mod changes;
 mod commands;
 mod places;
 mod read;
+mod usual;
 
 use crate::{
     App, Feature, HelpEntry,
@@ -24,10 +25,12 @@ use dobby_core::{
 };
 use dobby_store::Setting;
 use places::Place;
+pub use places::notion_address;
 use serde_json::{Value, json};
+pub use usual::page_from_link;
 
 /// The ID of the Notion page that new pages go under, unless someone names another.
-pub const NOTION_PARENT: Setting<String> = Setting::new("notion.parent_page");
+pub const NOTION_PARENT: Setting<String> = Setting::new("notion.parent_page").logged();
 
 pub struct Documents;
 

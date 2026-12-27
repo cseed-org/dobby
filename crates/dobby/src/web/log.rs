@@ -4,6 +4,7 @@ use super::{
     names::Channels,
     pages::{DAYS, LEVELS},
 };
+use dobby_app::connectors::documents::notion_address;
 use dobby_core::{
     access::AccessPolicy,
     action::known_tool,
@@ -22,16 +23,19 @@ pub struct Names {
     pub roles: BTreeMap<RoleId, String>,
 }
 
+/// Every result, as it is kept and as people read it.
+pub const OUTCOMES: [(&str, &str); 6] = [
+    ("done", "Done"),
+    ("pending", "Waiting for approval"),
+    ("failed", "Failed"),
+    ("unknown", "May have happened"),
+    ("cancelled", "Cancelled"),
+    ("expired", "Expired"),
+];
+
 pub fn outcome(entry: &AuditEntry) -> &str {
-    match entry.outcome.as_str() {
-        "done" => "Done",
-        "pending" => "Waiting for approval",
-        "failed" => "Failed",
-        "unknown" => "May have happened",
-        "cancelled" => "Cancelled",
-        "expired" => "Expired",
-        other => other,
-    }
+    let known = OUTCOMES.iter().find(|(kept, _)| *kept == entry.outcome);
+    known.map_or(entry.outcome.as_str(), |(_, says)| says)
 }
 
 pub fn what(entry: &AuditEntry, names: &Names) -> String {
@@ -83,6 +87,7 @@ fn setting(entry: &AuditEntry, names: &Names) -> String {
         "instagram.dm_relay" => "Channel for Instagram messages",
         "onboarding_checklist" => "Steps for new officers",
         "onboarding_links" => "Links for new officers",
+        "notion.parent_page" => "Notion page for new notes",
         "memory.guild" => "Server with the channels Dobby remembers",
         other => other,
     };
@@ -98,6 +103,7 @@ fn setting(entry: &AuditEntry, names: &Names) -> String {
     let shown = |value: Option<&String>| -> String {
         let shown = match entry.subject.as_str() {
             "time_zone" => read(value),
+            "notion.parent_page" => read::<String>(value).map(|id| notion_address(&id)),
             "digest_schedule" => read(value).map(|schedule| time(&schedule)),
             "instagram.dm_relay" => read::<Value>(value)
                 .and_then(|relay| relay["channel"].as_str()?.parse().ok())
