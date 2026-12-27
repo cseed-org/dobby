@@ -391,7 +391,8 @@ async fn a_plain_fact_is_corrected_only_after_a_card() {
     chat.model_says([picks("chat", &[]), says(fact)]);
     assert_eq!(chat.ask(1, "what about the room?").await, fact);
     chat.model_says([picks("change", &["book"]), calls(&["book"])]);
-    chat.hear(mention(2, "book the room")).await;
+    let thread = chat.thread().unwrap();
+    chat.hear(in_thread(thread, mention(2, "book the room"))).await;
     chat.model_says([picks("chat", &[]), says(fact)]);
     assert!(chat.ask(3, "is it booked?").await.contains("(This answer changed nothing."));
 }
