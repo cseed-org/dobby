@@ -106,9 +106,9 @@ fn a_wording_stays_with_the_event_of_its_source() {
     let mut found = notes(vec![item(Kind::Point, Status::Decided, "The gym is closed")]);
     found.sections.push(section(vec![item(Kind::Decision, Status::Decided, "Meet at 6")]));
     found.sections[1].about = vec![called("fair")];
-    let good = apply(&found, written("Meet at 6.", vec![2], &[(2, "At 6"), (2, "At 6")]));
+    let good = apply(&found, written("Meet at 6.", vec![2], &[(2, "Meeting at 6"), (2, "At 6")]));
     assert_eq!((good.sections.len(), &*good.sections[0].about), (1, &[called("fair")][..]));
-    assert_eq!(shown(&good), "Meet at 6.\n**Decisions**\n- At 6");
+    assert_eq!(shown(&good), "Meet at 6.\n**Decisions**\n- Meeting at 6");
 }
 
 #[test]
@@ -119,6 +119,30 @@ fn a_wording_that_loses_the_name_of_the_event_is_not_used() {
     let said = |text| shown(&apply(&found, written("", vec![], &[(1, text)])));
     assert_eq!(said("Career fair at 6"), "**Decisions**\n- Career fair at 6");
     assert_eq!(said("Starts at 6"), "**Decisions**\n- The career fair starts at 6");
+}
+
+#[test]
+fn a_text_that_needs_another_one_gets_the_name_of_its_event() {
+    let topic = Topic { target: NoteTarget::Event("1".into()), name: "Spring mixer".into() };
+    let text = |text: &str, names: &[&str], about: Option<&Topic>| {
+        let about_names = names.iter().map(|name| called(name)).collect();
+        let item = Item { about: about_names, ..item(Kind::Decision, Status::Decided, text) };
+        group(vec![item], about, &[]).remove(0).items.remove(0).text
+    };
+    for vague in ["It is on the lawn", "On the lawn", "14 companies come", "Now they start at 6"] {
+        assert_eq!(text(vague, &["fair"], None), format!("fair: {vague}"));
+        assert_eq!(text(vague, &[], Some(&topic)), format!("Spring mixer: {vague}"));
+        assert_eq!(text(vague, &[], None), vague, "nobody knows what it is about");
+    }
+    assert_eq!(text("Same for both", &["mixer", "fair"], None), "mixer and fair: Same for both");
+    for clear in ["The Fair starts at 6 and it is free", "Book the room by Friday"] {
+        assert_eq!(text(clear, &["fair"], None), clear);
+    }
+    // A shorter wording doesn't lose the subject either.
+    let found = notes(vec![item(Kind::Decision, Status::Decided, "The room costs 200 dollars")]);
+    let said = |text| shown(&apply(&found, written("", vec![], &[(1, text)])));
+    assert_eq!(said("It costs 200"), "**Decisions**\n- The room costs 200 dollars");
+    assert_eq!(said("Room: 200 dollars"), "**Decisions**\n- Room: 200 dollars");
 }
 
 #[test]

@@ -133,6 +133,11 @@ pub struct About {
 }
 
 impl About {
+    /// As people called it, or else its name on the dashboard: that of what the meeting was announced for.
+    fn name(&self) -> Option<&str> {
+        self.called.as_deref().or(self.topic.as_ref().map(|topic| topic.name.expose()))
+    }
+
     /// Whether both are the same one, as far as anyone can tell.
     fn is(&self, other: &Self) -> bool {
         let name = |it: &Self| it.called.as_deref().map(normal);
@@ -295,6 +300,38 @@ fn check(sources: &Sources<'_>, pieces: &[Piece], start: usize, item: FoundItem)
     Some(Item { kind: item.kind, status: item.status, text, about, owner, due, pieces })
 }
 
+/// How a text begins that says nothing of its subject.
+const VAGUE_STARTS: [&str; 24] = [
+    "this", "that", "these", "those", "he", "she", "his", "her", "their", "yes", "no", "on", "at",
+    "in", "to", "from", "for", "by", "with", "until", "before", "after", "same", "also",
+];
+/// Words that stand for something said elsewhere.
+const VAGUE_WORDS: [&str; 7] = ["it", "its", "they", "them", "both", "there", "one"];
+
+/// Whether a text may need another one to be understood. Rather too often: then it only gets a name.
+fn is_vague(text: &str) -> bool {
+    let text = normal(text);
+    let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let Some(first) = words.next() else { return true };
+    VAGUE_STARTS.contains(&first)
+        || first.starts_with(|c: char| c.is_ascii_digit())
+        || std::iter::once(first).chain(words).any(|word| VAGUE_WORDS.contains(&word))
+}
+
+fn names_one_of(text: &str, about: &[About]) -> bool {
+    let text = normal(text);
+    about.iter().filter_map(About::name).any(|name| has_words(&text, &normal(name)))
+}
+
+/// The text with what it is about in front, if it doesn't say so and may not be understood alone.
+fn standing_alone(text: String, about: &[About]) -> String {
+    if names_one_of(&text, about) || !is_vague(&text) {
+        return text;
+    }
+    let names: Vec<&str> = about.iter().filter_map(About::name).collect();
+    if names.is_empty() { text } else { format!("{}: {text}", names.join(" and ")) }
+}
+
 /// Whether the words stand there in this order, as whole words.
 pub fn has_words(text: &str, words: &str) -> bool {
     let is_part = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
@@ -317,6 +354,7 @@ fn has_numbers_of(text: &str, proof: &str) -> bool {
 
 /// Finds the events and projects that are meant, and puts together what belongs to the same ones, in the
 /// order in which they came up. `about` is what the meeting was started for: it gets what nobody named.
+/// From then on each text stands alone, if it is known what it is about.
 pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<Section> {
     let mut groups: Vec<Section> = Vec::new();
     for mut item in items {
@@ -331,6 +369,7 @@ pub fn group(items: Vec<Item>, about: Option<&Topic>, topics: &[Topic]) -> Vec<S
             known.extend(about.map(|topic| About { called: None, topic: Some(topic.clone()) }));
         }
         item.about = known;
+        item.text = standing_alone(item.text, &item.about);
         let is_same = |group: &&mut Section| {
             let is_there = |one: &About| group.about.iter().any(|other| other.is(one));
             group.about.len() == item.about.len() && item.about.iter().all(is_there)
@@ -436,9 +475,10 @@ fn apply(found: &Notes, written: Written) -> Notes {
         let text = one_line(&text);
         // Each is read without the others, so it keeps the names in it.
         let has = |text: &str, name: &str| has_words(&normal(text), &normal(name));
-        let mut names = item.about.iter().filter_map(|it| it.called.as_deref());
+        let mut names = item.about.iter().filter_map(About::name);
         let is_good = !text.is_empty()
             && names.all(|name| has(&text, name) || !has(&item.text, name))
+            && (names_one_of(&text, &item.about) || !is_vague(&text) || is_vague(&item.text))
             && text.chars().count() <= item.text.chars().count().max(MAX_NAME_CHARS)
             && has_numbers_of(&text, &item.text);
         let text = if is_good { text } else { item.text.clone() };

@@ -133,10 +133,10 @@ After messages of a conversation were edited or deleted, it is summarized again 
 `/catchup` says when summaries are behind, and so does the weekly digest if it has something else to say. The log says, once a
 day, when a limit was reached, and also how many messages reached 90 days before a summary had read them.
 
-For meeting notes, Dobby asks the model at most 100 times a day, apart from the summaries. A meeting takes two requests or a
-few more. If the limit is reached or the model is away, Dobby tries again for 24 hours.
+For meeting notes, Dobby asks the model at most 100 times a day, apart from the summaries. A short meeting takes two
+requests, and one of three hours up to about 20. If the limit is reached or the model is away, Dobby tries again for 24 hours.
 
-A meeting that is held in writing ends by itself after three hours. Dobby reads its first 1,500 messages, up to about 96,000
+A meeting that is held in writing ends by itself after three hours. Dobby reads its first 1,500 messages, up to about 150,000
 characters, and the notes say from when on something is missing.
 
 ## What each officer may do

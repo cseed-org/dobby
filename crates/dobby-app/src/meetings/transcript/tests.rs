@@ -26,3 +26,12 @@ fn it_is_cut_between_pieces_and_what_is_too_much_becomes_a_gap() {
     assert_eq!(short.pieces, whole.pieces);
     assert_eq!(short.gaps, [Gap { from: Timestamp::MAX }]);
 }
+
+#[test]
+fn three_hours_of_speech_fit() {
+    let piece = Piece { speaker: Some("Speaker with a name".into()), ..said(130) };
+    let speech = Transcript { pieces: vec![piece; 1500], gaps: vec![] };
+    let chars: usize = speech.pieces.iter().map(|it| it.text.expose().chars().count()).sum();
+    assert_eq!(chars, 150_000);
+    assert_eq!(speech.clone().shorten(), speech);
+}

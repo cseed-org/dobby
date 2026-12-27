@@ -14,8 +14,9 @@ use jiff::Timestamp;
 const MAX_MESSAGES: usize = 1500;
 /// About 4,000 tokens, so that the answer has room too.
 pub const CHUNK_CHARS: usize = 16_000;
-/// What is longer than these together is a gap: each costs a request.
-pub const MAX_CHUNKS: usize = 6;
+/// What is longer than these together is a gap: each costs a request. Enough for three hours of speech, about
+/// 150,000 characters, with a name and a time for each piece.
+pub const MAX_CHUNKS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
