@@ -155,10 +155,12 @@ nobody stopped, and a restart changes nothing.
    drops what has no exact quote, or a number, owner or date that isn't in it.
 3. Each can belong to several events or projects, or to none. Code finds them from the words people used. If more than one
    fits a name, none is chosen.
-4. The model writes one summary of the meeting and a shorter wording of each item. Status, owner, date and event stay as they
-   were found, and a wording that loses the name of its event isn't used. Code counts the words for each event, asks once for
-   a shorter version above 120, and then drops the least certain and says how many.
-5. Dobby reads the meeting again. If anything changed, it begins anew. Then it shows the notes.
+4. Each item is read without the others. A text that may not be understood alone, such as "It is on Friday", gets the name of
+   its event in front.
+5. The model writes one summary of the meeting and a shorter wording of each item. Status, owner, date and event stay as they
+   were found, and a wording that loses the name of its event or its subject isn't used. Code counts the words for each event,
+   asks once for a shorter version above 120, and then drops the least certain and says how many.
+6. Dobby reads the meeting again. If anything changed, it begins anew with the part in which that is. Then it shows the notes.
 
 Each answer stays in memory until the notes are shown, so a slow model isn't asked for the same twice.
 
