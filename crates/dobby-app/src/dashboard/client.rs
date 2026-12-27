@@ -236,10 +236,9 @@ impl Client {
             if reply.status != StatusCode::TOO_MANY_REQUESTS {
                 return read(&call, &reply);
             }
-            let wait = reply.retry_after.unwrap_or(USUAL_WAIT);
-            if tries_left == 0 || start.elapsed() + wait > LAST_TRY {
+            let Some(wait) = next_wait(tries_left, start.elapsed(), reply.retry_after) else {
                 break;
-            }
+            };
             tokio::time::sleep(wait).await;
         }
         // A repeat is refused like this too, so an earlier try may have been saved.
@@ -248,6 +247,13 @@ impl Client {
              before you ask again.",
         ))
     }
+}
+
+/// How long to wait after a 429 before a write is sent again, or `None` if it isn't: there is no try
+/// left, or it would begin too late.
+fn next_wait(tries_left: u32, passed: Duration, asked: Option<Duration>) -> Option<Duration> {
+    let wait = asked.unwrap_or(USUAL_WAIT);
+    (tries_left > 0 && passed.saturating_add(wait) <= LAST_TRY).then_some(wait)
 }
 
 #[derive(Deserialize)]
@@ -561,3 +567,6 @@ impl Dashboard for Client {
         Ok(self.write::<DesignAnswer>(call).await?.request)
     }
 }
+
+#[cfg(test)]
+mod tests;
