@@ -10,6 +10,7 @@ use dobby_core::{
     ErrorKind, Result,
     access::AccessLevel,
     action::ActionState,
+    ids::UserId,
     ports::connectors::{ConnectionStatus, Service},
 };
 use dobby_store::Approval;
@@ -38,13 +39,18 @@ async fn propose(test: &TestApp, tool: &str, arguments: Value) -> Result<Propose
     test.app.propose(tool, TestApp::caller(AccessLevel::Officer), arguments).await
 }
 
+/// Approved by the asker, and by a second officer if it needs one.
 async fn confirm(test: &TestApp, proposed: Proposed) -> (ActionState, Result<ToolOutput>) {
     let action = proposed.action;
-    let actions = test.app.services.store.actions();
-    let now = test.app.now();
-    let approval =
-        actions.approve(action.id, action.nonce, TestApp::OFFICER, AccessLevel::Officer, now).await;
-    let Approval::Claimed(claimed) = approval.unwrap() else { panic!() };
+    let (actions, now) = (test.app.services.store.actions(), test.app.now());
+    let approve = async |by| {
+        actions.approve(action.id, action.nonce.clone(), by, AccessLevel::Officer, now).await
+    };
+    let mut approval = approve(TestApp::OFFICER).await.unwrap();
+    if matches!(approval, Approval::NeedsSecond) {
+        approval = approve(UserId::new(3)).await.unwrap();
+    }
+    let Approval::Claimed(claimed) = approval else { panic!() };
     test.app.execute(claimed).await
 }
 
@@ -64,6 +70,11 @@ fn events() -> Value {
     item("d2", "Events", FOLDER, "root1")
 }
 
+/// Nobody but the club can open the folder, so the asker is enough.
+fn only_ours() -> Value {
+    json!({"permissions": [{"type": "user", "role": "owner"}]})
+}
+
 const MOVE: &str = "move_file";
 
 fn to_events() -> Value {
@@ -73,8 +84,8 @@ fn to_events() -> Value {
 #[tokio::test]
 async fn a_file_moves_from_and_to_the_folders_on_the_card() {
     let old = item("d1", "Old things", FOLDER, "root1");
-    let answers =
-        [found(&[plan("d1")]), found(&[events()]), old, plan("d1"), events(), json!({"id": "f1"})];
+    let card = [found(&[plan("d1")]), found(&[events()]), old, only_ours()];
+    let answers = [&card[..], &[plan("d1"), events(), only_ours(), json!({"id": "f1"})]].concat();
     let test = world(answers).await;
     let proposed = propose(&test, MOVE, to_events()).await.unwrap();
     let card = proposed.card.text();
@@ -149,10 +160,10 @@ async fn a_file_stays_where_it_is_if_anything_changed_since_the_card() {
         (vec![plan("d9")], ActionState::Failed, 0),
         (vec![], ActionState::Failed, 0),
         // The answer to the move itself is lost: nobody knows.
-        (vec![plan("d1"), events()], ActionState::Unknown, 1),
+        (vec![plan("d1"), events(), only_ours()], ActionState::Unknown, 1),
     ] {
         let old = item("d1", "Old things", FOLDER, "root1");
-        let test = world([found(&[plan("d1")]), found(&[events()]), old]).await;
+        let test = world([found(&[plan("d1")]), found(&[events()]), old, only_ours()]).await;
         let proposed = propose(&test, MOVE, to_events()).await.unwrap();
         test.connectors.edit(|state| state.answers.extend(later));
         assert_eq!(confirm(&test, proposed).await.0, state);

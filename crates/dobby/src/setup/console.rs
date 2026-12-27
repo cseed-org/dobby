@@ -89,7 +89,6 @@ fn failed(error: std::io::Error) -> Error {
 }
 
 fn nobody() -> Error {
-    Error::new(ErrorKind::InvalidInput, ASKING).told(
-        "Setup needs someone at the keyboard. In a terminal, run: docker compose run --rm dobby setup",
-    )
+    Error::new(ErrorKind::InvalidInput, ASKING)
+        .told("Setup needs someone at the keyboard. In a terminal, run: ./dobby setup")
 }

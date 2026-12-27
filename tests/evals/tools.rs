@@ -170,6 +170,10 @@ impl WriteTool for StandIn<dyn WriteTool> {
         Ok(self.definition.name.into())
     }
 
+    fn needs_second(&self, parameters: &Value) -> bool {
+        self.real.needs_second(parameters)
+    }
+
     async fn run(&self, _: &App, call: ApprovedCall) -> Result<ToolOutput> {
         self.note(&call.parameters.0, What::Written, vec![]);
         Ok(Message::new("done").into())
@@ -291,5 +295,15 @@ fn arguments_are_checked_against_the_schema() {
         let mut bad = good.clone();
         bad[field] = value;
         assert_eq!(misfits(&schema, &bad).len(), 1, "{bad}");
+    }
+}
+
+#[test]
+fn a_stand_in_needs_the_same_approvals_as_the_real_tool() {
+    let stand_ins = StandIns { calls: Calls::default(), fail: false }.tools();
+    let real = features::all().into_iter().flat_map(|feature| feature.tools());
+    for (stand_in, real) in stand_ins.iter().zip(real) {
+        let rule = |tool: &ToolSpec| tool.effect.rule_for(&json!({}));
+        assert_eq!(rule(stand_in), rule(&real), "{}", real.definition.name);
     }
 }

@@ -195,10 +195,10 @@ impl Setup<'_, '_> {
 
     fn say_how_to_start(&mut self) -> Result<()> {
         self.console.say(if lock::is_running(&self.config.data_dir) {
-            "\nSaved. Dobby is running with the old values. Restart it:\n  docker compose restart"
+            "\nSaved. Dobby is running with the old values. Restart it:\n  ./dobby restart"
         } else {
-            "\nSaved. Start Dobby, then let it check itself:\n  docker compose up -d\n  \
-             docker compose run --rm dobby doctor"
+            "\nSaved. Start Dobby, then let it check itself:\n  ./dobby start\n  \
+             ./dobby doctor"
         })
     }
 

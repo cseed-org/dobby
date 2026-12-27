@@ -1,5 +1,6 @@
 mod backups;
 mod cli;
+mod clock;
 mod config;
 mod discord;
 mod disk;
