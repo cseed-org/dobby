@@ -188,7 +188,7 @@ async fn a_restored_backup_is_compared_with_discord() {
     let store = dobby_store::Store::open(&copy).unwrap();
     let services = dobby_app::Services { store: store.clone(), ..app.services.clone() };
     let registry = dobby_app::Registry::new(&memory::features()).unwrap();
-    let restored = std::sync::Arc::new(App { services, registry });
+    let restored = std::sync::Arc::new(App::new(services, registry));
     store.finish_restore(app.now()).await.unwrap();
     assert!(known(&restored, CHANNEL).await.is_empty());
     restored.receive(DiscordEvent::Reconnected).await;
