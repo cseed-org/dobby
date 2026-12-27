@@ -44,7 +44,7 @@ assert!(discord.unexpected().is_empty());
 - **That Dobby did not answer:** an answer comes a moment later, so a check right after `post` proves nothing. Call
   `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered every message so far. Dobby
   never hears messages that Discord wrote itself, or what was posted while it was off: post an ordinary message afterwards
-  and wait for that one. For a command, a button or a form, wait for its `answer`.
+  and wait for that one. For a command, a button or a form, wait for its `answer`. While one runs, Dobby isn't idle either.
 - **Files:** `files(message)` has what Dobby uploaded. As in Discord, a file's address ends after a day: read the message again
   to get a new one.
 - **`unexpected()`** lists what only a mistake of Dobby's can cause, such as a message that is too long or a second answer to

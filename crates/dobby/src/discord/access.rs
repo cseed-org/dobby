@@ -19,7 +19,17 @@ pub struct Server {
     id: GuildId,
     owner: UserId,
     roles: BTreeMap<RoleId, Permissions>,
+    /// Each belongs to one bot, and nobody else can have it.
+    bot_roles: BTreeSet<RoleId>,
     channels: BTreeMap<ChannelId, Channel>,
+}
+
+/// Everyone who could see a channel: whoever has one of these roles, and these people. Some of them may
+/// not see it after all.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Viewers {
+    pub roles: BTreeSet<RoleId>,
+    pub people: BTreeSet<UserId>,
 }
 
 /// Someone in the server.
@@ -39,6 +49,12 @@ impl Server {
             id: GuildId::new(guild.id.get()),
             owner: UserId::new(guild.owner_id.get()),
             roles: roles.collect(),
+            bot_roles: guild
+                .roles
+                .iter()
+                .filter(|role| role.tags.as_ref().is_some_and(|tags| tags.bot_id.is_some()))
+                .map(|role| RoleId::new(role.id.get()))
+                .collect(),
             channels: channels.collect(),
         }
     }
@@ -117,6 +133,43 @@ impl Server {
         }
     }
 
+    /// `None` if anyone could see it, or if that isn't clear.
+    pub fn viewers(&self, channel: ChannelId) -> Option<Viewers> {
+        let rules = self.channels.get(&channel)?.permission_overwrites.as_deref()?;
+        if rules.iter().any(|rule| self.who(rule).is_none()) {
+            return None;
+        }
+        let view = Permissions::VIEW_CHANNEL;
+        let everyone = (Who::Everyone, self.id.get());
+        let allowed = self.named(rules, |rule| rule.allow.contains(view));
+        let is_closed = self.named(rules, |rule| rule.deny.contains(view)).contains(&everyone);
+        let base = self.everyone();
+        if allowed.contains(&everyone)
+            || base.contains(Permissions::ADMINISTRATOR)
+            || base.contains(view) && !is_closed
+        {
+            return None;
+        }
+        let by_itself = |held: &Permissions| {
+            held.contains(Permissions::ADMINISTRATOR) || held.contains(view) && !is_closed
+        };
+        let mut roles: BTreeSet<_> =
+            self.roles.iter().filter(|(_, held)| by_itself(held)).map(|(id, _)| *id).collect();
+        let mut people = BTreeSet::from([self.owner]);
+        for (who, id) in allowed {
+            match who {
+                Who::Everyone => {}
+                Who::Role => {
+                    roles.insert(RoleId::new(id));
+                }
+                Who::Member => {
+                    people.insert(UserId::new(id));
+                }
+            }
+        }
+        Some(Viewers { roles: &roles - &self.bot_roles, people })
+    }
+
     /// Whether everyone who sees `audience` can certainly read `other` too. Someone who sees a channel
     /// gets its new messages, also when they may not read its history. It compares the rules of the two
     /// channels instead of asking for every person, which would need a list of all the members. When the
@@ -129,6 +182,11 @@ impl Server {
         let (Some((from, from_rules)), Some((to, to_rules))) = (find(audience), find(other)) else {
             return false;
         };
+        // Someone in time-out sees the audience's channel but can't join a voice channel, and the rules
+        // don't say who that is.
+        if audience != other && needed(to).contains(Permissions::CONNECT) {
+            return false;
+        }
         needed(to).iter().all(|bit| {
             // What they have for certain.
             let held = if to_see(from).contains(bit) { bit } else { Permissions::VIEW_CHANNEL };
