@@ -116,7 +116,8 @@ pub struct OnDashboard {
     pub officer: UserId,
     /// Has no account.
     pub stranger: UserId,
-    /// With a lead, a team, a start and a place. Not from 12 to 20 January 2027, and nothing else is.
+    /// With a lead, a team and a place, on 8 January 2027 at 18:00 for the club. That is the 9th in UTC.
+    /// Nothing is from 12 to 20 January.
     pub event: String,
     pub event_without_lead: String,
     /// The only one.
@@ -142,8 +143,16 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     assert_eq!(port.event(reader, "no-such-event").await.unwrap(), None);
     let all = EventQuery { when: EventTime::All, ..EventQuery::default() };
     assert!(port.events(reader, &all).await.unwrap().contains(&event));
-    let other = EventQuery { search: Some("no such name".into()), ..all };
+    let other = EventQuery { search: Some("no such name".into()), ..all.clone() };
     assert_eq!(port.events(reader, &other).await.unwrap(), []);
+    for (day, is_there) in [(8, true), (9, false)] {
+        let day = Some(civil::date(2027, 1, day));
+        let query = EventQuery { from: day, to: day, ..all.clone() };
+        for reader in [reader, Reader::Dobby] {
+            let found = port.events(reader, &query).await.unwrap();
+            assert_eq!(found.contains(&event), is_there, "days are the club's: {day:?}");
+        }
+    }
 
     let change = EventChange {
         name: Some("Synthetic picnic".into()),
@@ -209,8 +218,9 @@ async fn meetings(port: &dyn Dashboard, there: &OnDashboard) {
         title: "Synthetic planning".into(),
         description: None,
         location: Some("Room 1".into()),
-        starts_at: at("2027-01-12T18:00:00Z"),
-        ends_at: at("2027-01-12T19:00:00Z"),
+        // 18:00 on the 12th for the club.
+        starts_at: at("2027-01-13T02:00:00Z"),
+        ends_at: at("2027-01-13T03:00:00Z"),
         tentative_from: None,
         tentative_to: None,
         invitees: vec![Invitee::Subteam(there.team.clone())],
