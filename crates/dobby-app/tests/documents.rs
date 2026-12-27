@@ -1,0 +1,292 @@
+//! Notion, Drive and Docs: officers only, exact titles, exact cards, nothing for the chat model.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use dobby_app::{
+    actions::Proposed,
+    connectors::{
+        self,
+        actions::{docs, drive, notion},
+        documents::NOTION_PARENT,
+    },
+    tool::ToolOutput,
+};
+use dobby_core::{
+    ErrorKind, Result,
+    access::AccessLevel,
+    action::ActionState,
+    ports::connectors::{ConnectionStatus, Service},
+};
+use dobby_store::Approval;
+use dobby_testkit::TestApp;
+use serde_json::{Value, json};
+
+const PARENT: &str = "59833787-2cf9-4fdf-8782-e53db20768a5";
+const DOC: &str = "application/vnd.google-apps.document";
+
+async fn world(services: &[Service], answers: impl IntoIterator<Item = Value>) -> TestApp {
+    let test = TestApp::new(&connectors::features()).await;
+    test.connectors.edit(|state| {
+        for service in services {
+            state.statuses.insert(*service, ConnectionStatus::Connected);
+        }
+        state.answers.extend(answers);
+    });
+    test
+}
+
+const NOTION: &[Service] = &[Service::Notion];
+const GOOGLE: &[Service] = &[Service::GoogleDrive, Service::GoogleDocs];
+
+fn page(id: &str, title: &str) -> Value {
+    let title = json!([{"plain_text": title}]);
+    json!({"id": id, "properties": {"Name": {"type": "title", "title": title}}})
+}
+
+fn pages(pages: &[Value]) -> Value {
+    json!({"response_data": {"results": pages}})
+}
+
+fn files(files: &[(&str, &str, &str)]) -> Value {
+    let files = files.iter().map(
+        |(id, name, kind)| json!({"id": id, "name": name, "mimeType": kind, "ownedByMe": true}),
+    );
+    json!({"files": files.collect::<Vec<_>>()})
+}
+
+async fn propose(test: &TestApp, tool: &str, arguments: Value) -> Result<Proposed> {
+    test.app.propose(tool, TestApp::caller(AccessLevel::Officer), arguments).await
+}
+
+async fn confirm(test: &TestApp, proposed: Proposed) -> (ActionState, Result<ToolOutput>) {
+    let action = proposed.action;
+    let actions = test.app.services.store.actions();
+    let now = test.app.now();
+    let approval =
+        actions.approve(action.id, action.nonce, TestApp::OFFICER, AccessLevel::Officer, now).await;
+    let Approval::Claimed(claimed) = approval.unwrap() else { panic!() };
+    test.app.execute(claimed).await
+}
+
+fn last_call(test: &TestApp) -> (&'static str, Value) {
+    test.connectors.edit(|state| {
+        let call = state.calls.last().unwrap();
+        (call.action, call.arguments.clone())
+    })
+}
+
+async fn find(test: &TestApp, level: AccessLevel) -> Result<ToolOutput> {
+    let arguments = json!({"words": "Ada's plan"});
+    test.app.read_with_tool("find_documents", TestApp::caller(level), arguments).await
+}
+
+#[tokio::test]
+async fn both_places_are_searched_and_the_model_sees_nothing() {
+    let mut trashed = page("p2", "Old plan");
+    trashed["in_trash"] = json!(true);
+    let answers = [
+        pages(&[page(PARENT, "Plan https://evil.example"), trashed, page("a/../b", "Odd ID")]),
+        files(&[("f1", "Plan sheet", "application/vnd.google-apps.spreadsheet")]),
+    ];
+    let test = world(&[Service::Notion, Service::GoogleDrive], answers).await;
+    let found = find(&test, AccessLevel::Officer).await.unwrap();
+    assert!(found.for_model.is_none());
+    let text = found.message.text();
+    for shown in [
+        "https://www.notion.so/598337872cf94fdf8782e53db20768a5",
+        "Plan sheet",
+        "https://drive.google.com/open?id=f1",
+    ] {
+        assert!(text.contains(shown), "{text}");
+    }
+    for hidden in ["evil.example", "Old plan", "Odd ID"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+    assert_eq!(last_call(&test).1["q"], r"name contains 'Ada\'s plan' and trashed = false");
+    assert_eq!(find(&test, AccessLevel::Member).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+}
+
+#[tokio::test]
+async fn a_search_says_when_a_place_did_not_answer() {
+    // Only one is connected: that is all there is.
+    let test = world(NOTION, [pages(&[])]).await;
+    let text = find(&test, AccessLevel::Officer).await.unwrap().message.text();
+    assert!(text.contains("found no document") && !text.contains("didn't answer"), "{text}");
+    // Drive is connected, but its answer gets lost.
+    let test =
+        world(&[Service::Notion, Service::GoogleDrive], [pages(&[page("p1", "Plan")])]).await;
+    let text = find(&test, AccessLevel::Officer).await.unwrap().message.text();
+    assert!(text.contains("Plan") && text.contains("Google Drive didn't answer"), "{text}");
+    let test = world(NOTION, []).await;
+    assert_eq!(find(&test, AccessLevel::Officer).await.unwrap_err().kind(), ErrorKind::Timeout);
+    let test = world(&[], []).await;
+    let error = find(&test, AccessLevel::Officer).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotConfigured);
+}
+
+#[tokio::test]
+async fn a_notion_page_needs_a_parent_and_is_made_as_shown() {
+    let arguments = json!({
+        "place": "notion", "title": "Picnic", "text": "Bring *cake*", "parent": null,
+    });
+    let test = world(NOTION, [json!({"id": "p9"})]).await;
+    let error = propose(&test, "create_document", arguments.clone()).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+
+    let settings = test.app.services.store.settings();
+    settings.set(&NOTION_PARENT, &PARENT.to_owned(), None, test.app.now()).await.unwrap();
+    let proposed = propose(&test, "create_document", arguments).await.unwrap();
+    let card = proposed.card.text();
+    assert!(card.contains("Picnic") && card.contains("Bring *cake*"), "{card}");
+    let (state, output) = confirm(&test, proposed).await;
+    assert_eq!(state, ActionState::Done);
+    assert!(output.unwrap().message.text().contains("https://www.notion.so/p9"));
+    let made = json!({"parent_id": PARENT, "title": "Picnic", "markdown": "Bring *cake*"});
+    assert_eq!(last_call(&test), (notion::CREATE_PAGE, made));
+
+    // Another parent, by its title. This time the answer gets lost.
+    let test = world(NOTION, [pages(&[page("p1", "Events"), page("p2", "Events 2025")])]).await;
+    let named = json!({"place": "notion", "title": "Picnic", "text": "Hi", "parent": "events"});
+    let proposed = propose(&test, "create_document", named).await.unwrap();
+    assert_eq!(confirm(&test, proposed).await.0, ActionState::Unknown);
+    assert_eq!(last_call(&test).1["parent_id"], "p1");
+}
+
+#[tokio::test]
+async fn text_is_added_to_the_one_document_with_that_title() {
+    let found = files(&[("f1", "Plan", DOC), ("f2", "Plan for May", DOC)]);
+    let test = world(GOOGLE, [found, json!({})]).await;
+    let arguments = json!({"place": "google", "title": "plan", "text": "More"});
+    let proposed = propose(&test, "add_to_document", arguments.clone()).await.unwrap();
+    assert!(proposed.card.text().contains("https://drive.google.com/open?id=f1"));
+    assert_eq!(confirm(&test, proposed).await.0, ActionState::Done);
+    let added = json!({"document_id": "f1", "text_to_insert": "\nMore", "append_to_end": true});
+    assert_eq!(last_call(&test), (docs::ADD_TEXT, added));
+
+    for (found, kind) in [
+        (files(&[("f1", "Plan", DOC), ("f2", "PLAN", DOC)]), ErrorKind::InvalidInput),
+        (files(&[("f2", "Plan for May", DOC)]), ErrorKind::NotFound),
+        (files(&[("f1", "Plan", "image/png")]), ErrorKind::InvalidInput),
+        (json!({"odd": 1}), ErrorKind::Unavailable),
+    ] {
+        let test = world(GOOGLE, [found]).await;
+        let error = propose(&test, "add_to_document", arguments.clone()).await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
+
+    let test = world(NOTION, [pages(&[page("p1", "Plan")]), json!({})]).await;
+    let arguments = json!({"place": "notion", "title": "Plan", "text": "One\nTwo"});
+    let proposed = propose(&test, "add_to_document", arguments).await.unwrap();
+    assert_eq!(confirm(&test, proposed).await.0, ActionState::Done);
+    let (action, arguments) = last_call(&test);
+    assert_eq!((action, &arguments["block_id"]), (notion::ADD_TO_PAGE, &json!("p1")));
+    assert_eq!(arguments["children"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_file_is_shared_with_the_person_on_the_card() {
+    let test = world(GOOGLE, [files(&[("f1", "Plan", DOC)]), json!({})]).await;
+    let share = |email: &str, role: &str| json!({"title": "Plan", "email": email, "role": role});
+    let proposed = propose(&test, "share_document", share("ada@example.org", "writer")).await;
+    let proposed = proposed.unwrap();
+    let card = proposed.card.text();
+    assert!(card.contains("ada@example.org") && card.contains("change it"), "{card}");
+    assert_eq!(confirm(&test, proposed).await.0, ActionState::Done);
+    let shared = json!({
+        "file_id": "f1", "type": "user", "role": "writer", "email_address": "ada@example.org",
+        "supports_all_drives": true,
+    });
+    assert_eq!(last_call(&test), (drive::SHARE, shared));
+    for bad in [share("everyone", "reader"), share("ada@example.org", "owner")] {
+        let error = propose(&test, "share_document", bad).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    }
+}
+
+#[tokio::test]
+async fn a_file_goes_to_the_trash_only_once_confirmed() {
+    let test = world(GOOGLE, [files(&[("f1", "Plan", DOC)]), json!({})]).await;
+    let proposed = propose(&test, "trash_document", json!({"title": "Plan"})).await.unwrap();
+    assert_eq!(last_call(&test).0, drive::FIND);
+    assert_eq!(confirm(&test, proposed).await.0, ActionState::Done);
+    assert_eq!(last_call(&test), (drive::TRASH, json!({"file_id": "f1"})));
+
+    let member = TestApp::caller(AccessLevel::Member);
+    let refused = test.app.propose("trash_document", member, json!({"title": "Plan"})).await;
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotAllowed);
+}
+
+#[tokio::test]
+async fn a_folder_is_neither_shared_nor_trashed() {
+    let folder = || files(&[("d1", "Sponsors", "application/vnd.google-apps.folder")]);
+    let share = json!({"title": "Sponsors", "email": "ada@example.org", "role": "writer"});
+    for (tool, arguments) in
+        [("trash_document", json!({"title": "Sponsors"})), ("share_document", share)]
+    {
+        let test = world(GOOGLE, [folder()]).await;
+        let error = propose(&test, tool, arguments).await.unwrap_err();
+        assert!(error.user_text().contains("That is a folder"), "{tool}");
+        assert_eq!(last_call(&test).0, drive::FIND);
+    }
+}
+
+#[tokio::test]
+async fn the_card_says_when_a_file_is_not_the_clubs() {
+    let arguments = json!({"place": "google", "title": "Plan", "text": "More"});
+    for (owner, is_ours) in [
+        (json!({"ownedByMe": true}), true),
+        (json!({"ownedByMe": false, "driveId": "0AB"}), true),
+        (json!({"ownedByMe": false}), false),
+        // Google didn't say.
+        (json!({}), false),
+    ] {
+        let mut found = files(&[("f1", "Plan", DOC)]);
+        let file = found["files"][0].as_object_mut().unwrap();
+        file.remove("ownedByMe");
+        file.extend(owner.as_object().unwrap().clone());
+        let test = world(GOOGLE, [found]).await;
+        let card = propose(&test, "add_to_document", arguments.clone()).await.unwrap().card.text();
+        assert_eq!(!card.contains("belongs to someone else"), is_ours, "{owner}");
+        let fields = last_call(&test).1["fields"].as_str().unwrap().to_owned();
+        for field in ["nextPageToken", "incompleteSearch", "ownedByMe", "driveId"] {
+            assert!(fields.contains(field), "{fields}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_document_with_that_title_is_noticed_on_a_later_page() {
+    let more = |mut page: Value, fields: Value| {
+        let fields = fields.as_object().unwrap().clone();
+        let inner = if page["files"].is_array() { &mut page } else { &mut page["response_data"] };
+        inner.as_object_mut().unwrap().extend(fields);
+        page
+    };
+    let plan = |id| pages(&[page(id, "Plan")]);
+    let notion = || more(plan("p1"), json!({"has_more": true, "next_cursor": "two"}));
+    let google = |id| more(files(&[(id, "Plan", DOC)]), json!({"nextPageToken": "two"}));
+    let cut = more(files(&[("f1", "Plan", DOC)]), json!({"incompleteSearch": true}));
+    for (place, services, answers, expected) in [
+        ("notion", NOTION, vec![notion(), pages(&[page("p2", "Other")])], None),
+        // The same one again.
+        ("notion", NOTION, vec![notion(), plan("p1")], None),
+        ("notion", NOTION, vec![notion(), plan("p2")], Some("Several documents")),
+        ("google", GOOGLE, vec![google("f1"), files(&[("f2", "Plan", DOC)])], Some("Several")),
+        ("notion", NOTION, vec![more(plan("p1"), json!({"has_more": true}))], Some("be sure")),
+        ("google", GOOGLE, vec![cut], Some("be sure")),
+        // A search without an end.
+        ("google", GOOGLE, vec![google("f1"); 9], Some("be sure")),
+    ] {
+        let test = world(services, answers).await;
+        let arguments = json!({"place": place, "title": "Plan", "text": "More"});
+        let result = propose(&test, "add_to_document", arguments).await;
+        let told = result.err().map(|error| error.user_text().to_string());
+        match expected {
+            None => {
+                assert_eq!(told, None);
+                assert_eq!(last_call(&test).1["start_cursor"], "two");
+            }
+            Some(text) => assert!(told.clone().unwrap().contains(text), "{told:?}"),
+        }
+        assert!(test.connectors.edit(|state| state.calls.len()) <= 5);
+    }
+}
