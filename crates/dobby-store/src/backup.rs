@@ -25,6 +25,7 @@ const COPIED: &[&str] = &[
     "meetings",
     "memory_channels",
     "message_changes",
+    "notices",
     "pending_actions",
     "settings",
     "task_offers",
@@ -38,7 +39,7 @@ const COPIED: &[&str] = &[
 
 /// Search indexes are left out too; triggers rebuild the one of summaries.
 #[cfg_attr(not(test), expect(dead_code))]
-const LEFT_OUT: &[&str] = &["messages"];
+const LEFT_OUT: &[&str] = &["messages", "open_requests"];
 
 /// In `settings` of a backup, until Dobby starts on it for the first time.
 pub(crate) const RESTORED: &str = "restored_from_backup";
