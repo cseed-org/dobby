@@ -1,7 +1,7 @@
 //! Reminders by DM, and the hours in which Dobby sends none.
 
 use crate::Feature;
-use dobby_core::{Error, Result};
+use dobby_core::{Error, Result, output::Message};
 use jiff::{Timestamp, civil, tz::TimeZone};
 
 /// In the club's time zone. Before and after these, Dobby sends no DM by itself.
@@ -10,6 +10,11 @@ const LAST_HOUR: i8 = 21;
 
 pub fn features() -> Vec<Box<dyn Feature>> {
     vec![]
+}
+
+/// Whether nobody saw any of it. Of a long message, the first part may have arrived.
+pub(super) fn surely_not_sent(error: &Error, message: &Message) -> bool {
+    error.kind().had_no_effect() && message.split().len() == 1
 }
 
 /// `now`, or the end of the quiet hours if they are on.

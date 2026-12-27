@@ -1,20 +1,38 @@
-//! The DM that asks someone to take a task. It shows who asks and nothing they wrote but the title.
+//! The DM that asks someone to take tasks. It shows who asks, and nothing they wrote but the title.
 
 use super::{ACCESS, text, today};
 use crate::{App, features::reminders, jobs::JobHandler};
 use async_trait::async_trait;
 use dobby_core::{Error, ErrorKind, Result, ids::UserId, ports::discord::Destination};
-use dobby_store::{ClaimedJob, RESTORED_AT};
+use dobby_store::{
+    ClaimedJob, RESTORED_AT,
+    tasks::{BETWEEN_OFFER_DMS, MAX_OFFERS_IN_A_DM},
+};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
 pub(super) const JOB: &str = "task_offers";
+/// When Discord was away for longer than the job's own retries.
+const TRY_AGAIN_AFTER: SignedDuration = SignedDuration::from_hours(1);
 
-/// Sends what is offered to the person, now or after quiet hours. In one DM, however many there are.
-pub(super) async fn plan(app: &App, person: UserId) -> Result<()> {
+/// When Dobby may send this person the next DM with offers: not in quiet hours, and not soon after
+/// the last one.
+pub(super) async fn next_dm(app: &App, person: UserId) -> Result<Timestamp> {
     let now = app.now();
-    let at = reminders::next_allowed(now, &app.time_zone().await?)?;
-    // A run that is still to come sends this one too. The time tells it from one that is over.
-    app.add_job(JOB, format!("{JOB}:{person}"), now, at, json!({"person": person})).await.map(drop)
+    let last = app.services.store.tasks().reachable(person).await?.asked_at;
+    let earliest = last.map_or(now, |last| now.max(last + BETWEEN_OFFER_DMS));
+    reminders::next_allowed(earliest, &app.time_zone().await?)
+}
+
+/// Sends what is offered to the person as soon as [`next_dm`] allows. In one DM, however many there
+/// are and whoever they are from.
+pub(super) async fn plan(app: &App, person: UserId) -> Result<()> {
+    plan_at(app, person, next_dm(app, person).await?).await
+}
+
+/// The run sends all that waits by then, so one for each time is enough.
+async fn plan_at(app: &App, person: UserId, at: Timestamp) -> Result<()> {
+    app.add_job(JOB, format!("{JOB}:{person}"), at, at, json!({"person": person})).await.map(drop)
 }
 
 pub(super) struct SendOffers;
@@ -24,40 +42,50 @@ impl JobHandler for SendOffers {
     async fn run(&self, app: &App, job: &ClaimedJob) -> Result<()> {
         let person = serde_json::from_value(job.payload["person"].clone())
             .map_err(|error| Error::internal("reading whom to ask").caused_by(error))?;
-        let now = app.now();
-        if reminders::next_allowed(now, &app.time_zone().await?)? > now {
-            // Dobby was off at the planned time.
-            return plan(app, person).await;
+        let sent = send(app, person).await;
+        if let Err(error) = &sent
+            && error.kind().may_pass()
+            && job.attempt >= job.max_attempts
+        {
+            // Nothing else would send what still waits.
+            plan_at(app, person, app.now() + TRY_AGAIN_AFTER).await?;
         }
-        if app.access_level(person, None).await? < ACCESS {
-            return Ok(());
+        sent
+    }
+}
+
+async fn send(app: &App, person: UserId) -> Result<()> {
+    let now = app.now();
+    if next_dm(app, person).await? > now {
+        // Dobby was off at the planned time, or another run was first.
+        return plan(app, person).await;
+    }
+    if app.access_level(person, None).await? < ACCESS {
+        return Ok(());
+    }
+    let (tasks, today) = (app.services.store.tasks(), today(app).await?);
+    let restored_at = app.services.store.settings().get(&RESTORED_AT).await?;
+    let offered = tasks.claim_offers(person, restored_at, now).await?;
+    if offered.is_empty() {
+        return Ok(());
+    }
+    let message = match text::offer_dm(app, &offered, today).await {
+        Ok(message) => message,
+        Err(error) => {
+            tasks.release_offers(person, offered).await?;
+            return Err(error);
         }
-        let (tasks, today) = (app.services.store.tasks(), today(app).await?);
-        let restored_at = app.services.store.settings().get(&RESTORED_AT).await?;
-        loop {
-            let offered = tasks.claim_offers(person, restored_at, now).await?;
-            if offered.is_empty() {
-                return Ok(());
+    };
+    match app.services.discord.send(Destination::Person(person), &message).await {
+        // There may be more than one DM holds.
+        Ok(_) if offered.len() == MAX_OFFERS_IN_A_DM => plan(app, person).await,
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::Unreachable => tasks.dms_closed(person, now).await,
+        Err(error) => {
+            if reminders::surely_not_sent(&error, &message) {
+                tasks.release_offers(person, offered).await?;
             }
-            let sent = match text::offers(app, &offered, today).await {
-                Ok(message) => {
-                    app.services.discord.send(Destination::Person(person), &message).await
-                }
-                // Nothing was sent yet, whatever went wrong.
-                Err(error) => Err(error.with_kind(ErrorKind::RateLimited)),
-            };
-            match sent {
-                Ok(_) => {}
-                Err(error) if error.kind() == ErrorKind::Unreachable => {
-                    return tasks.dms_closed(person, now).await;
-                }
-                Err(error) => {
-                    if error.kind().had_no_effect() {
-                        tasks.release_offers(offered).await?;
-                    }
-                    return Err(error);
-                }
-            }
+            Err(error)
         }
     }
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{MessageChange, testing::store};
-use dobby_core::ports::discord::MessageRef;
+use dobby_core::{ids::ChannelId, ports::discord::MessageRef};
 
 const SAM: UserId = UserId::new(1);
 const ROBIN: UserId = UserId::new(2);
@@ -84,7 +84,7 @@ async fn a_declined_task_belongs_to_nobody_and_is_shown_to_who_proposed_it_for_a
     assert_eq!(tasks.list(ROBIN, at(2)).await.unwrap(), TaskList::default());
     let shown = tasks.list(SAM, at(2)).await.unwrap().proposed;
     assert_eq!(shown[0].offer.unwrap().state, OfferState::Declined);
-    let later = at(2) + SHOW_DECLINED;
+    let later = at(2) + KEEP_CLOSED;
     assert_eq!(tasks.list(SAM, later).await.unwrap(), TaskList::default());
 }
 
@@ -100,20 +100,32 @@ async fn a_task_changes_hands_only_when_the_new_owner_accepts() {
 
     let task = tasks.hand_over(key, SAM, ROBIN, at(1)).await.unwrap();
     assert_eq!((task.owner, task.waiting().unwrap().to), (SAM, ROBIN));
-    tasks.answer(key, ROBIN, false, day(TODAY), at(2)).await.unwrap();
-    let own = tasks.list(SAM, at(2)).await.unwrap().own;
-    assert_eq!(own[0].offer.unwrap().state, OfferState::Declined, "Sam sees it and keeps it");
+    let twice = tasks.hand_over(key, SAM, ROBIN, at(1)).await.unwrap_err();
+    assert_eq!(twice.user_text(), "You already asked them.");
+    let still = tasks.list(ROBIN, at(1)).await.unwrap().waiting[0].offer;
+    assert_eq!(still, task.offer, "the first offer still waits");
 
     // Asking someone else takes the first offer back.
-    tasks.hand_over(key, SAM, ROBIN, at(3)).await.unwrap();
-    tasks.hand_over(key, SAM, ADA, at(4)).await.unwrap();
-    let late = tasks.answer(key, ROBIN, true, day(TODAY), at(5)).await.unwrap_err();
+    tasks.hand_over(key, SAM, ADA, at(2)).await.unwrap();
+    let late = tasks.answer(key, ROBIN, true, day(TODAY), at(2)).await.unwrap_err();
     assert_eq!(late.kind(), ErrorKind::NotAllowed);
+    tasks.hand_over(key, SAM, ROBIN, at(3)).await.unwrap();
+    tasks.answer(key, ROBIN, false, day(TODAY), at(3)).await.unwrap();
+    let own = tasks.list(SAM, at(3)).await.unwrap().own;
+    assert_eq!(own[0].offer.unwrap().state, OfferState::Declined, "Sam sees it and keeps it");
+    tasks.hand_over(key, SAM, ADA, at(4)).await.unwrap();
+    let after_a_no = tasks.hand_over(key, SAM, ROBIN, at(4)).await.unwrap_err();
+    assert_eq!(after_a_no.user_text(), "They said no to this task.");
     let task = tasks.answer(key, ADA, true, day("2026-12-29"), at(5)).await.unwrap();
     assert_eq!(task.owner, ADA);
     assert_eq!(remind_on(&store, key).await.unwrap(), "2026-12-30", "the day before has begun");
     assert!(tasks.own(key.id, SAM).await.is_err());
     assert_eq!(tasks.own(key.id, ADA).await.unwrap().key, key);
+
+    // Sam sees for a week that Ada took it.
+    let shown = async |time| tasks.list(SAM, time).await.unwrap().proposed.len();
+    assert_eq!(shown(at(6)).await, 1);
+    assert_eq!(shown(at(5) + SHOW_ACCEPTED).await, 0);
 }
 
 #[tokio::test]
@@ -137,7 +149,7 @@ async fn an_offer_is_claimed_once_and_not_for_someone_who_wants_no_dms() {
     assert_eq!(tasks.claim_offers(ROBIN, None, at(1)).await.unwrap(), []);
     tasks.dms_closed(ROBIN, at(1)).await.unwrap();
     let state = tasks.reachable(ROBIN).await.unwrap();
-    assert_eq!(state, Reachable { muted: true, dms_closed: true });
+    assert_eq!(state, Reachable { muted: true, dms_closed: true, asked_at: None });
     tasks.mute(ROBIN, false, at(2)).await.unwrap();
     assert!(tasks.reachable(ROBIN).await.unwrap().by_dm());
 
@@ -145,8 +157,25 @@ async fn an_offer_is_claimed_once_and_not_for_someone_who_wants_no_dms() {
     let claimed = tasks.claim_offers(ROBIN, None, at(2)).await.unwrap();
     assert_eq!(claimed.len(), 1);
     assert_eq!(tasks.claim_offers(ROBIN, None, at(2)).await.unwrap(), []);
-    tasks.release_offers(claimed).await.unwrap();
+    assert_eq!(tasks.reachable(ROBIN).await.unwrap().asked_at, Some(at(2)));
+    tasks.release_offers(ROBIN, claimed).await.unwrap();
+    assert_eq!(tasks.reachable(ROBIN).await.unwrap().asked_at, None);
     assert_eq!(tasks.claim_offers(ROBIN, None, at(3)).await.unwrap().len(), 1);
+    tasks.dms_closed(ROBIN, at(3)).await.unwrap();
+    assert_eq!(tasks.reachable(ROBIN).await.unwrap().asked_at, None, "it never arrived");
+}
+
+#[tokio::test]
+async fn releasing_an_offer_leaves_a_newer_one_of_the_same_task_alone() {
+    let (store, _folder) = store();
+    let tasks = store.tasks();
+    let key = add(&store, new("Book the room", SAM)).await;
+    tasks.hand_over(key, SAM, ROBIN, at(1)).await.unwrap();
+    let to_robin = tasks.claim_offers(ROBIN, None, at(1)).await.unwrap();
+    tasks.hand_over(key, SAM, ADA, at(2)).await.unwrap();
+    assert_eq!(tasks.claim_offers(ADA, None, at(2)).await.unwrap().len(), 1);
+    tasks.release_offers(ROBIN, to_robin).await.unwrap();
+    assert_eq!(tasks.claim_offers(ADA, None, at(3)).await.unwrap(), [], "Ada was asked already");
 }
 
 #[tokio::test]
@@ -159,11 +188,87 @@ async fn nobody_can_flood_someone_with_offers() {
     assert_eq!(more(at(1)).await.unwrap_err().kind(), ErrorKind::NotAllowed);
     assert_eq!(
         store.tasks().list(ROBIN, at(1)).await.unwrap().waiting.len(),
-        10,
+        MAX_OFFERS_A_DAY as usize,
         "nothing is left"
     );
     add(&store, new("For someone else", ADA)).await;
     assert!(more(at(0) + DAY).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn deleting_a_task_does_not_make_room_for_another_offer() {
+    let (store, _folder) = store();
+    let tasks = store.tasks();
+    for _ in 0..MAX_OFFERS_A_DAY {
+        let key = add(&store, new("Call me now", ROBIN)).await;
+        tasks.remove(key.id, SAM, at(1)).await.unwrap();
+    }
+    let more = |time| store.tasks().add(new("Call me now", ROBIN), day(TODAY), time);
+    assert_eq!(more(at(1)).await.unwrap_err().kind(), ErrorKind::NotAllowed);
+    // Neither does taking one on and handing it over.
+    let own = add(&store, new("Call me now", SAM)).await;
+    let refused = tasks.hand_over(own, SAM, ROBIN, at(1)).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::NotAllowed);
+    assert!(more(at(0) + DAY).await.unwrap().is_some());
+    let left: i64 = store
+        .read("counting", |db| {
+            db.query_row("SELECT count(*) FROM task_offers", [], |row| row.get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(left, 1, "those of deleted tasks are gone after a day");
+}
+
+#[tokio::test]
+async fn a_task_is_not_made_from_a_message_that_changed_meanwhile() {
+    let (store, _folder) = store();
+    store
+        .write("filling the test database", |db| {
+            db.execute_batch(
+                "INSERT INTO deleted_messages VALUES (11, 7, 0);
+                 INSERT INTO messages (id, channel_id, author_id, author_name, content,
+                     content_hash, sent_at, expires_at)
+                 VALUES (12, 7, 1, 'Sam', 'new text', x'01', 0, 1);",
+            )
+        })
+        .await
+        .unwrap();
+    let message = |id| MessageRef { channel: ChannelId::new(7), message: MessageId::new(id) };
+    let change = MessageChange::Edited(message(13));
+    store.changes().begin(vec![change], at(0)).await.unwrap();
+    let from = |id, hash: u8| {
+        let sources = vec![(MessageId::new(id), vec![hash])];
+        store.tasks().add(NewTask { sources, ..new("Quokka", ROBIN) }, day(TODAY), at(1))
+    };
+    for (id, hash) in [(11, 1), (12, 2), (13, 1)] {
+        assert_eq!(from(id, hash).await.unwrap_err().kind(), ErrorKind::Conflict, "{id}");
+    }
+    assert!(from(12, 1).await.unwrap().is_some(), "it is as it was read");
+    assert!(from(14, 1).await.unwrap().is_some(), "not a remembered one");
+    let change = MessageChange::ChannelDeleted(ChannelId::new(70));
+    store.changes().begin(vec![change], at(1)).await.unwrap();
+    assert!(from(15, 1).await.is_err(), "its thread's channel is gone");
+}
+
+#[tokio::test]
+async fn closed_tasks_are_deleted_after_30_days() {
+    let (store, folder) = store();
+    let tasks = store.tasks();
+    let done = add(&store, new("zanzibar", SAM)).await;
+    let declined = add(&store, new("zanzibar", ROBIN)).await;
+    let open = add(&store, new("Open", SAM)).await;
+    tasks.finish(done, SAM, at(1)).await.unwrap();
+    tasks.answer(declined, ROBIN, false, day(TODAY), at(1)).await.unwrap();
+    tasks.tidy(at(0) + KEEP_CLOSED).await.unwrap();
+    assert_eq!(tasks.owner(done.id).await.unwrap(), Some(SAM));
+    tasks.tidy(at(1) + KEEP_CLOSED).await.unwrap();
+    assert_eq!(tasks.owner(done.id).await.unwrap(), None);
+    assert_eq!(tasks.owner(declined.id).await.unwrap(), None);
+    assert_eq!(tasks.accepted().await.unwrap()[0].key, open);
+    for entry in std::fs::read_dir(folder.path()).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        assert!(!bytes.windows(8).any(|part| part == b"zanzibar"));
+    }
 }
 
 #[tokio::test]
@@ -185,7 +290,8 @@ async fn only_its_owner_or_who_proposed_it_in_vain_can_remove_a_task() {
     assert_eq!(tasks.remove(key.id, ROBIN, at(1)).await.unwrap_err().kind(), ErrorKind::NotFound);
     tasks.answer(key, ROBIN, true, day(TODAY), at(1)).await.unwrap();
     assert!(tasks.remove(key.id, SAM, at(2)).await.is_err(), "it is Robin's now");
-    tasks.remove(key.id, ROBIN, at(2)).await.unwrap();
+    assert!(tasks.remove_left(key.id, ADA, SAM, at(2)).await.is_err(), "it isn't Ada's");
+    assert_eq!(tasks.remove(key.id, ROBIN, at(2)).await.unwrap().expose(), "zanzibar");
     for entry in std::fs::read_dir(folder.path()).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();
         assert!(!bytes.windows(8).any(|part| part == b"zanzibar"));

@@ -16,24 +16,26 @@ use crate::{
     App, Caller, Feature, HelpEntry,
     command::{ButtonSpec, CommandCall, CommandHandler, CommandSpec},
     feature::EventListener,
-    jobs::{JobSpec, Runner, When},
+    jobs::{JobHandler, JobSpec, Runner, When},
 };
 use async_trait::async_trait;
 use dobby_core::{
-    Error, ErrorKind, Result,
+    Error, ErrorKind, Result, Sensitive,
     access::AccessLevel,
     ids::{TaskId, UserId},
     output::{Message, Visibility},
     ports::discord::{ChannelPlace, DiscordEvent},
-    schedule::MissedRun,
+    schedule::{MissedRun, Schedule},
 };
-use dobby_store::tasks::NewTask;
-use jiff::civil::Date;
+use dobby_store::{ClaimedJob, tasks::NewTask};
+use jiff::civil::{Date, time};
 use twilight_interactions::command::{CommandModel, CreateCommand};
 use twilight_model::id::{Id, marker::UserMarker};
 
 /// Who can have tasks. Nobody else gets a DM about one.
 pub(super) const ACCESS: AccessLevel = AccessLevel::Officer;
+/// Who can delete the task of someone who is no officer any more.
+const ADMIN: AccessLevel = AccessLevel::Leadership;
 
 pub fn features() -> Vec<Box<dyn Feature>> {
     vec![Box::new(Tasks)]
@@ -69,7 +71,7 @@ impl Feature for Tasks {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        vec![JobSpec {
+        let send = JobSpec {
             name: offers::JOB,
             when: When::OnDemand,
             missed: MissedRun::RunOnce,
@@ -77,7 +79,16 @@ impl Feature for Tasks {
             max_attempts: 3,
             runner: Runner::Everyday,
             handler: Box::new(offers::SendOffers),
-        }]
+        };
+        let tidy = JobSpec {
+            name: "task_tidy",
+            when: When::Every(Schedule::Day { zone: "UTC".into(), time: time(12, 0, 0, 0) }),
+            missed: MissedRun::RunOnce,
+            max_attempts: 3,
+            runner: Runner::Everyday,
+            handler: Box::new(Tidy),
+        };
+        vec![send, tidy]
     }
 
     fn listener(&self) -> Option<Box<dyn EventListener>> {
@@ -156,20 +167,42 @@ impl CommandHandler for Handler {
         let (me, tasks) = (caller.user, app.services.store.tasks());
         match call.options()? {
             TaskCommand::New(new) => create(app, me, place(app, &caller).await, new).await,
-            TaskCommand::List(List) => text::overview(app, me, Message::default()).await,
+            TaskCommand::List(List) => {
+                let list = text::overview(app, me, Message::default()).await?;
+                Ok(if caller.level >= ADMIN {
+                    list.then(text::left_behind(app).await?)
+                } else {
+                    list
+                })
+            }
             TaskCommand::Reassign(Reassign { number, owner }) => {
                 let task = tasks.own(TaskId::new(number), me).await?;
                 propose::hand_over(app, task.key, me, UserId::new(owner.get())).await
             }
             TaskCommand::Remove(Remove { number }) => {
-                tasks.remove(TaskId::new(number), me, app.now()).await?;
-                Ok(Message::new(format!("Task #{number} is deleted.")))
+                let title = remove(app, &caller, TaskId::new(number)).await?;
+                let title = text::plain(title.expose());
+                Ok(Message::new(format!("Task #{number} **{title}** is deleted.")))
             }
             TaskCommand::Reminders(Reminders { on }) => {
                 tasks.mute(me, !on, app.now()).await?;
                 text::reminders_set(app, me, on).await
             }
         }
+    }
+}
+
+async fn remove(app: &App, caller: &Caller, id: TaskId) -> Result<Sensitive> {
+    let tasks = app.services.store.tasks();
+    let refused = match tasks.remove(id, caller.user, app.now()).await {
+        Err(error) if error.kind() == ErrorKind::NotFound && caller.level >= ADMIN => error,
+        done => return done,
+    };
+    match tasks.owner(id).await? {
+        Some(owner) if app.access_level(owner, None).await? < ACCESS => {
+            tasks.remove_left(id, owner, caller.user, app.now()).await
+        }
+        _ => Err(refused),
     }
 }
 
@@ -212,6 +245,15 @@ async fn create(app: &App, me: UserId, place: Option<ChannelPlace>, new: New) ->
 /// The day it is for the club.
 pub(super) async fn today(app: &App) -> Result<Date> {
     Ok(app.now().to_zoned_datetime(app.time_zone().await?).date())
+}
+
+struct Tidy;
+
+#[async_trait]
+impl JobHandler for Tidy {
+    async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
+        app.services.store.tasks().tidy(app.now()).await
+    }
 }
 
 /// Follows the messages that tasks came from.

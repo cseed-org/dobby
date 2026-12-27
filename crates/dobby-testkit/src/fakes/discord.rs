@@ -33,6 +33,8 @@ pub struct DiscordState {
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
+    /// Once this many members were looked up, every further lookup fails.
+    pub member_lookups_left: Option<usize>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
     pub sent: Vec<SentMessage>,
 }
@@ -119,7 +121,15 @@ impl Discord for FakeDiscord {
     }
 
     async fn member(&self, person: UserId) -> Result<Option<Member>> {
-        self.0.call(|state| Ok(state.members.get(&person).cloned()))
+        self.0.call(|state| {
+            if let Some(left) = &mut state.member_lookups_left {
+                *left = left.checked_sub(1).ok_or(Error::new(
+                    ErrorKind::Unavailable,
+                    "a fake that was told to fail",
+                ))?;
+            }
+            Ok(state.members.get(&person).cloned())
+        })
     }
 
     async fn visible_channels(
