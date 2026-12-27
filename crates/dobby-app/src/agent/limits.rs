@@ -14,7 +14,7 @@ pub const ALL_PER_DAY: usize = 300;
 
 pub const TOO_MANY_THIS_HOUR: &str = "That was a lot of questions! Dobby needs a rest from you for up to an hour. Commands still work: \
      try /help.";
-pub const TOO_MANY_TODAY: &str = "That was a lot of questions for one day! Please ask Dobby again tomorrow. Commands still work: \
+pub const TOO_MANY_TODAY: &str = "That was a lot of questions for one day! Please ask Dobby again later. Commands still work: \
      try /help.";
 pub const TOO_MANY_BY_ALL: &str = "The club has asked Dobby all he can answer in a day. Please try again later. Commands still work: \
      try /help.";
