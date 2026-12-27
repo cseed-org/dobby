@@ -6,20 +6,26 @@
 
 use crate::{
     App, Caller,
-    command::{Answer, ButtonCall, CommandCall},
+    command::{Answer, ButtonCall, ButtonHandler, CommandCall, CommandSpec, FormCall, attachment},
 };
 use dobby_core::{
     Error, ErrorKind, Result,
+    access::AccessLevel,
+    form::{AnswerValue, Answers, Form},
     ids::{ChannelId, GuildId, MessageId, RoleId, UserId},
     output::{ButtonId, Message, Visibility},
     ports::discord::MessageRef,
 };
 use std::collections::BTreeSet;
-use twilight_model::application::interaction::{
-    Interaction, InteractionData, InteractionDataResolved, application_command::CommandDataOption,
+use twilight_model::{
+    application::interaction::{
+        Interaction, InteractionData, InteractionDataResolved,
+        application_command::CommandDataOption, modal::ModalInteractionComponent,
+    },
+    id::{Id, marker::AttachmentMarker},
 };
 
-/// A command or button press, with only what Dobby uses of it.
+/// A command, a button press or a form, with only what Dobby uses of it.
 pub struct Request {
     pub user: UserId,
     /// `None` in a DM, where Discord does not send them.
@@ -39,6 +45,12 @@ pub enum RequestKind {
     Button {
         id: String,
         message: MessageRef,
+    },
+    Form {
+        id: String,
+        answers: Answers,
+        /// `None` if a command showed the form.
+        message: Option<MessageRef>,
     },
 }
 
@@ -60,6 +72,14 @@ impl Request {
                 let message = MessageId::new(interaction.message?.id.get());
                 RequestKind::Button { id: data.custom_id, message: MessageRef { channel, message } }
             }
+            InteractionData::ModalSubmit(data) => {
+                let message = interaction.message.map(|message| MessageId::new(message.id.get()));
+                RequestKind::Form {
+                    answers: answers(data.components, data.resolved.as_ref()),
+                    id: data.custom_id,
+                    message: message.map(|message| MessageRef { channel, message }),
+                }
+            }
             _ => return None,
         };
         let guild = interaction.guild_id.map(|guild| GuildId::new(guild.get()));
@@ -67,10 +87,35 @@ impl Request {
     }
 }
 
+/// What someone filled in. Dobby's forms have one field in each label.
+fn answers(
+    components: Vec<ModalInteractionComponent>,
+    resolved: Option<&InteractionDataResolved>,
+) -> Answers {
+    let files = |ids: Vec<Id<AttachmentMarker>>| {
+        let find = |id| resolved.and_then(|data| data.attachments.get(&id)).map(attachment);
+        ids.into_iter().filter_map(find).collect()
+    };
+    Answers::new(components.into_iter().filter_map(|component| {
+        let ModalInteractionComponent::Label(label) = component else { return None };
+        match *label.component {
+            ModalInteractionComponent::TextInput(input) => {
+                Some((input.custom_id, AnswerValue::Text(input.value)))
+            }
+            ModalInteractionComponent::FileUpload(upload) => {
+                Some((upload.custom_id, AnswerValue::Files(files(upload.values))))
+            }
+            _ => None,
+        }
+    }))
+}
+
 /// What to answer at once.
 pub enum Plan<'a> {
     /// Send this privately; nothing runs.
     Refuse(Message),
+    /// Show this form. What comes back is a request of its own.
+    Ask(Form),
     /// Start a reply with this visibility, then [`run`](Prepared::run) and fill it in.
     Reply(Visibility, Prepared<'a>),
     /// Acknowledge the press, then [`run`](Prepared::run) and do what the [`Answer`] says.
@@ -81,8 +126,14 @@ pub enum Plan<'a> {
 pub struct Prepared<'a>(Run<'a>);
 
 enum Run<'a> {
-    Command(&'a crate::command::CommandSpec, CommandCall),
-    Button(&'a dyn crate::command::ButtonHandler, ButtonCall),
+    Command(&'a CommandSpec, CommandCall),
+    Button(&'a dyn ButtonHandler, ButtonCall),
+    Form(&'a dyn ButtonHandler, FormCall),
+}
+
+fn unknown() -> Error {
+    Error::new(ErrorKind::NotFound, "routing a request")
+        .told("Dobby doesn't know that one any more. Try /help.")
 }
 
 impl App {
@@ -100,10 +151,6 @@ impl App {
         let level = self.access_level(request.user, request.roles.as_ref()).await?;
         let Request { user, channel, guild, .. } = request;
         let caller = Caller { user, level, channel, guild };
-        let unknown = || {
-            Error::new(ErrorKind::NotFound, "routing a request")
-                .told("Dobby doesn't know that one any more. Try /help.")
-        };
         match request.kind {
             RequestKind::Command { name, options, resolved } => {
                 let spec = self.registry.command(&name).ok_or_else(unknown)?;
@@ -111,18 +158,39 @@ impl App {
                     return Err(Error::new(ErrorKind::NotAllowed, "routing a command"));
                 }
                 let call = CommandCall::new(caller, options, resolved);
+                if let Some(form) = spec.handler.form(self, &call).await? {
+                    return Ok(Plan::Ask(form));
+                }
                 Ok(Plan::Reply(spec.reply, Prepared(Run::Command(spec, call))))
             }
             RequestKind::Button { id, message } => {
-                let id = ButtonId::parse(&id).ok_or_else(unknown)?;
-                let spec = self.registry.buttons(&id.feature).ok_or_else(unknown)?;
-                if spec.access > level {
-                    return Err(Error::new(ErrorKind::NotAllowed, "routing a button"));
-                }
+                let (id, handler) = self.handler(&id, level)?;
                 let call = ButtonCall { caller, id, message };
-                Ok(Plan::Update(Prepared(Run::Button(&*spec.handler, call))))
+                Ok(match handler.form(self, &call).await? {
+                    Some(form) => Plan::Ask(form),
+                    None => Plan::Update(Prepared(Run::Button(handler, call))),
+                })
+            }
+            RequestKind::Form { id, answers, message } => {
+                let (id, handler) = self.handler(&id, level)?;
+                let run = Prepared(Run::Form(handler, FormCall { caller, id, answers, message }));
+                // Without a message to change, it gets a reply that only this person sees.
+                Ok(match message {
+                    Some(_) => Plan::Update(run),
+                    None => Plan::Reply(Visibility::Private, run),
+                })
             }
         }
+    }
+
+    /// Who handles this button or form, if the person may use it.
+    fn handler(&self, id: &str, level: AccessLevel) -> Result<(ButtonId, &dyn ButtonHandler)> {
+        let id = ButtonId::parse(id).ok_or_else(unknown)?;
+        let spec = self.registry.buttons(&id.feature).ok_or_else(unknown)?;
+        if spec.access > level {
+            return Err(Error::new(ErrorKind::NotAllowed, "routing a button"));
+        }
+        Ok((id, &*spec.handler))
     }
 }
 
@@ -142,6 +210,10 @@ impl Prepared<'_> {
             Run::Button(handler, call) => match handler.run(app, call).await {
                 Ok(answer) => answer,
                 Err(error) => Answer::Private(failed("button", &error)),
+            },
+            Run::Form(handler, call) => match handler.submitted(app, call).await {
+                Ok(answer) => answer,
+                Err(error) => Answer::Private(failed("form", &error)),
             },
         }
     }

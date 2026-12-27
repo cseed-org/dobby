@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use dobby_core::{
-    Error, Result,
+    Error, ErrorKind, Result,
     ids::{ChannelId, UserId},
     output::Message,
     ports::discord::{
@@ -11,10 +11,10 @@ use dobby_core::{
 };
 use jiff::Timestamp;
 
-/// Every call says that it is not built.
+/// Every call says that Discord is not set up.
 pub struct NotBuilt;
 
-const DISCORD: Error = Error::not_built("the Discord connection");
+const DISCORD: Error = Error::new(ErrorKind::NotConfigured, "using Discord");
 
 #[async_trait]
 impl Discord for NotBuilt {

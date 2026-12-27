@@ -210,8 +210,6 @@ impl Secrets {
 
     /// The secret from the file that `name` points to, one of [`SECRET_FILES`]. Expose it only where
     /// it is sent.
-    // For the lanes' clients.
-    #[allow(dead_code)]
     pub fn get(&self, name: &str) -> Option<&SecretString> {
         self.0.get(name)
     }

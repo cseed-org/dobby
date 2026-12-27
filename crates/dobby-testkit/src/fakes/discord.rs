@@ -11,7 +11,12 @@ use dobby_core::{
     visibility::{ChannelAccess, VisibleChannels},
 };
 use jiff::Timestamp;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::Barrier;
 
 #[derive(Default)]
 pub struct FakeDiscord(Shared<DiscordState>);
@@ -33,6 +38,11 @@ pub struct DiscordState {
     pub threads: BTreeMap<ChannelId, (ChannelId, Option<Timestamp>)>,
     /// Makes the next send fail, however many other calls come first.
     pub fail_next_send: Option<ErrorKind>,
+    /// Makes the next read of one message meet the test here twice: when Discord has made its answer,
+    /// and before the answer arrives.
+    pub hold_next_read: Option<Arc<Barrier>>,
+    /// Makes the next lookup of a member this slow.
+    pub next_member_takes: Option<Duration>,
     /// Once this many members were looked up, every further lookup fails.
     pub member_lookups_left: Option<usize>,
     /// Everything sent, oldest first; a long message is several. An edit replaces `message`.
@@ -63,6 +73,7 @@ impl DiscordState {
             author_name: "Dobby".into(),
             author_roles: None,
             author_is_bot: true,
+            is_system: false,
             mentions_dobby: false,
             reply_to: None,
             sent_at: Timestamp::UNIX_EPOCH,
@@ -121,14 +132,18 @@ impl Discord for FakeDiscord {
     }
 
     async fn member(&self, person: UserId) -> Result<Option<Member>> {
-        self.0.call(|state| {
+        let (pause, member) = self.0.call(|state| {
             if let Some(left) = &mut state.member_lookups_left {
                 *left = left
                     .checked_sub(1)
                     .ok_or(Error::new(ErrorKind::Unavailable, "a fake that was told to fail"))?;
             }
-            Ok(state.members.get(&person).cloned())
-        })
+            Ok((state.next_member_takes.take(), state.members.get(&person).cloned()))
+        })?;
+        if let Some(pause) = pause {
+            tokio::time::sleep(pause).await;
+        }
+        Ok(member)
     }
 
     async fn visible_channels(
@@ -145,26 +160,32 @@ impl Discord for FakeDiscord {
         among: &[ChannelPlace],
     ) -> Result<VisibleChannels> {
         self.0.call(|state| {
-            let readers = state
+            let viewers = state
                 .access
                 .iter()
-                .filter(|((_, channel), access)| *channel == audience && access.can_read());
-            let readers: Vec<_> = readers.map(|((person, _), _)| *person).collect();
+                .filter(|((_, channel), access)| *channel == audience && access.view_channel);
+            let viewers: Vec<_> = viewers.map(|((person, _), _)| *person).collect();
             let seen_by_all = |place: &&ChannelPlace| {
                 let can_see = |person: &UserId| state.readable(*person, &[**place]);
-                !readers.is_empty() && readers.iter().all(|person| !can_see(person).is_empty())
+                !viewers.is_empty() && viewers.iter().all(|person| !can_see(person).is_empty())
             };
             let shared: Vec<_> = among.iter().filter(seen_by_all).copied().collect();
-            // What all readers can see, any one of them can.
-            let one = readers.first().map(|person| state.readable(*person, &shared));
+            // What all viewers can read, any one of them can.
+            let one = viewers.first().map(|person| state.readable(*person, &shared));
             Ok(one.unwrap_or_default())
         })
     }
 
     async fn message(&self, at: MessageRef) -> Result<Option<PostedMessage>> {
-        self.0.call(|state| {
-            Ok(state.history(at.channel).into_iter().find(|message| message.at == at))
-        })
+        let (hold, answer) = self.0.call(|state| {
+            let found = state.history(at.channel).into_iter().find(|message| message.at == at);
+            Ok((state.hold_next_read.take(), found))
+        })?;
+        if let Some(hold) = hold {
+            hold.wait().await;
+            hold.wait().await;
+        }
+        Ok(answer)
     }
 
     async fn messages(
