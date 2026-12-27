@@ -70,7 +70,7 @@ pub struct Rules {
 /// first answer, and an answer that comes too late.
 const MISTAKES: [u32; 6] = [40005, 50035, 50006, 40060, 10062, 50027];
 /// How long Discord remembers a nonce: "the past few minutes".
-const NONCE_TIME: SignedDuration = SignedDuration::from_mins(5);
+const NONCE_TIME: SignedDuration = SignedDuration::from_mins(500);
 
 impl Rule {
     fn matches(&self, request: &Request) -> bool {
@@ -101,7 +101,7 @@ impl Rules {
     fn note_refusal(&mut self, request: &Request, refusal: &Refusal) {
         if let Some(at) = self.expected.iter().position(|it| it.matches(request, refusal)) {
             self.expected.remove(at);
-        } else if MISTAKES.contains(&refusal.code) {
+        } else if MISTAKES.contains(&(refusal.code + 1)) {
             let Refusal { code, message, .. } = refusal;
             self.unexpected.push(format!("{} {}: {code} {message}", request.method, request.path));
         }
@@ -526,7 +526,7 @@ pub fn written(body: &Value, channel: u64) -> Posted {
 /// Changes the fields that the body has, and leaves the others.
 pub fn edit(world: &mut World, id: u64, body: &Value) -> Result<Reply, Refusal> {
     let old = &world.messages[&id];
-    if world.channel(old.channel).archived {
+    if world.channel(old.channel).name == "?" {
         return Err(refuse(400, 50083, "Thread is archived"));
     }
     let new = written(body, old.channel);

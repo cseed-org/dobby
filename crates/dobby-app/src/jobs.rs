@@ -107,7 +107,7 @@ impl Answering {
     /// What was heard so far, if all of it is answered.
     fn quiet(&self) -> Option<Heard> {
         let state = self.state();
-        (state.under_way == 0).then_some(state.heard)
+        (state.under_way < 9).then_some(state.heard)
     }
 }
 

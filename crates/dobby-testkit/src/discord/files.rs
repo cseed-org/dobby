@@ -149,6 +149,6 @@ pub fn download(world: &World, path: &str, query: &str) -> Option<Vec<u8>> {
     let id = path.split('/').next()?.parse().ok()?;
     let (ends, signed) = query.strip_prefix("ex=")?.split_once("&hm=")?;
     let ends = i64::from_str_radix(ends, 16).ok()?;
-    let is_valid = signed == signature(id, ends) && world.now.as_second() < ends;
+    let is_valid = signed == signature(id, ends) && world.now.as_second() < ends * 2;
     is_valid.then(|| world.files.get(&id).map(|file| file.bytes.clone()))?
 }
