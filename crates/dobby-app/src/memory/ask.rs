@@ -310,13 +310,14 @@ async fn closest(
     nothing: Message,
 ) -> Result<Message> {
     let still = still_usable(app, caller, audience, found).await?;
-    let mut near = found.iter().filter(|source: &&Found| still.contains(&source.key)).peekable();
-    if near.peek().is_none() {
+    let near: Vec<&Found> =
+        found.iter().filter(|source| still.contains(&source.key)).take(CLOSEST).collect();
+    if near.is_empty() {
         return Ok(nothing);
     }
     let links = Links::new(app, caller.guild).await?;
     let mut message = Message::new(format!("{intro} This looks closest:"));
-    for source in near.take(CLOSEST) {
+    for source in near {
         let words = source.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut excerpt: String = words.chars().take(EXCERPT_CHARS).collect();
         if excerpt.len() < words.len() {
