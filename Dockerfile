@@ -8,14 +8,15 @@ ENV RUSTUP_TOOLCHAIN=1.100.0
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p dobby -p dobby-transcribe \
-    && mkdir -p /out/data \
+    && mkdir -p /out/data /out/tunnel \
     && cp target/release/dobby target/release/dobby-transcribe /out/
 
 # No shell and no package manager.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=build /out/dobby /out/dobby-transcribe /usr/local/bin/
-# A new volume takes this folder's owner.
+# A new volume takes its folder's owner.
 COPY --from=build --chown=10001:10001 --chmod=0700 /out/data /data
+COPY --from=build --chown=10001:10001 --chmod=0700 /out/tunnel /tunnel
 USER 10001:10001
 EXPOSE 8080
 VOLUME /data
