@@ -2,14 +2,22 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use crate::{
-    config::{Config, ConfigError, SECRET_FILES},
+    backups,
+    config::{Config, ConfigError, DEFAULT_FILE},
+    doctor::{self, Check, Finding},
     health::{self, Probe},
-    logging, run,
+    logging,
+    restore::{self, Channels},
+    run,
+    setup::{self, Step, console::Console},
 };
 use clap::{Parser, Subcommand};
-use dobby_core::{Error, Result};
-use dobby_store::Store;
-use std::{path::PathBuf, process::ExitCode};
+use dobby_core::Result;
+use std::{
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 /// Dobby, the CSEED Discord bot.
 #[derive(Debug, Parser)]
@@ -26,14 +34,38 @@ struct Cli {
 enum Command {
     /// Run Dobby until it is told to stop.
     Run,
-    /// Connect Dobby to Discord, the model and the dashboard.
-    Setup,
+    /// Connect Dobby to Discord, the model and the dashboard. Run it again to change something.
+    Setup {
+        /// Change only this.
+        #[arg(value_enum)]
+        step: Option<Step>,
+    },
     /// Say what is wrong with this installation and how to fix it.
-    Doctor,
+    Doctor {
+        /// Do only this check.
+        #[arg(value_enum)]
+        check: Option<Check>,
+        /// Say what the checks are, without doing them.
+        #[arg(long)]
+        list: bool,
+    },
     /// Copy the database to a new file. Dobby can keep running.
     Backup {
-        /// Where to. Without it, a file named after the time, in `backups` in the data folder.
+        /// Where to; `-` writes it to the output. Without it, a file named after the time, in
+        /// `backups` in the data folder, which keeps the last five.
         file: Option<PathBuf>,
+    },
+    /// Replace the database with a backup, after making a backup of what is there. Stop Dobby first.
+    Restore {
+        /// The backup, or `-` to read it from the input. A name alone means a file in `backups`.
+        file: PathBuf,
+        /// Don't back up what is there now. For a database that is broken.
+        #[arg(long)]
+        discard_current: bool,
+        /// What to do with channels that are not remembered now, but were when the backup was made.
+        /// Without it, Dobby asks.
+        #[arg(long, value_enum)]
+        channels: Option<Channels>,
     },
     /// Ask the running Dobby whether it works. For the container's health check.
     Health {
@@ -51,18 +83,12 @@ pub fn main() -> ExitCode {
             logging::start();
             with(load(), |config| report(run::run(config)))
         }
-        Command::Setup => {
-            eprintln!("dobby setup is not built yet. Until then, write the settings by hand.");
-            ExitCode::FAILURE
+        Command::Setup { step } => setup(cli.config.as_deref(), step),
+        Command::Doctor { check, list } => doctor(load(), check, list),
+        Command::Backup { file } => with(load(), |config| report(backups::run(config, file))),
+        Command::Restore { file, discard_current, channels } => {
+            with(load(), |config| report(restore::run(config, &file, discard_current, channels)))
         }
-        Command::Doctor => match load() {
-            Ok(config) => doctor(&config),
-            Err(error) => {
-                println!("broken   settings: {error}");
-                ExitCode::FAILURE
-            }
-        },
-        Command::Backup { file } => with(load(), |config| report(backup(config, file))),
         Command::Health { probe } => {
             with(load(), |config| report(health::ask(config.listen, probe)))
         }
@@ -79,7 +105,11 @@ fn with(config: Result<Config, ConfigError>, run: impl FnOnce(&Config) -> ExitCo
 fn report(result: Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => fail(&error),
+        // The first part is for whoever typed the command, the second for whoever helps them.
+        Err(error) => {
+            eprintln!("dobby: {}\n  ({error})", error.user_text());
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -88,45 +118,34 @@ fn fail(error: &dyn std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Says what is set, never to what.
-fn doctor(config: &Config) -> ExitCode {
-    let mark = |is_set: bool| if is_set { "set    " } else { "missing" };
-    println!("{}  Discord server (discord.guild_id)", mark(config.discord.guild_id.is_some()));
-    println!("{}  model address (model.base_url)", mark(config.model.base_url.is_some()));
-    println!("{}  model name (model.name)", mark(config.model.name.is_some()));
-    println!("{}  dashboard address (dashboard.url)", mark(config.dashboard.url.is_some()));
-    println!("{}  Dobby's page (site.url)", mark(config.site.url.is_some()));
-    println!(
-        "{}  sign-in key (dashboard.sign_in_key)",
-        mark(config.dashboard.sign_in_key.is_some())
-    );
-    for (name, what, _) in SECRET_FILES {
-        println!("{}  {what} ({name})", mark(config.secrets.is_set(name)));
-    }
-    for what in config.simulated() {
-        println!("WARNING  {what}: for tests only");
-    }
-    println!("\nLive checks are not built yet: these values were read, not tried.");
-    ExitCode::SUCCESS
+fn setup(file: Option<&Path>, step: Option<Step>) -> ExitCode {
+    let file = file.unwrap_or(Path::new(DEFAULT_FILE));
+    let (mut input, mut output) = (std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+    let is_terminal = std::io::stdin().is_terminal();
+    let mut console = Console::new(&mut input, &mut output, is_terminal);
+    report(run::block_on(setup::run(file, step, &mut console)).flatten())
 }
 
-fn backup(config: &Config, file: Option<PathBuf>) -> Result<()> {
-    let file = match file {
-        Some(file) => file,
-        None => {
-            let folder = config.data_dir.join("backups");
-            std::fs::create_dir_all(&folder)
-                .map_err(|error| Error::internal("creating the backups folder").caused_by(error))?;
-            let time = config.clock()?.now().strftime("%Y%m%d-%H%M%S");
-            folder.join(format!("dobby-{time}.sqlite3"))
+fn doctor(config: Result<Config, ConfigError>, only: Option<Check>, list: bool) -> ExitCode {
+    if list {
+        for check in Check::ALL {
+            println!("{:<10} {}", check.name(), check.about());
+        }
+        return ExitCode::SUCCESS;
+    }
+    let config = match config {
+        Ok(config) => config,
+        Err(error) => {
+            let finding = Finding::Broken(format!("{error}. Fix: correct that, or run setup"));
+            println!("{}", finding.line(Check::Settings));
+            return ExitCode::FAILURE;
         }
     };
-    let store = Store::open(&config.database())?;
-    run::block_on(store.backup(&file))??;
-    println!("Saved {}", file.display());
-    println!(
-        "It holds no messages, but summaries, decisions, tasks, the action log, and the exact"
-    );
-    println!("content of actions that wait or were done, such as posts. Keep it private.");
-    Ok(())
+    let checks = only.map_or(Check::ALL.to_vec(), |check| vec![check]);
+    let healthy = run::block_on(doctor::run(&checks, &config, |line| println!("{line}")));
+    match healthy.flatten() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => report(Err(error)),
+    }
 }

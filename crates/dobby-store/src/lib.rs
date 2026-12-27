@@ -18,6 +18,7 @@ mod jobs;
 pub mod meetings;
 mod messages;
 mod migrations;
+mod restore;
 mod settings;
 pub mod tasks;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use digests::{DigestEnd, Digests, LastDigest};
 pub use dms::{DmConversation, DmThread, Dms, SeenDm};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use messages::{Fingerprint, KnownMessage, MESSAGES_KEPT, Messages};
+pub use restore::{Checked, Restore};
 pub use settings::{Setting, SettingChange, Settings};
 
 use connection::Worker;
@@ -167,6 +169,18 @@ impl Store {
         self.0.failures.store(times, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Leaves words such as `quokka1` of deleted messages in the search index, as a crash right after
+    /// a deletion does. The other half of the messages, with `marigold`, stays.
+    #[cfg(feature = "testing")]
+    pub async fn leave_deleted_words(&self) -> Result<()> {
+        self.talk().await?;
+        self.sweep().await?;
+        self.write("deleting messages", |db| {
+            db.execute("DELETE FROM messages WHERE id % 2 = 1", []).map(drop)
+        })
+        .await
+    }
+
     /// A summary that rests on these messages of a channel.
     #[cfg(feature = "testing")]
     pub async fn add_summary_from(
@@ -188,6 +202,24 @@ impl Store {
             })
         })
         .await
+    }
+
+    /// 4,000 messages of two channels. The odd ones have a word each that no other message has.
+    #[cfg(any(test, feature = "testing"))]
+    async fn talk(&self) -> Result<()> {
+        let filled = self.write("filling the test database", |db| {
+            let mut insert = db.prepare(
+                "INSERT INTO messages (id, channel_id, author_id, author_name, content,
+                     content_hash, sent_at, expires_at)
+                 VALUES (?1, 7 + ?1 % 2, 3, 'Sam', ?2, x'00', 0, 1)",
+            )?;
+            (1..=4000_i64).try_for_each(|id| {
+                let word = if id % 2 == 1 { "quokka" } else { "marigold" };
+                let content = format!("{word}{} said thing{id}", id * 7919 % 100_000);
+                insert.execute(rusqlite::params![id, content]).map(drop)
+            })
+        });
+        filled.await
     }
 
     #[cfg(feature = "testing")]
@@ -238,9 +270,11 @@ impl Store {
         reindex: Reindex,
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
-        // Before the deletion, so that nothing can be missed.
+        // Before, in case nobody waits for the end of this. And after, because a sweep that began in
+        // between took the first one down and made the indexes again too early.
         self.0.has_leftovers.store(true, Ordering::SeqCst);
         let value = self.write(context, work).await?;
+        self.0.has_leftovers.store(true, Ordering::SeqCst);
         match reindex {
             Reindex::Now => self.sweep().await?,
             Reindex::Soon => self.empty_log(context).await?,
@@ -307,6 +341,19 @@ fn empty_log(db: &Connection) -> rusqlite::Result<bool> {
 }
 
 /// Turns a database error into Dobby's own.
+const DISK_FULL: &str = "The disk is full. Free some space, then try again.";
+
+pub(crate) fn is_full(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+}
+
+/// What a file's failure means. A full disk is something a person can fix, so it is named.
+pub fn file_error(context: &'static str, error: std::io::Error) -> Error {
+    let known = Error::internal(context);
+    let is_full = error.kind() == std::io::ErrorKind::StorageFull;
+    (if is_full { known.told(DISK_FULL) } else { known }).caused_by(error)
+}
+
 pub(crate) trait DbContext<T> {
     fn context(self, context: &'static str) -> Result<T>;
 }
@@ -316,7 +363,11 @@ impl<T> DbContext<T> for rusqlite::Result<T> {
     fn context(self, context: &'static str) -> Result<T> {
         self.map_err(|error| {
             let code = error.sqlite_error().map(|error| i64::from(error.extended_code));
-            let known = Error::internal(context).caused_by(error);
+            let mut known = Error::internal(context);
+            if is_full(&error) {
+                known = known.told(DISK_FULL);
+            }
+            let known = known.caused_by(error);
             match code {
                 Some(code) => known.code(code),
                 None => known,
@@ -356,23 +407,6 @@ mod tests {
     use super::*;
     use crate::testing::store;
 
-    /// Two channels' messages. The odd ones have a word each that no other message has.
-    async fn talk(store: &Store) {
-        let filled = store.write("filling the test database", |db| {
-            let mut insert = db.prepare(
-                "INSERT INTO messages (id, channel_id, author_id, author_name, content,
-                     content_hash, sent_at, expires_at)
-                 VALUES (?1, 7 + ?1 % 2, 3, 'Sam', ?2, x'00', 0, 1)",
-            )?;
-            (1..=4000_i64).try_for_each(|id| {
-                let word = if id % 2 == 1 { "quokka" } else { "marigold" };
-                let content = format!("{word}{} said thing{id}", id * 7919 % 100_000);
-                insert.execute(rusqlite::params![id, content]).map(drop)
-            })
-        });
-        filled.await.unwrap();
-    }
-
     fn holds_quokka(folder: &tempfile::TempDir) -> bool {
         std::fs::read_dir(folder.path()).unwrap().any(|entry| {
             let bytes = std::fs::read(entry.unwrap().path()).unwrap();
@@ -385,7 +419,7 @@ mod tests {
         let remove = |db: &Transaction<'_>| db.execute("DELETE FROM messages WHERE id % 2 = 1", []);
         for reindex in [Reindex::Now, Reindex::Soon] {
             let (store, folder) = store();
-            talk(&store).await;
+            store.talk().await.unwrap();
             // In one piece, where `optimize` would do nothing.
             store.sweep().await.unwrap();
             assert!(holds_quokka(&folder));
@@ -401,9 +435,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sweep_while_a_deletion_waits_does_not_count_for_it() {
+        let (store, folder) = store();
+        store.talk().await.unwrap();
+        store.sweep().await.unwrap();
+        // What a sweep does that comes after the flag was set, and before the deletion ran.
+        let other = store.clone();
+        let remove = move |db: &Transaction<'_>| {
+            other.0.has_leftovers.store(false, Ordering::SeqCst);
+            db.execute("DELETE FROM messages WHERE id % 2 = 1", [])
+        };
+        store.purge("purging", Reindex::Now, remove).await.unwrap();
+        assert!(!holds_quokka(&folder));
+    }
+
+    #[tokio::test]
     async fn a_start_sweeps_what_a_crash_left_behind() {
         let (store, folder) = store();
-        talk(&store).await;
+        store.talk().await.unwrap();
         store.sweep().await.unwrap();
         // The deletion was stored, and nothing after it happened.
         let remove =

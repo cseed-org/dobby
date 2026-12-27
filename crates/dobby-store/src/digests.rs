@@ -1,6 +1,6 @@
 //! Which weekly digests were posted.
 
-use crate::{Store, from_ms, to_ms};
+use crate::{RESTORED_AT, Store, from_ms, to_ms};
 use dobby_core::Result;
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
@@ -49,10 +49,12 @@ impl Digests<'_> {
     }
 
     /// How the last one ended, from the last 90 days. A week with nothing to say doesn't count, and
-    /// neither does one that Dobby still tries to post.
+    /// neither does one that Dobby still tries to post. Nor one from before a restore: the backup can't
+    /// say how it ended.
     pub async fn last(self) -> Result<Option<LastDigest>> {
+        let restored_at = self.0.settings().get(&RESTORED_AT).await?.map_or(i64::MIN, to_ms);
         self.0
-            .read("reading how the last digest ended", |db| {
+            .read("reading how the last digest ended", move |db| {
                 // The job is planned under its own name.
                 let last: Option<(i64, bool, bool)> = db
                     .query_row(
@@ -60,8 +62,9 @@ impl Digests<'_> {
                          FROM jobs AS j LEFT JOIN digests AS d ON d.occurrence = j.occurrence
                          WHERE j.schedule_key = 'digest' AND j.state NOT IN ('pending', 'running')
                              AND (j.state <> 'done' OR d.occurrence IS NOT NULL)
+                             AND j.occurrence > ?1
                          ORDER BY j.occurrence DESC LIMIT 1",
-                        [],
+                        [restored_at],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .optional()?;

@@ -3,7 +3,7 @@
 
 mod reminders;
 
-use crate::{DbContext, Store, audit, from_db, from_ms, to_db, to_ms};
+use crate::{DbContext, Store, audit, from_db, from_ms, messages::Fingerprint, to_db, to_ms};
 use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     ids::{MeetingId, MessageId, TaskId, UserId},
@@ -71,8 +71,8 @@ pub struct NewTask {
     /// Where it was made. A task without a place is never in the digest.
     pub place: Option<ChannelPlace>,
     pub meeting: Option<MeetingId>,
-    /// The messages it came from, each with its `Fingerprint`.
-    pub sources: Vec<(MessageId, Vec<u8>)>,
+    /// The messages it came from, as they were when they were read.
+    pub sources: Vec<(MessageId, Fingerprint)>,
     /// If the messages are from a channel that Dobby remembers: since when it did as the work on them
     /// began, from [`Channels::remembered`](crate::Channels::remembered).
     pub remembered_since: Option<Timestamp>,
@@ -211,10 +211,10 @@ impl Tasks<'_> {
                         ],
                     )?;
                     let id = db.last_insert_rowid();
-                    for (message, hash) in &new.sources {
+                    for (message, seen) in &new.sources {
                         db.execute(
                             "INSERT OR IGNORE INTO task_sources VALUES (?1, ?2, ?3)",
-                            params![id, to_db(message.get()), hash],
+                            params![id, to_db(message.get()), seen.0],
                         )?;
                     }
                     record(db, now, new.by, "task.add", TaskId::new(id))?;
@@ -553,8 +553,8 @@ fn sources_gone(db: &Connection, new: &NewTask) -> rusqlite::Result<bool> {
          UNION ALL SELECT 1 FROM deleted_channels WHERE channel_id IN (?3, ?4)
          UNION ALL SELECT 1 FROM messages WHERE id = ?1 AND content_hash <> ?2",
     )?;
-    for (message, hash) in &new.sources {
-        if find.exists(params![to_db(message.get()), hash, channel, parent])? {
+    for (message, seen) in &new.sources {
+        if find.exists(params![to_db(message.get()), seen.0, channel, parent])? {
             return Ok(true);
         }
     }

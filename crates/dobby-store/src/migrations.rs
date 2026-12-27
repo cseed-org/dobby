@@ -1,7 +1,7 @@
 //! The schema's history: numbered files, applied in order, embedded in the binary. There is no way
 //! back; restore a backup instead.
 
-use crate::DbContext;
+use crate::{DISK_FULL, DbContext, is_full};
 use dobby_core::{Error, Result};
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
@@ -22,6 +22,11 @@ fn all() -> Migrations<'static> {
     Migrations::new(FILES.iter().map(|(_, sql)| M::up(sql).foreign_key_check()).collect())
 }
 
+/// The schema that this program makes, as SQLite's `user_version`.
+pub(crate) fn newest() -> i64 {
+    i64::try_from(FILES.len()).unwrap_or(i64::MAX)
+}
+
 pub(crate) fn apply(db: &mut Connection) -> Result<()> {
     apply_all(db, &all())
 }
@@ -40,7 +45,16 @@ fn apply_all(db: &mut Connection, migrations: &Migrations<'_>) -> Result<()> {
             }
             _ => "updating the database",
         };
-        Error::internal(context).caused_by(error)
+        let known = Error::internal(context);
+        let is_full = matches!(&error,
+            rusqlite_migration::Error::RusqliteError { err, .. } if is_full(err));
+        let is_newer = matches!(error, rusqlite_migration::Error::MigrationDefinition(_));
+        let known = match (is_full, is_newer) {
+            (true, _) => known.told(DISK_FULL),
+            (_, true) => known.told("This data is from a newer Dobby. Use that version again."),
+            _ => known,
+        };
+        known.caused_by(error)
     })?;
     foreign_keys(db, true)
 }

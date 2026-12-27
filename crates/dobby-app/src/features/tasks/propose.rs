@@ -11,7 +11,10 @@ use dobby_core::{
         discord::ChannelPlace,
     },
 };
-use dobby_store::tasks::{NewTask, TaskEvent, TaskKey};
+use dobby_store::{
+    Fingerprint,
+    tasks::{NewTask, TaskEvent, TaskKey},
+};
 use jiff::{Timestamp, ToSpan, civil::Date};
 
 /// The tasks found in the notes of one meeting.
@@ -37,8 +40,9 @@ pub struct NotedTask {
     /// `None` unless someone said it.
     pub due: Option<Date>,
     pub event: Option<TaskEvent>,
-    /// The messages it came from, each with its `Fingerprint`. Empty for a recorded meeting.
-    pub sources: Vec<(MessageId, Vec<u8>)>,
+    /// The messages it came from, each with its [`Fingerprint`] when it was read. Empty for a recorded
+    /// meeting.
+    pub sources: Vec<(MessageId, Fingerprint)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

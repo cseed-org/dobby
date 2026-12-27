@@ -15,7 +15,10 @@ use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     ids::ChannelId,
     output::Message,
-    ports::discord::{ChannelPlace, Destination},
+    ports::{
+        dashboard::{Event, EventQuery, EventStatus, Reader},
+        discord::{ChannelPlace, Destination},
+    },
     schedule::MissedRun,
     visibility::VisibleChannels,
 };
@@ -32,8 +35,8 @@ const WEEK: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// Of each section. The rest is counted.
 const MAX_LINES: usize = 5;
 /// Between two digests, by when they were due. Otherwise a new day, time or time zone would post the
-/// same things again.
-const AT_LEAST_BETWEEN: SignedDuration = SignedDuration::from_hours(4 * 24);
+/// same things again. A little less than 4 days, because one of them can be an hour shorter.
+const AT_LEAST_BETWEEN: SignedDuration = SignedDuration::from_hours(90);
 /// Dobby finds a decision only once its channel is quiet. So each digest covers the time up to a day
 /// before it, and the next one goes on from there.
 const UNTIL_FOUND: SignedDuration = SignedDuration::from_hours(24);
@@ -58,26 +61,9 @@ pub trait DigestSources: Send + Sync {
         made: Range<Timestamp>,
         channels: &VisibleChannels,
     ) -> Result<Vec<Sensitive>>;
-
-    /// What every officer may see of these days, the first one at the top. No drafts, and nothing that
-    /// was cancelled. Asked only for a channel that [`only_officers_read`](Self::only_officers_read).
-    async fn events(&self, app: &App, from: Date, to: Date) -> Result<Vec<DigestEvent>>;
-
-    /// Whether everyone who can read the channel is an officer, asked for afresh each time. False until
-    /// the Discord port can tell, so events stay out of the digest.
-    async fn only_officers_read(&self, _app: &App, _channel: ChannelId) -> Result<bool> {
-        Ok(false)
-    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DigestEvent {
-    pub title: Sensitive,
-    pub starts_at: Timestamp,
-    pub venue: Option<Sensitive>,
-}
-
-/// Until the memory lane reads decisions and the dashboard lane reads events for Dobby itself.
+/// Until the memory lane reads decisions.
 struct NotBuilt;
 
 #[async_trait]
@@ -92,10 +78,6 @@ impl DigestSources for NotBuilt {
         _: Range<Timestamp>,
         _: &VisibleChannels,
     ) -> Result<Vec<Sensitive>> {
-        Ok(vec![])
-    }
-
-    async fn events(&self, _: &App, _: Date, _: Date) -> Result<Vec<DigestEvent>> {
         Ok(vec![])
     }
 }
@@ -182,9 +164,10 @@ impl Post {
         let made = since - UNTIL_FOUND..job.occurrence - UNTIL_FOUND;
 
         // What takes long comes first, and texts last: they can be deleted meanwhile.
-        let mut events = vec![];
-        if self.may_have_events(app, channel).await {
-            events = self.events(app, job, today, until).await?;
+        let mut only_officers = only_officers_see(app, job, channel).await?;
+        let mut events = Some(vec![]);
+        if only_officers {
+            events = events_of(app, job, today, until).await?;
         }
         let (mut names, mut officers) = (text::Names::default(), BTreeMap::new());
         for owner in store.tasks().owners(until).await? {
@@ -203,8 +186,10 @@ impl Post {
         } else {
             app.services.discord.visible_to_all_of(channel, &places).await?
         };
-        if !events.is_empty() && !self.may_have_events(app, channel).await {
-            events.clear();
+        // Again, because someone may see the channel only since then.
+        only_officers = only_officers && only_officers_see(app, job, channel).await?;
+        if !only_officers {
+            events = Some(vec![]);
         }
 
         let decisions = self.sources.decisions(app, made, &visible).await?;
@@ -214,45 +199,72 @@ impl Post {
         for task in store.tasks().due_by(until, &visible).await? {
             let Some(owner) = officers.get(&task.owner) else { continue };
             let is_late = task.due.is_some_and(|due| due < today);
+            // The event can be a draft, which only officers know of.
+            let event = task.event.as_ref().filter(|_| only_officers);
+            let event = event.map(|event| format!(", for {}", text::plain(event.expose())));
             let line = format!(
-                "**{}**, {} ({owner})",
+                "**{}**, {}{} ({owner})",
                 text::plain(task.title.expose()),
-                text::due(task.due, today)
+                text::due(task.due, today),
+                event.unwrap_or_default()
             );
             if is_late { late.push(line) } else { due.push(line) }
         }
-        let events = events.iter().map(|event| describe(event, &zone, today)).collect();
+        let could_read = events.is_some();
+        let events = events.unwrap_or_default();
+        let events =
+            events.iter().map(|(start, event)| describe(event, *start, &zone, today)).collect();
 
         let sections =
             [("Decided", decisions), ("Due this week", due), ("Late", late), ("Coming up", events)];
-        let text: String = sections.iter().map(|(title, lines)| section(title, lines)).collect();
+        let mut text: String =
+            sections.iter().map(|(title, lines)| section(title, lines)).collect();
+        if !could_read {
+            text.push_str("\n\nDobby couldn't read the events from the dashboard.");
+        }
         Ok((!text.is_empty()).then(|| Message::new(format!("**Weekly digest**{text}"))))
     }
+}
 
-    async fn may_have_events(&self, app: &App, channel: ChannelId) -> bool {
-        let answer = self.sources.only_officers_read(app, channel).await;
-        if let Err(error) = &answer {
-            tracing::warn!(%error, "who reads the digest is not known, so it has no events");
-        }
-        answer.unwrap_or(false)
-    }
+fn may_try_again(error: &Error, job: &ClaimedJob) -> bool {
+    error.kind().may_pass() && job.attempt < job.max_attempts
+}
 
-    async fn events(
-        &self,
-        app: &App,
-        job: &ClaimedJob,
-        from: Date,
-        to: Date,
-    ) -> Result<Vec<DigestEvent>> {
-        match self.sources.events(app, from, to).await {
-            // The rest of the digest can do without them, but only after another try.
-            Err(error) if !error.kind().may_pass() || job.attempt >= job.max_attempts => {
-                tracing::warn!(%error, "the digest is posted without events");
-                Ok(vec![])
-            }
-            events => events,
+/// Whether everyone who sees the channel is an officer. In doubt no, but only after another try.
+async fn only_officers_see(app: &App, job: &ClaimedJob, channel: ChannelId) -> Result<bool> {
+    match app.only_officers_see(channel).await {
+        Err(error) if !may_try_again(&error, job) => {
+            tracing::warn!(%error, "who reads the digest is not known, so it names no events");
+            Ok(false)
         }
+        answer => answer,
     }
+}
+
+/// The published events of these days that have a time, the first one at the top. Not from the club's
+/// calendar, which lists each event once more. `None` if they could not be read, also after another
+/// try. A club without the dashboard has none.
+async fn events_of(
+    app: &App,
+    job: &ClaimedJob,
+    from: Date,
+    to: Date,
+) -> Result<Option<Vec<(Timestamp, Event)>>> {
+    let query = EventQuery { from: Some(from), to: Some(to), ..EventQuery::default() };
+    let events = match app.services.dashboard.events(Reader::Dobby, &query).await {
+        Ok(events) => events,
+        Err(error) if error.kind() == ErrorKind::NotConfigured => return Ok(Some(vec![])),
+        Err(error) if may_try_again(&error, job) => return Err(error),
+        Err(error) => {
+            tracing::warn!(%error, "the digest is posted without events");
+            return Ok(None);
+        }
+    };
+    let published = events.into_iter().filter(|event| event.status == EventStatus::Published);
+    let mut events: Vec<_> =
+        published.filter_map(|event| event.starts_at.map(|start| (start, event))).collect();
+    events.sort_by_key(|(start, _)| *start);
+    Ok(Some(events))
 }
 
 /// Someone's words as part of one line.
@@ -270,16 +282,16 @@ fn section(title: &str, lines: &[String]) -> String {
     format!("\n\n**{title}**{shown}{more}")
 }
 
-fn describe(event: &DigestEvent, zone: &TimeZone, today: Date) -> String {
-    let start = event.starts_at.to_zoned_datetime(zone.clone());
+fn describe(event: &Event, start: Timestamp, zone: &TimeZone, today: Date) -> String {
+    let start = start.to_zoned_datetime(zone.clone());
     let mut line = format!(
         "**{}**, {} at {}",
-        brief(&event.title, MAX_EVENT_CHARS),
+        brief(&event.name, MAX_EVENT_CHARS),
         text::date(start.date(), today),
         start.strftime("%H:%M")
     );
-    if let Some(venue) = &event.venue {
-        line.push_str(&format!(", {}", brief(venue, MAX_EVENT_CHARS)));
+    if let Some(location) = &event.location {
+        line.push_str(&format!(", {}", brief(location, MAX_EVENT_CHARS)));
     }
     line
 }
