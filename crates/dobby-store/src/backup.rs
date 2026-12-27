@@ -1,7 +1,7 @@
-use crate::{DbContext, Store, connection, migrations, to_ms};
+use crate::{DbContext, Setting, Store, connection, migrations, to_ms};
 use dobby_core::{Error, ErrorKind, Result};
 use jiff::Timestamp;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 const BACKING_UP: &str = "backing up the database";
@@ -17,6 +17,7 @@ const COPIED: &[&str] = &[
     "decisions",
     "deleted_channels",
     "deleted_messages",
+    "digests",
     "executions",
     "jobs",
     "meetings",
@@ -25,6 +26,8 @@ const COPIED: &[&str] = &[
     "pending_actions",
     "replaced_sources",
     "settings",
+    "task_offers",
+    "task_people",
     "task_sources",
     "tasks",
     "topic_messages",
@@ -38,6 +41,10 @@ const LEFT_OUT: &[&str] = &["messages"];
 
 /// In `settings` of a backup, until Dobby starts on it for the first time.
 const RESTORED: &str = "restored_from_backup";
+
+/// When Dobby last started on a restored backup. What it sent between the backup and then is not in the
+/// database, so whatever sends something by itself must ask.
+pub const RESTORED_AT: Setting<Timestamp> = Setting::new("restored_at");
 
 impl Store {
     /// Copies the database to a new file while Dobby runs, without the messages people wrote and
@@ -84,6 +91,11 @@ impl Store {
                  UNION SELECT s.message_id, t.channel_id FROM task_sources AS s
                      JOIN tasks AS t ON t.id = s.task_id WHERE t.channel_id IS NOT NULL",
                 [],
+            )?;
+            db.execute(
+                "INSERT OR REPLACE INTO settings (key, value, updated_at)
+                 VALUES (?1, json_quote(?2), ?3)",
+                params![RESTORED_AT.key, now.to_string(), to_ms(now)],
             )?;
             db.execute(
                 "UPDATE jobs SET state = 'skipped', finished_at = ?1

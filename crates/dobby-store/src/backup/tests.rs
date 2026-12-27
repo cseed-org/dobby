@@ -1,4 +1,4 @@
-use super::{COPIED, LEFT_OUT};
+use super::{COPIED, LEFT_OUT, RESTORED_AT};
 use crate::{
     JobNames, LeaseOwner, NewJob, Setting, Store,
     testing::{at, store},
@@ -70,6 +70,8 @@ async fn a_restore_repeats_no_approval_and_no_single_job() {
         assert_eq!(press.await.unwrap_err().kind(), ErrorKind::NotFound);
     }
     assert_eq!(restored.finish_restore(at(50)).await.unwrap(), 1);
+    assert_eq!(restored.settings().get(&RESTORED_AT).await.unwrap(), Some(at(50)));
+    assert_eq!(store.settings().get(&RESTORED_AT).await.unwrap(), None);
     assert_eq!(restored.finish_restore(at(95)).await.unwrap(), 0, "only the first time");
     assert_eq!(store.finish_restore(at(50)).await.unwrap(), 0, "not in the live database");
     let owner = LeaseOwner::new().unwrap();
