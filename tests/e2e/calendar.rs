@@ -47,6 +47,19 @@ fn a_meeting_is_made_changed_and_deleted_as_its_card_says() {
     };
     assert_eq!(start(), "2027-01-13T02:00:00Z", "18:00 for the club");
 
+    // `/events` shows it next to an event of that day.
+    dashboard.event(
+        "Quokka mixer",
+        &json!({"startsAt": "2027-01-13T04:00:00Z", "endsAt": "2027-01-13T05:00:00Z"}),
+    );
+    let asked = club.discord.command(sam, place.1, "events", &json!({"when": "Jan 12"}));
+    let answer = club.discord.answer(asked);
+    assert_eq!(answer.private_to, Some(sam));
+    let [narwhal, quokka] =
+        ["6:00 PM to 7:00 PM · **Narwhal night**", "8:00 PM to 9:00 PM · **Quokka mixer**"]
+            .map(|line| answer.text.find(line).unwrap_or_else(|| panic!("{}", answer.text)));
+    assert!(narwhal < quokka);
+
     let change = json!({"meeting": "narwhal night", "day": null, "title": null,
         "start": "2027-01-12T19:00", "end": null, "location": null, "description": null,
         "email_guests": null});
