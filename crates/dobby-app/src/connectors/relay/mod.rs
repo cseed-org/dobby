@@ -31,7 +31,7 @@ use serde_json::json;
 use std::time::Duration;
 use twilight_interactions::command::{CommandModel, CreateCommand};
 
-const SETTING: Setting<Option<RelayTo>> = Setting::new("instagram.dm_relay");
+const SETTING: Setting<Option<RelayTo>> = Setting::new("instagram.dm_relay").logged();
 const REPLY: &str = "reply_to_instagram_dm";
 const ARCHIVE: &str = "instagram_dm_archive";
 /// Reminders wait for the same runner, so a slow Instagram may not hold it for long. What was not

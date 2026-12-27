@@ -50,6 +50,10 @@
     "crates/dobby-store/src/tasks/removal.rs": 95,
     "crates/dobby-store/src/topics.rs": 95,
     "crates/dobby/src/discord/access.rs": 95,
-    "crates/dobby/src/discord/client.rs": 95
+    "crates/dobby/src/discord/client.rs": 95,
+    "crates/dobby-store/src/sign_in.rs": 95,
+    "crates/dobby/src/web/mod.rs": 95,
+    "crates/dobby/src/web/settings.rs": 95,
+    "crates/dobby/src/web/sign_in.rs": 95
   }
 }
