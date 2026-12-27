@@ -38,7 +38,7 @@ mod tests {
         let store = Store::open(&folder.path().join("dobby.sqlite3")).unwrap();
         let app = app(&Config::default(), store).unwrap();
         let error = app.services.discord.member(UserId::new(1)).await.unwrap_err();
-        assert_eq!(error.user_text(), "Dobby can't do that yet.");
+        assert_eq!(error.kind(), dobby_core::ErrorKind::NotConfigured);
 
         let mut scope = RedactionScope::new(1);
         let sent = scope.redact(&*app.services.redactor, "mail robin@example.org", &[]).unwrap();
