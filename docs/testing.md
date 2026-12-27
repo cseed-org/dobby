@@ -85,7 +85,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | DMs are only about the person's own reminders, requests and onboarding | `tasks.rs` for tasks. Waits for requests and onboarding |
 | The digest uses only channels that all its readers can see | `tasks.rs`, `tasks/digest.rs` in `crates/dobby-app/tests` |
 | No audio or transcript is left after success, failure or a crash | Waits for meetings |
-| What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest, in the real program | Waits for answers from memory |
+| What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest, in the real program | `remembered.rs` |
 | Instagram DMs never go to the model or into memory | Waits for a test in the real program |
 | A meeting that reads a channel that is not remembered keeps none of it | Waits for meetings |
 | What is kept for a time is gone after it | `memory.rs` and `tasks/offers.rs` in `crates/dobby-app/tests` for messages and tasks. Waits for a test of chats, actions and transcripts |

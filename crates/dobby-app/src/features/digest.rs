@@ -22,7 +22,7 @@ use dobby_core::{
     schedule::MissedRun,
     visibility::VisibleChannels,
 };
-use dobby_store::{ClaimedJob, RESTORED_AT};
+use dobby_store::{ClaimedJob, Decision, RESTORED_AT};
 use jiff::{SignedDuration, Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -40,11 +40,13 @@ const AT_LEAST_BETWEEN: SignedDuration = SignedDuration::from_hours(90);
 /// Dobby finds a decision only once its channel is quiet. So each digest covers the time up to a day
 /// before it, and the next one goes on from there.
 const UNTIL_FOUND: SignedDuration = SignedDuration::from_hours(24);
+/// More than any digest counts.
+const MAX_DECISIONS: u32 = 200;
 const MAX_DECISION_CHARS: usize = 150;
 const MAX_EVENT_CHARS: usize = 80;
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    vec![Box::new(Digest::new(Arc::new(NotBuilt)))]
+    vec![Box::new(Digest::new(Arc::new(Remembered)))]
 }
 
 /// What other lanes know that the digest shows.
@@ -54,31 +56,37 @@ pub trait DigestSources: Send + Sync {
     async fn places(&self, app: &App, made: Range<Timestamp>) -> Result<Vec<ChannelPlace>>;
 
     /// The decisions made in this time in these channels, newest first, each in a few words. Only
-    /// current ones, through the `readable_` view.
+    /// current ones, through the `readable_` view. With a note to put behind it if it isn't simply
+    /// decided, which stays when the words are shortened.
     async fn decisions(
         &self,
         app: &App,
         made: Range<Timestamp>,
         channels: &VisibleChannels,
-    ) -> Result<Vec<Sensitive>>;
+    ) -> Result<Vec<(Sensitive, &'static str)>>;
 }
 
-/// Until the memory lane reads decisions.
-struct NotBuilt;
+/// What Dobby found in the messages it remembers.
+struct Remembered;
 
 #[async_trait]
-impl DigestSources for NotBuilt {
-    async fn places(&self, _: &App, _: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
-        Ok(vec![])
+impl DigestSources for Remembered {
+    async fn places(&self, app: &App, made: Range<Timestamp>) -> Result<Vec<ChannelPlace>> {
+        app.services.store.decisions().places_made(made).await
     }
 
     async fn decisions(
         &self,
-        _: &App,
-        _: Range<Timestamp>,
-        _: &VisibleChannels,
-    ) -> Result<Vec<Sensitive>> {
-        Ok(vec![])
+        app: &App,
+        made: Range<Timestamp>,
+        channels: &VisibleChannels,
+    ) -> Result<Vec<(Sensitive, &'static str)>> {
+        let found = app.services.store.decisions().made(channels, made, MAX_DECISIONS).await?;
+        let describe = |decision: Decision| {
+            let (subject, value) = (decision.subject.expose(), decision.value.expose());
+            (Sensitive::from(format!("{subject}: {value}")), decision.status.note())
+        };
+        Ok(found.into_iter().map(describe).collect())
     }
 }
 
@@ -193,8 +201,10 @@ impl Post {
         }
 
         let decisions = self.sources.decisions(app, made, &visible).await?;
-        let decisions =
-            decisions.iter().map(|decision| brief(decision, MAX_DECISION_CHARS)).collect();
+        let decisions = decisions
+            .iter()
+            .map(|(words, note)| format!("{}{note}", brief(words, MAX_DECISION_CHARS - note.len())))
+            .collect();
         let (mut due, mut late) = (vec![], vec![]);
         for task in store.tasks().due_by(until, &visible).await? {
             let Some(owner) = officers.get(&task.owner) else { continue };

@@ -10,7 +10,7 @@ use dobby_app::{
 use dobby_core::{
     ids::{GuildId, MessageId, UserId},
     output::Message,
-    ports::discord::{ChannelInfo, Destination, Member, MessageRef},
+    ports::discord::{ChannelInfo, ChannelPlace, Destination, Member, MessageRef},
 };
 use dobby_store::Store;
 use dobby_testkit::TestApp;
@@ -24,6 +24,8 @@ pub const SAM: UserId = TestApp::OFFICER;
 pub const GUEST: UserId = TestApp::STRANGER;
 pub const ROBIN: UserId = UserId::new(3);
 pub const ADA: UserId = UserId::new(4);
+
+const HERE: ChannelPlace = ChannelPlace { id: TestApp::CHANNEL, parent: None };
 
 pub struct World {
     pub test: TestApp,
@@ -89,8 +91,13 @@ impl World {
 
     /// A task of this person's own.
     pub async fn own(&self, person: UserId, title: &str, due: &str) {
+        self.own_in(HERE, person, title, due).await;
+    }
+
+    /// The same, made in another channel or a thread.
+    pub async fn own_in(&self, place: ChannelPlace, person: UserId, title: &str, due: &str) {
         let options = [("title", text(title)), ("due", text(due))];
-        let reply = self.task(person, "new", &options).await.text();
+        let reply = self.task_in(place, person, "new", &options).await.text();
         assert!(reply.starts_with("Yours"), "{reply}");
     }
 
@@ -99,8 +106,12 @@ impl World {
     }
 
     pub async fn request(&self, user: UserId, kind: RequestKind) -> Answer {
-        let guild = Some(GuildId::new(9));
-        let request = Request { user, roles: None, channel: TestApp::CHANNEL, guild, kind };
+        self.request_in(HERE, user, kind).await
+    }
+
+    async fn request_in(&self, place: ChannelPlace, user: UserId, kind: RequestKind) -> Answer {
+        let (ChannelPlace { id: channel, parent }, guild) = (place, Some(GuildId::new(9)));
+        let request = Request { user, roles: None, channel, parent, guild, kind };
         match self.app.plan(request).await {
             Plan::Refuse(message) => Answer::Private(message),
             Plan::Reply(_, run) | Plan::Update(run) => run.run(&self.app).await,
@@ -114,6 +125,16 @@ impl World {
         action: &str,
         options: &[(&str, CommandOptionValue)],
     ) -> Message {
+        self.task_in(HERE, user, action, options).await
+    }
+
+    async fn task_in(
+        &self,
+        place: ChannelPlace,
+        user: UserId,
+        action: &str,
+        options: &[(&str, CommandOptionValue)],
+    ) -> Message {
         let options = options
             .iter()
             .map(|(name, value)| CommandDataOption { name: (*name).into(), value: value.clone() });
@@ -123,7 +144,7 @@ impl World {
         };
         let (options, resolved) = (vec![action], None);
         let kind = RequestKind::Command { name: "task".into(), options, resolved };
-        match self.request(user, kind).await {
+        match self.request_in(place, user, kind).await {
             Answer::Message(message) | Answer::Private(message) => message,
             Answer::Handled => panic!("a command always replies"),
         }

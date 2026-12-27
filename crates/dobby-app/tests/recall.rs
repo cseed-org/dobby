@@ -119,6 +119,7 @@ async fn command(test: &TestApp, name: &str, options: Vec<(&str, CommandOptionVa
         user: TestApp::OFFICER,
         roles: Some([TestApp::OFFICER_ROLE].into()),
         channel: GENERAL,
+        parent: None,
         guild: Some(GUILD),
         kind: RequestKind::Command { name: name.into(), options, resolved: None },
     };

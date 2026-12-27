@@ -1,9 +1,15 @@
 //! What Dobby remembers of a channel, in the real program: from Discord into the database, and from
-//! there into `/ask` and `/catchup`. Once people take something back, the next answer doesn't use it.
+//! there into `/ask`, `/catchup` and the weekly digest. Once people take something back, the next
+//! answer and the next digest don't use it.
 
-use dobby_core::ids::{ChannelId, UserId};
+use dobby_app::features::digest::DigestPlan;
+use dobby_core::{
+    ids::{ChannelId, UserId},
+    schedule::Weekday,
+};
 use dobby_store::Store;
 use dobby_testkit::{Simulation, discord::SimulatedDiscord, model::Answer};
+use jiff::civil::time;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -92,7 +98,7 @@ fn words(text: &str) -> Vec<&'static str> {
 fn what_is_taken_back_is_not_used(is_missed: bool) {
     let mut club = Simulation::new(env!("CARGO_BIN_EXE_dobby"));
     let (sam, robin) = (club.officer("Sam"), club.officer("Robin"));
-    let lobby = club.discord.channel("lobby");
+    let (lobby, news) = (club.discord.channel("lobby"), club.discord.channel("news"));
     let before = [EDITED, DELETED, SWITCHED_OFF, HIDDEN, KEPT];
     let [edited, deleted, switched_off, hidden, kept] =
         before.map(|word| club.discord.channel(&format!("about-{}", &word[..1])));
@@ -100,6 +106,9 @@ fn what_is_taken_back_is_not_used(is_missed: bool) {
     let now = Simulation::START.parse().unwrap();
     with_store(&club, async |store| {
         store.channels().remember(BTreeSet::from(channels), sam, now).await.unwrap();
+        let plan = DigestPlan { channel: news, day: Weekday::Monday, time: time(9, 0, 0, 0) };
+        let changes = DigestPlan::changes(Some(plan), "America/Los_Angeles").unwrap();
+        store.settings().apply(changes, Some(sam), now).await.unwrap();
     });
     club.start();
     club.discord.wait_for_command("ask");
@@ -111,7 +120,7 @@ fn what_is_taken_back_is_not_used(is_missed: bool) {
     // Asked after each summary, whether its decision replaces an earlier one.
     let pairs = Answer::Text(json!({"pairs": []}).to_string());
     club.model.answer_when("settle exactly the same question", pairs);
-    before.map(|word| club.model.answer_when(word, summary(word)));
+    before.into_iter().chain([NEW]).for_each(|word| club.model.answer_when(word, summary(word)));
     let mut world = World { club, sam, robin, lobby };
     world.let_dobby_hear();
     world.club.set_time("2026-12-26T21:30:00Z");
@@ -158,6 +167,12 @@ fn what_is_taken_back_is_not_used(is_missed: bool) {
     // Only Sam lost a channel, so it was the permission that decided.
     assert_eq!(words(&world.ask(robin)), [HIDDEN, KEPT, NEW]);
     assert_eq!(words(&world.catch_up(robin)), [HIDDEN, KEPT]);
+
+    // The new text gets its summary first. Sam reads the digest too, so it can't use what Sam can't see.
+    world.club.set_time("2026-12-26T22:35:00Z");
+    world.club.set_time("2026-12-28T17:05:00Z");
+    let digest = world.club.discord.wait_for_message(news, "Weekly digest").text;
+    assert_eq!(words(&digest), [KEPT, NEW], "{digest}");
     world.club.end();
 }
 
