@@ -1,5 +1,5 @@
-//! `/api/agent/dobby/*` over HTTP. Reads are tried again. A write is sent again only after a 429,
-//! with the same key, so it can't happen twice.
+//! `/api/agent/dobby/*` over HTTP. Reads are tried again. A write is sent again only after a 429 and
+//! once after a timeout, with the same key, so it can't happen twice.
 
 use super::limits::Limits;
 use crate::http::{Http, Reply, private_address};
@@ -9,15 +9,15 @@ use dobby_core::{
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
-        Approved, Changes, Dashboard, Design, Event, EventChange, EventQuery, Meeting,
-        MeetingChange, Moment, NewDesign, NewMeeting, NewNote, NewPurchase, Officer, Program,
-        Project, ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision,
+        Approved, BotAnswer, BotStatus, Changes, Dashboard, Design, Event, EventChange, EventQuery,
+        Meeting, MeetingChange, Moment, NewDesign, NewMeeting, NewNote, NewPurchase, Officer,
+        Program, Project, ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision, Told,
     },
 };
 use jiff::civil::Date;
 use reqwest::{
     Method, RequestBuilder, StatusCode, Url,
-    header::{CONTENT_TYPE, HeaderValue},
+    header::{CONTENT_TYPE, HeaderValue, USER_AGENT},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -37,6 +37,10 @@ const MAX_PAGES: usize = 10;
 const LAST_TRY: Duration = Duration::from_secs(45);
 const USUAL_WAIT: Duration = Duration::from_secs(10);
 
+/// Below `/api/`: the routes for Dobby, and one that the club's other bot uses too.
+const DOBBY: &[&str] = &["agent", "dobby"];
+const BOT: &[&str] = &["bot"];
+
 const NOT_SET_UP: Error = Error::new(ErrorKind::NotConfigured, "asking the dashboard: not set up");
 
 /// Where the dashboard is, and what Dobby shows to get in.
@@ -47,6 +51,8 @@ pub struct Connection {
     pub token: SecretString,
     /// When the dashboard is behind Cloudflare Access.
     pub access: Option<Access>,
+    /// Dobby's own, for the dashboard's log.
+    pub version: String,
 }
 
 /// Of a Cloudflare Access service token.
@@ -66,6 +72,7 @@ pub struct Client {
 
 struct Ready {
     base: Url,
+    agent: String,
     token: HeaderValue,
     access: Option<(HeaderValue, HeaderValue)>,
 }
@@ -82,7 +89,7 @@ fn header(value: &str) -> Result<HeaderValue> {
 impl Ready {
     fn new(connection: &Connection) -> Result<Self> {
         let base = connection.url.trim_end_matches('/');
-        let base = format!("{base}/api/agent/dobby/");
+        let base = format!("{base}/api/");
         let base = private_address("reading the dashboard's address", &base)?;
         let access = connection.access.as_ref().map(|access| {
             Ok::<_, Error>((
@@ -91,7 +98,8 @@ impl Ready {
             ))
         });
         let token = header(&format!("Bearer {}", connection.token.expose_secret()))?;
-        Ok(Self { base, token, access: access.transpose()? })
+        let agent = format!("dobby/{}", connection.version);
+        Ok(Self { base, agent, token, access: access.transpose()? })
     }
 }
 
@@ -99,6 +107,7 @@ impl Ready {
 struct Call<'a> {
     context: &'static str,
     method: Method,
+    root: &'static [&'static str],
     path: &'a [&'a str],
     query: Vec<(&'static str, String)>,
     officer: Option<UserId>,
@@ -119,7 +128,7 @@ impl<'a> Call<'a> {
             Reader::Dobby => None,
         };
         let (method, query) = (Method::GET, vec![]);
-        Self { context, method, path, query, officer, key: None, body: Body::None }
+        Self { context, method, root: DOBBY, path, query, officer, key: None, body: Body::None }
     }
 
     fn write(
@@ -130,7 +139,7 @@ impl<'a> Call<'a> {
         body: Body<'a>,
     ) -> Self {
         let (officer, key) = (Some(by.officer()), Some(by.into_key()));
-        Self { context, method, path, query: vec![], officer, key, body }
+        Self { context, method, root: DOBBY, path, query: vec![], officer, key, body }
     }
 }
 
@@ -158,6 +167,7 @@ impl Client {
         url.path_segments_mut()
             .map_err(|()| Error::internal(call.context))?
             .pop_if_empty()
+            .extend(call.root)
             .extend(call.path);
         if !call.query.is_empty() {
             url.query_pairs_mut().extend_pairs(&call.query);
@@ -165,6 +175,7 @@ impl Client {
         let http = if matches!(call.body, Body::File(_)) { &self.uploads } else { &self.http };
         let mut request = http
             .request(call.method.clone(), url.as_str())
+            .header(USER_AGENT, &ready.agent)
             .header("Authorization", ready.token.clone());
         if let Some((id, secret)) = &ready.access {
             request = request
@@ -223,10 +234,26 @@ impl Client {
 
     async fn write<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<T> {
         let start = Instant::now();
+        let mut has_timed_out = false;
         for tries_left in (0..WRITE_TRIES).rev() {
-            let reply = self.send(&call).await?;
+            let sent = self.send(&call).await;
+            let failure = match &sent {
+                Ok(reply) => reply.kind(),
+                Err(error) => Some(error.kind()),
+            };
+            // A receipt has no time left for another try.
+            let has_time = next_wait(tries_left, start.elapsed(), Some(Duration::ZERO)).is_some();
+            if failure == Some(ErrorKind::Timeout) && !has_timed_out && has_time {
+                has_timed_out = true;
+                continue;
+            }
+            // Whatever happens to the repeat, the first one may have been saved.
+            let or_unsure = |error| {
+                if has_timed_out { Error::new(ErrorKind::Unsure, call.context) } else { error }
+            };
+            let reply = sent.map_err(or_unsure)?;
             if reply.status != StatusCode::TOO_MANY_REQUESTS {
-                return read(&call, &reply);
+                return read(&call, &reply).map_err(or_unsure);
             }
             let Some(wait) = next_wait(tries_left, start.elapsed(), reply.retry_after) else {
                 break;
@@ -267,11 +294,7 @@ fn read<T: DeserializeOwned>(call: &Call<'_>, reply: &Reply) -> Result<T> {
     let refusal = serde_json::from_slice::<Refusal>(&reply.body).ok();
     let code = refusal.as_ref().map(|refusal| refusal.error.code.as_str());
     let error = |kind| Error::new(kind, call.context).code(reply.status.as_u16().into());
-    // Cloudflare Access answers before the dashboard sees anything: a login page, or a plain 401
-    // or 403.
-    let at_the_door = reply.status.is_redirection()
-        || code.is_none() && matches!(kind, ErrorKind::NotConfigured | ErrorKind::NotAllowed);
-    if at_the_door {
+    if is_at_the_door(reply) {
         return Err(error(ErrorKind::NotConfigured).told(
             "Cloudflare Access didn't let Dobby through to the dashboard. Ask an admin to check \
              Dobby's Access token.",
@@ -302,6 +325,13 @@ fn read<T: DeserializeOwned>(call: &Call<'_>, reply: &Reply) -> Result<T> {
         }
         _ => error(kind),
     })
+}
+
+/// Cloudflare Access answers before the dashboard sees anything: a login page, or a plain 401 or 403.
+fn is_at_the_door(reply: &Reply) -> bool {
+    let is_refusal = matches!(reply.status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN);
+    let is_the_dashboards = || serde_json::from_slice::<Refusal>(&reply.body).is_ok();
+    reply.status.is_redirection() || is_refusal && !is_the_dashboards()
 }
 
 /// A form with one file. The boundary doesn't occur in the file.
@@ -380,6 +410,19 @@ struct Done {}
 
 #[async_trait]
 impl Dashboard for Client {
+    async fn tell(&self, status: &BotStatus) -> Result<Told> {
+        let mut call = Call::read("telling the dashboard how Dobby is", &["status"], Reader::Dobby);
+        (call.method, call.root) = (Method::POST, BOT);
+        call.body = json(call.context, status)?;
+        let reply = self.send(&call).await?;
+        Ok(match reply.status {
+            _ if is_at_the_door(&reply) => Told::StoppedAtTheDoor,
+            StatusCode::NOT_FOUND => Told::TooOld,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Told::KeyRefused,
+            _ => Told::Heard(read::<BotAnswer>(&call, &reply)?),
+        })
+    }
+
     async fn changes(&self, cursor: Option<&str>) -> Result<Changes> {
         let mut call = Call::read("asking what changed", &["changes"], Reader::Dobby);
         call.query.extend(cursor.map(|cursor| ("cursor", cursor.to_owned())));

@@ -20,6 +20,7 @@ use axum::{
 use dobby_app::{
     app::{ACCESS_POLICY, DEFAULT_TIME_ZONE, TIME_ZONE},
     connectors::documents::{self, NOTION_PARENT},
+    dashboard::status::KNOWN,
     features::{
         confirmations::APPROVALS_CHANNEL, countdown::LATE_EVENT_CHANNEL, digest::DigestPlan,
         onboarding::Welcome,
@@ -52,6 +53,7 @@ pub struct Current {
     /// The ID of the Notion page that new pages go under.
     pub notion_page: Option<String>,
     pub zone: String,
+    pub dashboard_gives_zone: bool,
     pub welcome: Welcome,
     /// The setting that was refused, and what someone typed for it.
     pub typed: Option<(String, Fields)>,
@@ -76,6 +78,10 @@ impl Current {
             relay: site.app.dm_relay().await?,
             notion_page: settings.get(&NOTION_PARENT).await?,
             zone: settings.get(&TIME_ZONE).await?.unwrap_or_else(|| DEFAULT_TIME_ZONE.into()),
+            dashboard_gives_zone: settings
+                .get(&KNOWN)
+                .await?
+                .is_some_and(|known| known.gives_time_zone),
             welcome: Welcome::read(&services.store).await?,
             typed: None,
         })
@@ -373,6 +379,9 @@ async fn change(
                 Err(error) => Ok(Err(error.user_text())),
             },
         },
+        "time-zone" if current.dashboard_gives_zone => {
+            Ok(Err("The officer dashboard says which time zone it is. Change it there."))
+        }
         "time-zone" => {
             let zone = fields.get("zone");
             if jiff::tz::TimeZone::get(zone).is_err() {

@@ -5,11 +5,11 @@ use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     ids::UserId,
     ports::dashboard::{
-        Approved, Changes, Dashboard, Design, DesignNeeds, DesignStage, DesignState, Event,
-        EventChange, EventQuery, EventStatus, EventTime, Field, Meeting, MeetingChange,
-        MeetingKind, Moment, NewDesign, NewMeeting, NewNote, NewPurchase, NoteTarget, Officer,
-        Program, Project, ProjectChange, Purchase, PurchaseNeeds, PurchaseStatus, Reader, Receipt,
-        Ref, RequestOptions, Revision, Rsvps,
+        Approved, BotAnswer, BotStatus, Changes, Dashboard, Design, DesignNeeds, DesignStage,
+        DesignState, Event, EventChange, EventQuery, EventStatus, EventTime, Field, Meeting,
+        MeetingChange, MeetingKind, Moment, NewDesign, NewMeeting, NewNote, NewPurchase,
+        NoteTarget, Officer, Program, Project, ProjectChange, Purchase, PurchaseNeeds,
+        PurchaseStatus, Reader, Receipt, Ref, RequestOptions, Revision, Rsvps, Told,
     },
 };
 use jiff::civil::Date;
@@ -24,6 +24,10 @@ fake!(FakeDashboard, DashboardState);
 #[derive(Default)]
 pub struct DashboardState {
     pub officers: Vec<Officer>,
+    /// What Dobby told about itself.
+    pub statuses: Vec<BotStatus>,
+    /// What it hears then. Without this, an answer that says nothing.
+    pub told: Option<Told>,
     /// Email addresses, in lower case, and the ID of the officer whose each is.
     pub addresses: BTreeMap<String, String>,
     /// In the order `events` gives them.
@@ -44,6 +48,8 @@ pub struct DashboardState {
     pub receipts_hang: bool,
     /// What the next call to `changes` with a cursor gives.
     pub changes: Vec<dobby_core::ports::dashboard::Changed>,
+    /// While this is set, `changes` can't be read.
+    pub fail_changes: bool,
     /// Each read, for tests of what is asked for.
     pub reads: Vec<(&'static str, Reader)>,
     /// Each write's officer and key, what it was, and the ID of its result.
@@ -175,8 +181,18 @@ impl FakeDashboard {
 
 #[async_trait]
 impl Dashboard for FakeDashboard {
+    async fn tell(&self, status: &BotStatus) -> Result<Told> {
+        self.0.call(|state| {
+            state.statuses.push(status.clone());
+            Ok(state.told.clone().unwrap_or_else(|| Told::Heard(BotAnswer::default())))
+        })
+    }
+
     async fn changes(&self, cursor: Option<&str>) -> Result<Changes> {
         self.0.call(|state| {
+            if state.fail_changes {
+                return Err(refuse(ErrorKind::Unavailable));
+            }
             let reset = cursor.is_none();
             let items = if reset { vec![] } else { std::mem::take(&mut state.changes) };
             Ok(Changes { items, cursor: "cursor-1".into(), more: false, reset })

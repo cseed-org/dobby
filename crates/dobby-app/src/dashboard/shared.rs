@@ -7,9 +7,9 @@ use dobby_core::{
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
-        Approved, Changes, Dashboard, Design, Event, EventChange, EventQuery, Meeting,
+        Approved, BotStatus, Changes, Dashboard, Design, Event, EventChange, EventQuery, Meeting,
         MeetingChange, NewDesign, NewMeeting, NewNote, NewPurchase, Officer, Program, Project,
-        ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision,
+        ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision, Told,
     },
 };
 use jiff::{SignedDuration, Timestamp, civil::Date};
@@ -128,6 +128,10 @@ impl Shared {
 
 #[async_trait]
 impl Dashboard for Shared {
+    async fn tell(&self, status: &BotStatus) -> Result<Told> {
+        self.inner.tell(status).await
+    }
+
     async fn changes(&self, cursor: Option<&str>) -> Result<Changes> {
         self.inner.changes(cursor).await
     }

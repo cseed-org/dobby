@@ -163,7 +163,9 @@ Threads** or **Send Messages in Threads**, it answers in the channel.
 
 Choose an admin who
 
-- **stays in the club:** the token stops working when they are no longer an admin.
+- **stays in the club:** the token stops working when they are no longer an admin. Dobby's status page and `./dobby doctor`
+  then say so, and also 30 days before a token ends. With a new token, run `./dobby setup dashboard` and restart Dobby. It goes
+  on where it stopped.
 - **doesn't usually approve purchases, and isn't the club's only owner:** whoever created the token can't approve or settle
   purchases that are made through Dobby.
 

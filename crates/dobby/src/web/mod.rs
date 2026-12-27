@@ -24,14 +24,18 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use dobby_app::{App, app::ACCESS_POLICY};
+use dobby_app::{
+    App,
+    app::ACCESS_POLICY,
+    dashboard::status::{KNOWN, Known, Refusal},
+};
 use dobby_core::{
     Error, ErrorKind, Result,
     ids::{GuildId, UserId},
 };
 use dobby_store::{NewSession, Session};
 use forms::Fields;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use maud::Markup;
 use sign_in::{ADMIN_LIFE, Checker, SESSION_LIFE, Token};
 use std::{
@@ -378,7 +382,10 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         // Only admins can do something about it.
         let is_admin = visitor.session.admin_until.is_some();
         let shortage = if is_admin { (site.space)().shortage() } else { None };
-        let policy = site.app.services.store.settings().get(&ACCESS_POLICY).await?;
+        let settings = site.app.services.store.settings();
+        let known = settings.get(&KNOWN).await?.filter(|_| is_admin).unwrap_or_default();
+        let key_trouble = key_trouble(&known, site.app.now(), &zone);
+        let policy = settings.get(&ACCESS_POLICY).await?;
         let roles = discord.ok().map(settings::names_of);
         let nobody_may =
             is_admin && settings::nobody_may(&policy.unwrap_or_default(), roles.as_ref());
@@ -386,6 +393,7 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
             &visitor,
             nobody_may,
             shortage.as_deref(),
+            key_trouble.as_deref(),
             roles.is_some(),
             &health?,
             &zone,
@@ -393,6 +401,30 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         Ok(page(StatusCode::OK, shown))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
+}
+
+/// What an admin has to do about Dobby's key for the dashboard.
+fn key_trouble(known: &Known, now: Timestamp, zone: &TimeZone) -> Option<String> {
+    const NEW_KEY: &str = "ask a dashboard admin for a new one, run ./dobby setup dashboard on Dobby's \
+                           machine and restart Dobby.";
+    match (known.refusal, known.ends_soon(now)) {
+        (Some(Refusal::Dashboard), _) => Some(format!(
+            "The officer dashboard no longer accepts Dobby's key. It has ended or was revoked, or whoever \
+             made it is no longer an admin. Until there is a new one, nothing that needs the dashboard \
+             works. Then Dobby goes on where it stopped. To fix it, {NEW_KEY}"
+        )),
+        (Some(Refusal::CloudflareAccess), _) => Some(
+            "Cloudflare Access doesn't let Dobby through to the officer dashboard, so nothing that needs \
+             the dashboard works. Check Dobby's service token in Cloudflare. If you make a new one, run \
+             ./dobby setup dashboard on Dobby's machine and restart Dobby."
+                .into(),
+        ),
+        (None, Some(end)) => {
+            let day = end.to_zoned_datetime(zone.clone()).strftime("%b %-d, %Y");
+            Some(format!("Dobby's key for the officer dashboard ends on {day}. Before that, {NEW_KEY}"))
+        }
+        (None, None) => None,
+    }
 }
 
 /// The meetings lane puts the recorder here. Its scripts need a `script-src` in [`protect`].

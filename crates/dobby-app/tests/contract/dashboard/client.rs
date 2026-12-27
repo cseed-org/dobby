@@ -5,8 +5,8 @@ use dobby_app::dashboard::{Access, Client, Connection};
 use dobby_core::{
     ErrorKind,
     ports::dashboard::{
-        Approved, ChangeKind, Dashboard, DesignState, EventQuery, EventStatus, EventTime, Moment,
-        NewMeeting, NewNote, NoteTarget, Reader, Receipt,
+        Approved, BotStatus, ChangeKind, Dashboard, DesignState, EventQuery, EventStatus,
+        EventTime, Moment, NewMeeting, NewNote, NoteTarget, Reader, Receipt, Told,
     },
 };
 use dobby_testkit::{dashboard::SimulatedDashboard, fakes::FakeClock};
@@ -27,7 +27,8 @@ fn connection(url: &str) -> Connection {
         id: SimulatedDashboard::ACCESS_ID.into(),
         secret: SimulatedDashboard::ACCESS_SECRET.into(),
     };
-    Connection { url: url.into(), token: SimulatedDashboard::TOKEN.into(), access: Some(access) }
+    let (token, version) = (SimulatedDashboard::TOKEN.into(), "1.0.0".into());
+    Connection { url: url.into(), token, access: Some(access), version }
 }
 
 fn refusal(status: u16, code: &str) -> ResponseTemplate {
@@ -163,17 +164,17 @@ async fn each_page_and_each_try_counts_toward_a_persons_share() {
 }
 
 #[tokio::test]
-async fn a_read_is_tried_three_times_and_a_write_once() {
-    for (answer, kind) in [
-        (refusal(500, "internal"), ErrorKind::Unavailable),
-        (ResponseTemplate::new(504), ErrorKind::Timeout),
-        (ResponseTemplate::new(200).set_body_string("{not json"), ErrorKind::Unavailable),
-        (ResponseTemplate::new(200).set_body_json(json!({})), ErrorKind::Unavailable),
+async fn a_read_is_tried_three_times_and_a_write_only_again_after_a_timeout() {
+    for (answer, kind, writes) in [
+        (refusal(500, "internal"), ErrorKind::Unavailable, 1),
+        (ResponseTemplate::new(504), ErrorKind::Timeout, 2),
+        (ResponseTemplate::new(200).set_body_string("{not json"), ErrorKind::Unavailable, 1),
+        (ResponseTemplate::new(200).set_body_json(json!({})), ErrorKind::Unavailable, 1),
     ] {
         let (_reads, client) = answering(answer.clone(), 3).await;
         let error = client.event(Reader::Dobby, "e1").await.unwrap_err();
         assert_eq!(error.kind(), kind);
-        let (_writes, client) = answering(answer, 1).await;
+        let (_writes, client) = answering(answer, writes).await;
         let error = client.submit_purchase(BY, "r1").await.unwrap_err();
         assert!(!error.kind().had_no_effect(), "it may have been saved");
     }
@@ -239,6 +240,91 @@ async fn a_write_that_came_too_fast_is_sent_again_with_the_same_key() {
         assert_eq!(request.headers["idempotency-key"], "synthetic-key");
         let (name, value) = request.url.query_pairs().next().unwrap();
         assert_eq!((&*name, &*value), ("expectedUpdatedAt", "2026-12-20T08:00:00.123Z"));
+    }
+}
+
+/// The first try got no answer in time, and the second one this answer.
+async fn delete_after_a_timeout(second: ResponseTemplate) -> dobby_core::Result<()> {
+    let server = MockServer::start().await;
+    let late = Mock::given(any()).respond_with(ResponseTemplate::new(504));
+    late.up_to_n_times(1).mount(&server).await;
+    Mock::given(any()).respond_with(second).expect(1).mount(&server).await;
+    let seen = dobby_core::ports::dashboard::Revision::new("2026-12-20T08:00:00.123Z");
+    let deleted = connect(&server.uri()).delete_meeting(BY, "m1", &seen).await;
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|it| it.headers["idempotency-key"] == "synthetic-key"));
+    deleted
+}
+
+#[tokio::test]
+async fn a_write_without_an_answer_in_time_is_sent_once_more_with_the_same_key() {
+    let done = ResponseTemplate::new(200).set_body_json(json!({"ok": true}));
+    delete_after_a_timeout(done).await.unwrap();
+    // A refusal says nothing about the first one, which may have been saved.
+    for (status, code) in [(401, "unauthenticated"), (403, "forbidden"), (409, "conflict")] {
+        let error = delete_after_a_timeout(refusal(status, code)).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsure, "{status}");
+        assert_eq!(error.user_text(), ErrorKind::Unsure.user_text());
+    }
+}
+
+fn status() -> BotStatus {
+    let started_at = "2026-12-27T18:00:00Z".parse().unwrap();
+    BotStatus { version: "1.0.0".into(), started_at, practice_mode: None, checks: vec![] }
+}
+
+#[tokio::test]
+async fn how_dobby_is_goes_to_the_route_of_all_bots() {
+    // As the dashboard's contract has it. To be replaced by one from the running dashboard.
+    let answer = json!({"apiVersion": 1, "features": ["launchpad-roles", "dobby"],
+        "clubTimezone": "America/Los_Angeles", "now": "2026-12-27T18:01:00.000Z",
+        "key": {"expiresAt": "2027-01-20T08:00:00.000Z"}, "addedLater": 1});
+    let (server, client) = answering(ResponseTemplate::new(200).set_body_json(answer), 1).await;
+    let Told::Heard(answer) = client.tell(&status()).await.unwrap() else { panic!("not heard") };
+    assert_eq!(answer.features, ["launchpad-roles", "dobby"]);
+    assert_eq!(answer.club_time_zone.as_deref(), Some("America/Los_Angeles"));
+    let end = answer.key.unwrap().expires_at.unwrap();
+    assert_eq!(end.to_string(), "2027-01-20T08:00:00Z");
+
+    let request = &server.received_requests().await.unwrap()[0];
+    assert_eq!((request.method.as_str(), request.url.path()), ("POST", "/api/bot/status"));
+    let sent: Value = request.body_json().unwrap();
+    let expected = json!({"version": "1.0.0", "startedAt": "2026-12-27T18:00:00Z",
+        "practiceMode": null, "checks": []});
+    assert_eq!(sent, expected);
+    assert_eq!(request.headers["user-agent"], "dobby/1.0.0");
+    assert!(request.headers.contains_key("authorization"));
+    assert!(request.headers.contains_key("cf-access-client-id"));
+    for other in ["x-dobby-officer", "idempotency-key"] {
+        assert!(!request.headers.contains_key(other), "{other}");
+    }
+}
+
+#[tokio::test]
+async fn whoever_turns_the_status_away_is_told_apart_and_asked_once() {
+    let login = ResponseTemplate::new(302).insert_header("location", "https://login.example.org");
+    for (answer, told) in [
+        (refusal(404, "not_found"), Told::TooOld),
+        (ResponseTemplate::new(404), Told::TooOld),
+        (refusal(401, "unauthenticated"), Told::KeyRefused),
+        (refusal(403, "forbidden"), Told::KeyRefused),
+        (ResponseTemplate::new(401), Told::StoppedAtTheDoor),
+        (ResponseTemplate::new(403).set_body_string("<html>"), Told::StoppedAtTheDoor),
+        (login, Told::StoppedAtTheDoor),
+        (ResponseTemplate::new(200).set_body_json(json!({})), Told::Heard(Default::default())),
+    ] {
+        let (_server, client) = answering(answer, 1).await;
+        assert_eq!(client.tell(&status()).await.unwrap(), told);
+    }
+    for (answer, kind) in [
+        (refusal(400, "bad_request"), ErrorKind::InvalidInput),
+        (refusal(413, "too_large"), ErrorKind::InvalidInput),
+        (refusal(429, "rate_limited"), ErrorKind::RateLimited),
+        (refusal(500, "internal"), ErrorKind::Unavailable),
+        (ResponseTemplate::new(504), ErrorKind::Timeout),
+    ] {
+        let (_server, client) = answering(answer, 1).await;
+        assert_eq!(client.tell(&status()).await.unwrap_err().kind(), kind);
     }
 }
 

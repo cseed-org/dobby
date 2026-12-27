@@ -1,5 +1,6 @@
 mod audit;
 mod disk;
+mod key;
 mod notices;
 mod notion;
 mod saving;

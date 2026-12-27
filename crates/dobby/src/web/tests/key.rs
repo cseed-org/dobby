@@ -1,0 +1,64 @@
+//! What the page makes of the dashboard's last answer to Dobby.
+
+use super::{saving::form, *};
+
+async fn knowing(known: Known) -> Browser {
+    let browser = Browser::new().await;
+    let settings = browser.test.app.services.store.settings();
+    settings.set(&KNOWN, &known, None, browser.test.app.now()).await.unwrap();
+    browser
+}
+
+#[tokio::test]
+async fn admins_see_trouble_with_dobbys_key_and_what_to_do() {
+    let ends = |end: &str| Some(end.parse().unwrap());
+    for (known, says) in [
+        (
+            Known { refusal: Some(Refusal::Dashboard), ..Known::default() },
+            Some("no longer accepts Dobby"),
+        ),
+        (
+            Known { refusal: Some(Refusal::CloudflareAccess), ..Known::default() },
+            Some("Cloudflare Access doesn"),
+        ),
+        // The page is in the club's time zone.
+        (
+            Known { key_ends: ends("2027-01-20T07:00:00Z"), ..Known::default() },
+            Some("ends on Jan 19, 2027"),
+        ),
+        (Known { key_ends: ends("2027-01-26T12:00:00Z"), ..Known::default() }, None),
+        (Known::default(), None),
+    ] {
+        for is_admin in [true, false] {
+            let mut browser = knowing(known.clone()).await;
+            browser.sign_in(is_admin).await;
+            let home = browser.get("/").await.text;
+            let says = says.filter(|_| is_admin);
+            assert_eq!(home.contains("./dobby setup dashboard"), says.is_some(), "{home}");
+            assert!(says.is_none_or(|says| home.contains(says)), "{home}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_time_zone_is_only_a_setting_until_the_dashboard_gives_it() {
+    let mut browser = knowing(Known { gives_time_zone: true, ..Known::default() }).await;
+    browser.sign_in(true).await;
+    let page = browser.get("/settings").await.text;
+    assert!(page.contains("America/Los_Angeles, as the officer dashboard says."), "{page}");
+    assert!(!page.contains("name=\"zone\""), "{page}");
+
+    // A page from before it did.
+    let store = browser.test.app.services.store.clone();
+    let now = browser.test.app.now();
+    store.settings().set(&KNOWN, &Known::default(), None, now).await.unwrap();
+    let old = browser.get("/settings").await.text;
+    let (key, was) = form(&old, "time-zone");
+    let given = Known { gives_time_zone: true, ..Known::default() };
+    store.settings().set(&KNOWN, &given, None, now).await.unwrap();
+    let fields = [("key", &*key), ("was", &*was), ("zone", "Europe/Vienna")];
+    let refused = browser.post("/settings/time-zone", &fields).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.text.contains("Change it there."), "{}", refused.text);
+    assert_eq!(store.settings().get(&TIME_ZONE).await.unwrap(), None);
+}

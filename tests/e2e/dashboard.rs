@@ -163,3 +163,49 @@ fn a_design_request_is_sent_and_its_news_come_once() {
     assert_eq!((dashboard.designs().len(), dashboard.unexpected()), (1, vec![]));
     club.end();
 }
+
+/// Whoever made the key left. An admin makes another one, gives it to `dobby setup dashboard` and
+/// starts Dobby again.
+#[test]
+fn after_a_new_key_dobby_goes_on_where_the_refused_one_stopped_it() {
+    let (dashboard, mut club, [sam, _]) = purchase::club(env!("CARGO_BIN_EXE_dobby"));
+    let status = dashboard.wait_for_status(1);
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(status["startedAt"], Simulation::START);
+    let dm = club.discord.dm(sam);
+    let card = purchase::fill_in(&mut club, sam);
+    club.discord.press(sam, card.at.message, "Approve");
+    club.discord.wait_for_message(dm, "is on its way!");
+    let [request] = dashboard.purchases().try_into().unwrap();
+    let later = |club: &mut Simulation, time: &str| {
+        dashboard.set_time(time);
+        club.set_time(time);
+    };
+    later(&mut club, "2026-12-26T20:06:00Z");
+
+    dashboard.revoke_token();
+    dashboard.edit(&request, &json!({"status": "approved"}));
+    later(&mut club, "2026-12-26T21:00:00Z");
+    let channel = club.discord.channel("general");
+    let asked = club.discord.command(sam, channel, "events", &json!({}));
+    let answer = club.discord.answer(asked).text;
+    assert!(answer.contains("no longer accepts Dobby's token"), "{answer}");
+    let news = |club: &Simulation| {
+        let seen = club.discord.seen_by(sam, dm);
+        seen.iter().filter(|it| it.text.contains("was approved")).count()
+    };
+    assert_eq!(news(&club), 0);
+
+    club.dobby.kill();
+    dashboard.set_token("synthetic-second-token");
+    club.dobby.secret("DASHBOARD_TOKEN_FILE", "synthetic-second-token");
+    club.start();
+    later(&mut club, "2026-12-26T21:06:00Z");
+    assert_eq!(news(&club), 1, "{:?}", club.discord.seen_by(sam, dm));
+    dashboard.wait_for_status(2);
+    let asked = club.discord.command(sam, channel, "events", &json!({}));
+    let answer = club.discord.answer(asked).text;
+    assert!(!answer.contains("no longer accepts"), "{answer}");
+    assert_eq!(dashboard.unexpected(), [""; 0]);
+    club.end();
+}

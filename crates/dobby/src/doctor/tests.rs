@@ -164,6 +164,21 @@ async fn each_fault_is_named_with_its_fix() {
     assert!(line.starts_with("WARNING") && line.contains("no active officer"), "{line}");
 }
 
+#[tokio::test]
+async fn a_key_that_ends_soon_is_named() {
+    let (_folder, _services, config) = healthy().await;
+    let store = Store::open(&config.database()).unwrap();
+    let now = config.clock().unwrap().now();
+    for (days, is_soon) in [(29, true), (31, false)] {
+        let key_ends = Some(now + jiff::SignedDuration::from_hours(days * 24));
+        let known = dobby_app::dashboard::status::Known { key_ends, ..Default::default() };
+        store.settings().set(&KNOWN, &known, None, now).await.unwrap();
+        let line = look(Check::Dashboard, &config).await.line(Check::Dashboard);
+        assert_eq!(line.contains("Dobby's key ends on"), is_soon, "{line}");
+        assert_eq!(line.starts_with("WARNING"), is_soon, "{line}");
+    }
+}
+
 /// This address reaches the simulated services, but isn't one that only this machine can use.
 #[cfg(target_os = "linux")]
 #[tokio::test]

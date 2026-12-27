@@ -3,6 +3,7 @@
 
 mod changes;
 mod records;
+mod status;
 
 pub use changes::{
     DesignType, EventChange, Field, Invitee, MeetingChange, NewDesign, NewMeeting, NewNote,
@@ -13,6 +14,7 @@ pub use records::{
     EventStatus, Meeting, MeetingKind, Moment, Officer, Program, ProgramException, Project,
     Purchase, PurchaseNeeds, PurchaseStatus, Ref, RequestOptions, Revision, Rsvps,
 };
+pub use status::{BotAnswer, BotStatus, Check, KeyInfo, Told};
 
 use crate::{Result, Sensitive, ids::UserId};
 use async_trait::async_trait;
@@ -24,6 +26,9 @@ use std::borrow::Cow;
 /// permission, and refuses anyone else with `ErrorKind::NotAllowed`.
 #[async_trait]
 pub trait Dashboard: Send + Sync {
+    /// Says that Dobby runs and how it is. Never tried again by itself: the next one is a minute away.
+    async fn tell(&self, status: &BotStatus) -> Result<Told>;
+
     /// What changed after `cursor`. Without one, it only gives the cursor to start from.
     async fn changes(&self, cursor: Option<&str>) -> Result<Changes>;
 
