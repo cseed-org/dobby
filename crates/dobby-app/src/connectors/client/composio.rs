@@ -1,7 +1,10 @@
 use super::{
     QUICK, TIME_LIMIT, address, expired, is_refused, not_connected, nothing_changed, secret_header,
 };
-use crate::{connectors::actions::Effect, http::Http};
+use crate::{
+    connectors::actions::Effect,
+    http::{Http, private_address},
+};
 use dobby_core::{
     Error, ErrorKind, Result, SecretString,
     ports::connectors::{ConnectionStatus, ConnectorCall},
@@ -69,9 +72,11 @@ enum Usable {
 impl Composio {
     /// `address` replaces Composio's own, for tests.
     pub fn new(key: &SecretString, address: Option<&str>) -> Result<Self> {
+        let address = address.unwrap_or(ADDRESS);
+        private_address("reading Composio's address", address)?;
         Ok(Self {
             http: Http::new(TIME_LIMIT)?,
-            address: address.unwrap_or(ADDRESS).to_owned(),
+            address: address.to_owned(),
             key: secret_header(key)?,
         })
     }

@@ -5,7 +5,7 @@ use crate::{config::Config, web::sign_in::Checker};
 use axum::http::Method;
 use dobby_app::{
     agent::{self, ModelCheck, ModelClient, Thinking},
-    http::Http,
+    http::{Http, is_this_machine, private_address},
 };
 use dobby_core::{
     Error, ErrorKind, ExposeSecret, Result, SecretString,
@@ -438,6 +438,7 @@ impl Live {
                 "Take Cloudflare Access off this address. Officers sign in through the dashboard.",
             )),
             Ok(answer) => Err(Problem { fix, ..failing("Dobby's page", answer.status) }),
+            Err(problem) if problem.refused => Err(problem),
             Err(problem) => Err(Problem { fix, ..problem }),
         }
     }
@@ -481,6 +482,13 @@ async fn ask(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Checked<Answer> {
+    // Whoever typed the address into dobby.toml gets the same answer as from `dobby run`.
+    if private_address(CHECKING, url).is_err() {
+        return Err(refused(
+            format!("{service} has an address that isn't private, so Dobby sent nothing there"),
+            "Run setup again, or correct dobby.toml. The address must start with https://.",
+        ));
+    }
     let mut request = http.request(method, url);
     for (name, value) in headers {
         request = request.header(*name, *value);
@@ -611,12 +619,6 @@ pub fn address(text: &str, keep_path: bool) -> std::result::Result<String, &'sta
     }
     let site = url.origin().ascii_serialization();
     Ok(if keep_path { format!("{site}{}", url.path().trim_end_matches('/')) } else { site })
-}
-
-/// As the model's client decides it.
-fn is_this_machine(host: &str) -> bool {
-    host == "localhost"
-        || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
 /// Inside a container, this address leads to the container itself.
