@@ -3,6 +3,7 @@
 use super::{
     Shared, Site, Visitor, ask_to_sign_in, failed,
     forms::Fields,
+    go,
     names::Channels,
     page, pages, posted,
     sign_in::{same, sha256},
@@ -10,7 +11,7 @@ use super::{
 };
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::Response,
 };
@@ -50,8 +51,8 @@ pub struct Current {
     pub notion_page: Option<String>,
     pub zone: String,
     pub welcome: Welcome,
-    /// What someone typed for it that was refused.
-    pub typed: Option<Typed>,
+    /// The setting that was refused, and what someone typed for it.
+    pub typed: Option<(String, Fields)>,
 }
 
 impl Current {
@@ -94,6 +95,11 @@ impl Current {
         sha256(&[what, " ", &value]).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
     }
 
+    /// What someone typed for this setting, if it was refused.
+    pub fn typed(&self, what: &str) -> Option<&Fields> {
+        self.typed.as_ref().filter(|(refused, _)| refused == what).map(|(_, fields)| fields)
+    }
+
     /// Why a channel or role can't be chosen that Discord didn't list.
     const fn unless_away(&self, text: &'static str) -> &'static str {
         if self.discord_answers { text } else { AWAY }
@@ -109,6 +115,9 @@ pub fn names_of(roles: Vec<RoleInfo>) -> BTreeMap<RoleId, String> {
     let names = roles.into_iter().map(|role| (role.id, role.name.into_exposed()));
     names.filter(|(_, name)| name != "@everyone").collect()
 }
+
+/// In the address of the settings after one was saved.
+const SAVED: &str = "saved=1";
 
 fn not_admin() -> Response {
     let text = "Only dashboard admins can see and change Dobby's settings.";
@@ -136,7 +145,7 @@ pub async fn admin(
     })
 }
 
-pub async fn show(State(site): Shared, headers: HeaderMap) -> Response {
+pub async fn show(State(site): Shared, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
     let shown = async {
         let visitor = match admin(&site, &headers, "/settings").await? {
             Ok(visitor) => visitor,
@@ -146,7 +155,8 @@ pub async fn show(State(site): Shared, headers: HeaderMap) -> Response {
             return apply(&site, &visitor, form.what, form.fields).await;
         }
         let current = Current::read(&site).await?;
-        Ok(page(StatusCode::OK, pages::settings(&visitor, &current, None)))
+        let notice = (query.as_deref() == Some(SAVED)).then_some("Saved.");
+        Ok(page(StatusCode::OK, pages::settings(&visitor, &current, notice)))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
 }
@@ -187,12 +197,18 @@ async fn apply(site: &Site, visitor: &Visitor, what: String, fields: Fields) -> 
         return Ok(page(StatusCode::SERVICE_UNAVAILABLE, pages::busy()));
     };
     let (what, fields) = (what.as_str(), &fields);
-    let current = Current::read(site).await?;
+    let mut current = Current::read(site).await?;
     let answer = |status, current: &Current, text: &str| {
         page(status, pages::settings(visitor, current, Some(text)))
     };
     if !same(&current.version(what), fields.get("was")) {
-        let text = "Someone changed this in the meantime. Nothing was saved. Look again.";
+        let mut text = "Someone changed this in the meantime. Nothing was saved. Look again.";
+        // It can take long to write. The others are quick, and there the new value is of more use.
+        if what == "welcome" {
+            text = "Someone changed this in the meantime. Nothing was saved. What you typed is still in \
+                    the fields, and theirs is below them. Saving again replaces theirs.";
+            current.typed = Some((what.into(), fields.clone()));
+        }
         return Ok(answer(StatusCode::CONFLICT, &current, text));
     }
     let outcome = match what {
@@ -233,11 +249,12 @@ async fn apply(site: &Site, visitor: &Visitor, what: String, fields: Fields) -> 
         },
     };
     Ok(match outcome {
-        Outcome::Saved => answer(StatusCode::OK, &Current::read(site).await?, "Saved."),
+        // To another page, so that reloading it doesn't send the form again.
+        Outcome::Saved => go(&format!("/settings?{SAVED}"), &[]),
         // Of several channels, some may be on now.
         Outcome::Refused(status, text) => {
             let mut now = Current::read(site).await?;
-            now.typed = (what == "welcome").then(|| Typed::of(fields));
+            now.typed = Some((what.into(), fields.clone()));
             answer(status, &now, &text)
         }
         Outcome::Ask(question) => question,
