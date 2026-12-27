@@ -120,13 +120,33 @@ fn a_private_thread_is_for_its_members_and_managers() {
 fn a_voice_channels_chat_is_for_those_who_can_join() {
     let guild = guild(&[(SERVER, READ), (20, Permissions::CONNECT)]);
     let voice = channel(7, ChannelType::GuildVoice, &[]);
-    let server = Server::new(&guild, vec![voice, channel(6, ChannelType::GuildText, &[])]);
+    let more = [(6, ChannelType::GuildText), (5, ChannelType::GuildVoice)];
+    let mut channels = vec![voice];
+    channels.extend(more.map(|(id, kind)| channel(id, kind, &[])));
+    let server = Server::new(&guild, channels);
     let reads = |roles: &[u64]| {
         server.access(&person(PERSON, roles), ChannelId::new(7), Place::Channel).can_read()
     };
     assert!(!reads(&[]) && reads(&[20]));
     let (voice, text) = (ChannelId::new(7), ChannelId::new(6));
     assert!(server.all_viewers_can_read(voice, text) && !server.all_viewers_can_read(text, voice));
+    let other_voice = ChannelId::new(5);
+    assert!(server.all_viewers_can_read(voice, voice));
+    assert!(!server.all_viewers_can_read(voice, other_voice));
+}
+
+#[test]
+fn someone_in_time_out_gets_no_voice_chat_from_a_digest() {
+    let guild = guild(&[(SERVER, READ | Permissions::CONNECT)]);
+    let (text, voice) = (ChannelId::new(6), ChannelId::new(7));
+    let channels =
+        vec![channel(6, ChannelType::GuildText, &[]), channel(7, ChannelType::GuildVoice, &[])];
+    let server = Server::new(&guild, channels);
+    let silenced = Person { is_silenced: true, ..person(PERSON, &[]) };
+    let access = |id| server.access(&silenced, id, Place::Channel);
+    assert!(access(text).view_channel && !access(voice).can_read());
+    // Everyone may join it by the rules, but this person can't now.
+    assert!(!server.all_viewers_can_read(text, voice));
 }
 
 #[test]

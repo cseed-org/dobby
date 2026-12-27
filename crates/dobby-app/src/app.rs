@@ -1,4 +1,8 @@
-use crate::{Registry, events::Turn};
+use crate::{
+    Registry,
+    events::Turn,
+    jobs::{Answer, Answering},
+};
 use dobby_core::{
     Error, ErrorKind, Result,
     access::{AccessLevel, AccessPolicy},
@@ -50,6 +54,7 @@ pub struct App {
     pub(crate) turn: Arc<Turn>,
     /// How many [`Hiding`](crate::events::Hiding) exist.
     pub(crate) hiding: Arc<AtomicUsize>,
+    pub(crate) answering: Arc<Answering>,
 }
 
 /// Who is asking, and from where. Code fills it in from Discord; the model never does.
@@ -70,7 +75,14 @@ impl App {
             tasks: TaskTracker::new(),
             turn: Arc::default(),
             hiding: Arc::default(),
+            answering: Arc::default(),
         }
+    }
+
+    /// Counts a command, button or form as unanswered until the result is dropped. The connection calls
+    /// this when one arrives.
+    pub fn begin_answer(&self) -> Answer {
+        self.answering.begin_request()
     }
 
     pub fn now(&self) -> Timestamp {

@@ -32,8 +32,14 @@ assert!(discord.unexpected().is_empty());
 - **Failures:** `fail_next` gives one request a rate limit, a status, or an answer that gets lost after the request took
   effect. `drop_connection` breaks the gateway but keeps the session; `go_down` loses what happens until `come_back`.
 - **Time:** give `SimulatedDiscord::set_time` and `DobbyProcess::set_time` the same time, Discord first. The second returns
-  when all scheduled work that is due has ended. An answer to a Discord event is not part of that: wait for its message.
-- **`unexpected()`** lists what a real service would refuse. End each test with a check that it is empty.
+  when all scheduled work that is due has ended.
+- **That Dobby did not answer:** an answer comes a moment later, so a check right after `post` proves nothing. Call
+  `dobby.wait_until_heard(message)` first: it returns when Dobby has heard that message and answered all it heard. Dobby
+  never hears messages that Discord wrote itself, or what was posted while it was off: post an ordinary message afterwards
+  and wait for that one. For a command, a button or a form, wait for its `answer`. While one runs, Dobby isn't idle either.
+- **`unexpected()`** lists what only a mistake of Dobby's can cause, such as a message that is too long or a second answer to
+  a command. End each test with a check that it is empty. Does the test provoke such a refusal? Announce it with
+  `expect_refusal(code)`. What people can cause, such as closed DMs or missing permissions, is not in it.
 
 The simulated Discord follows Discord's documentation and twilight's types. It leaves out sharding, voice, compression, and
 rate limits that no test asked for.
@@ -42,6 +48,9 @@ rate limits that no test asked for.
 
 One test for each promise in [Privacy](privacy.md). They are in `tests/privacy` unless the table says otherwise. When you add
 a promise, add a line. When you write its test, break the rule once and check that the test fails.
+
+Where a test goes: one that needs the whole program in `tests/e2e`, or in `tests/privacy` if it holds a promise to people.
+Every other test goes in its own crate, beside the code or in its `tests/`.
 
 | Promise | Test |
 | --- | --- |

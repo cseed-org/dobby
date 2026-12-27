@@ -9,7 +9,7 @@ use dobby_app::{
     command::{CommandCall, CommandHandler, CommandSpec},
     feature::EventListener,
     features::{confirmations, help},
-    jobs::{JobRunner, Runner},
+    jobs::{IdleReport, JobRunner, Runner},
     tool::{ApprovedCall, Effect, Proposal, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use dobby_core::{
@@ -27,13 +27,16 @@ use dobby_testkit::{
 use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
-use tokio::task::JoinHandle;
+use tokio::{sync::Semaphore, task::JoinHandle};
 use twilight_interactions::command::{CommandModel, CreateCommand};
 use twilight_model::channel::Attachment;
 
 /// Commands and a write tool that post a text, and a note of all that was heard and posted.
-#[derive(Clone, Default)]
-struct Posts(Arc<Mutex<Vec<String>>>);
+#[derive(Clone)]
+struct Posts(Arc<Mutex<Vec<String>>>, Arc<Semaphore>);
+
+/// Hearing this message, or running a command with it, takes until the test adds a permit.
+const SLOW: &str = "takes long";
 
 /// Post something.
 #[derive(CommandModel, CreateCommand)]
@@ -84,6 +87,9 @@ impl CommandHandler for Posts {
     async fn run(&self, app: &App, call: CommandCall) -> Result<Message> {
         let caller = call.caller;
         let text = call.options::<PostCommand>()?.text;
+        if text == SLOW {
+            drop(self.1.acquire().await);
+        }
         app.ask_approval("post", caller, json!({"text": text}), vec![]).await
     }
 }
@@ -138,6 +144,9 @@ impl EventListener for Posts {
             DiscordEvent::ChannelDeleted { .. } => "channel deleted".into(),
             DiscordEvent::Reconnected => "compare".into(),
         });
+        if matches!(event, DiscordEvent::Posted(message) if message.content.expose() == SLOW) {
+            drop(self.1.acquire().await);
+        }
         Ok(())
     }
 }
@@ -178,7 +187,7 @@ async fn running() -> Running {
     let officer = discord.role("Officer");
     let (sam, kim) = (discord.person("Sam", &[officer]), discord.person("Kim", &[officer]));
     let channel = discord.channel("general");
-    let posts = Posts::default();
+    let posts = Posts(Arc::default(), Arc::new(Semaphore::new(0)));
     let mut features = confirmations::features();
     features.extend(help::features());
     features.push(Box::new(posts.clone()));
@@ -343,5 +352,68 @@ async fn an_edit_in_a_thread_that_cannot_be_looked_up_is_read_again() {
     runner.tick(app).await.unwrap();
     // One comparison for the message that was missed, and the edit with its text of now.
     assert_eq!(posts.0.lock().unwrap()[2..], ["compare", "edited: new"]);
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_is_hidden_on_arrival_while_an_earlier_message_is_still_heard() {
+    let running = running().await;
+    let Running { discord, posts, sam, channel, app, .. } = &running;
+    let message = discord.post(*sam, *channel, "the code is 1234");
+    discord.post(*sam, *channel, SLOW);
+    posts.wait_for(&format!("posted in None: {SLOW}"), 1).await;
+    discord.delete(*channel, &[message]);
+    // It is on the list of what is hidden, though nobody has heard of it.
+    let mut is_listed = false;
+    for _ in 0..200 {
+        let later = app.now() + SignedDuration::from_mins(1);
+        is_listed = app.services.store.changes().retry(later).await.unwrap().is_some();
+        if is_listed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let heard = |posts: &Posts| posts.0.lock().unwrap().contains(&"deleted: 1".to_owned());
+    assert!(is_listed && !heard(posts), "it waits for its turn, hidden");
+    posts.1.add_permits(1);
+    posts.wait_for("deleted: 1", 1).await;
+    running.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dobby_is_not_idle_while_it_answers_a_command() {
+    let running = running().await;
+    let Running { discord, posts, sam, channel, app, .. } = &running;
+    posts.wait_for("compare", 1).await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("clock.idle");
+    let report = Some(Arc::new(IdleReport::new(file.clone())));
+    let runner = |kind| JobRunner::new(kind, Duration::ZERO).unwrap().reporting(report.clone());
+    let (everyday, model) = (runner(Runner::Everyday), runner(Runner::Model));
+    let look = async || {
+        for runner in [&everyday, &model, &everyday, &model] {
+            while runner.tick(app).await.unwrap() {}
+        }
+    };
+    let asked = discord.command(*sam, *channel, "post", &json!({"text": SLOW}));
+    let is_tried = || discord.requests().iter().any(|known| known.path.ends_with("/callback"));
+    for _ in 0..400 {
+        if is_tried() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    look().await;
+    assert!(is_tried() && !file.exists(), "the command still runs");
+    posts.1.add_permits(1);
+    discord.answer(asked);
+    for _ in 0..200 {
+        look().await;
+        if file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(file.exists());
     running.end().await;
 }

@@ -12,6 +12,7 @@ mod connection;
 mod connector_health;
 mod dashboard;
 pub mod decisions;
+mod dms;
 mod jobs;
 pub mod meetings;
 pub mod messages;
@@ -29,6 +30,7 @@ pub use changes::{Changes, MessageChange, PendingChange};
 pub use channels::Channels;
 pub use connector_health::{ConnectorHealth, HealthHour};
 pub use dashboard::{Notice, Notices, OpenRequest, OpenRequests};
+pub use dms::{DmConversation, DmThread, Dms, SeenDm};
 pub use jobs::{ClaimedJob, JobNames, JobOutcome, Jobs, LeaseOwner, NewJob};
 pub use settings::{Setting, SettingChange, Settings};
 
@@ -132,6 +134,10 @@ impl Store {
 
     pub fn connector_health(&self) -> ConnectorHealth<'_> {
         ConnectorHealth(self)
+    }
+
+    pub fn dms(&self) -> Dms<'_> {
+        Dms(self)
     }
 
     /// Fails when the database no longer answers. For the readiness check.

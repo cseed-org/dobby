@@ -74,7 +74,7 @@ impl World {
         match self.app.plan(request).await {
             Plan::Refuse(message) => Answer::Private(message),
             Plan::Reply(_, run) | Plan::Update(run) => run.run(&self.app).await,
-            Plan::Ask(_) => panic!("tasks have no form"),
+            Plan::Ask(_) => panic!("tasks have no forms"),
         }
     }
 
@@ -95,7 +95,7 @@ impl World {
         let kind = RequestKind::Command { name: "task".into(), options, resolved };
         match self.request(user, kind).await {
             Answer::Message(message) | Answer::Private(message) => message,
-            Answer::Handled => panic!("no answer"),
+            Answer::Handled => panic!("a command always replies"),
         }
     }
 
@@ -131,7 +131,7 @@ pub fn message(answer: Answer) -> Message {
     match answer {
         Answer::Message(message) => message,
         Answer::Private(message) => panic!("refused: {}", message.text()),
-        Answer::Handled => panic!("no answer"),
+        Answer::Handled => panic!("tasks answer with a message"),
     }
 }
 
@@ -139,6 +139,6 @@ pub fn refusal(answer: Answer) -> String {
     match answer {
         Answer::Private(message) => message.text(),
         Answer::Message(message) => panic!("not refused: {}", message.text()),
-        Answer::Handled => panic!("no answer"),
+        Answer::Handled => panic!("not refused"),
     }
 }

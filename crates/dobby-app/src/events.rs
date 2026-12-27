@@ -107,11 +107,13 @@ impl App {
             }
         }
         let DiscordEvent::Posted(message) = event else { return None };
+        let answer = self.answering.begin(message.at.message);
         if message.author_is_bot || message.is_system {
             return None;
         }
         let app = Arc::clone(self);
         Some(self.tasks.spawn(async move {
+            let _answer = answer;
             // In a task of its own, so that a panic is noticed.
             let answering = tokio::spawn(async move { app.converse(message).await });
             if answering.await.is_err() {
