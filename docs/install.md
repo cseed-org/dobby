@@ -94,7 +94,8 @@ Don't add `-v` to the second command: that would delete the old database. Instal
 Your connections in Composio can stay. Use a key of the same Composio project, then look at `COMPOSIO_ENTITY_ID` in the old
 `.env`:
 
-- If it is `dobby` or missing, your Notion, Instagram and LinkedIn connections keep working.
+- If it is `dobby`, empty or missing, your Notion, Instagram and LinkedIn connections keep working. One that has expired,
+  as Notion's may have, needs a new sign-in.
 - If it is something else, connect them again for the user ID `dobby`.
 
 Connect Google Drive and Google Docs in any case: the Python version had neither.
