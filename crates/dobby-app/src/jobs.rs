@@ -73,7 +73,9 @@ impl App {
     }
 }
 
-/// With simulated time, tells a test in a file up to when all scheduled work is done.
+/// With simulated time, tells a test in a file up to when all scheduled work is done: how many times
+/// it reported, and the time. Both runners look again for each report. So once a second new report is
+/// there, everything the test did before it began to wait was seen, such as a new schedule.
 pub struct IdleReport {
     file: PathBuf,
     state: Mutex<IdleState>,
@@ -81,8 +83,10 @@ pub struct IdleReport {
 
 #[derive(Default)]
 struct IdleState {
-    /// Grows with each finished job, which may have added another.
-    finished: u64,
+    /// Grows with each report, and with all work, which may have added more. What a runner saw
+    /// before that no longer counts.
+    round: u64,
+    reports: u64,
     everyday: Option<Timestamp>,
     model: Option<Timestamp>,
 }
@@ -97,14 +101,13 @@ impl IdleReport {
     }
 
     fn worked(&self) {
-        let mut state = self.state();
-        *state = IdleState { finished: state.finished + 1, ..IdleState::default() };
+        self.state().next_round();
     }
 
-    /// `runner` looked when `finished` jobs had ended, and found nothing due at `now`.
-    fn idle(&self, runner: Runner, finished: u64, now: Timestamp) {
+    /// `runner` began to look in this round, and found nothing due at `now`.
+    fn idle(&self, runner: Runner, round: u64, now: Timestamp) {
         let mut state = self.state();
-        if state.finished != finished {
+        if state.round != round {
             return;
         }
         match runner {
@@ -112,13 +115,21 @@ impl IdleReport {
             Runner::Model => state.model = Some(now),
         }
         if state.everyday == state.model {
+            state.next_round();
+            state.reports += 1;
             // Not `clock.new`: the tests move the clock with that one.
             let new = self.file.with_extension("idle.new");
-            let written = std::fs::write(&new, now.to_string());
+            let written = std::fs::write(&new, format!("{} {now}", state.reports));
             if written.and_then(|()| std::fs::rename(new, &self.file)).is_err() {
                 tracing::warn!("the idle report could not be written");
             }
         }
+    }
+}
+
+impl IdleState {
+    fn next_round(&mut self) {
+        *self = Self { round: self.round + 1, reports: self.reports, ..Self::default() };
     }
 }
 
@@ -159,7 +170,7 @@ impl JobRunner {
     /// Runs the job that is due longest, and returns whether there was one. The everyday runner also
     /// plans the schedules and retries what a listener missed.
     pub async fn tick(&self, app: &Arc<App>) -> Result<bool> {
-        let finished = self.report.as_ref().map(|report| report.state().finished);
+        let round = self.report.as_ref().map(|report| report.state().round);
         let now = app.now();
         let jobs = app.services.store.jobs();
         if self.runner == Runner::Everyday {
@@ -167,7 +178,12 @@ impl JobRunner {
             if interrupted > 0 {
                 tracing::warn!(interrupted, "jobs were cut off and may have had an effect");
             }
-            if let Err(error) = app.retry_changes().await {
+            let heard = || {
+                if let Some(report) = &self.report {
+                    report.worked();
+                }
+            };
+            if let Err(error) = app.retry_changes(heard).await {
                 tracing::error!(%error, "changes in Discord could not be tried again");
             }
             self.plan(app).await?;
@@ -179,8 +195,8 @@ impl JobRunner {
             Runner::Model => JobNames::Only(for_model),
         };
         let Some(job) = jobs.claim(&self.owner, app.now(), LEASE, names).await? else {
-            if let (Some(report), Some(finished)) = (&self.report, finished) {
-                report.idle(self.runner, finished, now);
+            if let (Some(report), Some(round)) = (&self.report, round) {
+                report.idle(self.runner, round, now);
             }
             return Ok(false);
         };
