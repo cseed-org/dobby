@@ -22,7 +22,7 @@ fn sent_since(club: &Simulation, before: usize) -> String {
 
 /// Where Dobby answered last, and where the conversation goes on.
 fn place(club: &Simulation) -> ChannelId {
-    club.discord.written_by_dobby().last().expect("Dobby said nothing").at.channel
+    club.discord.written_by_dobby().last().unwrap().at.channel
 }
 
 #[test]
