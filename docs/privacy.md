@@ -162,21 +162,23 @@ In writing, with `/meeting start` in a channel or thread:
 - Dobby reads the messages in Discord only when the meeting has ended, as they are then. What you delete before that is never
   read, and of an edited message only the last text.
 - The text goes to the language model with the names of those who wrote it and the times, after the usual replacements. The
-  club's list of events and projects isn't sent: code compares it with the words that people used.
+  club's list of events and projects isn't sent: code compares it with the words that people used. Only the name
+  of the one that a statement is about can go with that statement.
 - Each statement in the notes needs an exact quote from a message of that meeting, and code checks it. The quotes and links
   to the messages stay in Dobby's memory and aren't filed.
 - **The notes go to the officer dashboard, never to the channel.** First they are a draft that only the officer who started
   the meeting sees. That officer checks it and can share it with all officers or keep it private. Dobby sends them a DM with
   the link, without anything from the notes.
-- The draft lists the officers who wrote something in the meeting, and an item can name who does a task. If not every officer
-  can read the channel, or Dobby can't tell, the draft is marked so, and the dashboard asks before it is shared. A private
-  thread always is.
+- The draft lists the officers who wrote something in the meeting, and an item can name who does a task.
+- The draft is marked as restricted, so that the dashboard asks before it is shared, unless every officer role and every
+  active officer with a linked Discord account can read the channel. **Officers without a linked account don't count.** If
+  Dobby can't check a role or an officer, the draft is marked. A private thread always is.
 - What you delete or edit before the dashboard has the notes isn't in them: Dobby reads the messages again right before it
   sends them. **After that they stay.** Ask the officer who started the meeting to change or delete them.
 - If the dashboard is away, Dobby tries again for 24 hours. Then, or if the notes can't be made, it gives up, tells whoever
   started the meeting, and keeps nothing. The same if the draft or the channel was deleted.
 - The name of an event that isn't published yet isn't said in a channel that others than officers read.
-- Dobby takes no notes where Instagram DMs arrive.
+- Dobby takes no notes where Instagram DMs arrive. If a channel is chosen for them during a meeting, that meeting gets none.
 
 In person, with a recording:
 

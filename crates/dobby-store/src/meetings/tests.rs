@@ -62,6 +62,33 @@ async fn one_is_open_at_a_time_in_a_channel_and_a_thread_is_a_place_of_its_own()
 }
 
 #[tokio::test]
+async fn the_job_that_ends_it_is_there_as_soon_as_it_is() {
+    let (store, _folder) = store();
+    let end = |id: MeetingId| {
+        Some(NewJob {
+            name: "meeting_end",
+            key: format!("meeting_end:{id}"),
+            occurrence: at(200),
+            run_at: at(200),
+            payload: serde_json::json!({"meeting": id}),
+            max_attempts: 5,
+        })
+    };
+    let keys = async || {
+        let keys = store.read("a test", |db| {
+            let mut find = db.prepare("SELECT schedule_key FROM jobs")?;
+            let keys = find.query_map([], |row| row.get::<_, String>(0))?;
+            keys.collect::<rusqlite::Result<Vec<_>>>()
+        });
+        keys.await.unwrap()
+    };
+    let id = store.meetings().open_with(here(), end).await.unwrap().unwrap();
+    assert_eq!(keys().await, [format!("meeting_end:{id}")]);
+    assert_eq!(store.meetings().open_with(here(), end).await.unwrap(), None);
+    assert_eq!(keys().await.len(), 1, "none for a meeting that didn't begin");
+}
+
+#[tokio::test]
 async fn it_ends_once_and_never_later_than_its_time() {
     let (store, _folder) = store();
     let meetings = store.meetings();

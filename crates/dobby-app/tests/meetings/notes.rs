@@ -363,6 +363,37 @@ async fn an_officer_who_deleted_or_shared_the_draft_ends_it() {
 }
 
 #[tokio::test]
+async fn a_draft_that_is_gone_an_hour_later_costs_no_request() {
+    let test = world().await;
+    held(&test, None, &[("Sam", LAWN)]).await;
+    end(&test).await;
+    write(&test).await;
+    let asked = requests(&test).len();
+    test.dashboard.edit(|state| state.meeting_notes.clear());
+    later(&test, 60).await;
+    assert_eq!(requests(&test).len(), asked);
+    assert!(!is_waiting(&test).await && dms(&test).is_empty());
+}
+
+#[tokio::test]
+async fn a_meeting_can_be_about_a_project() {
+    let test = world().await;
+    held(&test, Some("Robot arm"), &[("Sam", LAWN)]).await;
+    end(&test).await;
+    found(&test, &[item("decision", "decided", "It is on the lawn", None, 1, LAWN)]);
+    // The model is away for the second step, so the draft is there alone.
+    write(&test).await;
+    assert!(draft(&test).note.draft.unwrap().event.is_none(), "a draft has no field for a project");
+    // An address that is none makes no link, and costs nobody the message.
+    change(&test, |here| here.note.url = "no address".into());
+    written(&test, "", &[(1, "Robot arm: on the lawn")]);
+    later(&test, 5).await;
+    assert_eq!(filed(&test)[1], "[robot] decision: Robot arm: on the lawn");
+    let [dm] = &dms(&test)[..] else { panic!("one DM: {:?}", dms(&test)) };
+    assert!(dm.starts_with("**Your draft is ready.**") && !dm.contains("no address"), "{dm}");
+}
+
+#[tokio::test]
 async fn someone_without_dms_still_gets_the_draft() {
     let test = world().await;
     test.discord.edit(|state| state.closed_dms.insert(TestApp::OFFICER));
@@ -424,6 +455,72 @@ async fn what_is_not_proven_is_left_out() {
         filed(&test),
         ["The room gets booked.", "[mixer] task: Spring mixer: Book the room"]
     );
+}
+
+#[tokio::test]
+async fn what_was_found_is_shown_even_if_the_model_then_writes_nothing() {
+    let test = world().await;
+    held(&test, None, &[("Sam", LAWN), ("Robin", ROOM)]).await;
+    end(&test).await;
+    found(
+        &test,
+        &[
+            item("decision", "proposed", "The mixer is on the lawn", None, 1, LAWN),
+            item("task", "decided", "Book the room", None, 2, ROOM),
+        ],
+    );
+    test.model.will_say(json!({"summary": {"text": "", "sources": []}, "lines": []}).to_string());
+    write(&test).await;
+    let lawn = "[] proposed decision: The mixer is on the lawn";
+    assert_eq!(filed(&test), ["", lawn, "[] task: Book the room"]);
+    assert!(!dms(&test).concat().contains("nothing"), "{:?}", dms(&test));
+    // The model hears what is open.
+    let asked = requests(&test).remove(1);
+    assert!(asked.contains("only proposed decision") && asked.contains("decided task"), "{asked}");
+}
+
+#[tokio::test]
+async fn nobody_gets_a_task_that_only_the_model_gave_them() {
+    let test = world().await;
+    let said = [
+        ("Sam", "someone should book the room"),
+        ("Raj", "hi all"),
+        ("Maya", "I'll order the pizza"),
+    ];
+    held(&test, None, &said).await;
+    end(&test).await;
+    let items = [
+        item("task", "decided", "Raj books the room", None, 1, said[0].1),
+        item("task", "decided", "Someone books the room", None, 1, said[0].1),
+        item("task", "decided", "Maya orders the pizza", None, 3, said[2].1),
+    ];
+    found(&test, &items);
+    written(&test, "", &[(1, "Someone books the room"), (2, "Maya orders the pizza")]);
+    write(&test).await;
+    let left = ["", "[] task: Someone books the room", "[] task: Maya orders the pizza"];
+    assert_eq!(filed(&test), left);
+}
+
+#[tokio::test]
+async fn a_channel_that_becomes_the_one_for_instagram_messages_gets_no_notes() {
+    for is_read_before in [false, true] {
+        let test = world().await;
+        held(&test, None, &[("Sam", LAWN)]).await;
+        end(&test).await;
+        if is_read_before {
+            found(&test, &[item("decision", "decided", "It is on the lawn", None, 1, LAWN)]);
+            // The model is away for the second step.
+            write(&test).await;
+        }
+        let before = (requests(&test).len(), in_channel(&test));
+        test.app.set_dm_relay(Some(HERE.id), TestApp::OFFICER).await.unwrap();
+        later(&test, 5).await;
+        assert_eq!((requests(&test).len(), in_channel(&test)), before);
+        assert!(!is_waiting(&test).await);
+        assert!(dms(&test).last().unwrap().starts_with("Dobby couldn't make the notes"));
+        let drafts = test.dashboard.edit(|state| state.meeting_notes.clone());
+        assert!(drafts.iter().all(|draft| draft.result.is_none()));
+    }
 }
 
 #[tokio::test]

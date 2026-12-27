@@ -29,7 +29,10 @@ fn spoken(test: &TestApp, texts: &[&str]) -> Transcript {
         text: (**text).into(),
         source: None,
     };
-    Transcript { pieces: texts.iter().map(piece).collect(), gaps: vec![Gap { from: at }] }
+    Transcript {
+        pieces: texts.iter().map(piece).collect(),
+        gaps: vec![Gap { from: at, until: None }],
+    }
 }
 
 /// The recorder has its draft: here the fake makes one.
@@ -116,6 +119,25 @@ async fn finished_notes_can_be_sent_when_the_transcript_is_gone() {
     assert!(progress.is_written());
     let url = draft(&test).note.url;
     let sent = deliver_unsent(&test.app, &there).await.unwrap();
-    assert_eq!(sent, Some(Delivery::Filed { url, has_notes: false }));
+    assert_eq!(sent, Some(Delivery::Filed { url, has_notes: true }));
     assert_eq!(deliver_unsent(&test.app, &there).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn without_the_list_of_events_it_is_linked_to_nothing() {
+    let test = world().await;
+    let there = Draft { about: None, ..on_the_dashboard(&test).await };
+    let transcript = spoken(&test, &["so we agreed that the robot arm starts at 6"]);
+    let of = Some("Robot arm");
+    found(&test, &[item("decision", "decided", "It starts at 6", of, 1, "robot arm starts at 6")]);
+    written(&test, "", &[(1, "Robot arm starts at 6")]);
+    // The dashboard refuses the officer for a while.
+    let set = |active| test.dashboard.edit(|state| state.officers[0].active = active);
+    set(false);
+    let mut progress = Progress::default();
+    deliver(&test.app, &there, &transcript, &mut progress, soon()).await.unwrap_err();
+    assert!(progress.is_written());
+    set(true);
+    deliver(&test.app, &there, &transcript, &mut progress, soon()).await.unwrap();
+    assert_eq!(filed(&test)[1], "[] decision: Robot arm starts at 6");
 }

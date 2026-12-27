@@ -123,4 +123,5 @@ async fn the_cache_keeps_the_contract() {
     let clock = FakeClock::at("2026-12-26T12:00:00Z".parse().unwrap());
     let shared = Shared::new(Arc::new(fake()), Arc::new(clock));
     contract::dashboard(&shared, &on_the_fake()).await;
+    contract::meeting_notes(&shared, &on_the_fake()).await;
 }

@@ -2,16 +2,16 @@
 //! of the whole meeting. The model decides neither what is proven nor how long the notes are.
 
 use super::{
-    about::{Topic, choose, normal},
+    about::{Topic, choose, normal, says_nothing},
     budget,
-    transcript::{Piece, Transcript},
+    transcript::{CHUNK_CHARS, Piece, Transcript},
 };
 use crate::{
     App,
     agent::{self, Extraction},
     memory::sources::{Quote, Sources, object, one_line, quotes_schema},
 };
-use dobby_core::{Result, ids::UserId, redaction::Audience};
+use dobby_core::{Result, Sensitive, ids::UserId, redaction::Audience};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -23,6 +23,19 @@ const MAX_SUMMARY_WORDS: usize = 40;
 /// Notes on more events than this are no notes. What comes up last is put together.
 const MAX_SECTIONS: usize = 8;
 const MAX_NAME_CHARS: usize = 60;
+/// Of a statement with the names in front. The dashboard takes no longer one.
+const MAX_TEXT_CHARS: usize = 500;
+
+/// Not a name when it stands alone at the start of one.
+const NO_NAMES: [&str; 8] = ["the", "a", "an", "our", "my", "dr", "mr", "ms"];
+/// First names that are words too: they count only with a capital letter.
+const WORDS_TOO: [&str; 10] =
+    ["will", "may", "can", "mark", "art", "hope", "bill", "grant", "chase", "drew"];
+/// Beside all words that end in "n't".
+const NEGATIONS: [&str; 15] = [
+    "no", "not", "never", "none", "nobody", "nothing", "without", "cannot", "dont", "cant", "wont",
+    "isnt", "arent", "doesnt", "didnt",
+];
 
 const FIND: &str = "\
 You read what was said in a meeting of a student club, oldest first, and list what matters.
@@ -48,15 +61,16 @@ const FOUND: Extraction = Extraction {
 };
 
 const WRITE: &str = "\
-The sources are what was found in one meeting of a student club, each with the event or project it is about.
+The sources are what was found in one meeting of a student club, each with how certain it is and the event or \
+project it is about.
 Write notes in as few words as possible, at most 80 for each event or project. No filler, no story of who \
 said what.
-summary is one sentence of at most 20 words that says what matters most in the whole meeting, with the \
-numbers of its sources.
+summary is one sentence of at most 20 words that says what matters most of what is decided, with the numbers \
+of its sources. Leave it empty if nothing is decided.
 lines has the sources worth keeping, except points: each with its number and a shorter plain sentence. Each \
 is read without the others, so keep the name of what it is about. Put together what says the same by keeping \
-only one of them. Add nothing, and copy names, dates and numbers as \
-they are. Don't say whether something was decided, who does it or by when: that is added.";
+only one of them. Add nothing, and copy names, dates, numbers and \
+every \"not\" as they are. Don't say whether something was decided, who does it or by when: that is added.";
 
 const NOTES: Extraction = Extraction {
     name: "meeting_notes",
@@ -66,12 +80,13 @@ const NOTES: Extraction = Extraction {
 };
 
 const SHORTER: &str = "\
-The sources are what was found in one meeting of a student club, each with the event or project it is about.
+The sources are what was found in one meeting of a student club, each with how certain it is and the event or \
+project it is about.
 Notes on it became too long. Write them again in at most 50 words for each event or project.
-summary is one sentence of at most 12 words, with the numbers of its sources.
+summary is one sentence of at most 12 words on what is decided, with the numbers of its sources, or empty.
 lines has only the most important sources, except points: each with its number and a sentence of at most 8 \
-words that keeps the name of what it is about. Add nothing, and copy names, dates and numbers as they are. Don't say whether something was \
-decided, who does it or by when: that is added.";
+words that keeps the name of what it is about. Add nothing, and copy names, dates, numbers and every \"not\" as \
+they are. Don't say whether something was decided, who does it or by when: that is added.";
 
 const SHORT_NOTES: Extraction = Extraction {
     name: "meeting_notes",
@@ -124,9 +139,10 @@ pub struct About {
 }
 
 impl About {
-    /// As people called it, or else its name on the dashboard: that of what the meeting was announced for.
+    /// As people called it if that says which one, or else its name on the dashboard: that of what the meeting was announced for.
     fn name(&self) -> Option<&str> {
-        self.called.as_deref().or(self.topic.as_ref().map(|topic| topic.name.expose()))
+        let called = self.called.as_deref().filter(|name| !says_nothing(name));
+        called.or(self.topic.as_ref().map(|topic| topic.name.expose()))
     }
 
     /// Whether both are the same one, as far as anyone can tell.
@@ -178,6 +194,8 @@ struct WrittenLine {
 pub struct Notes {
     pub summary: Option<String>,
     pub sections: Vec<Section>,
+    /// What is missing, in order.
+    pub gaps: Vec<Gap>,
 }
 
 /// The decisions, changes and tasks that belong to the same events or projects, or to none.
@@ -186,7 +204,7 @@ pub struct Section {
     pub about: Vec<About>,
     /// Never a point. Their text is short.
     pub items: Vec<Item>,
-    /// How many found no place.
+    /// How many are not among them.
     pub left_out: usize,
 }
 
@@ -211,7 +229,8 @@ fn written_schema() -> Value {
     object(&json!({"summary": summary, "lines": {"type": "array", "items": line}}))
 }
 
-/// Asks, and once more if the answer can't be used. Each request counts.
+/// Asks, and once more if the answer can't be used. Each request counts. The same text would only be cut off
+/// again.
 async fn ask<T: DeserializeOwned>(
     app: &App,
     sources: &mut Sources<'_>,
@@ -219,7 +238,7 @@ async fn ask<T: DeserializeOwned>(
 ) -> Result<T> {
     budget::count(app).await?;
     match sources.ask_once(app, task).await {
-        Err(error) if agent::is_unusable(&error) => {
+        Err(error) if agent::is_unusable(&error) && !agent::is_cut_off(&error) => {
             budget::count(app).await?;
             sources.ask_once(app, task).await
         }
@@ -245,7 +264,9 @@ pub async fn find(
     }
     let Found { items } = ask(app, &mut sources, &FOUND).await?;
     let count = items.len();
-    let items = items.into_iter().filter_map(|item| check(&sources, pieces, chunk.start, item));
+    let speakers = transcript.speakers();
+    let items =
+        items.into_iter().filter_map(|item| check(&sources, pieces, &speakers, chunk.start, item));
     let items: Vec<Item> = items.collect();
     if items.len() < count {
         tracing::info!(dropped = count - items.len(), "left out parts of a meeting without proof");
@@ -253,11 +274,19 @@ pub async fn find(
     Ok(items)
 }
 
-fn check(sources: &Sources<'_>, pieces: &[Piece], start: usize, item: FoundItem) -> Option<Item> {
+fn check(
+    sources: &Sources<'_>,
+    pieces: &[Piece],
+    everyone: &[&Sensitive],
+    start: usize,
+    item: FoundItem,
+) -> Option<Item> {
     let (text, cited) = sources.check(&item.text, &item.sources)?;
     let said = |index: &usize| normal(pieces[*index].text.expose());
     let proof = cited.iter().map(said).collect::<Vec<_>>().join("\n");
-    if !has_numbers_of(&text, &proof) {
+    let speakers = || cited.iter().filter_map(|index| pieces[*index].speaker.as_ref());
+    let writers: Vec<_> = speakers().collect();
+    if !has_numbers_of(&text, &proof) || names_another(&text, &proof, &writers, everyone) {
         return None;
     }
     let is_task = item.kind == Kind::Task;
@@ -265,7 +294,6 @@ fn check(sources: &Sources<'_>, pieces: &[Piece], start: usize, item: FoundItem)
         let text = one_line(&text?);
         (!text.is_empty() && text.chars().count() <= MAX_NAME_CHARS).then_some(text)
     };
-    let speakers = || cited.iter().filter_map(|index| pieces[*index].speaker.as_ref());
     let owner = short(item.owner).filter(|owner| {
         let owner = normal(owner);
         let is_speaker = |name: &dobby_core::Sensitive| {
@@ -313,7 +341,17 @@ fn standing_alone(text: String, about: &[About]) -> String {
     if names_one_of(&text, about) {
         return text;
     }
-    let names: Vec<&str> = about.iter().filter_map(About::name).collect();
+    // What doesn't fit is a name, never a part of the statement.
+    let mut room = MAX_TEXT_CHARS.saturating_sub(text.chars().count() + 2);
+    let mut names: Vec<&str> = Vec::new();
+    for name in about.iter().filter_map(About::name) {
+        let size = name.chars().count() + " and ".len();
+        if size > room {
+            break;
+        }
+        room -= size;
+        names.push(name);
+    }
     if names.is_empty() { text } else { format!("{}: {text}", names.join(" and ")) }
 }
 
@@ -327,14 +365,68 @@ pub fn has_words(text: &str, words: &str) -> bool {
         })
 }
 
+/// Whether the text names somebody from the meeting whom its proof doesn't name, and who didn't write it. "I"
+/// stands for the writer.
+fn names_another(text: &str, proof: &str, writers: &[&Sensitive], everyone: &[&Sensitive]) -> bool {
+    let first = |name: &str| name.split(' ').next().unwrap_or_default().to_owned();
+    let writers: Vec<String> = writers.iter().map(|name| normal(name.expose())).collect();
+    let lower = normal(text);
+    let says = |name: &str| {
+        if NO_NAMES.contains(&name) {
+            false
+        } else if WORDS_TOO.contains(&name) {
+            let capital: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+            has_words(text, &(capital + name.get(1..).unwrap_or_default()))
+        } else {
+            has_words(&lower, name)
+        }
+    };
+    everyone.iter().any(|name| {
+        let full = normal(name.expose());
+        let short = first(&full);
+        let is_full = full != short && has_words(&lower, &full);
+        let is_known = has_words(proof, &full)
+            || has_words(proof, &short)
+            || writers.contains(&full)
+            // Two people can share a first name.
+            || !is_full && writers.iter().any(|writer| first(writer) == short);
+        (is_full || says(&short)) && !is_known
+    })
+}
+
 /// Whether each number in the text also stands in its proof: a wrong amount or date does the most harm.
 fn has_numbers_of(text: &str, proof: &str) -> bool {
-    let numbers = |text: &str| -> Vec<String> {
-        let parts = text.split(|c: char| !c.is_ascii_digit());
-        parts.filter(|part| !part.is_empty()).map(str::to_owned).collect()
-    };
     let known = numbers(proof);
     numbers(text).iter().all(|number| known.contains(number))
+}
+
+/// Each number whole, in one spelling: 1,200 is 1200, 6.30 is 6:30, and 6:00 is 6.
+fn numbers(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let is_digit = |index: usize| chars.get(index).is_some_and(char::is_ascii_digit);
+    let (mut found, mut number) = (Vec::new(), String::new());
+    for (index, c) in chars.iter().enumerate() {
+        let is_inside = !number.is_empty() && is_digit(index + 1);
+        let is_thousand = (index + 1..index + 4).all(is_digit) && !is_digit(index + 4);
+        match c {
+            '0'..='9' => number.push(*c),
+            ',' if is_inside && is_thousand => {}
+            ',' | '.' | ':' if is_inside => number.push(':'),
+            '/' if is_inside => number.push('/'),
+            _ => found.extend((!number.is_empty()).then(|| std::mem::take(&mut number))),
+        }
+    }
+    found.push(number);
+    found.retain(|number| !number.is_empty());
+    let short = |number: String| number.strip_suffix(":00").map(str::to_owned).unwrap_or(number);
+    found.into_iter().map(short).collect()
+}
+
+/// Whether it says that something is not so.
+fn is_negated(text: &str) -> bool {
+    let text = normal(text).replace('\u{2019}', "'");
+    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '\'');
+    words.any(|word| word.ends_with("n't") || NEGATIONS.contains(&word))
 }
 
 /// Finds the events and projects that are meant, and puts together what belongs to the same ones, in the
@@ -381,6 +473,7 @@ pub async fn write(app: &App, officer: UserId, sections: Vec<Section>) -> Result
     if found.sections.is_empty() {
         return Ok(found);
     }
+    let found = found.within(CHUNK_CHARS);
     let mut last = None;
     for task in [&NOTES, &SHORT_NOTES] {
         let mut sources = Sources::new(&*app.services.redactor, Audience::Person(officer))?;
@@ -399,11 +492,17 @@ pub async fn write(app: &App, officer: UserId, sections: Vec<Section>) -> Result
                     Kind::Task => "task",
                     Kind::Point => "point",
                 };
-                sources.add(&format!("{kind}{about}"), &item.text)?;
+                let status = match item.status {
+                    Status::Decided => "decided",
+                    Status::Proposed => "only proposed",
+                    Status::Unclear => "unclear",
+                };
+                sources.add(&format!("{status} {kind}{about}"), &item.text)?;
             }
         }
         let written = match ask::<Written>(app, &mut sources, task).await {
             Ok(written) => written,
+            Err(error) if agent::is_cut_off(&error) => continue,
             // What was found is proven, so it can stand for itself.
             Err(error) if agent::is_unusable(&error) => break,
             Err(error) => return Err(error),
@@ -418,7 +517,7 @@ pub async fn write(app: &App, officer: UserId, sections: Vec<Section>) -> Result
 }
 
 /// Takes only the wording from the model. Whose, when, how certain and about what it is stays as it was
-/// found.
+/// found, and what it has no line for is counted. Without any line, what was found stands for itself.
 fn apply(found: &Notes, written: Written) -> Notes {
     let all = || found.sections.iter().flat_map(|section| &section.items);
     let find = |number: usize| number.checked_sub(1).and_then(|index| all().nth(index));
@@ -446,9 +545,18 @@ fn apply(found: &Notes, written: Written) -> Notes {
             && names.all(|name| has(&text, name) || !has(&item.text, name))
             && (names_one_of(&text, &item.about) || !is_vague(&text) || is_vague(&item.text))
             && text.chars().count() <= item.text.chars().count().max(MAX_NAME_CHARS)
-            && has_numbers_of(&text, &item.text);
+            && has_numbers_of(&text, &item.text)
+            && is_negated(&text) == is_negated(&item.text);
         let text = if is_good { text } else { item.text.clone() };
         section.items.push(Item { text, ..item.clone() });
+    }
+    if sections.iter().all(|section| section.items.is_empty()) {
+        sections.clone_from(&found.sections);
+    }
+    for (section, found) in sections.iter_mut().zip(&found.sections) {
+        let is_shown = |item: &&Item| item.kind != Kind::Point;
+        let found = found.items.iter().filter(is_shown).count();
+        section.left_out += found.saturating_sub(section.items.iter().filter(is_shown).count());
     }
     let sources: Option<Vec<&Item>> = written.summary.sources.into_iter().map(find).collect();
     let sources = sources.unwrap_or_default();
@@ -456,8 +564,11 @@ fn apply(found: &Notes, written: Written) -> Notes {
     let summary = Some(one_line(&written.summary.text)).filter(|text| {
         !text.is_empty()
             && !sources.is_empty()
+            // It stands on top without a mark, so nothing in it may be open.
+            && sources.iter().all(|item| item.status == Status::Decided)
             && count(text) <= MAX_SUMMARY_WORDS
             && has_numbers_of(text, &proof)
+            && is_negated(text) == is_negated(&proof)
     });
     Notes { summary, sections }.without_points()
 }
@@ -473,7 +584,35 @@ impl Notes {
             section.items.retain(|item| item.kind != Kind::Point);
             section.items.sort_by_key(|item| (item.kind, item.status));
         }
-        self.sections.retain(|section| !section.items.is_empty());
+        self.sections.retain(|section| !section.items.is_empty() || section.left_out > 0);
+        self
+    }
+
+    /// What fits in one request: first without points, which nobody sees, then without the least certain, which
+    /// are counted.
+    fn within(mut self, most: usize) -> Self {
+        // With its number, kind and status.
+        let size = |section: &Section, item: &Item| {
+            let names = section.about.iter().filter_map(|one| one.called.as_deref());
+            let names: usize = names.map(|name| name.chars().count() + 5).sum();
+            item.text.chars().count() + names + 40
+        };
+        let all = |notes: &Self| -> usize {
+            let sections = notes.sections.iter();
+            sections.flat_map(|it| it.items.iter().map(|item| size(it, item))).sum()
+        };
+        let mut used = all(&self);
+        while used > most {
+            let items = self.sections.iter().enumerate().flat_map(|(at, section)| {
+                let items = section.items.iter().enumerate();
+                items.map(move |(index, item)| (item.kind == Kind::Point, item.status, at, index))
+            });
+            let Some((is_point, _, at, index)) = items.max() else { break };
+            let section = &mut self.sections[at];
+            let item = section.items.remove(index);
+            section.left_out += usize::from(!is_point);
+            used -= size(section, &item);
+        }
         self
     }
 

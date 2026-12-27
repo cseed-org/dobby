@@ -4,9 +4,9 @@
 use super::{
     about::{self, Topic},
     notes::{self, Item, Kind, Notes, Section, Status},
-    transcript::Transcript,
+    transcript::{Gap, Transcript},
 };
-use crate::{App, features::tasks::plain, memory::sources::one_line};
+use crate::{App, agent, features::tasks::plain, memory::sources::one_line};
 use async_trait::async_trait;
 use dobby_core::{
     Error, Result,
@@ -17,6 +17,7 @@ use dobby_core::{
 };
 use dobby_store::meetings::UnsentNotes;
 use jiff::Timestamp;
+use std::{collections::VecDeque, mem, ops::Range};
 use tokio::time::Instant;
 
 /// How often in a row they begin anew because what was said changed, before that waits for an hour.
@@ -58,12 +59,21 @@ pub struct Draft {
 #[derive(Default)]
 pub struct Progress {
     transcript: Transcript,
-    /// By chunk.
-    found: Vec<Vec<Item>>,
+    /// The parts that were read, in order and without a hole between them.
+    read: Vec<Part>,
+    /// Those that weren't yet, and whether each is only half of one. `None` if that has to be worked out.
+    todo: Option<VecDeque<(Range<usize>, bool)>>,
     /// Once everything was found.
     sections: Option<Vec<Section>>,
     is_written: bool,
     changes: u32,
+}
+
+struct Part {
+    pieces: Range<usize>,
+    found: Vec<Item>,
+    /// If it holds too much for one answer.
+    gap: Option<Gap>,
 }
 
 impl Progress {
@@ -72,8 +82,21 @@ impl Progress {
         self.is_written
     }
 
-    fn begin_anew(&mut self) {
-        *self = Self { changes: self.changes, ..Self::default() };
+    /// Goes on with what is there now. The first parts in which nobody changed anything aren't read again.
+    fn follow(&mut self, transcript: Transcript) {
+        let Self { transcript: before, mut read, changes, .. } = mem::take(self);
+        let is_same = |part: &&Part| {
+            let now = transcript.pieces.get(part.pieces.clone());
+            now.is_some() && now == before.pieces.get(part.pieces.clone())
+        };
+        let same = read.iter().take_while(is_same).count();
+        read.truncate(same);
+        *self = Self { transcript, read, changes, ..Self::default() };
+    }
+
+    fn not_read(&self) -> VecDeque<(Range<usize>, bool)> {
+        let start = self.read.last().map_or(0, |part| part.pieces.end);
+        self.transcript.chunks(start).into_iter().map(|part| (part, false)).collect()
     }
 }
 
@@ -83,6 +106,7 @@ pub enum Delivery {
     Filed {
         /// Its page.
         url: String,
+        /// There are notes in it, or at least a gap.
         has_notes: bool,
     },
     /// The dashboard wants no notes for it any more. Keep nothing of what was said.
@@ -114,13 +138,13 @@ pub async fn deliver(
     }
     progress.is_written = false;
     if progress.transcript != transcript {
-        progress.begin_anew();
-        progress.transcript = transcript;
+        progress.follow(transcript);
     }
     let Some(result) = write(app, draft, progress, until).await? else { return Ok(Delivery::GoOn) };
-    if source.read(app).await?.shorten() != progress.transcript {
+    let now = source.read(app).await?.shorten();
+    if now != progress.transcript {
         progress.changes += 1;
-        progress.begin_anew();
+        progress.follow(now);
         let is_often = progress.changes.is_multiple_of(MAX_CHANGES);
         return Ok(if is_often { Delivery::Wait } else { Delivery::GoOn });
     }
@@ -146,18 +170,38 @@ async fn write(
     progress: &mut Progress,
     until: Instant,
 ) -> Result<Option<MeetingResult>> {
-    let chunks = progress.transcript.chunks();
-    while let Some(chunk) = chunks.get(progress.found.len()) {
+    let mut todo = progress.todo.take().unwrap_or_else(|| progress.not_read());
+    while let Some((part, is_half)) = todo.front().cloned() {
+        // Whatever happens, what was read stays.
+        progress.todo = Some(todo.clone());
         if Instant::now() >= until {
             return Ok(None);
         }
-        let found = notes::find(app, draft.officer, &progress.transcript, chunk.clone()).await?;
-        progress.found.push(found);
+        let found = notes::find(app, draft.officer, &progress.transcript, part.clone()).await;
+        todo.pop_front();
+        match found {
+            Ok(found) => progress.read.push(Part { pieces: part, found, gap: None }),
+            Err(error) if agent::is_cut_off(&error) => {
+                // Less text, fewer statements. What still is too much must not cost the other parts.
+                match progress.transcript.halves(&part).filter(|_| !is_half) {
+                    Some([first, second]) => {
+                        todo.push_front((second, true));
+                        todo.push_front((first, true));
+                    }
+                    None => {
+                        let gap = progress.transcript.gap(&part);
+                        progress.read.push(Part { pieces: part, found: vec![], gap });
+                    }
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
+    progress.todo = Some(todo);
     let sections = match &progress.sections {
         Some(sections) => sections.clone(),
         None => {
-            let items = progress.found.iter().flatten().cloned().collect();
+            let items = progress.read.iter().flat_map(|part| &part.found).cloned().collect();
             let topics = about::topics(app, draft.officer).await.unwrap_or_else(|error| {
                 tracing::warn!(%error, "a meeting's notes can't be matched to events");
                 vec![]
@@ -170,7 +214,10 @@ async fn write(
         return Ok(None);
     }
     let notes = notes::write(app, draft.officer, sections).await?;
-    result(app, draft, &progress.transcript, notes).await.map(Some)
+    let mut gaps = progress.transcript.gaps.clone();
+    gaps.extend(progress.read.iter().filter_map(|part| part.gap));
+    gaps.sort_by_key(|gap| gap.from);
+    result(app, draft, &progress.transcript, notes, &gaps).await.map(Some)
 }
 
 /// Whatever the dashboard answers, nothing is kept then. After an error, everything is.
@@ -190,7 +237,9 @@ async fn send(
     }
     Ok(match answer {
         NoteAnswer::Now(note) => {
-            let has_notes = !result.summary.is_empty() || !result.items.is_empty();
+            // A gap is no result, but "nothing was decided" would be wrong then.
+            let has_notes =
+                !result.summary.is_empty() || !result.items.is_empty() || !result.gaps.is_empty();
             Delivery::Filed { url: note.url, has_notes }
         }
         NoteAnswer::Over(end) => Delivery::Over(end),
@@ -211,11 +260,20 @@ async fn result(
     draft: &Draft,
     transcript: &Transcript,
     notes: Notes,
+    gaps: &[Gap],
 ) -> Result<MeetingResult> {
     let zone = app.time_zone().await?;
-    let too_long = transcript.gaps.iter().map(|gap| {
-        let from = gap.from.to_zoned_datetime(zone.clone()).strftime("%H:%M");
-        format!("The meeting was too long for Dobby: what came after {from} is not in the notes.")
+    let clock = |at: Timestamp| at.to_zoned_datetime(zone.clone()).strftime("%H:%M").to_string();
+    let too_long = gaps.iter().map(|gap| {
+        let from = clock(gap.from);
+        match gap.until.map(clock) {
+            Some(until) => format!(
+                "This was too much for Dobby: what was said from {from} to {until} is not in the notes."
+            ),
+            None => format!(
+                "The meeting was too long for Dobby: what came after {from} is not in the notes."
+            ),
+        }
     });
     let left_out: usize = notes.sections.iter().map(|section| section.left_out).sum();
     let items: Vec<NoteItem> =
@@ -223,7 +281,7 @@ async fn result(
     let left_out = left_out + items.len().saturating_sub(MeetingResult::MAX_ITEMS);
     let left_out = (left_out > 0)
         .then(|| format!("Left out to keep the notes short, the least certain first: {left_out}."));
-    let gaps = too_long.chain(left_out).take(MeetingResult::MAX_GAPS);
+    let gaps = too_long.take(MeetingResult::MAX_GAPS - 1).chain(left_out);
     Ok(MeetingResult {
         starts_at: draft.starts_at,
         ends_at: draft.ends_at,

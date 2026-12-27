@@ -5,7 +5,10 @@ use super::{
     about::Topic,
     deliver::{self, Delivery, Draft, Progress},
 };
-use crate::{App, agent, app::ACCESS_POLICY, jobs::JobHandler, memory::is_model_away};
+use crate::{
+    App, agent, app::ACCESS_POLICY, features::tasks::may_be_told, jobs::JobHandler,
+    memory::is_model_away,
+};
 use async_trait::async_trait;
 use dobby_core::{
     Error, ErrorKind, Result,
@@ -110,6 +113,10 @@ async fn write(app: &App, meeting: &Meeting, work: &mut Work, started: Instant) 
     let ended_at = meeting.ended_at.unwrap_or(meeting.ends_at);
     let Some(place) = meeting.place else { return Ok(Next::Done) };
     if app.now().duration_since(ended_at) >= LONGEST_WAIT {
+        return give_up(app, meeting).await;
+    }
+    // An admin can choose the channel for Instagram messages at any time.
+    if !may_be_told(app, place).await? {
         return give_up(app, meeting).await;
     }
     let failed = match steps(app, meeting, place, work, started).await {
@@ -362,12 +369,12 @@ impl JobHandler for WriteNotes {
             let at = app.now() + wait;
             next_run = Some(next_run.map_or(at, |known| known.min(at)));
         }
-        say_abandoned(app).await?;
+        // Before anything that waits for the dashboard: this run may not have much time left.
         app.services.store.meetings().delete_expired_notes(app.now()).await?;
-        match next_run {
-            Some(at) => plan(app, at).await,
-            None => Ok(()),
+        if let Some(at) = next_run {
+            plan(app, at).await?;
         }
+        say_abandoned(app).await
     }
 }
 

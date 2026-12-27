@@ -72,7 +72,7 @@ fn written(summary: &str, sources: Vec<usize>, lines: &[(usize, &str)]) -> Writt
 fn the_model_only_words_what_was_found() {
     let group = notes(vec![
         item(Kind::Point, Status::Decided, "The gym is closed until June"),
-        item(Kind::Decision, Status::Proposed, "Spend 200 dollars on pizza"),
+        item(Kind::Decision, Status::Decided, "Spend 200 dollars on pizza"),
     ]);
     let answer = written(
         "Pizza for 200 may come.",
@@ -81,7 +81,7 @@ fn the_model_only_words_what_was_found() {
     );
     let good = apply(&group, answer);
     assert_eq!(good.summary.as_deref(), Some("Pizza for 200 may come."));
-    assert_eq!(shown(&good), "Pizza for 200 may come.\nProposed Decision: Pizza for 200");
+    assert_eq!(shown(&good), "Pizza for 200 may come.\nDecided Decision: Pizza for 200");
 
     // Another amount: what was found is shown instead.
     for (summary, sources) in [
@@ -92,7 +92,7 @@ fn the_model_only_words_what_was_found() {
         (&*"word ".repeat(MAX_SUMMARY_WORDS + 1), vec![2]),
     ] {
         let bad = apply(&group, written(summary, sources, &[(2, "Pizza for 300")]));
-        assert_eq!(shown(&bad), "Proposed Decision: Spend 200 dollars on pizza");
+        assert_eq!(shown(&bad), "Decided Decision: Spend 200 dollars on pizza");
     }
 }
 
@@ -199,4 +199,168 @@ fn what_nobody_named_belongs_to_what_the_meeting_is_about() {
     let items: Vec<_> = groups.iter().flat_map(|it| &it.items).collect();
     assert_eq!(items.len(), 20);
     assert!(items.iter().all(|item| item.about.len() == 1), "each still knows its own");
+}
+
+#[test]
+fn what_the_model_has_no_line_for_is_never_lost_in_silence() {
+    let found = notes(vec![
+        item(Kind::Decision, Status::Decided, "Meet at 6"),
+        item(Kind::Task, Status::Decided, "Book the room"),
+        item(Kind::Change, Status::Decided, "It costs 200"),
+        item(Kind::Point, Status::Decided, "The gym is closed"),
+    ]);
+    let all =
+        "Decided Decision: Meet at 6\nDecided Change: It costs 200\nDecided Task: Book the room";
+    // Nothing, only what isn't shown, and only what doesn't exist.
+    for lines in [&[][..], &[(4, "The gym is closed")], &[(9, "None")]] {
+        assert_eq!(shown(&apply(&found, written("", vec![], lines))), all);
+    }
+    let left = |notes: &Notes| notes.sections.iter().map(|it| it.left_out).collect::<Vec<_>>();
+    let some = apply(&found, written("", vec![], &[(1, "At 6")]));
+    assert_eq!((shown(&some), left(&some)), ("Decided Decision: At 6".into(), vec![2]));
+
+    let mut two = found.clone();
+    two.sections.push(section(vec![item(Kind::Decision, Status::Decided, "Invite alumni")]));
+    let one = apply(&two, written("", vec![], &[(5, "Invite alumni")]));
+    assert_eq!((shown(&one), left(&one)), ("Decided Decision: Invite alumni".into(), vec![3, 0]));
+}
+
+#[test]
+fn a_summary_holds_only_what_is_decided() {
+    for (status, is_said) in
+        [(Status::Decided, true), (Status::Proposed, false), (Status::Unclear, false)]
+    {
+        let found = notes(vec![
+            item(Kind::Decision, Status::Decided, "The fair is in May"),
+            item(Kind::Decision, status, "The fair starts at 6"),
+        ]);
+        let lines = [(1, "Fair in May"), (2, "Fair at 6")];
+        let notes = apply(&found, written("The fair starts at 6.", vec![1, 2], &lines));
+        assert_eq!(notes.summary.is_some(), is_said, "{status:?}");
+    }
+}
+
+#[test]
+fn a_wording_never_turns_the_meaning_around() {
+    for (text, turned) in [
+        ("Don't book the gym", "Book the gym"),
+        ("Don\u{2019}t book the gym", "Book the gym"),
+        ("We do not book the gym", "We book the gym"),
+        ("Nobody books the gym", "Robin books the gym"),
+        ("Hold it without music", "Hold it with music"),
+        ("Book the gym for Friday", "Don't book the gym"),
+    ] {
+        let found = notes(vec![item(Kind::Decision, Status::Decided, text)]);
+        let said = apply(&found, written(turned, vec![1], &[(1, turned)]));
+        assert_eq!((&*said.sections[0].items[0].text, said.summary), (text, None));
+    }
+    let found = notes(vec![item(Kind::Decision, Status::Decided, "We don't book the old gym")]);
+    let said = apply(&found, written("", vec![], &[(1, "Never book the old gym")]));
+    assert_eq!(said.sections[0].items[0].text, "Never book the old gym");
+}
+
+#[test]
+fn numbers_are_compared_whole() {
+    for (text, proof) in [
+        ("It costs 1200", "it costs 1,200"),
+        ("It costs 1,200,000", "it costs 1200000"),
+        ("Starts at 6:30", "starts at 6.30, ok?"),
+        ("Starts at 6", "it starts at 6:00."),
+        ("On 4/11", "it is on 4/11."),
+        ("At 6, 7 or 8", "8,7 no, 8, 7 or 6"),
+    ] {
+        assert!(has_numbers_of(text, proof), "{text} | {proof}");
+    }
+    for (text, proof) in [
+        ("It costs 200", "it costs 1,200"),
+        ("It costs 1", "it costs 1,200"),
+        ("Starts at 6", "starts at 6:30"),
+        ("Starts at 30", "starts at 6:30"),
+        ("It costs 50", "it costs 12.50"),
+        ("On 11", "on 4/11"),
+        ("It costs 12,00", "it costs 1200"),
+    ] {
+        assert!(!has_numbers_of(text, proof), "{text} | {proof}");
+    }
+}
+
+#[test]
+fn a_name_in_the_text_is_that_of_its_writer_or_was_said() {
+    let names =
+        ["Raj Patel", "Sam Lee", "Sam Fox", "Will", "The Boss", "maya"].map(Sensitive::from);
+    let everyone: Vec<&Sensitive> = names.iter().collect();
+    let sam = [&names[1]];
+    let is_wrong = |text: &str, proof: &str| names_another(text, proof, &sam, &everyone);
+    for text in [
+        "Raj books it",
+        "Raj Patel books it",
+        "raj's room",
+        "Maya books it",
+        "Sam Fox books it",
+        "Will books it",
+    ] {
+        assert!(is_wrong(text, "someone should book it"), "{text}");
+    }
+    for text in [
+        "Sam books it",
+        "Sam Lee books it",
+        "The room gets booked",
+        "Someone will book it",
+        "Rajasthan",
+    ] {
+        assert!(!is_wrong(text, "i book it"), "{text}");
+    }
+    assert!(!is_wrong("Raj Patel books it", "raj, can you book it?"));
+    assert!(is_wrong("The Boss books it", "someone should book it"));
+}
+
+#[test]
+fn the_event_is_no_name() {
+    let topic = Topic { target: NoteTarget::Event("1".into()), name: "Spring mixer".into() };
+    let text = |text: &str, name: &str, about: Option<&Topic>| {
+        let item =
+            Item { about: vec![called(name)], ..item(Kind::Decision, Status::Decided, text) };
+        group(vec![item], about, &[]).remove(0).items.remove(0).text
+    };
+    for said in ["It is on the lawn", "The event is on the lawn"] {
+        assert_eq!(text(said, "the event", Some(&topic)), format!("Spring mixer: {said}"));
+        assert_eq!(text(said, "the event", None), said, "nobody knows which");
+    }
+    assert_eq!(text("The mixer is free", "the mixer", Some(&topic)), "The mixer is free");
+}
+
+#[test]
+fn names_that_do_not_fit_are_cut_and_never_the_statement() {
+    let names: Vec<String> = ('a'..='j').map(|c| c.to_string().repeat(50)).collect();
+    let said = format!("It is {}", "x".repeat(350));
+    let about = names.iter().map(|name| called(name)).collect();
+    let item = Item { about, ..item(Kind::Decision, Status::Decided, &said) };
+    let text = group(vec![item], None, &[]).remove(0).items.remove(0).text;
+    assert!(text.ends_with(&said) && text.starts_with(&names[0]), "{text}");
+    assert!(text.chars().count() <= MAX_TEXT_CHARS && text.contains(&names[1]), "{text}");
+}
+
+#[test]
+fn a_request_that_would_be_too_long_loses_points_and_then_the_least_certain() {
+    let text = "x".repeat(60);
+    let mut all = notes(vec![
+        item(Kind::Point, Status::Decided, &text),
+        item(Kind::Decision, Status::Unclear, &text),
+        item(Kind::Task, Status::Decided, &text),
+        item(Kind::Change, Status::Proposed, &text),
+        item(Kind::Task, Status::Decided, &text),
+    ]);
+    let left = |most: usize| {
+        let section = all.clone().within(most).sections.remove(0);
+        let kinds: Vec<_> = section.items.iter().map(|item| (item.kind, item.status)).collect();
+        (kinds, section.left_out)
+    };
+    let task = (Kind::Task, Status::Decided);
+    let change = (Kind::Change, Status::Proposed);
+    assert_eq!((left(500).0.len(), left(500).1), (5, 0));
+    assert_eq!(left(499), (vec![(Kind::Decision, Status::Unclear), task, change, task], 0));
+    assert_eq!(left(399), (vec![task, change, task], 1));
+    assert_eq!(left(200), (vec![task, task], 2));
+    all.sections[0].left_out = 1;
+    assert_eq!(all.within(0).sections[0].left_out, 5);
 }

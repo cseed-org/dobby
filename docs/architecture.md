@@ -159,7 +159,7 @@ nobody stopped, and a restart changes nothing.
 5. The model writes one summary of the meeting and a shorter wording of each item. Status, owner, date and event stay as they
    were found, and a wording that loses the name of its event or its subject isn't used. Code counts the words for each event,
    asks once for a shorter version above 120, and then drops the least certain and says how many.
-6. Dobby reads the meeting again. If anything changed, it begins anew. Then it files the notes.
+6. Dobby reads the meeting again. If anything changed, it begins anew with the part in which that is. Then it files the notes.
 
 The notes go to a draft on the dashboard, which Dobby makes when the meeting has ended, in the name of whoever started it.
 Before the draft is there, the model isn't asked. The finished notes are stored with their key and sent with the same key until
