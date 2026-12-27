@@ -283,6 +283,7 @@ pub async fn meeting_notes(port: &dyn Dashboard, there: &OnDashboard) {
         project_ids: vec![there.project.clone()],
     };
     let result = MeetingResult {
+        starts_at: None,
         ends_at: None,
         attendee_ids: vec![],
         summary: String::new(),

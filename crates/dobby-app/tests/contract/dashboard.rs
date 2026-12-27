@@ -82,6 +82,7 @@ async fn an_officer_who_goes_on_in_the_draft_ends_it_for_dobby() {
     };
     let id = change(|here| here.note.draft.as_mut().unwrap().text_edited = true);
     let result = |summary: &str| MeetingResult {
+        starts_at: None,
         ends_at: None,
         attendee_ids: vec![],
         summary: summary.into(),

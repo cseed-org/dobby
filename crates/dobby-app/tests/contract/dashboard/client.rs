@@ -371,6 +371,7 @@ fn result() -> MeetingResult {
         project_ids: vec![],
     };
     MeetingResult {
+        starts_at: Some("2026-12-26T19:05:00Z".parse().unwrap()),
         ends_at: Some("2026-12-26T20:00:00Z".parse().unwrap()),
         attendee_ids: vec!["u1".into()],
         summary: "Synthetic".into(),
@@ -393,7 +394,7 @@ async fn meeting_notes_are_sent_as_the_contract_says() {
     });
     let failed = json!({"recording": "failed", "reason": "synthetic"});
     let filed = json!({
-        "endsAt": "2026-12-26T20:00:00Z", "attendeeIds": ["u1"], "summary": "Synthetic",
+        "startsAt": "2026-12-26T19:05:00Z", "endsAt": "2026-12-26T20:00:00Z", "attendeeIds": ["u1"], "summary": "Synthetic",
         "gaps": ["Paused"], "items": [{
             "kind": "update", "certainty": "proposed", "text": "The mixer moves to Friday.",
             "owner": null, "due": "Friday", "eventIds": ["e1"], "projectIds": [],

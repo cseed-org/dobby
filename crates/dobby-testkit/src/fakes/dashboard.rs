@@ -508,6 +508,7 @@ impl Dashboard for FakeDashboard {
                 if draft.text_edited && here.result.is_some() {
                     return Ok(NoteAnswer::Over(NoteEnd::Edited));
                 }
+                draft.starts_at = result.starts_at.or(draft.starts_at);
                 draft.ends_at = result.ends_at.or(draft.ends_at);
                 let is_new = |one: &Ref| draft.attendees.iter().all(|known| known.id != one.id);
                 let added: Vec<_> = added.into_iter().filter(is_new).collect();

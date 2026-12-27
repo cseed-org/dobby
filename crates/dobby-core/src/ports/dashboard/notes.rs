@@ -127,6 +127,9 @@ pub struct NoteState {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingResult {
+    /// Each time is ignored if an officer set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
