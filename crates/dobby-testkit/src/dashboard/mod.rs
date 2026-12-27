@@ -33,8 +33,11 @@ pub enum Failure {
     RateLimited(u32),
     /// Cloudflare Access answers in the dashboard's place, with its login page.
     Access,
-    /// The request takes effect, but its answer never arrives.
+    /// The request takes effect, but its answer never arrives: the connection ends.
     Lost,
+    /// The request takes effect, and the connection stays open without an answer. For stopping the
+    /// program while it waits.
+    Hangs,
 }
 
 /// One request as it came in.

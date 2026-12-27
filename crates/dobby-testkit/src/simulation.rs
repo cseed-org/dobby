@@ -28,8 +28,14 @@ impl Simulation {
     /// `program` is `env!("CARGO_BIN_EXE_dobby")`. It doesn't run until [`start`](Self::start). Use
     /// this outside of async tests: it waits for the database.
     pub fn new(program: &str) -> Self {
+        Self::with(program, "")
+    }
+
+    /// Also with these settings, for example those of a [`SimulatedDashboard`](crate::dashboard::SimulatedDashboard).
+    /// Add its token with `dobby.secret`, and give it the same time yourself.
+    pub fn with(program: &str, settings: &str) -> Self {
         let (discord, model) = (SimulatedDiscord::start(), SimulatedModel::start());
-        let settings = format!("{}{}", discord.settings(), model.settings());
+        let settings = format!("{}{}{settings}", discord.settings(), model.settings());
         let mut dobby = DobbyProcess::new(program, &settings);
         dobby.secret("DISCORD_TOKEN_FILE", SimulatedDiscord::TOKEN);
         dobby.secret("MODEL_API_KEY_FILE", SimulatedModel::KEY);
