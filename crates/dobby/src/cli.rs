@@ -3,6 +3,7 @@
 
 use crate::{
     backups,
+    config::TUNNEL_TOKEN,
     config::{Config, ConfigError, DEFAULT_FILE},
     doctor::{self, Check, Finding},
     health::{self, Probe},
@@ -18,6 +19,9 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
+
+/// What `has-tunnel` ends with when there is none. A failure ends with 1 or 2.
+const NO_TUNNEL: u8 = 3;
 
 /// Dobby, the CSEED Discord bot.
 #[derive(Debug, Parser)]
@@ -67,6 +71,9 @@ enum Command {
         #[arg(long, value_enum)]
         channels: Option<Channels>,
     },
+    /// Whether a tunnel is set up beside Dobby: ends with 0, or with 3 if not. For `./dobby`.
+    #[command(hide = true)]
+    HasTunnel,
     /// Ask the running Dobby whether it works. For the container's health check.
     Health {
         #[arg(value_enum, default_value = "ready")]
@@ -106,6 +113,10 @@ pub fn main() -> ExitCode {
         Command::Restore { file, discard_current, channels } => {
             with(load(), |config| report(restore::run(config, &file, discard_current, channels)))
         }
+        Command::HasTunnel => with(load(), |config| {
+            let is_set = config.secrets.is_set(TUNNEL_TOKEN);
+            if is_set { ExitCode::SUCCESS } else { ExitCode::from(NO_TUNNEL) }
+        }),
         Command::Health { probe } => {
             with(load(), |config| report(health::ask(config.listen, probe)))
         }
