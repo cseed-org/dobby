@@ -215,6 +215,10 @@ pub fn settings(visitor: &Visitor, current: &Current, notice: Option<&str>) -> M
                 "The club's time zone, such as America/Los_Angeles"
                 input name="zone" value=(current.zone) required autocomplete="off";
             }
+            p class="quiet" {
+                "It has to be the same as the club's time zone in the officer dashboard. Otherwise \
+                 events at the edge of a week can be missing from the digest."
+            }
         }))
     };
     frame("Settings", Some((visitor, "/settings")), &content)

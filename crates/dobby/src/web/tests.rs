@@ -291,6 +291,7 @@ async fn an_admin_changes_every_setting_and_the_log_has_it() {
     assert!(page.contains("#&lt;b&gt;board&lt;/b&gt;"), "names are escaped");
     assert!(!page.contains("@everyone"));
     assert!(page.contains("Best choose one"), "an approvals channel is recommended");
+    assert!(page.contains("time zone in the officer dashboard"), "the two have to be the same");
 
     for (what, fields) in [
         ("roles", vec![("role-50", "Leadership"), ("role-51", "Member")]),
