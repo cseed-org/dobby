@@ -119,8 +119,12 @@ attend() {
   return "$ended"
 }
 
-now() { date +%s%3N; }
-seconds() { awk -v ms="$1" 'BEGIN { printf "%.1f", ms / 1000 }'; }
+# In hundredths of a second since the machine started. The clock may be set meanwhile, and this never is.
+now() {
+  read -r up _ </proc/uptime
+  echo "${up%.*}${up#*.}"
+}
+seconds() { awk -v hundredths="$1" 'BEGIN { printf "%.1f", hundredths / 100 }'; }
 
 ask() { curl --silent --fail --output /dev/null --max-time 10 --write-out '%{time_total}' "$ADDRESS/healthz"; }
 
@@ -178,7 +182,7 @@ throttled() {
 
 state() {
   heat=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -n 1)
-  if [ -n "$heat" ]; then heat="$(seconds "$heat") °C"; else heat="temperature not known"; fi
+  if [ -n "$heat" ]; then heat="$((heat / 1000)) °C"; else heat="temperature not known"; fi
   say "$1: load $(cut -d ' ' -f 1-3 /proc/loadavg), $heat, $(throttled)"
 }
 
@@ -297,6 +301,7 @@ main() {
   [ "$doctor" -eq 0 ] || say "  Something is BROKEN: Dobby would not record here yet."
 
   say "Most memory of Dobby and the speech program: $(($(cat "$FOLDER/memory") / 1024)) MB"
+  say "  That is with the model loaded. Nobody speaks in this test, and with speech it is about 1300 MB."
   say "How long the other program took to answer"
   answers before "before"
   answers download "during the download"
