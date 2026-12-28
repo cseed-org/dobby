@@ -1,5 +1,12 @@
 use super::*;
-use crate::{config::TUNNEL_TOKEN, setup::live::tests::model_answers, speech::tests::small_model};
+use crate::{
+    config::TUNNEL_TOKEN,
+    setup::live::tests::model_answers,
+    speech::{
+        Found, folder,
+        tests::{damage_model, earlier_model, small_model},
+    },
+};
 use dobby_app::agent::{Provider, Thinking};
 use serde_json::{Value, json};
 use wiremock::{
@@ -526,10 +533,54 @@ async fn recording_is_added_only_when_someone_wants_it() {
     assert!(said.contains("Installed."), "{said}");
     assert!(has_model());
 
-    club.setup(Some(Step::Speech), &[""]).await.0.unwrap();
+    let model = small_model(true).await;
+    club.setup_with(Some(Step::Speech), &[""], model).await.0.unwrap();
     assert!(has_model());
-    club.setup(Some(Step::Speech), &["y"]).await.0.unwrap();
-    assert!(!has_model());
+    let model = small_model(true).await;
+    let (ended, said) = club.setup_with(Some(Step::Speech), &["y"], model).await;
+    ended.unwrap();
+    assert!(said.contains("Removed.") && !has_model(), "{said}");
+}
+
+#[tokio::test]
+async fn an_earlier_speech_model_stays_until_the_new_one_is_there() {
+    let club = Club::new().await;
+    let data_dir = club.folder.path();
+    let earlier = earlier_model(data_dir);
+    let model = small_model(false).await;
+    let (ended, said) = club.setup_with(Some(Step::Speech), &["y"], model).await;
+    ended.unwrap_err();
+    assert!(said.contains("Get the new one?"), "{said}");
+    assert_eq!(folder(data_dir), earlier);
+    // Enter, to both questions.
+    let model = small_model(true).await;
+    club.setup_with(Some(Step::Speech), &["", ""], model).await.0.unwrap();
+    assert_eq!(folder(data_dir), earlier);
+
+    let model = small_model(true).await;
+    club.setup_with(Some(Step::Speech), &["y"], model).await.0.unwrap();
+    assert!(!earlier.exists());
+    assert_eq!(small_model(true).await.look(data_dir, true), Found::Right);
+
+    earlier_model(data_dir);
+    std::fs::remove_dir_all(folder(data_dir)).unwrap();
+    let model = small_model(true).await;
+    club.setup_with(Some(Step::Speech), &["n", "y"], model).await.0.unwrap();
+    assert!(!earlier.exists());
+}
+
+#[tokio::test]
+async fn a_damaged_speech_model_is_repaired_in_one_go() {
+    let club = Club::new().await;
+    let data_dir = club.folder.path();
+    let model = small_model(true).await;
+    club.setup_with(Some(Step::Speech), &["y"], model).await.0.unwrap();
+    damage_model(data_dir);
+    let model = small_model(true).await;
+    let (ended, said) = club.setup_with(Some(Step::Speech), &["y"], model).await;
+    ended.unwrap();
+    assert!(said.contains("is damaged") && said.contains("Installed."), "{said}");
+    assert_eq!(small_model(true).await.look(data_dir, true), Found::Right);
 }
 
 #[tokio::test]
@@ -538,10 +589,12 @@ async fn without_the_speech_model_the_rest_is_set_up_all_the_same() {
     let model = small_model(false).await;
     let (ended, _) = club.setup_with(Some(Step::Speech), &["y"], model).await;
     assert!(ended.unwrap_err().user_text().contains("can't be downloaded now"));
-    // Whoever doesn't want it any more keeps nothing of it.
-    assert!(club.folder.path().join("speech").exists());
-    club.setup(Some(Step::Speech), &["n"]).await.0.unwrap();
-    assert!(!club.folder.path().join("speech").exists());
+    // Enter deletes nothing of what was downloaded. Whoever doesn't want it any more keeps nothing of it.
+    let downloaded = club.folder.path().join("speech");
+    club.setup(Some(Step::Speech), &["", ""]).await.0.unwrap();
+    assert!(downloaded.exists());
+    club.setup(Some(Step::Speech), &["n", "y"]).await.0.unwrap();
+    assert!(!downloaded.exists());
 
     let uri = club.services.uri();
     let lines =

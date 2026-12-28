@@ -261,13 +261,14 @@ isn't part of Dobby. `setup` asks for it, and you can add it at any time:
 - **Needs:** a download of 480 MB, which then takes 660 MB of disk, and 1.2 GB while it installs. `setup` looks first whether
   there is enough space. While someone records, Dobby uses about 1.3 GB of memory and up to three processor cores, two of
   them for the speech, and lets other programs go first. It understands English.
-- **If it breaks off,** run the first command again: it goes on where it stopped. Each file's checksum is checked, and Dobby uses
+- **If it breaks off,** run the first command again: it goes on where it stopped. Enter alone deletes nothing. Each file's checksum is checked, and Dobby uses
   the model only when all of it is there and right.
+- **If a file is damaged,** which `./dobby doctor speech` finds out, the same two commands get the model again.
 - **Remove it:** run the same two commands, and say yes when `setup` asks whether to remove it. Finished notes stay.
   [Uninstalling](#uninstall) Dobby deletes it too.
 
 Without the model everything else works, and the recorder says what is missing. An update of Dobby never downloads a model. If a
-new version comes with a better one, the old one works on until you run `./dobby setup speech`.
+new version comes with a better one, the old one works on until `./dobby setup speech` got the new one.
 
 `./dobby` writes what a recording needs of the machine to the file `.env` in Dobby's folder, and takes it out again with the
 model: `DOBBY_MEMORY`, `DOBBY_CPUS`, `DOBBY_CPU_SHARES` and `DOBBY_MEMLOCK`. A number that you choose there yourself stays.

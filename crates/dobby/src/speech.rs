@@ -103,8 +103,8 @@ impl Model {
         }
     }
 
-    /// Gets what is missing. After a break it goes on where it was, and until everything is there and
-    /// right, an earlier model stays. `free` says how many bytes a folder's disk has left.
+    /// Gets what is missing or damaged. After a break it goes on where it was, and until everything is there
+    /// and right, an earlier model stays. `free` says how many bytes a folder's disk has left.
     pub async fn install(
         &self,
         data_dir: &Path,
@@ -115,7 +115,7 @@ impl Model {
         let home = data_dir.join(FOLDER);
         fs::create_dir_all(&home).map_err(disk)?;
         let target = home.join(self.name);
-        if !is_complete(&target) {
+        if self.look(data_dir, true) != Found::Right {
             let new = home.join(format!("{}.new", self.name));
             delete(&new)?;
             let archive = home.join(format!("{}.part", self.name));
@@ -139,7 +139,7 @@ impl Model {
         Ok(())
     }
 
-    /// For `doctor`. It always compares the sizes, and the checksums only with `sums`: for that it reads all
+    /// It always compares the sizes, and the checksums only with `sums`: for that it reads all
     /// of the model.
     pub fn look(&self, data_dir: &Path, sums: bool) -> Found {
         let (home, place) = (data_dir.join(FOLDER), folder(data_dir));

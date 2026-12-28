@@ -289,10 +289,12 @@ chown -R 10001:10001 "$speech"
 echo DOBBY_CPUS=1.5 >>/home/robin/dobby/.env
 robin 'dobby/dobby start'
 [ "$(limits)" = "2684354560 1500000000 256" ] || fail "with a model: $(limits)"
-# Enter keeps it. Taking it away gives everything back, but for the number that Robin chose.
-types 'dobby/dobby setup speech' <<<''
+# It isn't the model that this Dobby knows. Enter keeps it all the same. Taking it away gives everything back,
+# but for the number that Robin chose.
+types 'dobby/dobby setup speech' <<<$'\n'
+says "Get the new one?"
 grep -qx DOBBY_MEMLOCK=-1 /home/robin/dobby/.env || fail "it was kept, but not its memory"
-types 'dobby/dobby setup speech' <<<y
+types 'dobby/dobby setup speech' <<<$'n\ny'
 says "Removed."
 [ ! -e "$speech" ] || fail "the model is still there"
 grep '^DOBBY_[MC]' /home/robin/dobby/.env >/tmp/said

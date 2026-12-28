@@ -156,15 +156,24 @@ impl Case {
         names.sort();
         names
     }
+}
 
-    fn earlier_model(&self) -> PathBuf {
-        let folder = self.data().join(FOLDER).join("earlier");
-        fs::create_dir_all(&folder).unwrap();
-        for file in MODEL_FILES {
-            fs::write(folder.join(file), "earlier").unwrap();
-        }
-        folder
+/// One that works, but isn't the one for this version.
+pub fn earlier_model(data_dir: &Path) -> PathBuf {
+    let folder = data_dir.join(FOLDER).join("earlier");
+    fs::create_dir_all(&folder).unwrap();
+    for file in MODEL_FILES {
+        fs::write(folder.join(file), "earlier").unwrap();
     }
+    folder
+}
+
+/// Other bytes, but as many: only reading it tells.
+pub fn damage_model(data_dir: &Path) {
+    let file = folder(data_dir).join(MODEL_FILES[1]);
+    let length = fs::read(&file).unwrap().len();
+    fs::remove_file(&file).unwrap();
+    fs::write(file, vec![b'?'; length]).unwrap();
 }
 
 /// For the tests of `setup`: a small model that can be had, or only the start of it.
@@ -229,7 +238,7 @@ async fn a_server_that_can_only_send_all_of_it_does_that() {
 async fn nothing_with_a_wrong_checksum_is_used() {
     let mut case = Case::new().await;
     let right = case.model.archive.sum.clone();
-    let earlier = case.earlier_model();
+    let earlier = earlier_model(case.data());
 
     // The download itself. It is deleted, because going on with it could never work.
     case.model.archive.sum = sum(b"other");
@@ -312,21 +321,15 @@ async fn doctor_finds_what_is_wrong_with_the_files() {
     case.server.cut(&[1000, 0]);
     case.install().await.unwrap_err();
     assert_eq!(look(true), Found::Unfinished);
-    let earlier = case.earlier_model();
+    let earlier = earlier_model(case.data());
     assert_eq!(look(true), Found::Earlier);
     case.install().await.unwrap();
     assert!(!earlier.exists());
     assert_eq!((look(false), look(true)), (Found::Right, Found::Right));
 
-    // Other bytes, but as many: only reading it tells.
-    let (file, right) = (folder(case.data()).join(MODEL_FILES[1]), content(MODEL_FILES[1]));
-    let write = |bytes: &[u8]| {
-        fs::remove_file(&file).unwrap();
-        fs::write(&file, bytes).unwrap();
-    };
-    write(&vec![b'?'; right.len()]);
+    damage_model(case.data());
     assert_eq!((look(false), look(true)), (Found::Right, Found::Damaged(MODEL_FILES[1])));
-    write(&right[1..]);
+    fs::write(folder(case.data()).join(MODEL_FILES[1]), "short").unwrap();
     assert_eq!(look(false), Found::Damaged(MODEL_FILES[1]));
 }
 

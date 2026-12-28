@@ -86,7 +86,7 @@ async fn examine(
         }
         Found::Damaged(file) => broken(
             &format!("the speech model's file {file} is damaged"),
-            "run ./dobby setup speech twice: first to remove the model, then to get it again",
+            "./dobby setup speech, which gets it again",
         ),
         Found::Earlier => warning(
             "the speech model is an earlier one. It works, but this Dobby was made for another",
