@@ -41,7 +41,18 @@ pub fn features() -> Vec<Box<dyn Feature>> {
 
 /// Asks the model for a person who is waiting for the answer.
 async fn ask(app: &App, request: &ModelRequest) -> Result<ModelReply> {
-    app.services.model.complete(request).await.map_err(in_voice)
+    complete(app, request).await.map_err(in_voice)
+}
+
+/// Every question goes through here, and so shows whether the model works.
+async fn complete(app: &App, request: &ModelRequest) -> Result<ModelReply> {
+    // While it is paused or not set up, nothing is asked.
+    let is_asked = app.services.model.ready().is_ok();
+    let reply = app.services.model.complete(request).await;
+    if is_asked {
+        app.checks.model(reply.as_ref().err().map(Error::kind));
+    }
+    reply
 }
 
 fn in_voice(error: Error) -> Error {

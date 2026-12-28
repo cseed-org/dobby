@@ -7,10 +7,10 @@ use dobby_core::{
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
-        Approved, Changes, Dashboard, Design, Event, EventChange, EventQuery, Filing, Meeting,
-        MeetingChange, MeetingResult, NewDesign, NewMeeting, NewMeetingNote, NewPurchase,
+        Approved, BotStatus, Changes, Dashboard, Design, Event, EventChange, EventQuery, Filing,
+        Meeting, MeetingChange, MeetingResult, NewDesign, NewMeeting, NewMeetingNote, NewPurchase,
         NoteAnswer, NoteState, Officer, Program, Project, ProjectChange, Purchase, Reader, Receipt,
-        RequestOptions, Revision,
+        RequestOptions, Revision, Told,
     },
 };
 use jiff::{SignedDuration, Timestamp, civil::Date};
@@ -129,6 +129,14 @@ impl Shared {
 
 #[async_trait]
 impl Dashboard for Shared {
+    fn is_set_up(&self) -> bool {
+        self.inner.is_set_up()
+    }
+
+    async fn tell(&self, status: &BotStatus) -> Result<Told> {
+        self.inner.tell(status).await
+    }
+
     async fn changes(&self, cursor: Option<&str>) -> Result<Changes> {
         self.inner.changes(cursor).await
     }

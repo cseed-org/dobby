@@ -14,6 +14,7 @@ mod dashboard;
 mod decisions;
 mod digests;
 mod dms;
+mod health;
 mod jobs;
 pub mod meetings;
 mod messages;
@@ -71,6 +72,7 @@ struct Threads {
     next_reader: AtomicUsize,
     /// Words of something deleted may still be in a search index.
     has_leftovers: AtomicBool,
+    health: health::Health,
     #[cfg(feature = "testing")]
     failures: std::sync::atomic::AtomicU32,
 }
@@ -106,6 +108,7 @@ impl Store {
             ],
             next_reader: 0.into(),
             has_leftovers: true.into(),
+            health: health::Health::default(),
             #[cfg(feature = "testing")]
             failures: 0.into(),
         })))
@@ -187,6 +190,12 @@ impl Store {
     pub async fn ping(&self) -> Result<()> {
         self.write("checking the database", |_| Ok(())).await?;
         self.read("checking the database", |db| db.query_row("SELECT 1", [], |_| Ok(()))).await
+    }
+
+    /// False from when the file could not be read or written, for example on a full disk, until that
+    /// works again. It only looks at what was done anyway.
+    pub fn works(&self) -> bool {
+        self.0.health.works()
     }
 
     /// Makes the next writes fail, as on a full disk.
@@ -285,17 +294,22 @@ impl Store {
         if self.fails() {
             return Err(Error::internal(context));
         }
-        self.0
+        let written = self
+            .0
             .writer
             .run(context, move |db| {
                 let transaction = db
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .context(context)?;
+                let before = transaction.total_changes();
                 let value = work(&transaction)?;
+                let has_changed = transaction.total_changes() != before;
                 transaction.commit().context(context)?;
-                Ok(value)
+                Ok((value, has_changed))
             })
-            .await
+            .await;
+        self.0.health.note_write(&written);
+        written.map(|(value, _)| value)
     }
 
     /// Like [`transact`](Self::transact), for work whose only errors are the database's.
@@ -374,9 +388,11 @@ impl Store {
         work: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
         let turn = self.0.next_reader.fetch_add(1, Ordering::Relaxed);
-        self.0.readers[turn % self.0.readers.len()]
+        let read = self.0.readers[turn % self.0.readers.len()]
             .run(context, move |db| work(db).context(context))
-            .await
+            .await;
+        self.0.health.note_read(&read);
+        read
     }
 }
 

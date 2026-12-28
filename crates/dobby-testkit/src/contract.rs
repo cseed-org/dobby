@@ -11,11 +11,11 @@ use dobby_core::{
         Connectors, Dashboard, Discord, Model, Transcriber,
         connectors::{ConnectionStatus, ConnectorCall, Service},
         dashboard::{
-            Approved, Certainty, DesignStage, DesignType, EventChange, EventQuery, EventTime,
-            Field, Filing, Invitee, MeetingChange, MeetingResult, Moment, NewDesign, NewMeeting,
-            NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteItem, NoteItemKind, NoteKind,
-            NoteState, NoteStatus, ProjectChange, PurchaseStatus, PurchaseType, Reader, Receipt,
-            Recording, Urgency,
+            Approved, BotStatus, Certainty, Check, DesignStage, DesignType, EventChange,
+            EventQuery, EventTime, Field, Filing, Invitee, MeetingChange, MeetingResult, Moment,
+            NewDesign, NewMeeting, NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteItem,
+            NoteItemKind, NoteKind, NoteState, NoteStatus, ProjectChange, PurchaseStatus,
+            PurchaseType, Reader, Receipt, Recording, Told, Urgency,
         },
         discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage, ThreadInfo},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
@@ -158,6 +158,14 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     let (officer, stranger) = (*officer, *stranger);
     let reader = Reader::Officer(officer);
     let by = |key| Approved::new(officer, key);
+    let status = BotStatus {
+        version: "1.0.0".into(),
+        started_at: "2026-12-26T12:00:00Z".parse().unwrap(),
+        practice_mode: None,
+        checks: vec![Check { name: "discord", ok: true }, Check { name: "model", ok: false }],
+    };
+    assert!(port.is_set_up());
+    assert!(matches!(port.tell(&status).await.unwrap(), Told::Heard(_)));
     let start = port.changes(None).await.unwrap();
     assert!(start.reset && start.items.is_empty());
     assert!(!port.changes(Some(&start.cursor)).await.unwrap().reset);

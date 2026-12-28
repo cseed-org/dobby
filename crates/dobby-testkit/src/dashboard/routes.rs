@@ -117,6 +117,9 @@ pub(super) async fn respond(
 ) -> Response {
     let mut world = lock(&shared);
     let whole_path = uri.path_and_query().map_or("", |path| path.as_str());
+    if (&method, whole_path) == (&Method::POST, "/api/bot/status") {
+        return world.status(&headers, &body);
+    }
     let Some(path) = whole_path.strip_prefix("/api/agent/dobby/") else {
         world.unexpected.push(format!("{method} {whole_path}: outside Dobby's routes"));
         return refused(404, "not_found");
@@ -143,10 +146,7 @@ pub(super) async fn respond(
         Some(Failure::Access) => return login_page(),
         Some(Failure::Lost | Failure::Hangs) | None => {}
     }
-    if world.needs_access
-        && (text(&headers, "cf-access-client-id") != Some(SimulatedDashboard::ACCESS_ID)
-            || text(&headers, "cf-access-client-secret") != Some(SimulatedDashboard::ACCESS_SECRET))
-    {
+    if world.is_stopped(&headers) {
         return login_page();
     }
     let answer = world.answer(&method, path, &headers, &body);
@@ -297,16 +297,70 @@ fn is_receipt(mime: &str, content: &[u8]) -> bool {
     }
 }
 
+/// Whether this is what a bot may tell about itself: nothing else, and no text that anyone wrote.
+fn is_status(sent: &Value) -> bool {
+    let has_only = |value: &Value, allowed: &[&str]| {
+        value.as_object().is_some_and(|it| it.keys().all(|name| allowed.contains(&name.as_str())))
+    };
+    let is_check = |check: &Value| {
+        let name = check["name"].as_str().unwrap_or_default();
+        let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c);
+        has_only(check, &["name", "ok"])
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name.len() <= 32
+            && name.chars().all(is_plain)
+            && check["ok"].is_boolean()
+    };
+    let version = sent["version"].as_str().unwrap_or_default();
+    has_only(sent, &["version", "startedAt", "practiceMode", "checks"])
+        && (1..=50).contains(&version.len())
+        && sent["startedAt"].as_str().is_some_and(|at| at.parse::<Timestamp>().is_ok())
+        && (sent["practiceMode"].is_boolean() || sent["practiceMode"].is_null())
+        && sent["checks"].as_array().is_some_and(|it| it.len() <= 10 && it.iter().all(is_check))
+}
+
 impl World {
+    fn is_stopped(&self, headers: &HeaderMap) -> bool {
+        self.needs_access
+            && (text(headers, "cf-access-client-id") != Some(SimulatedDashboard::ACCESS_ID)
+                || text(headers, "cf-access-client-secret")
+                    != Some(SimulatedDashboard::ACCESS_SECRET))
+    }
+
+    /// The first token is quietly refused after another replaced it.
+    fn check_token(&self, headers: &HeaderMap) -> Result<(), Refusal> {
+        let sent = text(headers, "authorization").and_then(|it| it.strip_prefix("Bearer "));
+        if sent.is_some() && sent == self.token.as_deref() {
+            return Ok(());
+        }
+        let problem =
+            (sent != Some(SimulatedDashboard::TOKEN)).then(|| "the token is wrong".to_owned());
+        Err(Refusal { status: 401, code: "unauthenticated", problem })
+    }
+
+    /// `POST /api/bot/status`, which both of the club's bots use.
+    fn status(&mut self, headers: &HeaderMap, body: &[u8]) -> Response {
+        if self.is_stopped(headers) {
+            return login_page();
+        }
+        let sent: Value = serde_json::from_slice(body).unwrap_or_default();
+        self.statuses.push(sent.clone());
+        let Some(says) = &self.says else { return refused(404, "not_found") };
+        if self.check_token(headers).is_err() {
+            return refused(401, "unauthenticated");
+        }
+        let has_more =
+            ["x-dobby-officer", "idempotency-key"].iter().any(|it| headers.contains_key(*it));
+        if has_more || !is_status(&sent) {
+            let answer = refused(400, "bad_request");
+            self.unexpected.push(format!("a status that no bot sends: {sent}"));
+            return answer;
+        }
+        with_body(200, says)
+    }
+
     fn answer(&mut self, method: &Method, path: &str, headers: &HeaderMap, body: &[u8]) -> Answer {
-        let expected = format!("Bearer {}", SimulatedDashboard::TOKEN);
-        if text(headers, "authorization") != Some(expected.as_str()) {
-            let problem = Some("the token is wrong".into());
-            return Err(Refusal { status: 401, code: "unauthenticated", problem });
-        }
-        if !self.token_works {
-            return Err(refuse(401, "unauthenticated"));
-        }
+        self.check_token(headers)?;
         let whole = [format!("{method} {path}\n").as_bytes(), body].concat();
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let pairs = query.split('&').filter_map(|pair| pair.split_once('='));

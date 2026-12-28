@@ -24,6 +24,7 @@ use dobby_core::{
 };
 use dobby_store::{ClaimedJob, Decision, RESTORED_AT};
 use jiff::{SignedDuration, Timestamp, ToSpan, civil::Date, tz::TimeZone};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
@@ -107,6 +108,18 @@ impl Digest {
     }
 }
 
+/// Before the club moves to another time zone: this week's digest still comes if the move jumps over its
+/// time, but not at night. A run that comes too close to another one posts nothing.
+pub async fn catch_up_in_zone(app: &App, zone: &str) -> Result<()> {
+    let now = app.now();
+    let Some(due) = DigestPlan::jumped_over(&app.services.store, zone, now).await? else {
+        return Ok(());
+    };
+    let failed = |error| Error::new(ErrorKind::InvalidInput, "moving the digest").caused_by(error);
+    let run_at = super::reminders::next_allowed(now, &TimeZone::get(zone).map_err(failed)?)?;
+    app.add_job("digest", "digest_after_move".into(), due, run_at, Value::Null).await.map(drop)
+}
+
 impl Feature for Digest {
     fn name(&self) -> &'static str {
         "digest"
@@ -142,10 +155,10 @@ impl JobHandler for Post {
         if restored_at.is_some_and(|at| job.occurrence <= at) {
             return Ok(());
         }
-        let previous = store.digests().previous(job.occurrence).await?;
-        if previous.is_some_and(|last| job.occurrence.duration_since(last) < AT_LEAST_BETWEEN) {
+        if store.digests().is_near_another(job.occurrence, AT_LEAST_BETWEEN).await? {
             return Ok(());
         }
+        let previous = store.digests().previous(job.occurrence).await?;
         let Some(message) = self.write(app, job, channel, previous).await? else { return Ok(()) };
         if !store.digests().claim(job.occurrence, app.now()).await? {
             // `Digests::last` tells by this that the earlier try may not have arrived.
