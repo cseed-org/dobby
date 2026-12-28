@@ -162,7 +162,12 @@ fn a_heading_counts_for_its_list_and_what_stands_right_under_it() {
         ("{}\n- book the gym\n- rent the hall", "rent the hall", "{} - rent the hall"),
         ("{}\n\n- book the gym", "book the gym", "{} - book the gym"),
         ("{}\n- the gala\n\n- book the gym", "book the gym", "{} - book the gym"),
-        ("{}\n- the gala is\ntoo big", "too big", "{} - the gala is too big"),
+        ("{}\n- the gala is\ntoo big", "gala is too big", "{} - the gala is too big"),
+        ("{}\n- the gala is\n  too big", "too big", "{} - the gala is too big"),
+        // A "no" to an item, on the line below it.
+        ("- book the gym\nNot this year", "book the gym", "- book the gym Not this year"),
+        ("- a bus?\nNo, too big\n- a van?\nYes", "a bus", "- a bus? No, too big"),
+        ("{}\n- a bus\nNo van\n[].", mixer, "[]."),
         // A nested one, and more on one of its items.
         ("{}\n- venues:\n  - book the gym", "book the gym", "{} - venues: - book the gym"),
         ("{}\n- venues:\n  - a bus\n- book the gym", "book the gym", "{} - book the gym"),
@@ -175,6 +180,9 @@ fn a_heading_counts_for_its_list_and_what_stands_right_under_it() {
         ("{}\n- the gala\n- the retreat\n[].", mixer, "[]."),
         ("{}\n- the gala\n\nToo bad.\n\n[].", mixer, "[]."),
         ("{}\n\na DJ\n\n[]", mixer, "[]"),
+        // In small letters it can go on with the last item, but the heading isn't about it.
+        ("{}\n- the gala\nthe gym is ours", "the gym is ours", "- the gala the gym is ours"),
+        ("{}\n- venues:\nthe gym", "the gym", "{} - venues: the gym"),
         ("{}\n- the gala\n\nToo bad.\n\n- []", mixer, "- []"),
         // Two lists.
         (
@@ -221,6 +229,7 @@ fn weekdays_and_months_are_compared_like_numbers() {
         ("The second one is monthly", "it is"),
         ("They sat there", "on Sun"),
         ("May need a bigger room", "we could need a bigger room"),
+        ("May move to the gym", "it could move to the gym"),
     ] {
         assert!(has_days_of(text, proof, &[]), "{text} | {proof}");
     }
@@ -238,7 +247,7 @@ fn weekdays_and_months_are_compared_like_numbers() {
 
 #[test]
 fn a_day_in_the_name_of_an_event_is_not_compared() {
-    let names = ["friday social", "March mixer", "!"];
+    let names = ["friday social", "March mixer", "!", "friday", "Mondays"];
     for (text, proof, is_proven) in [
         ("The Friday social moves to Thursday", "it moves to thursday", true),
         ("The Friday social's room", "the gym", true),
@@ -246,6 +255,9 @@ fn a_day_in_the_name_of_an_event_is_not_compared() {
         ("The Friday social moves to Friday", "it moves to thursday", false),
         ("The Friday social moves to Friday", "the friday social moves to thursday", false),
         ("The mixer is in March", "the march mixer is in april", false),
+        // A name that is only a day.
+        ("It moves to Friday", "it moves to thursday", false),
+        ("It moves to Monday", "it moves to monday", true),
     ] {
         assert_eq!(has_days_of(text, proof, &names), is_proven, "{text} | {proof}");
     }
