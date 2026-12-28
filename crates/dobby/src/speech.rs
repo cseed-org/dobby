@@ -139,6 +139,31 @@ impl Model {
         Ok(())
     }
 
+    /// For `doctor`. It always compares the sizes, and the checksums only with `sums`: for that it reads all
+    /// of the model.
+    pub fn look(&self, data_dir: &Path, sums: bool) -> Found {
+        let (home, place) = (data_dir.join(FOLDER), folder(data_dir));
+        if !is_complete(&place) {
+            let has_some = inside(&home).next().is_some();
+            return if has_some { Found::Unfinished } else { Found::Nothing };
+        }
+        if place != home.join(self.name) {
+            return Found::Earlier;
+        }
+        let is_right = |part: &Part| {
+            let path = place.join(part.name);
+            if !sums {
+                return fs::metadata(path).is_ok_and(|file| file.len() == part.bytes);
+            }
+            let sum = File::open(path)
+                .map_err(disk)
+                .and_then(|file| copy(file, &mut io::sink(), part.bytes));
+            sum.is_ok_and(|sum| sum.as_deref() == Some(&*part.sum))
+        };
+        let mut parts = self.unpacked.iter().chain([&self.detector]);
+        parts.find(|part| !is_right(part)).map_or(Found::Right, |part| Found::Damaged(part.name))
+    }
+
     fn check_space(&self, archive: &Path, free: Option<u64>, say: &mut Say<'_>) -> Result<()> {
         let there = fs::metadata(archive).map_or(0, |file| file.len());
         let unpacked: u64 = self.unpacked.iter().map(|part| part.bytes).sum();
@@ -207,6 +232,18 @@ impl Model {
         }
         if left.is_empty() { Ok(()) } else { Err(wrong()) }
     }
+}
+
+/// What there is of a model.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    Nothing,
+    /// The start of a download, or only some of the files.
+    Unfinished,
+    /// Whole, but not the one for this version of Dobby.
+    Earlier,
+    Damaged(&'static str),
+    Right,
 }
 
 /// Where the model is, or will be.

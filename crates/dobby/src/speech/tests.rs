@@ -305,6 +305,32 @@ async fn a_disk_that_gets_full_is_named() {
 }
 
 #[tokio::test]
+async fn doctor_finds_what_is_wrong_with_the_files() {
+    let case = Case::new().await;
+    let look = |sums| case.model.look(case.data(), sums);
+    assert_eq!(look(true), Found::Nothing);
+    case.server.cut(&[1000, 0]);
+    case.install().await.unwrap_err();
+    assert_eq!(look(true), Found::Unfinished);
+    let earlier = case.earlier_model();
+    assert_eq!(look(true), Found::Earlier);
+    case.install().await.unwrap();
+    assert!(!earlier.exists());
+    assert_eq!((look(false), look(true)), (Found::Right, Found::Right));
+
+    // Other bytes, but as many: only reading it tells.
+    let (file, right) = (folder(case.data()).join(MODEL_FILES[1]), content(MODEL_FILES[1]));
+    let write = |bytes: &[u8]| {
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, bytes).unwrap();
+    };
+    write(&vec![b'?'; right.len()]);
+    assert_eq!((look(false), look(true)), (Found::Right, Found::Damaged(MODEL_FILES[1])));
+    write(&right[1..]);
+    assert_eq!(look(false), Found::Damaged(MODEL_FILES[1]));
+}
+
+#[tokio::test]
 async fn it_can_be_removed_but_not_under_another_setup() {
     let case = Case::new().await;
     assert!(!remove(case.data()).unwrap());

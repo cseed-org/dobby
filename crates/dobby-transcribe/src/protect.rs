@@ -1,5 +1,6 @@
 //! Keeps what was said inside this process, before any of it arrives.
 
+use dobby_core::transcription::MOST_MEMORY;
 use rustix::{
     io,
     mm::{MlockAllFlags, mlockall},
@@ -14,8 +15,6 @@ use std::{
     os::fd::AsFd,
 };
 
-/// Beyond this the system gives the process no more memory. It ends itself before: see [`crate::memory`].
-pub const MOST_MEMORY: u64 = 3 * 1024 * 1024 * 1024;
 /// The lowest priority: Dobby itself goes first. For everything else on the computer, `cpu_shares` in
 /// `compose.yaml` does the same.
 const NICENESS: i32 = 19;
@@ -61,6 +60,7 @@ pub fn seal(memory: Memory) -> io::Result<()> {
         return if memory == Memory::Locked { Err(io::Errno::PERM) } else { Ok(()) };
     }
     setrlimit(Resource::Memlock, Rlimit { current: may_lock, maximum: may_lock })?;
+    // Beyond this the system gives it no more memory. It ends itself before: see [`crate::memory`].
     let most = Some(MOST_MEMORY);
     let allowed = getrlimit(Resource::Data).maximum;
     let most = allowed.map_or(most, |allowed| Some(allowed.min(MOST_MEMORY)));
