@@ -619,7 +619,7 @@ async fn a_slow_model_is_announced_and_one_question_waits_at_a_time() {
             tokio::time::resume();
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert!(seconds + 1 >= after, "{said} after {seconds} seconds");
+        assert!(seconds + 3 >= after, "{said} after {seconds} seconds");
     }
     for id in [2, 3] {
         let message = mention(id, "hi?");

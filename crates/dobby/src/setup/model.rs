@@ -26,9 +26,9 @@ const fn terms(provider: Provider) -> &'static str {
              a ChatGPT subscription."
         }
         Provider::Anthropic => {
-            "Anthropic deletes requests and answers within 30 days, but keeps what breaks its rules for \
-             up to 2 years, and doesn't train on them unless you allow it. Each request costs money, \
-             also with a Claude subscription."
+            "Anthropic deletes requests and answers within 30 days, but keeps what its systems flag as \
+             against its rules for up to 2 years. It doesn't train on them unless you allow it. Each \
+             request costs money, also with a Claude subscription."
         }
     }
 }

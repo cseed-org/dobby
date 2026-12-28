@@ -153,7 +153,7 @@ nobody stopped, and a restart changes nothing.
    after this don't know where it came from.
 2. The extractor lane lists decisions, changes and tasks, each with quotes and with "decided", "proposed" or "unclear". Code
    drops what has no exact quote, or a number, name, weekday, month, owner or date that isn't in it, and the notes say so. If
-   an item is negated and the whole sentence around its quote isn't, or the other way round, that sentence takes its place.
+   an item is negated and the whole sentence around its quote, with the heading it stands under, isn't, or the other way round, that sentence takes its place.
 3. Each can belong to several events or projects, or to none. Code finds them from the words people used. If more than one
    fits a name, none is chosen.
 4. Each item is read without the others, so a text that doesn't name its event gets the name in front.

@@ -278,10 +278,15 @@ async fn make_draft(app: &App, meeting: &Meeting, place: ChannelPlace) -> Result
         Some(request) if request.restricted => request.clone(),
         known => {
             // Also when it was asked for before: somebody may not be able to read there any more.
-            let restricted = !can_all_officers_read(app, place).await.unwrap_or_else(|error| {
-                tracing::warn!(%error, "nobody can tell who reads a meeting's channel");
-                false
-            });
+            let restricted = match can_all_officers_read(app, place).await {
+                Ok(can_all) => !can_all,
+                // The draft may be there already, so a new key could make a second one.
+                Err(error) if known.is_some() => return Err(error),
+                Err(error) => {
+                    tracing::warn!(%error, "nobody can tell who reads a meeting's channel");
+                    true
+                }
+            };
             match known {
                 Some(request) if !restricted => request.clone(),
                 _ => {
@@ -431,38 +436,8 @@ impl JobHandler for WriteNotes {
         app.services.store.meetings().delete_expired_notes(app.now()).await?;
         let waiting = app.services.store.meetings().without_notes().await?;
         self.known().retain(|id, _| waiting.iter().any(|meeting| meeting.id == *id));
-        let (mut next_run, mut failure): (Option<Timestamp>, _) = (None, None);
-        for meeting in waiting {
-            let left = LONGEST_RUN.saturating_sub(started.elapsed());
-            let work = tokio::time::timeout(left, self.write_one(app, &meeting, started));
-            let next = work.await;
-            let ended_at = meeting.ended_at.unwrap_or(meeting.ends_at);
-            let passed = app.now().duration_since(ended_at);
-            let next = match next {
-                Ok(Ok(next)) => next,
-                // The others get their turn all the same.
-                Ok(Err(error)) => {
-                    tracing::warn!(meeting = %meeting.id, %error, "a meeting's notes failed");
-                    failure = Some(error);
-                    Next::InAnHour
-                }
-                Err(_) => {
-                    tracing::warn!(meeting = %meeting.id, "writing a meeting's notes took too long");
-                    if passed < COLD_START { Next::InAMinute } else { Next::InAnHour }
-                }
-            };
-            let left = LONGEST_WAIT - passed;
-            let wait = match next {
-                Next::Done => continue,
-                Next::InAMinute => GO_ON,
-                Next::InAnHour if passed < WAKING => TRY_AGAIN,
-                // Nothing is kept longer than that.
-                Next::InAnHour if left < SignedDuration::from_hours(1) => left,
-                Next::InAnHour => continue,
-            };
-            let at = app.now() + wait;
-            next_run = Some(next_run.map_or(at, |known| known.min(at)));
-        }
+        let one = |meeting: Meeting| async move { self.write_one(app, &meeting, started).await };
+        let (next_run, failure) = in_turn(waiting, started, || app.now(), one).await;
         // Before anything that waits for others: this run may not have much time left.
         if let Some(at) = next_run {
             plan(app, at).await?;
@@ -471,6 +446,50 @@ impl JobHandler for WriteNotes {
         say_abandoned(app).await?;
         failure.map_or(Ok(()), Err)
     }
+}
+
+/// Gives each meeting its turn, also after one that failed. When to run again, and the last failure.
+async fn in_turn<F>(
+    waiting: Vec<Meeting>,
+    started: Instant,
+    now: impl Fn() -> Timestamp,
+    one: impl Fn(Meeting) -> F,
+) -> (Option<Timestamp>, Option<Error>)
+where
+    F: Future<Output = Result<Next>>,
+{
+    let (mut next_run, mut failure): (Option<Timestamp>, _) = (None, None);
+    for meeting in waiting {
+        let (id, ended_at) = (meeting.id, meeting.ended_at.unwrap_or(meeting.ends_at));
+        let left = LONGEST_RUN.saturating_sub(started.elapsed());
+        let next = match tokio::time::timeout(left, one(meeting)).await {
+            Ok(Ok(next)) => next,
+            Ok(Err(error)) => {
+                tracing::warn!(meeting = %id, %error, "a meeting's notes failed");
+                failure = Some(error);
+                Next::InAnHour
+            }
+            Err(_) => {
+                tracing::warn!(meeting = %id, "writing a meeting's notes took too long");
+                let is_soon = now().duration_since(ended_at) < COLD_START;
+                if is_soon { Next::InAMinute } else { Next::InAnHour }
+            }
+        };
+        let now = now();
+        let passed = now.duration_since(ended_at);
+        let left = LONGEST_WAIT - passed;
+        let wait = match next {
+            Next::Done => continue,
+            Next::InAMinute => GO_ON,
+            Next::InAnHour if passed < WAKING => TRY_AGAIN,
+            // Nothing is kept longer than that.
+            Next::InAnHour if left < SignedDuration::from_hours(1) => left,
+            Next::InAnHour => continue,
+        };
+        let at = now + wait;
+        next_run = Some(next_run.map_or(at, |known| known.min(at)));
+    }
+    (next_run, failure)
 }
 
 /// At most one such run waits.
@@ -485,3 +504,6 @@ pub async fn plan(app: &App, at: Timestamp) -> Result<()> {
     };
     app.services.store.jobs().add_unless_waiting(vec![run]).await
 }
+
+#[cfg(test)]
+mod tests;

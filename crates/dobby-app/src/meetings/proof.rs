@@ -69,6 +69,12 @@ const DAYS: [&[&str]; 19] = [
     &["december", "dec"],
 ];
 const WORDS_LIKE_DAYS: [&str; 7] = ["may", "march", "mar", "sat", "sun", "mon", "wed"];
+/// What follows "May" at the start of a statement when it is no month.
+const AFTER_MAY: [&str; 12] = [
+    "need", "be", "have", "not", "also", "still", "only", "take", "cost", "require", "want", "get",
+];
+/// Words that end in a full stop without ending their sentence, beside the short [`DAYS`].
+const SHORT: [&str; 7] = ["dr", "mr", "mrs", "ms", "st", "vs", "prof"];
 /// Beside all words that end in "n't".
 const NEGATIONS: [&str; 23] = [
     "no", "not", "never", "none", "nobody", "nothing", "without", "cannot", "dont", "cant", "wont",
@@ -172,17 +178,44 @@ pub fn has_numbers_of(text: &str, proof: &str) -> bool {
     })
 }
 
-/// Whether each weekday and month in the text also stands in its proof, as the numbers do.
-pub fn has_days_of(text: &str, proof: &str) -> bool {
-    let said = days(proof, false);
-    days(text, true).iter().all(|day| said.contains(day))
+/// Whether each weekday and month in the text also stands in its proof, as the numbers do. The names of events
+/// don't count on either side: the Friday social can be on a Thursday.
+pub fn has_days_of(text: &str, proof: &str, names: &[&str]) -> bool {
+    let (mut text, mut proof) = (words(text), words(proof));
+    // "May need a bigger room" says no month, but "May 5" and "May works best" do.
+    if let ["May", next, ..] = text[..]
+        && AFTER_MAY.contains(&&*next.to_lowercase())
+    {
+        text.remove(0);
+    }
+    for name in names {
+        take_out(&mut text, name);
+        take_out(&mut proof, name);
+    }
+    let said = days(&proof, false);
+    days(&text, true).iter().all(|day| said.contains(day))
+}
+
+fn words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty()).collect()
+}
+
+fn take_out(all: &mut Vec<&str>, name: &str) {
+    let name: Vec<String> = words(name).into_iter().map(str::to_lowercase).collect();
+    if name.is_empty() {
+        return;
+    }
+    let is_name =
+        |some: &[&str]| some.iter().zip(&name).all(|(one, other)| one.to_lowercase() == *other);
+    while let Some(at) = all.windows(name.len()).position(is_name) {
+        all.drain(at..at + name.len());
+    }
 }
 
 /// The number of each of them in [`DAYS`]. `is_strict` takes a word like "may" for a month only with a capital
 /// letter.
-fn days(text: &str, is_strict: bool) -> Vec<usize> {
-    let words = text.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty());
-    let day = |word: &str| {
+fn days(words: &[&str], is_strict: bool) -> Vec<usize> {
+    let day = |word: &&str| {
         let lower = word.to_lowercase();
         let is_word = is_strict && !word.starts_with(char::is_uppercase);
         if is_word && WORDS_LIKE_DAYS.contains(&&*lower) {
@@ -192,7 +225,7 @@ fn days(text: &str, is_strict: bool) -> Vec<usize> {
         let one = lower.strip_suffix('s').unwrap_or(&lower);
         DAYS.iter().position(|forms| forms.contains(&&*lower) || forms.contains(&one))
     };
-    words.filter_map(day).collect()
+    words.iter().filter_map(day).collect()
 }
 
 /// A number whole, or what is written like one: 6:30, 4/11 or 1,2,3.
@@ -271,23 +304,55 @@ fn numbers(text: &str) -> Vec<Number> {
     found
 }
 
-/// The whole sentences that the quote stands in: a "not" can be in another part of them. All of the text if the
-/// quote isn't found.
+/// The whole sentences that the quote stands in: a "not" can be in another part. With the headings of the list
+/// they are in, or the one right above their paragraph. All of the text if the quote isn't found.
 pub fn sentences(text: &str, quote: &str) -> String {
-    // Each word with the number of its sentence.
-    let (mut words, mut sentence, mut was_empty) = (Vec::new(), 0, false);
+    // Each word with the number of its sentence, and for each sentence the numbers of its headings.
+    let (mut words, mut above, mut was_empty) = (Vec::new(), vec![Vec::new()], false);
+    // The headings that still count, each with how deep it stands.
+    let mut headings: Vec<(usize, usize)> = Vec::new();
+    // Whether the line before was one, and how far the item before is indented.
+    let (mut is_under, mut item): (bool, Option<usize>) = (false, None);
     for line in text.lines() {
         let mut in_line = line.split_whitespace().peekable();
         let Some(first) = in_line.peek() else {
             was_empty = true;
             continue;
         };
-        // A line can go on with the sentence before it, but not the next one of a list.
-        sentence += usize::from(was_empty || is_list_mark(first));
+        let is_item = is_list_mark(first);
+        let indent = line.chars().take_while(|c| c.is_whitespace()).count();
+        let depth = 2 * indent + usize::from(is_item);
+        // A line can go on with the sentence before it, but not the next one of a list, and what follows a list
+        // with a capital letter is no part of it.
+        let is_after =
+            item.is_some_and(|item| indent <= item) && first.starts_with(char::is_uppercase);
+        if was_empty || is_item || is_after {
+            let is_in_list = is_item || item.is_some() && indent > 0;
+            if !is_in_list {
+                item = None;
+                // Only what stands right under a heading belongs to it.
+                if !is_under {
+                    headings.clear();
+                }
+            }
+            let over = headings.iter().filter(|(other, _)| !is_in_list || *other < depth);
+            above.push(over.map(|(_, sentence)| *sentence).collect());
+        }
+        if is_item {
+            item = Some(indent);
+        }
         was_empty = false;
         for word in in_line {
-            words.push((word, sentence));
-            sentence += usize::from(ends_sentence(word));
+            words.push((word, above.len() - 1));
+            if ends_sentence(word) {
+                above.push(above.last().cloned().unwrap_or_default());
+            }
+        }
+        let heading = words.last().filter(|(word, _)| without_marks(word).ends_with(':'));
+        is_under = heading.is_some();
+        if let Some((_, sentence)) = heading {
+            headings.retain(|(other, _)| *other < depth);
+            headings.push((depth, *sentence));
         }
     }
     let (mut all, mut ends) = (String::new(), Vec::new());
@@ -303,6 +368,9 @@ pub fn sentences(text: &str, quote: &str) -> String {
         let last = ends.partition_point(|end| *end < at + quote.len());
         wanted.extend(words.iter().take(last + 1).skip(first).map(|(_, sentence)| *sentence));
     }
+    let over: Vec<usize> =
+        wanted.iter().filter_map(|it| above.get(*it)).flatten().copied().collect();
+    wanted.extend(over);
     let is_wanted = |sentence: usize| wanted.is_empty() || wanted.contains(&sentence);
     let words = words.into_iter().filter(|(_, sentence)| is_wanted(*sentence));
     words.map(|(word, _)| word).collect::<Vec<_>>().join(" ")
@@ -314,10 +382,20 @@ fn is_list_mark(word: &str) -> bool {
         || number.is_some_and(|it| !it.is_empty() && it.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Not after "e.g.", "6 p.m." or "well...", where it can go on.
+fn without_marks(word: &str) -> &str {
+    word.trim_end_matches(['"', '\'', ')', '*', '_', '\u{201d}', '\u{2019}'])
+}
+
+/// Not after "e.g.", "6 p.m.", "Dr.", "Fri." or "well...", where it can go on, and not after a question: its
+/// answer can be a "no".
 fn ends_sentence(word: &str) -> bool {
-    let word = word.trim_end_matches(['"', '\'', ')', '*', '_', '\u{201d}', '\u{2019}']);
-    word.ends_with(['!', '?']) || word.strip_suffix('.').is_some_and(|word| !word.contains('.'))
+    let word = without_marks(word);
+    let is_short = |word: &str| {
+        let word = word.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        SHORT.contains(&&*word) || DAYS.iter().any(|forms| forms[1..].contains(&&*word))
+    };
+    word.ends_with('!')
+        || word.strip_suffix('.').is_some_and(|word| !word.contains('.') && !is_short(word))
 }
 
 /// At most this many characters, with whole words and a mark where something is missing, and whether that is so.

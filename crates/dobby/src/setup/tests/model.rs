@@ -5,7 +5,7 @@ use crate::setup::live::tests::hosted_answers;
 use crate::wiring::model::connect;
 use dobby_core::{
     ErrorKind,
-    ports::model::{Model, ModelMessage, ModelRequest, OutputFormat},
+    ports::model::{ModelMessage, ModelRequest, OutputFormat},
     redaction::RedactedText,
 };
 
@@ -37,7 +37,7 @@ fn keep_out_of_the_internet(club: &Club) {
     let model = settings.entry("model").or_insert_with(|| toml::Table::new().into());
     let address = format!("{}/hosted", club.services.uri());
     model.as_table_mut().unwrap().insert("api_url".into(), address.into());
-    std::fs::write(club.file(), settings.to_string()).unwrap();
+    std::fs::write(club.file(), toml::to_string(&settings).unwrap()).unwrap();
 }
 
 /// What `dobby run` would send now, and to where: each address with the key that went there.
@@ -73,6 +73,7 @@ async fn a_provider_needs_only_a_key_and_a_choice() {
         ended.unwrap();
         assert!(!said.contains("Model address") && !said.contains("synthetic"), "{said}");
         assert!(said.contains("costs money") && said.contains("30 days"), "{said}");
+        assert_eq!(said.contains("2 years"), provider == Provider::Anthropic, "{said}");
         assert!(said.contains("1. gpt-9-sol (suggested)"), "{said}");
         assert!(said.contains("/hosted\""), "it says where: {said}");
         assert!(said.contains("Removed the address for tests"), "{said}");
@@ -168,7 +169,7 @@ async fn a_changed_provider_gets_no_key_of_another() {
     let own = asks(&club, &config(Provider::OpenAi)).await;
     assert_eq!(own, [("/hosted/responses".to_owned(), "synthetic-openai".to_owned())]);
     for other in [Provider::Anthropic, Provider::Compatible] {
-        assert_eq!(asks(&club, &config(other)).await, [], "{other:?}");
+        assert!(asks(&club, &config(other)).await.is_empty(), "{other:?}");
         assert!(!Step::Model.is_set(&config(other)));
     }
 }
@@ -206,5 +207,5 @@ async fn a_save_that_breaks_off_sends_no_key_to_another_address() {
     let lines = ["1", &*moved, "synthetic-new"];
     assert!(club.setup(Some(Step::Model), &lines).await.0.is_err());
     assert_eq!(club.config().model.base_url.as_deref(), Some(&*moved));
-    assert_eq!(asks(&club, &club.config()).await, []);
+    assert!(asks(&club, &club.config()).await.is_empty());
 }

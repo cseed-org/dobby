@@ -46,7 +46,8 @@ struct Endpoint {
 }
 
 /// The model of Dobby's own settings file, with the key where Dobby has it: in the file that
-/// `MODEL_API_KEY_FILE`, `OPENAI_API_KEY_FILE` or `ANTHROPIC_API_KEY_FILE` names, or in `secrets` in the data folder. An error never has what is in a file.
+/// `MODEL_API_KEY_FILE`, `OPENAI_API_KEY_FILE` or `ANTHROPIC_API_KEY_FILE` names, or in `secrets` in the
+/// data folder. An error never has what is in a file.
 fn connect(file: &Path, key: impl Fn(Provider) -> Option<PathBuf>) -> Result<ModelClient, String> {
     let text = std::fs::read_to_string(file)
         .map_err(|_| format!("can't read the settings in {}", file.display()))?;

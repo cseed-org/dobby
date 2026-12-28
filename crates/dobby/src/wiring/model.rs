@@ -7,7 +7,8 @@ use dobby_core::{
 };
 use std::sync::Arc;
 
-/// Without its address, its name or a key for this very provider, Dobby runs and says that the model isn't set up.
+/// Without its address, its name or a key for this very provider, Dobby runs and says that the model
+/// isn't set up.
 pub fn connect(config: &Config) -> Result<Arc<dyn Model>> {
     let provider = config.model.provider;
     let key = config.secrets.model_key(provider);
