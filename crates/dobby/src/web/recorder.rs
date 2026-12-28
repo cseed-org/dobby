@@ -273,6 +273,9 @@ fn answer(site: &Site, recording: &Recording, answer: &Answer) -> Response {
         Answer::NotHeard(next) => {
             json(&json!({ "next": next, "elapsedMs": elapsed, "notHeard": true }))
         }
+        Answer::CatchingUp(next) => {
+            json(&json!({ "next": next, "elapsedMs": elapsed, "catchingUp": true }))
+        }
         Answer::Ended => json(&json!({ "ended": true })),
         Answer::Dropped => json(&json!({ "ended": true, "dropped": true })),
     }

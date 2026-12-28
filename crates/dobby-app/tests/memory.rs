@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use dobby_app::{
     App, Feature,
     feature::EventListener,
-    jobs::{JobRunner, Runner},
+    jobs::{IdleReport, JobRunner, Runner},
     memory,
 };
 use dobby_core::{
@@ -30,7 +30,11 @@ const GUILD: GuildId = GuildId::new(9);
 const THREAD: ChannelId = ChannelId::new(70);
 
 async fn world() -> TestApp {
-    let test = TestApp::new(&memory::features()).await;
+    world_of(&memory::features()).await
+}
+
+async fn world_of(features: &[Box<dyn Feature>]) -> TestApp {
+    let test = TestApp::new(features).await;
     test.discord.edit(|state| {
         let info = ChannelInfo { id: CHANNEL, name: "general".into(), category: None };
         state.channels.push(info);
@@ -45,10 +49,20 @@ async fn work(test: &TestApp) {
     work_of(&test.app).await;
 }
 
+/// A tick without a job is not enough: a round of retries ends after two seconds and leaves the rest for the next
+/// one. The report comes only when nothing is left, however slow the computer is.
 async fn work_of(app: &Arc<App>) {
-    let runners = [Runner::Everyday, Runner::Reading];
-    let [everyday, reading] = runners.map(|one| JobRunner::new(one, Duration::ZERO).unwrap());
-    while everyday.tick(app).await.unwrap() || reading.tick(app).await.unwrap() {}
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("clock.idle");
+    let report = Arc::new(IdleReport::new(file.clone()));
+    let runners = [Runner::Everyday, Runner::Reading].map(|one| {
+        JobRunner::new(one, Duration::ZERO).unwrap().reporting(Some(Arc::clone(&report)))
+    });
+    while !file.exists() {
+        for runner in &runners {
+            while runner.tick(app).await.unwrap() {}
+        }
+    }
 }
 
 /// Lets a minute pass, after which found changes are handled.
@@ -291,6 +305,62 @@ async fn a_page_with_gaps_is_not_taken_for_deleted() {
     assert_eq!(known(app, CHANNEL).await.len(), 1);
 }
 
+/// A feature that needs more time for one deletion than a round of retries has.
+struct Slow;
+
+impl Feature for Slow {
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+
+    fn listener(&self) -> Option<Box<dyn EventListener>> {
+        Some(Box::new(Self))
+    }
+}
+
+#[async_trait]
+impl EventListener for Slow {
+    async fn hear(&self, _: &App, event: &DiscordEvent) -> Result<()> {
+        if matches!(event, DiscordEvent::Deleted { .. }) {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(3)).await;
+            tokio::time::resume();
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_slow_computer_hides_all_deleted_messages_at_once_and_removes_them_in_rounds() {
+    let mut features = memory::features();
+    features.push(Box::new(Slow));
+    let test = world_of(&features).await;
+    let (app, officer) = (&test.app, TestApp::OFFICER);
+    test.discord.edit(|state| state.access.insert((officer, CHANNEL), open(Place::Channel)));
+    // Dobby remembers four messages, and Discord has none of them any more.
+    let all: Vec<_> = (1..=4).map(|number| posted(&test, HOUR, number, "a")).collect();
+    let ids: Vec<_> = all.iter().map(|message| message.at.message).collect();
+    app.services.store.messages().save(all, app.now()).await.unwrap();
+    let readable = async || {
+        let visible = memory::sources_for(app, Audience::Person(officer), officer).await.unwrap();
+        let messages = app.services.store.messages();
+        messages.still_readable(&visible, ids.clone(), app.now()).await.unwrap().len()
+    };
+    assert_eq!(readable().await, 4);
+    app.receive(DiscordEvent::Reconnected).await;
+    work(&test).await;
+    assert_eq!((readable().await, known(app, CHANNEL).await.len()), (0, 4), "hidden together");
+
+    test.clock.advance(SignedDuration::from_mins(1));
+    let everyday = JobRunner::new(Runner::Everyday, Duration::ZERO).unwrap();
+    for left in [3, 2] {
+        everyday.tick(app).await.unwrap();
+        assert_eq!((readable().await, known(app, CHANNEL).await.len()), (0, left));
+    }
+    work(&test).await;
+    assert!(known(app, CHANNEL).await.is_empty());
+}
+
 #[tokio::test]
 async fn a_thread_is_forgotten_only_when_discord_does_not_list_it_either() {
     let test = world().await;
@@ -354,13 +424,8 @@ async fn an_edit_is_found_where_a_part_of_the_known_messages_ends() {
     test.discord.edit(|state| state.posted = vec![last.clone()]);
     app.receive(DiscordEvent::Reconnected).await;
     work(&test).await;
-    // Handling hundreds of deletions takes several rounds.
-    for _ in 0..30 {
-        a_minute(&test).await;
-        if known(app, CHANNEL).await.len() == 1 {
-            break;
-        }
-    }
+    a_minute(&test).await;
+    assert_eq!(known(app, CHANNEL).await.len(), 1);
     assert_eq!(rows().await, 1, "the summary's version is gone");
 }
 

@@ -5,3 +5,6 @@
 !rust-toolchain.toml
 !crates
 **/target
+!LICENSE
+!NOTICE
+!docs/third-party-licenses.txt

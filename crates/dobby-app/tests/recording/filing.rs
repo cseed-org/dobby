@@ -88,6 +88,23 @@ async fn what_was_heard_becomes_a_draft_and_is_deleted() {
     assert_eq!(world.state().await, None);
 }
 
+/// The speech to text broke off, started again by itself, and said what it had lost.
+#[tokio::test]
+async fn the_draft_says_what_the_speech_to_text_lost() {
+    let world = World::recording().await;
+    world.finished(said(1_000, 2_000, SAID));
+    for number in 0..24 {
+        world.hear(number, u64::from(number) * 5_000).await.unwrap();
+    }
+    world.test.transcriber.edit(|state| state.lost = Some((60_000, 120_000)));
+    world.stop(Some(24), 120_000).await.unwrap();
+    assert_eq!(world.state().await, Some(RecordingState::Heard));
+    world.model_answers();
+    world.file().await;
+    let result = world.test.dashboard.edit(|state| note(state).result.clone()).unwrap();
+    assert_eq!(result.gaps, ["Sound was lost from 04:01 to 04:02, so words can be missing."]);
+}
+
 #[tokio::test]
 async fn silence_makes_an_empty_draft() {
     let world = World::recording().await;

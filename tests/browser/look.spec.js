@@ -31,11 +31,14 @@ test.describe("with the computer's own colors", () => {
   // Otherwise Playwright decides for each frame.
   test.use({ colorScheme: null });
 
-  test("the frame follows the dashboard's", async ({ page, browserName }) => {
-    test.fail(browserName === "webkit", "In Safari, a frame has the computer's colors, whatever the page around it says");
+  test("the frame follows the dashboard's, and in Safari the computer's", async ({ page, browserName }) => {
     const where = await open(page, "/", { framed: true });
-    for (const [scheme, color] of [["dark", "rgb(24, 26, 24)"], ["light", "rgb(255, 255, 255)"]]) {
+    const computer = await page.evaluate(() => (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+    for (const scheme of ["dark", "light"]) {
       await page.evaluate((scheme) => document.documentElement.style.setProperty("color-scheme", scheme), scheme);
+      // So that a frame that does follow has the time to.
+      if (browserName === "webkit") await page.screenshot();
+      const color = { dark: "rgb(24, 26, 24)", light: "rgb(255, 255, 255)" }[browserName === "webkit" ? computer : scheme];
       await expect.poll(() => where.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(color);
     }
   });

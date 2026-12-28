@@ -562,6 +562,120 @@ async fn a_crash_loses_everything_since_the_last_words_and_says_so() {
     assert!(gaps.iter().any(|gap| gap.why == GapReason::Lost), "{gaps:?}");
 }
 
+/// The speech to text started again by itself, and lost the end of what was said before a pause.
+#[tokio::test]
+async fn what_the_speech_to_text_lost_is_a_gap_at_its_place() {
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    world.pass(60);
+    world.finished(said(0, 3_000, "Before."));
+    world.finished(said(6_000, 7_000, "After."));
+    world.test.transcriber.edit(|state| state.lost = Some((3_000, 5_000)));
+    let paused = Piece { gap: GapReason::Paused, ..piece(1, 60_000) };
+    assert_eq!(world.app.take_piece(TOKEN, paused).await.unwrap(), Answer::NotHeard(2));
+    assert_eq!(world.text().await, [(0, "Before.".into()), (61_000, "After.".into())]);
+    let gaps = world.gaps().await;
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    assert!(gaps.contains(&gap(3_000, 5_000, GapReason::Lost)), "{gaps:?}");
+    assert!(gaps.contains(&gap(5_000, 60_000, GapReason::Paused)), "{gaps:?}");
+    assert_eq!(world.test.transcriber.edit(|state| state.starts), 1);
+}
+
+/// It takes the sound, but nothing comes back. Minutes later it is started again.
+#[tokio::test]
+async fn people_hear_after_about_a_minute_that_the_speech_to_text_hangs() {
+    let world = World::recording().await;
+    let hear = async |number: u32, late_ms| {
+        world.test.transcriber.edit(|state| state.late_ms = late_ms);
+        world.hear(number, u64::from(number) * 5_000).await.unwrap()
+    };
+    assert_eq!(hear(0, 0).await, Answer::Next(1));
+    for number in 1..=14 {
+        let late_ms = u64::from(number) * 5_000;
+        assert_eq!(hear(number, late_ms).await, Answer::Next(number + 1), "a slow computer");
+    }
+    assert_eq!(hear(15, 75_000).await, Answer::NotHeard(16));
+    world.test.transcriber.edit(|state| state.lost = Some((5_000, 85_000)));
+    assert_eq!(hear(16, 0).await, Answer::NotHeard(17), "sound is lost");
+    assert_eq!(hear(17, 5_000).await, Answer::NotHeard(18), "nothing shows that it works again");
+    assert_eq!(hear(18, 0).await, Answer::Next(19));
+    assert_eq!(world.gaps().await, [gap(5_000, 85_000, GapReason::Lost)]);
+}
+
+/// Half an hour of sound comes at once, and then a piece every five seconds. The speech to text writes down 30
+/// seconds in 10, until it hangs. Returns the answers until all is text or people are told, each with the
+/// milliseconds since the connection was back.
+async fn after_half_an_hour_away(hangs_at: u32) -> Vec<(u32, Answer)> {
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    world.pass(30 * 60);
+    let (mut answers, mut passed) = (Vec::new(), 0);
+    for number in 1..=600 {
+        let ms = if number <= 360 { 250 } else { 5_000 };
+        world.test.clock.advance(SignedDuration::from_millis(ms.into()));
+        passed += ms;
+        let at_ms = number * 5_000;
+        let heard_ms = at_ms + 5_000;
+        let done_ms = heard_ms.min(5_000 + passed.min(hangs_at) / 10_000 * 30_000);
+        world.test.transcriber.edit(|state| state.late_ms = (heard_ms - done_ms).into());
+        let piece = piece(number, at_ms.into());
+        let answer = world.app.take_piece(TOKEN, piece).await.unwrap();
+        let is_behind = matches!(answer, Answer::CatchingUp(_));
+        answers.push((passed, answer));
+        if number > 360 && !is_behind {
+            break;
+        }
+    }
+    answers
+}
+
+#[tokio::test]
+async fn catching_up_after_a_lost_connection_alarms_nobody() {
+    let answers = after_half_an_hour_away(u32::MAX).await;
+    assert!(answers.iter().all(|(_, answer)| !matches!(answer, Answer::NotHeard(_))));
+    let behind = answers.iter().filter(|(_, answer)| matches!(answer, Answer::CatchingUp(_)));
+    assert!(behind.count() > 360, "it takes minutes");
+    assert!(matches!(answers.last(), Some((_, Answer::Next(_)))), "and is done at some time");
+}
+
+#[tokio::test]
+async fn a_hang_while_it_catches_up_is_told_within_a_minute() {
+    let answers = after_half_an_hour_away(60_000).await;
+    let told = answers.iter().find(|(_, answer)| matches!(answer, Answer::NotHeard(_)));
+    let (told_at, _) = told.unwrap();
+    assert!((60_000..=120_000).contains(told_at), "{told_at}");
+}
+
+/// The page asks now and then, although it has no sound to send.
+#[tokio::test]
+async fn catching_up_ends_during_a_pause_too() {
+    let world = World::recording().await;
+    let late = |late_ms| world.test.transcriber.edit(|state| state.late_ms = late_ms);
+    for number in 0..20 {
+        late(if number < 15 { 0 } else { 71_000 });
+        world.hear(number, u64::from(number) * 5_000).await.unwrap();
+    }
+    assert_eq!(world.app.recording_seen(TOKEN).await.unwrap(), Answer::CatchingUp(20));
+    late(0);
+    world.finished(said(1_000, 2_000, "Late."));
+    assert_eq!(world.app.recording_seen(TOKEN).await.unwrap(), Answer::Next(20));
+    world.stop(Some(20), 100_000).await.unwrap();
+    world.state().await;
+    assert_eq!(world.text().await, [(1_000, "Late.".into())]);
+}
+
+#[tokio::test]
+async fn what_was_finished_before_a_failure_is_kept() {
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    world.finished(said(0, 3_000, "Just in time."));
+    world.test.transcriber.fail_next(ErrorKind::Internal);
+    assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::NotHeard(1));
+    assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::Next(2));
+    assert_eq!(world.text().await, [(0, "Just in time.".into())]);
+    assert_eq!(world.gaps().await, [gap(3_000, 5_000, GapReason::Lost)]);
+}
+
 #[tokio::test]
 async fn a_deleted_meeting_is_noticed_while_its_tab_is_closed() {
     let world = World::recording().await;

@@ -133,7 +133,8 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
   phone: someone who chose the other theme in the dashboard sees Dobby's page in the computer's colors there.
 - If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-scripts`, `allow-popups` and
   `allow-popups-to-escape-sandbox`. Without the first two, nobody can sign in or save, and without the last two, the
-  recorder doesn't open. The tests in browsers use a frame with exactly these.
+  recorder doesn't open. The page has no scripts and works without `allow-scripts` in Chromium and Firefox; WebKit wasn't
+  tried. The dashboard gives it anyway. That costs nothing: Dobby is another origin, and its own policy allows no scripts there.
 
 **Limits:** Dobby reads forms only from people who are signed in, up to 64 KB and for up to 10 seconds, and answers at most 64
 requests at once. It keeps at most 64 KB of a request's headers, and closes a connection whose headers don't end within 100
@@ -187,7 +188,9 @@ A recorded meeting:
      lost.
    - Only a whole answer counts as one. If Dobby expects another piece than the page has, the page counts on from there, after a
      gap. A refusal ends the tab's recording only if Dobby itself says why.
-   - While the speech to text fails, Dobby says so with each piece, and the page tells people to take notes by hand. A piece may
+   - When sound is lost, or the text is more than 70 seconds behind and none has come for 35 seconds, Dobby says so with each
+     piece, and the page tells people to take notes by hand, until sound becomes text again. Text that is behind but goes on, as
+     after a lost connection, is no alarm: the page says that Dobby is catching up. A piece may
      take as long as a new start of the speech to text, so that one that hangs doesn't look like a lost connection.
    - A tab that was taken over says how much of its sound had not arrived.
    - A start ends what it began even if the browser hangs up. The recording begins when the speech to text is ready.
@@ -200,7 +203,21 @@ A recorded meeting:
      It tells people again when a minute of the recording is that loud. The limits in `recorder.js` are estimates.
    - It asks the browser not to remove noise, cancel echoes or adjust the volume: speech to text understood less after noise
      was removed.
-2. The audio stays in locked memory while `dobby-transcribe` turns it into text.
+2. The audio goes to `dobby-transcribe`, a process that runs only while something is recorded, and one recording at a time. It
+   turns speech into text during the meeting:
+   - Silero VAD tells speech from silence. Speech is cut at pauses, and after at most 30 seconds at the quietest moment.
+   - Parakeet, a speech model, writes each piece down, through sherpa-onnx, with two threads and a low priority.
+   - Audio that comes faster than the model works waits in memory, a whole recording if need be.
+   - The process locks its memory before it takes any audio, and refuses to work if the system doesn't allow that. It leaves no
+     dump after a crash. It ends itself above 2 GB, when the computer runs out of memory, and when Dobby ends or says nothing
+     for five minutes.
+   - Finished text goes to Dobby during the recording, so a restart of Dobby loses only the audio that waits.
+   - Every step has a time limit: 35 seconds to load the model, a minute to take a piece of audio, three minutes without a sign
+     of life.
+   - If it breaks off or hangs, Dobby ends it and starts it again, up to five times in a recording. The audio that was not text yet
+     is lost, and the transcript has a gap there. If that doesn't help, or memory is short, Dobby tries again after a minute.
+   - The process is a wall for memory and crashes only. It runs as Dobby's user in the same container. Code that took it over
+     could read Dobby's files, its keys too, and use the network.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.
 4. The notes go to the draft that the officer made on the dashboard, by the same `deliver`, once all of the recording is text.

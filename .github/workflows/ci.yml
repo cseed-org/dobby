@@ -35,7 +35,7 @@ jobs:
       # Installs what rust-toolchain.toml names.
       - run: rustup toolchain install
       - run: cargo fmt --all --check
-      - run: shellcheck dobby install.sh tests/install/*.sh
+      - run: shellcheck dobby install.sh scripts/*.sh tests/install/*.sh crates/dobby-transcribe/tests/*.sh
 
   clippy:
     runs-on: ubuntu-latest
@@ -156,6 +156,55 @@ jobs:
           if git show HEAD^:tests/coverage.json > earlier.json; then earlier=(earlier.json); fi
           python3 scripts/coverage.py coverage.json "${earlier[@]}"
 
+  speech:
+    name: speech (${{ matrix.arch }})
+    # The real speech libraries and model: no other job builds or has them.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: files
+        with:
+          path: speech
+          key: speech-${{ matrix.arch }}-${{ hashFiles('scripts/speech.sh') }}
+      - run: scripts/speech.sh speech
+      - if: github.event_name == 'push' && steps.files.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: speech
+          key: speech-${{ matrix.arch }}-${{ hashFiles('scripts/speech.sh') }}
+      - name: Build
+        run: |
+          echo "DOBBY_SPEECH_MODEL=$PWD/speech/model" >> "$GITHUB_ENV"
+          echo "SHERPA_ONNX_ARCHIVE_DIR=$PWD/speech/libs" >> "$GITHUB_ENV"
+          export SHERPA_ONNX_ARCHIVE_DIR="$PWD/speech/libs"
+          cargo clippy --locked -p dobby-transcribe --features speech --all-targets -- -D warnings
+          cargo test --locked -p dobby-transcribe --features speech --no-run
+      - name: Test it with the real model
+        run: |
+          sudo prlimit --memlock=unlimited:unlimited --pid $$
+          cargo test --locked -p dobby-transcribe --features speech --test speech -- --test-threads 1 --nocapture
+      # What can't write anywhere leaves nothing on a disk.
+      - name: Test it where nothing can be written
+        run: crates/dobby-transcribe/tests/read_only.sh
+      - name: Crashes leave no dump
+        run: crates/dobby-transcribe/tests/no_dump.sh
+
   cargo-deny:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -227,6 +276,11 @@ jobs:
           [[ "$(docker image inspect "$DOBBY_IMAGE" --format '{{.Architecture}}')" == "${{ matrix.arch }}" ]]
           docker compose up -d --wait --wait-timeout 60
           docker compose exec -T dobby /usr/local/bin/dobby health live
+          # The speech libraries are in the image and start there: the program gets as far as its model.
+          said=$(echo '{"version":3,"model":"/nowhere"}' | docker run --rm -i --read-only --network none \
+            --cap-drop ALL --ulimit memlock=-1:-1 --entrypoint /usr/local/bin/dobby-transcribe "$DOBBY_IMAGE") || true
+          echo "$said"
+          [[ "$said" == *model_missing* ]]
           curl -fsS http://127.0.0.1:8080/health/ready
           docker compose exec -T dobby /usr/local/bin/dobby backup
       - name: It keeps its data and stops cleanly

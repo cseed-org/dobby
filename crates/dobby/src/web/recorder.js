@@ -61,6 +61,10 @@ let lastAnswer = { page: 0, wall: 0 };
 let trouble = false;
 /** Dobby gets the sound, but can't turn it into text. */
 let notHeard = false;
+/** Much sound waits at Dobby, and becomes text. */
+let catchingUp = false;
+/** Since Dobby last had everything as text. */
+let hasLost = false;
 let wake = () => {};
 
 function say(element, text) {
@@ -348,10 +352,18 @@ function countFrom(next) {
   const [first] = waiting;
   if (next === first.number) return;
   first.gap = "lost";
+  hasLost = true;
   waiting.forEach((piece, index) => {
     piece.number = next + index;
   });
   nextNumber = next + waiting.length;
+}
+
+/** What Dobby says about its speech to text. One failure alone alarms nobody. */
+function learn(answer, isSure) {
+  notHeard = Boolean(answer.notHeard) && (notHeard || isSure);
+  catchingUp = Boolean(answer.catchingUp);
+  hasLost = Boolean(answer.notHeard) || (hasLost && catchingUp);
 }
 
 async function send() {
@@ -379,7 +391,7 @@ async function send() {
     // Without a number the answer was cut off: whether Dobby has the piece, it says the next time.
     const isAnswer = answer.status === 200 && Number.isInteger(answer.next);
     const isTaken = isAnswer && answer.next === first.number + 1;
-    if (isAnswer) notHeard = Boolean(answer.notHeard) && (notHeard || isTaken || tries > 0);
+    if (isAnswer) learn(answer, isTaken || tries > 0);
     if (isTaken) {
       waiting.shift();
       tries = 0;
@@ -425,7 +437,7 @@ function inWords(pieces) {
 /** What people have to know about sound that isn't text yet. */
 function aboutWaiting() {
   if (!trouble) {
-    return notHeard ? "Dobby can't turn the sound into text now, and some of it is lost. Take notes by hand until this message is gone." : "";
+    return notHeard ? "Dobby can't turn the sound into text now, and some of it may be lost. Take notes by hand until this message is gone." : "";
   }
   const left = stillWaits();
   const time = new Date(Date.now() + left).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -442,6 +454,7 @@ function aboutWaiting() {
 function showWaiting() {
   const text = aboutWaiting();
   say(id("connection"), text);
+  say(id("catching-up"), text || !catchingUp ? "" : `Dobby is catching up.${hasLost || lostSound ? "" : " Nothing is lost."}`);
   if (state === "stopping") {
     const rest = waiting.length > 0 ? `Sending the last ${inWords(waiting.length)} of sound.` : "Everything has arrived.";
     say(id("sending"), text || rest);
@@ -532,7 +545,9 @@ async function stillThere() {
   if (sending) return;
   try {
     const answer = await ask("POST", "/recorder/still-there");
-    if (answer.ended || isRefused(answer)) over(answer);
+    if (answer.ended || isRefused(answer)) return over(answer);
+    if (answer.status === 200 && Number.isInteger(answer.next)) learn(answer, true);
+    showWaiting();
   } catch {
     // The next one may arrive.
   }

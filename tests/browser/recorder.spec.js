@@ -149,6 +149,30 @@ test("people hear that the sound doesn't become text", async ({ recorder }) => {
   await recorder.until(async () => !(await saysSo()), "it works again");
 });
 
+test("while Dobby catches up the page says it calmly, also during a pause", async ({ recorder }) => {
+  await recorder.record();
+  await recorder.pass(12);
+  expect(await recorder.isShown("catching-up")).toBe(false);
+  recorder.isBehind = true;
+  await recorder.until(() => recorder.isShown("catching-up"), "it says so");
+  expect(await recorder.says("catching-up")).toBe("Dobby is catching up. Nothing is lost.");
+  expect(await recorder.isShown("connection")).toBe(false);
+  await recorder.press("pause");
+  await recorder.pass(5);
+  expect(await recorder.isShown("catching-up")).toBe(true);
+  recorder.isBehind = false;
+  await recorder.until(async () => !(await recorder.isShown("catching-up")), "it is done");
+
+  // After a loss, only the first half is true.
+  await recorder.press("pause");
+  recorder.isDeaf = true;
+  await recorder.until(async () => (await recorder.says("connection")).includes("Take notes by hand"), "sound is lost");
+  recorder.isBehind = true;
+  recorder.isDeaf = false;
+  await recorder.until(() => recorder.isShown("catching-up"), "it catches up again");
+  expect(await recorder.says("catching-up")).toBe("Dobby is catching up.");
+});
+
 test("a speech to text that hangs doesn't look like a dead connection", async ({ recorder }) => {
   await recorder.record();
   await recorder.pass(12);

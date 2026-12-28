@@ -88,7 +88,9 @@ export class Recorder {
   cutOff = 0;
   /** The speech to text fails. */
   isDeaf = false;
-  /** How long Dobby needs to notice that, in milliseconds. */
+  /** Much sound waits at Dobby, and becomes text. */
+  isBehind = false;
+  /** How long Dobby needs to notice that it is deaf, in milliseconds. */
   deafTakes = 0;
   /** Dobby takes nothing more. */
   hasEnded = false;
@@ -180,7 +182,8 @@ export class Recorder {
       this.hasEnded = true;
       return says(200, { ended: true });
     }
-    return says(200, { next: this.pieces.length, elapsedMs: this.elapsed });
+    const catchingUp = this.isBehind || undefined;
+    return says(200, { next: this.pieces.length, elapsedMs: this.elapsed, catchingUp });
   }
 
   /** Lets this much time pass in the page and for Dobby. Long steps are only for a page without a connection: with one,

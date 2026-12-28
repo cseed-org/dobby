@@ -22,7 +22,7 @@ use dobby_core::{
         transcriber::TranscriptionSession,
     },
     schedule::{MissedRun, Schedule},
-    transcription::{SAMPLE_RATE, Segment},
+    transcription::{self, Passage, SAMPLE_RATE, Segment},
 };
 use dobby_store::{
     ClaimedJob,
@@ -58,8 +58,17 @@ const CLOCKS_APART_MS: u64 = 30_000;
 /// The speech to text hangs if it takes longer than these. Without them, it would block every recording, and the
 /// jobs that wait for one. Loading its model is the slow part of a start; less than the 100 seconds after
 /// which Cloudflare gives up.
-const LONGEST_START: Duration = Duration::from_secs(80);
-const LONGEST_HEARING: Duration = Duration::from_secs(20);
+pub(super) const LONGEST_START: Duration = Duration::from_secs(80);
+/// The speech to text starts again by itself when it breaks off, and has its own, shorter limits for that. This
+/// one is only for when they fail too.
+pub(super) const LONGEST_HEARING: Duration = Duration::from_secs(70);
+/// More sound than this without text waits for the speech to text: at most 30 seconds are speech that goes on, and
+/// 5 a piece that just came.
+const SURELY_WAITS_MS: u64 = 35_000;
+/// If sound waits this long without any new text, the speech to text hangs. At worst it writes for 30 seconds.
+const LONGEST_STILL: SignedDuration = SignedDuration::from_secs(35);
+/// Between two pieces, while the page has a connection.
+const LONGEST_BETWEEN: SignedDuration = SignedDuration::from_secs(5);
 /// The rest can be all of three hours.
 const LONGEST_FINISH: Duration = Duration::from_mins(30);
 /// After that many failures, the speech to text goes on without a piece.
@@ -97,8 +106,21 @@ struct Live {
     text: Vec<Segment>,
     gaps: Vec<RecordingGap>,
     failures: u8,
-    /// Since the last failure, no sound has become text.
-    is_deaf: bool,
+    hearing: Hearing,
+    /// How far the session was when it was last asked, counted in its own sound.
+    session_done_ms: u64,
+    /// How long sound has waited for the speech to text without any new text. `None` when none waits.
+    still: Option<SignedDuration>,
+    asked_at: Timestamp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hearing {
+    Fine,
+    /// Much sound waits, for example after a lost connection, and becomes text.
+    CatchingUp,
+    /// Sound was lost or no text comes, and none has come since.
+    Deaf,
 }
 
 /// What became of a piece.
@@ -122,8 +144,10 @@ pub struct Piece {
 pub enum Answer {
     /// All pieces before this one have arrived.
     Next(u32),
-    /// The same, but the speech to text fails: sound is lost until it works again.
+    /// The same, but the speech to text fails or hangs: sound can be lost until it works again.
     NotHeard(u32),
+    /// The same, and the text is behind. It takes longer, and nothing is lost by that.
+    CatchingUp(u32),
     /// Nothing more is taken.
     Ended,
     /// The dashboard doesn't wait for its notes any more: nothing of it is kept.
@@ -200,7 +224,7 @@ impl App {
     ) -> Result<&'a mut Live> {
         if live.as_ref().is_none_or(|live| live.id != recording.id) {
             let done_ms = self.services.store.recordings().heard_until(recording.id).await?;
-            let mut new = Live::new(recording, done_ms);
+            let mut new = Live::new(recording, done_ms, self.now());
             new.lose_until(recording.heard_ms);
             *live = Some(new);
         }
@@ -298,7 +322,15 @@ impl App {
             return Ok(Answer::Ended);
         }
         self.services.store.recordings().seen(recording.id, self.now()).await?;
-        Ok(Answer::Next(recording.next_piece))
+        // A piece on its way brings news itself.
+        let Ok(mut live) = self.recorder.live.try_lock() else {
+            return Ok(Answer::Next(recording.next_piece));
+        };
+        let mut live = live.as_mut().filter(|live| live.id == recording.id);
+        if let Some(live) = &mut live {
+            live.look(self.now()).await;
+        }
+        Ok(next(live.as_deref(), recording.next_piece))
     }
 
     /// Ends the officer's recording once all their pieces are here, or without them.
@@ -469,7 +501,7 @@ impl App {
 }
 
 impl Live {
-    fn new(recording: &Recording, done_ms: u64) -> Self {
+    fn new(recording: &Recording, done_ms: u64, now: Timestamp) -> Self {
         Self {
             id: recording.id,
             session: None,
@@ -480,7 +512,10 @@ impl Live {
             text: Vec::new(),
             gaps: Vec::new(),
             failures: 0,
-            is_deaf: false,
+            hearing: Hearing::Fine,
+            session_done_ms: 0,
+            still: None,
+            asked_at: now,
         }
     }
 
@@ -503,19 +538,24 @@ impl Live {
     async fn start(&mut self, app: &App) -> Result<()> {
         self.session = Some(within(LONGEST_START, app.services.transcriber.start()).await?);
         (self.places, self.samples) = (Vec::new(), 0);
+        (self.session_done_ms, self.still) = (0, None);
         Ok(())
     }
 
     async fn push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Pushed {
         match self.try_push(app, at_ms, samples).await {
-            Ok(text) => {
-                self.hear(text);
-                (self.failures, self.is_deaf) = (0, false);
+            Ok(news) => {
+                self.failures = 0;
+                self.learn(news, app.now());
             }
             Err(error) => {
                 tracing::warn!(%error, "a piece of a recording could not become text");
-                self.is_deaf = true;
-                if self.session.take().is_some() {
+                self.hearing = Hearing::Deaf;
+                if let Some(mut session) = self.session.take() {
+                    // What it had finished before, and what it knows to be lost.
+                    if let Ok(last) = within(LONGEST_HEARING, session.heard()).await {
+                        self.hear(last.passages);
+                    }
                     // This piece is sent again.
                     self.lose_until(self.time(self.samples).min(at_ms));
                 }
@@ -533,7 +573,12 @@ impl Live {
         Pushed::Taken
     }
 
-    async fn try_push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Result<Vec<Segment>> {
+    async fn try_push(
+        &mut self,
+        app: &App,
+        at_ms: u64,
+        samples: &[i16],
+    ) -> Result<transcription::Progress> {
         if self.session.is_none() {
             self.start(app).await?;
         }
@@ -549,28 +594,76 @@ impl Live {
         within(LONGEST_HEARING, session.heard()).await
     }
 
+    /// What is new while no sound comes. If the session has ended, the next piece finds out.
+    async fn look(&mut self, now: Timestamp) {
+        let Some(session) = self.session.as_mut() else { return };
+        if let Ok(news) = within(LONGEST_HEARING, session.heard()).await {
+            self.learn(news, now);
+        }
+    }
+
+    fn learn(&mut self, news: transcription::Progress, now: Timestamp) {
+        // Without a connection nobody asked, and there was nothing to do.
+        let passed = now.duration_since(self.asked_at).min(LONGEST_BETWEEN);
+        self.asked_at = now;
+        let has_moved = news.done_ms > self.session_done_ms;
+        self.session_done_ms = news.done_ms;
+        let waits = news.heard_ms.saturating_sub(news.done_ms) > SURELY_WAITS_MS;
+        self.still = waits.then(|| match self.still {
+            Some(still) if !has_moved => still + passed,
+            _ => SignedDuration::ZERO,
+        });
+        let hangs = news.is_behind() && self.still.is_some_and(|still| still >= LONGEST_STILL);
+        let is_lost = |passage: &Passage| matches!(passage, Passage::Gap { .. });
+        let is_still_deaf = self.hearing == Hearing::Deaf && !has_moved;
+        self.hearing = if hangs || is_still_deaf || news.passages.iter().any(is_lost) {
+            Hearing::Deaf
+        } else if news.is_behind() {
+            Hearing::CatchingUp
+        } else {
+            Hearing::Fine
+        };
+        self.hear(news.passages);
+    }
+
     /// Where a sample of the session is in the recording.
     fn time(&self, sample: u64) -> u64 {
         let place = self.places.iter().rev().find(|(from, _)| *from <= sample);
         place.map_or(0, |(from, ms)| ms + to_ms(sample - from))
     }
 
-    fn hear(&mut self, said: Vec<Segment>) {
+    /// The same for the end of something. If the recorder paused right there, that is before the pause.
+    fn end_time(&self, sample: u64) -> u64 {
+        let place = self.places.iter().rev().find(|(from, _)| *from < sample);
+        place.map_or_else(|| self.time(sample), |(from, ms)| ms + to_ms(sample - from))
+    }
+
+    fn hear(&mut self, passages: Vec<Passage>) {
         let samples = |ms: u64| ms.saturating_mul(u64::from(SAMPLE_RATE)) / 1000;
-        for said in said {
-            let (start_ms, end_ms) =
-                (self.time(samples(said.start_ms)), self.time(samples(said.end_ms)));
+        for passage in passages {
+            let end_ms = match passage {
+                Passage::Speech(said) => {
+                    let start_ms = self.time(samples(said.start_ms));
+                    let end_ms = self.end_time(samples(said.end_ms));
+                    self.text.push(Segment { start_ms, end_ms, text: said.text });
+                    end_ms
+                }
+                Passage::Gap { start_ms, end_ms } => {
+                    let end_ms = self.end_time(samples(end_ms));
+                    self.gap(self.time(samples(start_ms)), end_ms, GapReason::Lost);
+                    end_ms
+                }
+            };
             self.done_ms = self.done_ms.max(end_ms);
-            self.text.push(Segment { start_ms, end_ms, text: said.text });
         }
     }
 }
 
 fn next(live: Option<&Live>, piece: u32) -> Answer {
-    if live.is_some_and(|live| live.is_deaf) {
-        Answer::NotHeard(piece)
-    } else {
-        Answer::Next(piece)
+    match live.map(|live| live.hearing) {
+        Some(Hearing::Deaf) => Answer::NotHeard(piece),
+        Some(Hearing::CatchingUp) => Answer::CatchingUp(piece),
+        Some(Hearing::Fine) | None => Answer::Next(piece),
     }
 }
 

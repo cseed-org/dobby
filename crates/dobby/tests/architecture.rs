@@ -349,6 +349,22 @@ fn an_installation_gets_one_version_and_leaves_no_core_dump() {
 }
 
 #[test]
+fn the_speech_libraries_are_the_same_everywhere_and_checked() {
+    let text = |path: &str| std::fs::read_to_string(root().join(path)).unwrap();
+    let (dockerfile, script) = (text("Dockerfile"), text("scripts/speech.sh"));
+    let manifest = manifest(&root().join("Cargo.toml"));
+    let version = manifest["workspace"]["dependencies"]["sherpa-onnx"]["version"].as_str().unwrap();
+    let version = version.strip_prefix('=').unwrap();
+    assert!(script.contains(&format!("\nversion={version}\n")));
+    for arch in ["x64", "aarch64"] {
+        let file = format!("sherpa-onnx-v{version}-linux-{arch}-static-lib.tar.bz2 /");
+        let (before, _) = dockerfile.split_once(&file).unwrap();
+        let sum = before.rsplit_once("--checksum=sha256:").unwrap().1[..64].to_owned();
+        assert!(script.contains(&format!("arch={arch} sum={sum} ")), "{arch}");
+    }
+}
+
+#[test]
 fn what_only_tests_may_turn_on_stays_out_of_the_program() {
     // The end of `"testing"` and of `"dobby-store/testing"`.
     let feature = "testing\"";
@@ -364,5 +380,7 @@ fn what_only_tests_may_turn_on_stays_out_of_the_program() {
     let builds: Vec<_> = dockerfile.lines().filter(|line| line.contains("cargo build")).collect();
     assert_eq!(builds.len(), 1);
     assert!(builds[0].contains("-p dobby -p dobby-transcribe") && !builds[0].contains("--bin"));
-    assert!(!dockerfile.contains("--features") && !dockerfile.contains("--all-features"));
+    let features: Vec<_> = dockerfile.split("--features ").skip(1).collect();
+    assert!(features.iter().all(|rest| rest.starts_with("dobby-transcribe/speech ")));
+    assert!(!dockerfile.contains("--all-features"));
 }

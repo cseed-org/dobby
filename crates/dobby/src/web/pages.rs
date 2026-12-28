@@ -589,6 +589,7 @@ fn during_recording() -> Markup {
                 label { "What Dobby hears" meter id="level" min="0" max="1" {} }
                 p id="level-says" class="notice" role="status" hidden {}
                 p id="connection" class="notice" role="status" hidden {}
+                p id="catching-up" role="status" hidden {}
                 p id="time-left" class="notice" role="status" hidden {}
                 div id="deaf" class="notice" role="alert" hidden {
                     p { "Dobby hears nothing now: a call, the lock screen or another app took the microphone." }
