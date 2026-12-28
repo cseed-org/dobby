@@ -259,8 +259,8 @@ isn't part of Dobby. `setup` asks for it, and you can add it at any time:
 ```
 
 - **Needs:** a download of 480 MB, which then takes 660 MB of disk, and 1.2 GB while it installs. `setup` looks first whether
-  there is enough space. While someone records, Dobby uses about 1.3 GB of memory and up to two processor cores, and lets other
-  programs go first. It understands English.
+  there is enough space. While someone records, Dobby uses about 1.3 GB of memory and up to three processor cores, two of
+  them for the speech, and lets other programs go first. It understands English.
 - **If it breaks off,** run the first command again: it goes on where it stopped. Each file's checksum is checked, and Dobby uses
   the model only when all of it is there and right.
 - **Remove it:** run the same two commands, and say yes when `setup` asks whether to remove it. Finished notes stay.

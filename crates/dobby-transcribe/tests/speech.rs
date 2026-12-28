@@ -208,6 +208,8 @@ async fn its_memory_stays_off_the_disk() {
     println!("{} MB in memory", kilobytes("VmRSS") / 1024);
     assert!(kilobytes("VmLck") >= kilobytes("VmRSS"));
     assert_eq!(kilobytes("VmSwap"), 0);
+    // The real model works behind the wall: see `wall.rs`.
+    assert_eq!(kilobytes("Seccomp:"), 2);
     assert!(!session.finish().await.unwrap().is_empty());
 }
 

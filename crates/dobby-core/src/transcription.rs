@@ -10,7 +10,7 @@ use crate::{Error, ErrorKind, Result, Sensitive};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const SAMPLE_RATE: u32 = 16_000;
 /// 30 seconds, the longest piece the speech model takes.
 pub const MAX_FRAME_BYTES: usize = 30 * SAMPLE_RATE as usize * 2;
@@ -47,6 +47,11 @@ pub enum Event {
     /// The model is loaded; audio may follow.
     Ready,
     Segment(Segment),
+    /// Something was said, and could not become text.
+    Lost {
+        start_ms: u64,
+        end_ms: u64,
+    },
     /// Comes at least once for each frame of audio. All that was said before `done_ms` has been sent,
     /// and all audio before `heard_ms` has been looked at.
     Progress {

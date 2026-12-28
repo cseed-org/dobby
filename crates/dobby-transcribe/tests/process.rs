@@ -1,6 +1,6 @@
 //! Dobby's client and the process together, with a made-up model: see `src/bin/pretend.rs`.
 #![cfg(target_os = "linux")]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::print_stdout)]
 
 use dobby_app::meetings::transcriber::{Limits, ProcessTranscriber};
 use dobby_core::{
@@ -24,6 +24,7 @@ fn limits() -> Limits {
         push: Duration::from_secs(20),
         silent,
         still_here: Duration::from_millis(50),
+        rest: Duration::ZERO,
     }
 }
 
@@ -118,21 +119,27 @@ async fn noise_without_words_gives_no_text() {
     assert_eq!(session.finish().await.unwrap(), []);
 }
 
+/// The library had no answer for it, and the process goes on.
 #[tokio::test]
-async fn what_was_not_recorded_is_a_gap_between_the_text() {
+async fn a_piece_without_an_answer_is_a_gap() {
     let mut session = with("", limits()).start().await.unwrap();
-    session.push(&sound(1, 2)).await.unwrap();
-    session.gap(65_000).await.unwrap();
-    session.push(&sound(2, 2)).await.unwrap();
-    let expected = [said(0, 2, "loud 1"), gap(2, 67), said(67, 69, "loud 2")];
-    check(&session.finish().await.unwrap(), &expected);
+    let id = children().pop().unwrap();
+    for loudness in [1, 670, 2] {
+        session.push(&sound(loudness, 2)).await.unwrap();
+        session.push(&sound(0, 2)).await.unwrap();
+    }
+    let found = until(&mut *session, 11_000).await;
+    check(&found, &[said(0, 2, "loud 1"), gap(4, 6), said(8, 10, "loud 2")]);
+    assert_eq!(children(), [id]);
 }
 
 /// Dies of a panic, of a crash in the library, and because Dobby ends it when it hangs.
 #[tokio::test]
 async fn a_process_that_breaks_off_loses_only_what_was_not_text_yet() {
     for loudness in [666, 667, 668] {
-        let mut session = with("", limits()).start().await.unwrap();
+        // The first two are noticed at once, not only because nothing comes any more.
+        let silent = Duration::from_secs(if loudness == 668 { 2 } else { 600 });
+        let mut session = with("", Limits { silent, ..limits() }).start().await.unwrap();
         session.push(&sound(5, 2)).await.unwrap();
         session.push(&sound(0, 2)).await.unwrap();
         let mut found = until(&mut *session, 3000).await;
@@ -187,6 +194,15 @@ async fn it_says_why_it_cannot_start() {
     }
     let short = Limits { start: Duration::from_millis(300), ..limits() };
     assert_eq!(refusal(with("hangs", short)).await.kind(), ErrorKind::Timeout);
+    // Whoever asks again and again is refused at once, for a while.
+    for (model, start) in [("full", 20_000), ("hangs", 300)] {
+        let start = Duration::from_millis(start);
+        let resting = with(model, Limits { start, rest: Duration::from_secs(600), ..limits() });
+        for told in ["", "in a minute"] {
+            let Err(error) = resting.start().await else { panic!("it started") };
+            assert!(error.user_text().contains(told), "{model}: {}", error.user_text());
+        }
+    }
     let gone = ProcessTranscriber::new("/nowhere/program".into(), "".into(), limits());
     assert_eq!(refusal(gone).await.kind(), ErrorKind::NotConfigured);
 }
@@ -195,29 +211,61 @@ async fn it_says_why_it_cannot_start() {
 /// be a `Timeout`.
 #[tokio::test]
 async fn one_that_talks_nonsense_or_does_not_listen_is_ended() {
-    let nonsense = |model: &str| {
-        let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/nonsense.sh");
-        let patient = Limits { silent: Duration::from_secs(60), ..limits() };
-        ProcessTranscriber::new(program.into(), model.into(), patient)
-    };
+    let patient = Limits { silent: Duration::from_secs(60), ..limits() };
     for model in ["unready", "babbles"] {
-        assert_eq!(refusal(nonsense(model)).await.kind(), ErrorKind::Unavailable, "{model}");
+        assert_eq!(
+            refusal(stand_in(model, patient)).await.kind(),
+            ErrorKind::Unavailable,
+            "{model}"
+        );
     }
     for model in ["hasty", "deaf"] {
-        let mut session = nonsense(model).start().await.unwrap();
-        let mut pushed = 0;
-        let refused = loop {
-            match session.push(&sound(1, 1)).await {
-                Ok(()) => pushed += 1000,
-                Err(error) => break error,
-            }
-            assert!(pushed < 1_000_000, "{model}: it goes on forever");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        assert_eq!(refused.kind(), ErrorKind::Unavailable, "{model}");
-        let lost = [Passage::Gap { start_ms: 0, end_ms: pushed }];
+        let mut session = stand_in(model, patient).start().await.unwrap();
+        let (pushed, refused) = push_until_refused(&mut *session).await;
+        assert_eq!(refused, ErrorKind::Unavailable, "{model}");
+        let lost = [Passage::Gap { start_ms: 0, end_ms: pushed * 1000 }];
         assert_eq!(session.finish().await.unwrap(), lost, "{model}");
     }
+}
+
+fn stand_in(model: &str, limits: Limits) -> ProcessTranscriber {
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/nonsense.sh");
+    ProcessTranscriber::new(program.into(), model.into(), limits)
+}
+
+/// Pushes until nothing more is taken. Returns how many seconds were, and why it ended.
+async fn push_until_refused(session: &mut dyn TranscriptionSession) -> (u64, ErrorKind) {
+    for pushed in 0..1000 {
+        if let Err(error) = session.push(&sound(1, 1)).await {
+            return (pushed, error.kind());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("it goes on forever");
+}
+
+/// The next process would take the memory that is short, again and again.
+#[tokio::test]
+async fn without_memory_no_other_one_starts_for_a_while() {
+    let rest = Duration::from_secs(600);
+    let transcriber = stand_in("full", Limits { rest, ..limits() });
+    let mut session = transcriber.start().await.unwrap();
+    let first = children();
+    let (pushed, _) = push_until_refused(&mut *session).await;
+    assert!(children().iter().all(|id| first.contains(id)), "it started again");
+    let lost = [Passage::Gap { start_ms: 0, end_ms: pushed * 1000 }];
+    assert_eq!(session.finish().await.unwrap(), lost);
+    let Err(refused) = transcriber.start().await else { panic!("it started") };
+    assert!(refused.user_text().contains("in a minute"), "{}", refused.user_text());
+}
+
+#[tokio::test]
+async fn one_that_never_stops_talking_does_not_fill_the_memory() {
+    let mut session = stand_in("floods", limits()).start().await.unwrap();
+    push_until_refused(&mut *session).await;
+    let found = session.finish().await.unwrap();
+    // The most that is kept, and what each process says before it is ended.
+    assert!((10_000..200_000).contains(&found.len()), "{}", found.len());
 }
 
 #[tokio::test]
@@ -229,8 +277,9 @@ async fn there_is_one_recording_at_a_time_and_its_process_ends_with_it() {
     assert_eq!(second.kind(), ErrorKind::Conflict);
     let id = children().pop().unwrap();
     drop(session);
+    // At once, though the first may take a moment to end.
+    let _next = transcriber.start().await.unwrap();
     until_ended(&id).await;
-    transcriber.start().await.unwrap();
 }
 
 async fn until_ended(id: &str) {
@@ -324,10 +373,48 @@ async fn nobody_else_can_look_into_it() {
             let core = limits.lines().find(|line| line.starts_with("Max core file size")).unwrap();
             let values: Vec<_> = core.split_whitespace().skip(4).take(2).collect();
             assert_eq!(values, ["0", "0"]);
+            // Only where it may lock its memory.
+            let of = |name: &str| {
+                let line = limits.lines().find(|line| line.starts_with(name)).unwrap();
+                line[name.len()..].split_whitespace().next().unwrap().to_owned()
+            };
+            if of("Max locked memory") == "unlimited" {
+                assert_eq!(of("Max data size"), (3_u64 << 30).to_string());
+            }
         }
+        // The kernel ends it before anything else on the computer, and everything else goes first.
+        assert_eq!(std::fs::read_to_string(of("oom_score_adj")).unwrap().trim(), "1000");
+        let stat = std::fs::read_to_string(of("stat")).unwrap();
+        let nice = stat.rsplit_once(") ").unwrap().1.split(' ').nth(16).unwrap().to_owned();
+        assert!(nice.parse::<i32>().unwrap() >= 10, "{nice}");
         seen += 1;
     }
     assert!(seen > 0);
+}
+
+/// Nor does a thread that was there before, and while the model is loaded no file can be written. What it tries is
+/// in `pretend.rs`.
+#[tokio::test]
+async fn code_that_took_it_over_reaches_nothing() {
+    let mut session = with("", limits()).start().await.unwrap();
+    session.push(&sound(671, 1)).await.unwrap();
+    session.push(&sound(0, 2)).await.unwrap();
+    session.push(&sound(673, 1)).await.unwrap();
+    let expected = [said(0, 1, "nothing, nothing"), said(3, 4, "wrote false")];
+    check(&session.finish().await.unwrap(), &expected);
+}
+
+/// Where the kernel can keep it to them.
+#[tokio::test]
+async fn while_it_loads_it_reads_only_the_model() {
+    let modules = std::fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
+    if !modules.contains("landlock") {
+        println!("NOT TESTED: this kernel doesn't say that it has Landlock");
+        return;
+    }
+    let mut session = with("", limits()).start().await.unwrap();
+    session.push(&sound(672, 1)).await.unwrap();
+    check(&session.finish().await.unwrap(), &[said(0, 1, "read false")]);
 }
 
 /// A meeting of three hours, faster than any real one: nothing is lost, and all of it is in order.

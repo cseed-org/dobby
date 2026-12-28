@@ -1,20 +1,43 @@
-use super::*;
+use super::{
+    super::recording::{LONGEST_HEARING, LONGEST_START},
+    *,
+};
 use dobby_core::transcription::Segment;
 
-fn speech(start_ms: u64) -> Passage {
-    Passage::Speech(Segment { start_ms, end_ms: start_ms + 5, text: "words".into() })
+fn speech(start_ms: u64, words: &str) -> Passage {
+    Passage::Speech(Segment { start_ms, end_ms: start_ms + 5, text: words.into() })
 }
 
 #[test]
-fn a_gap_waits_for_the_text_before_it_and_joins_the_next_one() {
+fn lost_audio_comes_after_the_text_before_it_and_joins_the_next_one() {
     let gap = |start_ms, end_ms| Passage::Gap { start_ms, end_ms };
-    let mut text = Text { gaps: [(20, 30), (30, 40), (60, 70)].into(), ..Text::default() };
+    let mut text = Text::default();
     assert_eq!(text.take(), []);
-    text.passages = vec![speech(10), speech(45)];
-    text.done = 50;
-    assert_eq!(text.take(), [speech(10), gap(20, 40), speech(45)]);
-    text.lose(65);
-    assert_eq!(text.take(), [gap(50, 70)]);
-    text.lose(65);
+    assert!(text.add(speech(10, "words")));
+    text.done = 20;
+    text.lose(30);
+    text.lose(40);
+    assert!(text.add(speech(45, "words")));
+    assert_eq!(text.take(), [speech(10, "words"), gap(20, 40), speech(45, "words")]);
+    text.lose(45);
     assert_eq!(text.take(), []);
+}
+
+#[test]
+fn no_more_text_is_kept_than_a_long_meeting_has() {
+    let mut text = Text::default();
+    let hour = "word ".repeat(30_000);
+    assert!((0..3).all(|at| text.add(speech(at, &hour))));
+    text.take();
+    // Many without any words count too.
+    let kept = (0..).take_while(|at| text.add(speech(*at, ""))).count();
+    assert!(kept < 100_000, "{kept}");
+}
+
+/// Otherwise a recorder would give up on a process that is just starting again.
+#[test]
+fn the_recorder_waits_longer_than_the_speech_to_text_does() {
+    let limits = Limits::default();
+    assert!(LONGEST_START > limits.start + MOMENT);
+    assert!(LONGEST_HEARING > limits.push && limits.push > limits.start);
 }

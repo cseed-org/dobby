@@ -16,7 +16,8 @@ services:
       core: 0
       memlock: ${DOBBY_MEMLOCK:-8388608}
     # Only with a speech model, ./dobby writes other numbers for these three and memlock to .env. A recording
-    # needs 1.3 GB, all of it locked in memory, and two processors, but only what nobody else wants.
+    # needs 1.3 GB, all of it locked in memory, and two processors beside the one for Dobby itself, whose page has
+    # to answer meanwhile. It gets only what nobody else wants.
     # Some kernels, such as the Raspberry Pi's, ignore mem_limit. There it counts that the speech process
     # watches its own memory: above 2 GB, or when the machine runs short, it ends itself.
     mem_limit: ${DOBBY_MEMORY:-512m}
