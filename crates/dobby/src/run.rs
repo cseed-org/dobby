@@ -1,4 +1,4 @@
-use crate::{clock, config::Config, discord, disk, health, lock::DataLock, web, wiring};
+use crate::{clock, config::Config, discord, disk, health, lock::DataLock, server, web, wiring};
 use dobby_app::{
     dashboard::status,
     jobs::{IdleReport, JobRunner, Runner},
@@ -60,12 +60,9 @@ async fn serve(config: &Config) -> Result<()> {
         .await
         .map_err(|error| Error::internal("opening the listen address").caused_by(error))?;
     let (stop, stopping) = watch::channel(false);
-    let mut stopped = stopping.clone();
     let routes = health::routes(store.clone(), stopping.clone())
         .merge(web::routes(config, Arc::clone(&app))?);
-    let server = axum::serve(listener, routes).with_graceful_shutdown(async move {
-        let _ = stopped.wait_for(|stop| *stop).await;
-    });
+    let server = server::serve(listener, routes, server::PATIENCE, stopping.clone());
     // Simulated time can jump, so look again soon.
     let pause = match config.simulation.clock_file {
         Some(_) => Duration::from_millis(20),
@@ -94,7 +91,7 @@ async fn serve(config: &Config) -> Result<()> {
     };
 
     let work = async {
-        let (served, (), (), (), connected, (), (), (), ()) = tokio::join!(
+        let ((), (), (), (), connected, (), (), (), ()) = tokio::join!(
             server,
             everyday.run(&app, stopping.clone()),
             for_model.run(&app, stopping.clone()),
@@ -108,8 +105,7 @@ async fn serve(config: &Config) -> Result<()> {
         // Answers and approved actions that are still under way.
         app.tasks.close();
         app.tasks.wait().await;
-        connected?;
-        served.map_err(|error| Error::internal("serving the site").caused_by(error))
+        connected
     };
     tokio::pin!(work);
     tokio::select! {

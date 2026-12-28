@@ -128,14 +128,16 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
   redirect, so the sign-in route must always answer with one, also for its errors. Any other answer needs an exception from both.
 - Dobby's page has no scripts, so it can't tell the dashboard how high it is. Give the frame the height that is left in the
   window; Dobby's page scrolls inside it.
-- Dobby's page has the dashboard's colors, light and dark. The browser takes light or dark from the CSS `color-scheme` that the
-  dashboard sets, so the frame changes together with the dashboard's own theme.
-- If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-popups` and
-  `allow-popups-to-escape-sandbox`. Without them, Dobby refuses every form and the recorder doesn't open.
+- Dobby's page has the dashboard's colors, light and dark. Chrome and Firefox take light or dark from the CSS `color-scheme`
+  that the dashboard sets, so the frame changes together with the dashboard's own theme. Safari takes it from the computer or
+  phone: someone who chose the other theme in the dashboard sees Dobby's page in the computer's colors there.
+- If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-scripts`, `allow-popups` and
+  `allow-popups-to-escape-sandbox`. Without the first two, nobody can sign in or save, and without the last two, the
+  recorder doesn't open. The tests in browsers use a frame with exactly these.
 
 **Limits:** Dobby reads forms only from people who are signed in, up to 64 KB and for up to 10 seconds, and answers at most 64
-requests at once. It doesn't cut off a connection that never finishes its headers, and enough of those would fill its memory.
-A tunnel or proxy normally keeps them away. **Never open Dobby's port to the internet without a proxy.**
+requests at once. It keeps at most 64 KB of a request's headers, and closes a connection whose headers don't end within 100
+seconds. It doesn't limit how many connections there are. **Never open Dobby's port to the internet without a proxy.**
 
 ## Jobs
 

@@ -54,8 +54,7 @@ const COOKIE: &str = "Path=/; Secure; HttpOnly; SameSite=None; Partitioned";
 /// The settings page of a big server sends a few kilobytes.
 const LONGEST_FORM: usize = 64 * 1024;
 /// Anyone on the internet can ask for a page, and Dobby's memory is small. More than this at once get
-/// told to try again. Headers that never end aren't counted here, and axum has no limit for them: a
-/// proxy has to keep those away.
+/// told to try again. Headers that never end aren't counted here: `server.rs` cuts those off.
 const REQUESTS_AT_ONCE: usize = 64;
 /// How long a form waits for the dashboard to say again that its sender is an admin.
 const FORM_KEPT: SignedDuration = SignedDuration::from_mins(5);
@@ -174,6 +173,10 @@ fn pages_of(site: Arc<Site>) -> Router {
         .route("/sign-in", get(signed_in))
         .route("/sign-out", get(to("/")).post(sign_out))
         .route("/style.css", get(style))
+        .fallback(async || {
+            let text = "Dobby has no page at this address.";
+            page(StatusCode::NOT_FOUND, pages::message("Not found", text))
+        })
         .layer(from_fn_with_state(Arc::clone(&site), protect))
         .with_state(site)
 }

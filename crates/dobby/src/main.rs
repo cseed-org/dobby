@@ -10,6 +10,7 @@ mod lock;
 mod logging;
 mod restore;
 mod run;
+mod server;
 mod setup;
 mod web;
 mod wiring;
