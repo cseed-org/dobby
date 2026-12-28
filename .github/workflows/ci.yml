@@ -336,9 +336,10 @@ jobs:
           ./dobby restart
           docker compose up -d --wait --wait-timeout 60
           start='{"version":3,"model":"/data/speech/parakeet-v2"}'
-          said=$(echo "$start" | docker compose run --rm -T --entrypoint /usr/local/bin/dobby-transcribe dobby) || true
+          # The end of the recording follows at once. An input that just ends means that Dobby is gone.
+          said=$(printf '%s\n\0\0\0\0' "$start" | docker compose run --rm -T --entrypoint /usr/local/bin/dobby-transcribe dobby) || true
           echo "$said"
-          [[ "$said" == *'"ready"'* ]]
+          [[ "$said" == *'"ready"'*'"done"'* ]]
           # Most of GitHub's computers have swap on a disk, where Dobby must refuse to record.
           swaps=$(swapon --show=NAME --noheadings --raw)
           if ./dobby doctor speech > doctor.txt; then
@@ -354,6 +355,7 @@ jobs:
           cat doctor.txt
           grep -q '^ok  *speech .*each file right' doctor.txt
           grep -q '^ok  *speech .*heard a made-up sound and ended' doctor.txt
+          grep -q '^ok  *speech .*can read only its model' doctor.txt
           echo y | ./dobby setup speech
           ./dobby restart
           docker compose up -d --wait --wait-timeout 60
