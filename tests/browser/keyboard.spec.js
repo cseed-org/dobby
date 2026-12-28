@@ -6,13 +6,15 @@ const focused = (where) =>
     const one = document.activeElement;
     if (!one || one === document.body) return null;
     const { outlineStyle, outlineWidth } = getComputedStyle(one);
-    // Also counts what a box that scrolls hides.
+    // Also counts what a box that scrolls hides. Some browsers scroll there a moment later.
     const seen = await new Promise((resolve) => {
-      const observer = new IntersectionObserver(([entry]) => {
+      const done = (is) => {
         observer.disconnect();
-        resolve(entry.isIntersecting);
-      });
+        resolve(is);
+      };
+      const observer = new IntersectionObserver((entries) => entries.at(-1).isIntersecting && done(true));
       observer.observe(one);
+      setTimeout(done, 2000, false);
     });
     return {
       what: one.outerHTML.slice(0, 160),
