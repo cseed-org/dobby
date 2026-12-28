@@ -62,7 +62,8 @@ rate limits that no test asked for.
 `tests/browser` runs the real program with a made-up club, and looks at its page in Chromium, Firefox and WebKit: every page
 and form, what people see when something is wrong, light and dark, a phone's width and a desktop's, alone and in the
 dashboard's frame, by keyboard, and with the accessibility rules of [axe](https://github.com/dequelabs/axe-core). It has its
-own workflow, `browser.yml`, which runs when the page or these tests change. On Linux, with Rust and Node.js 24:
+own workflow, `browser.yml`, which runs when the page, what it runs on or these tests change. On Linux, with Rust and Node.js
+24:
 
 ```sh
 cd tests/browser
@@ -84,6 +85,12 @@ seconds. A test of `crates/dobby/src/web/tests/recorder.rs` fails when the copy 
 WebKit is Safari's engine, but not Safari: menus, the keyboard on the screen, zooming into fields and the microphone can differ
 on a Mac or an iPhone. A person has to look there. CI runs WebKit on a Mac. On Linux, Playwright's WebKit sends no cookies in a
 frame, so those tests are skipped there.
+
+**Safari and iPhones, tried once in December 2026:** Safari 27.2 on macOS 26.7, and Safari on simulated iPhones with iOS 18.5,
+26.0 and 26.5, all with their default settings. In the dashboard's frame, with its `sandbox` and on the same domain, the
+sign-in, a saved form and the next page worked in each, with cookies like Dobby's. That was a small copy of the way through
+the sign-in, not Dobby itself. Not tried: a real iPhone, private browsing, and the real dashboard. Safari's own settings can
+change this, so the check on an iPhone [before a release](#before-a-release) stays.
 
 ## Privacy promises
 
