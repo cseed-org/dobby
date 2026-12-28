@@ -233,7 +233,8 @@ Until the second approval, any officer can reject it on its card, and Dobby tell
 
 The officer dashboard says whose an address is. Only the address counts that an active officer signs in to the dashboard with,
 not a second one or one for the calendar. While the dashboard doesn't answer, or is too old to have this check, every address
-counts as someone else's. The same goes for a folder that belongs to someone else or to a shared drive if the club's own
+counts as someone else's. It also does if whoever asks has no active account there with their Discord linked, and in a folder that
+more than 15 people can open, besides the club's own account. The same goes for a folder that belongs to someone else or to a shared drive if the club's own
 account is listed there: Dobby can't tell that this address is the club's.
 
 In Composio, connect each service for the user ID `dobby`: Dobby uses no other. Keep the connections private, which is

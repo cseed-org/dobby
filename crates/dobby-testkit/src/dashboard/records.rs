@@ -44,7 +44,8 @@ pub fn blank(kind: &str) -> Value {
         "meeting" => json!({"calendarKey": "internal", "title": "", "startsAt": null,
             "endsAt": null, "allDay": false, "tentativeFrom": null, "tentativeTo": null,
             "location": "", "kind": "meeting", "done": false, "sourceKind": "manual",
-            "sourceId": null, "sendInvites": false, "editable": true}),
+            "sourceId": null, "sendInvites": false, "editable": true,
+            "guests": {"officers": [], "teams": [], "everyone": false, "emails": 0}}),
         "purchase_request" => json!({"number": "", "type": "", "title": "", "vendor": "",
             "status": "draft", "totalCents": 0, "eventId": null, "neededBy": null,
             "submittedAt": null, "decidedAt": null, "comment": null, "attachments": 0}),
@@ -165,15 +166,42 @@ impl World {
             "program" => {
                 fields.as_object_mut().unwrap().remove("updatedAt");
             }
-            // The dashboard leaves out who is invited and the description.
+            // The dashboard leaves out the description.
             "meeting" => {
                 let shown = fields.as_object_mut().unwrap();
-                shown.remove("invitees");
                 shown.remove("description");
+                let invitees = shown.remove("invitees").unwrap_or_default();
+                shown.insert("guests".into(), self.guests(&invitees));
             }
             _ => {}
         }
         fields
+    }
+
+    /// The name of a team that an officer is in.
+    pub fn team(&self, id: &Value) -> Option<Value> {
+        let teams = self.all("officer").filter_map(|officer| officer.fields["teams"].as_array());
+        teams.flatten().find(|team| team["id"] == *id).map(|team| team["name"].clone())
+    }
+
+    /// Names officers and teams, and only counts the guests invited by email.
+    fn guests(&self, invitees: &Value) -> Value {
+        let (mut officers, mut teams, mut everyone, mut emails) = (vec![], vec![], false, 0);
+        for invitee in invitees.as_array().into_iter().flatten() {
+            let id = &invitee["ref"];
+            match invitee["kind"].as_str() {
+                Some("user") => {
+                    let officer = self.record(id.as_str().unwrap_or_default());
+                    let officer = officer.filter(|officer| officer.fields["active"] == true);
+                    let name = officer.map_or("Former officer", |officer| officer.text("name"));
+                    officers.push(json!({"id": id, "name": name}));
+                }
+                Some("subteam") => teams.push(json!({"id": id, "name": self.team(id)})),
+                Some("all") => everyone = true,
+                _ => emails += 1,
+            }
+        }
+        json!({"officers": officers, "teams": teams, "everyone": everyone, "emails": emails})
     }
 
     /// Adds what the event's requests say to what the test gave it.

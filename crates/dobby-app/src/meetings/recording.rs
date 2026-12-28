@@ -1,10 +1,12 @@
 //! The course of a recording: who may start it, its sound in numbered pieces, and its end.
 //!
 //! - The sound goes from the request straight to the speech to text and is never stored. What was said
-//!   is in the database until the notes are made, at most [`TEXT_KEPT`].
+//!   is in the database until the notes are made, at most [`NOTES_WAIT`].
 //! - Pieces count once and in order. The browser keeps each one until Dobby has confirmed it.
 //! - The club has one recording at a time: a small computer can't turn two into text.
 
+pub use super::filing::FileNotes;
+use super::{filing, work::say_state};
 use crate::{
     App, Feature,
     jobs::{JobHandler, JobSpec, Runner, When},
@@ -14,11 +16,11 @@ use dobby_core::{
     Error, ErrorKind, Result,
     ids::{RecordingId, UserId},
     ports::{
-        meeting_notes::{NotedMeeting, NotesProgress},
+        dashboard::{MeetingNote, NoteAnswer, NoteDraft, NoteKind, Recording as Stage},
         transcriber::TranscriptionSession,
     },
     schedule::{MissedRun, Schedule},
-    transcription::{Passage, SAMPLE_RATE, Segment},
+    transcription::{self, Passage, SAMPLE_RATE, Segment},
 };
 use dobby_store::{
     ClaimedJob,
@@ -39,7 +41,11 @@ const LONGEST_MS: u64 = 3 * 3600 * 1000;
 /// How long a browser may be away before the recording ends by itself. Longer than the half hour of sound that
 /// `recorder.js` keeps without a connection: all of that still counts when the browser is back.
 pub const LONGEST_AWAY: SignedDuration = SignedDuration::from_mins(35);
-pub const TEXT_KEPT: SignedDuration = SignedDuration::from_hours(24);
+/// How long after its end a recording waits for its notes. Then its text is deleted, whatever keeps them. A job
+/// does that every 5 minutes, so that nothing is ever older than a day.
+pub const NOTES_WAIT: SignedDuration = SignedDuration::from_mins(24 * 60 - 10);
+/// Then the dashboard has been told, or never will be.
+const LONGEST_KNOWN: SignedDuration = SignedDuration::from_hours(73);
 /// 10 seconds: twice what the recorder sends.
 pub const LONGEST_PIECE: usize = 10 * SAMPLE_RATE as usize;
 
@@ -54,6 +60,13 @@ pub(super) const LONGEST_START: Duration = Duration::from_secs(80);
 /// The speech to text starts again by itself when it breaks off, and has its own, shorter limits for that. This
 /// one is only for when they fail too.
 pub(super) const LONGEST_HEARING: Duration = Duration::from_secs(70);
+/// More sound than this without text waits for the speech to text: at most 30 seconds are speech that goes on, and
+/// 5 a piece that just came.
+const SURELY_WAITS_MS: u64 = 35_000;
+/// If sound waits this long without any new text, the speech to text hangs. At worst it writes for 30 seconds.
+const LONGEST_STILL: SignedDuration = SignedDuration::from_secs(35);
+/// Between two pieces, while the page has a connection.
+const LONGEST_BETWEEN: SignedDuration = SignedDuration::from_secs(5);
 /// The rest can be all of three hours.
 const LONGEST_FINISH: Duration = Duration::from_mins(30);
 /// After that many failures, the speech to text goes on without a piece.
@@ -91,8 +104,21 @@ struct Live {
     text: Vec<Segment>,
     gaps: Vec<RecordingGap>,
     failures: u8,
-    /// Since the last failure, no sound has become text.
-    is_deaf: bool,
+    hearing: Hearing,
+    /// How far the session was when it was last asked, counted in its own sound.
+    session_done_ms: u64,
+    /// How long sound has waited for the speech to text without any new text. `None` when none waits.
+    still: Option<SignedDuration>,
+    asked_at: Timestamp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hearing {
+    Fine,
+    /// Much sound waits, for example after a lost connection, and becomes text.
+    CatchingUp,
+    /// Sound was lost or no text comes, and none has come since.
+    Deaf,
 }
 
 /// What became of a piece.
@@ -116,8 +142,10 @@ pub struct Piece {
 pub enum Answer {
     /// All pieces before this one have arrived.
     Next(u32),
-    /// The same, but the speech to text fails: sound is lost until it works again.
+    /// The same, but the speech to text fails or hangs: sound can be lost until it works again.
     NotHeard(u32),
+    /// The same, and the text is behind. It takes longer, and nothing is lost by that.
+    CatchingUp(u32),
     /// Nothing more is taken.
     Ended,
     /// The dashboard doesn't wait for its notes any more: nothing of it is kept.
@@ -145,8 +173,7 @@ impl App {
     }
 
     async fn begin(&self, new: NewRecording) -> Result<Option<Begun>> {
-        let noted = self.services.meeting_notes.meeting(new.officer, &new.meeting).await?;
-        if noted.as_ref().and_then(NotedMeeting::to_record).is_none() {
+        if self.to_record(new.officer, &new.meeting).await?.is_none() {
             return Ok(None);
         }
         // One that nobody looked after any more must not be in the way.
@@ -178,7 +205,7 @@ impl App {
             return Ok(Some(begun));
         }
         let recording = recordings.ready(recording.id, self.now()).await?;
-        self.tell_progress(&recording, NotesProgress::Recording).await;
+        self.tell_progress(&recording, Stage::Recording).await;
         Ok(Some(Begun::New(recording)))
     }
 
@@ -195,11 +222,23 @@ impl App {
     ) -> Result<&'a mut Live> {
         if live.as_ref().is_none_or(|live| live.id != recording.id) {
             let done_ms = self.services.store.recordings().heard_until(recording.id).await?;
-            let mut new = Live::new(recording, done_ms);
+            let mut new = Live::new(recording, done_ms, self.now());
             new.lose_until(recording.heard_ms);
             *live = Some(new);
         }
         live.as_mut().ok_or_else(|| Error::internal("taking up a recording"))
+    }
+
+    /// The meeting with its draft, if it is this officer's and waits to be recorded in person.
+    pub async fn to_record(&self, officer: UserId, meeting: &str) -> Result<Option<MeetingNote>> {
+        let waits = |note: &MeetingNote| {
+            let is_in_person = |draft: &NoteDraft| draft.kind == NoteKind::InPerson;
+            note.recording != Some(Stage::Done) && note.draft.as_ref().is_some_and(is_in_person)
+        };
+        Ok(match self.services.dashboard.meeting_note(officer, meeting).await? {
+            NoteAnswer::Now(note) => Some(*note).filter(waits),
+            NoteAnswer::Over(_) => None,
+        })
     }
 
     pub async fn recording_of(&self, token: RecordingToken) -> Result<Option<Recording>> {
@@ -281,7 +320,15 @@ impl App {
             return Ok(Answer::Ended);
         }
         self.services.store.recordings().seen(recording.id, self.now()).await?;
-        Ok(Answer::Next(recording.next_piece))
+        // A piece on its way brings news itself.
+        let Ok(mut live) = self.recorder.live.try_lock() else {
+            return Ok(Answer::Next(recording.next_piece));
+        };
+        let mut live = live.as_mut().filter(|live| live.id == recording.id);
+        if let Some(live) = &mut live {
+            live.look(self.now()).await;
+        }
+        Ok(next(live.as_deref(), recording.next_piece))
     }
 
     /// Ends the officer's recording once all their pieces are here, or without them.
@@ -294,7 +341,11 @@ impl App {
         }
         let latest = elapsed_ms(&recording, self.now()) + CLOCKS_APART_MS;
         let why = if stop.pieces.is_some() { stop.why } else { GapReason::Lost };
-        let end = RecordingEnd { at_ms: stop.at_ms.min(latest).min(LONGEST_MS), why };
+        let at_ms = stop.at_ms.min(latest).min(LONGEST_MS);
+        // Not when Dobby hears of it: the page may have tried for hours to say so.
+        let length = i64::try_from(at_ms.max(recording.heard_ms)).unwrap_or(i64::MAX);
+        let ended_at = recording.started_at + SignedDuration::from_millis(length).min(LONGEST);
+        let end = RecordingEnd { ended_at: ended_at.min(self.now()), at_ms, why };
         self.end_recording(recording.id, Some(recording.officer), end).await?;
         Ok(Answer::Ended)
     }
@@ -332,10 +383,13 @@ impl App {
         })
     }
 
-    /// Nobody said where it ended, so everything after the last piece is missing.
+    /// Nobody said where it ended, so it ended when the browser was last there, however late Dobby notices. The
+    /// meeting may have gone on, so everything after the last piece is missing.
     async fn end_by_itself(&self, recording: &Recording) -> Result<()> {
+        let ended_at = recording.seen_at.min(recording.started_at + LONGEST);
         let at_ms = elapsed_ms(recording, self.now()).min(LONGEST_MS);
-        self.end_recording(recording.id, None, RecordingEnd { at_ms, why: GapReason::Away }).await
+        let end = RecordingEnd { ended_at, at_ms, why: GapReason::Away };
+        self.end_recording(recording.id, None, end).await
     }
 
     /// Asks the dashboard, at most once a minute. Only a clear no ends a recording: a meeting must not be
@@ -352,9 +406,9 @@ impl App {
                 _ => *asked = Some((recording.id, now)),
             }
         }
-        match self.services.meeting_notes.meeting(recording.officer, &recording.meeting).await {
-            Ok(noted) if noted.as_ref().and_then(NotedMeeting::to_record).is_some() => Wanted::Yes,
-            Ok(_) => Wanted::Gone,
+        match self.to_record(recording.officer, &recording.meeting).await {
+            Ok(Some(_)) => Wanted::Yes,
+            Ok(None) => Wanted::Gone,
             Err(error) if error.kind() == ErrorKind::NotAllowed => Wanted::NoMore,
             Err(error) => {
                 tracing::warn!(%error, "the dashboard could not confirm a recording");
@@ -364,18 +418,9 @@ impl App {
     }
 
     /// The tab shows it. The recording doesn't depend on that.
-    async fn tell_progress(&self, recording: &Recording, progress: NotesProgress) {
-        let what = match progress {
-            NotesProgress::Recording => "recording",
-            NotesProgress::Processing => "processing",
-            NotesProgress::Failed(_) => "failed",
-        };
-        // With the time, because a restored database gives numbers again.
-        let started = recording.started_at.as_millisecond();
-        let key = format!("recording-{}-{started}-{what}", recording.id);
-        let (officer, meeting) = (recording.officer, &recording.meeting);
-        let told = self.services.meeting_notes.set_progress(officer, meeting, progress, &key);
-        if let Err(error) = told.await {
+    async fn tell_progress(&self, recording: &Recording, stage: Stage) {
+        let said = say_state(self, recording.officer, &recording.meeting, stage, None).await;
+        if let Err(error) = said {
             tracing::warn!(%error, "the dashboard could not be told how far a recording is");
         }
     }
@@ -424,7 +469,7 @@ impl App {
         let Some(recording) = recordings.open().await?.filter(|open| open.id == id) else {
             return Ok(());
         };
-        self.tell_progress(&recording, NotesProgress::Processing).await;
+        self.tell_progress(&recording, Stage::Processing).await;
         self.take_up(&mut live, &recording).await?;
         let Some(mut live) = live.take() else { return Ok(()) };
         if let Some(session) = live.session.take() {
@@ -436,9 +481,10 @@ impl App {
                 }
             }
         }
-        if recordings.finish(id, live.text, live.gaps).await? == RecordingState::Failed {
-            let reason = "The sound of this meeting could not be turned into text.";
-            self.tell_progress(&recording, NotesProgress::Failed(reason)).await;
+        recordings.finish(id, live.text, live.gaps).await?;
+        // Without it, the hourly job finds it.
+        if let Err(error) = filing::plan(self, self.now()).await {
+            tracing::warn!(%error, "a recording's notes have to wait for an hour");
         }
         Ok(())
     }
@@ -460,7 +506,7 @@ impl App {
 }
 
 impl Live {
-    fn new(recording: &Recording, done_ms: u64) -> Self {
+    fn new(recording: &Recording, done_ms: u64, now: Timestamp) -> Self {
         Self {
             id: recording.id,
             session: None,
@@ -471,7 +517,10 @@ impl Live {
             text: Vec::new(),
             gaps: Vec::new(),
             failures: 0,
-            is_deaf: false,
+            hearing: Hearing::Fine,
+            session_done_ms: 0,
+            still: None,
+            asked_at: now,
         }
     }
 
@@ -494,18 +543,19 @@ impl Live {
     async fn start(&mut self, app: &App) -> Result<()> {
         self.session = Some(within(LONGEST_START, app.services.transcriber.start()).await?);
         (self.places, self.samples) = (Vec::new(), 0);
+        (self.session_done_ms, self.still) = (0, None);
         Ok(())
     }
 
     async fn push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Pushed {
         match self.try_push(app, at_ms, samples).await {
-            Ok(text) => {
-                self.hear(text);
-                (self.failures, self.is_deaf) = (0, false);
+            Ok(news) => {
+                self.failures = 0;
+                self.learn(news, app.now());
             }
             Err(error) => {
                 tracing::warn!(%error, "a piece of a recording could not become text");
-                self.is_deaf = true;
+                self.hearing = Hearing::Deaf;
                 if let Some(mut session) = self.session.take() {
                     // What it had finished before, and what it knows to be lost.
                     if let Ok(last) = within(LONGEST_HEARING, session.heard()).await {
@@ -528,7 +578,12 @@ impl Live {
         Pushed::Taken
     }
 
-    async fn try_push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Result<Vec<Passage>> {
+    async fn try_push(
+        &mut self,
+        app: &App,
+        at_ms: u64,
+        samples: &[i16],
+    ) -> Result<transcription::Progress> {
         if self.session.is_none() {
             self.start(app).await?;
         }
@@ -541,7 +596,39 @@ impl Live {
             self.places.push((self.samples, at_ms));
         }
         self.samples += samples.len() as u64;
-        Ok(within(LONGEST_HEARING, session.heard()).await?.passages)
+        within(LONGEST_HEARING, session.heard()).await
+    }
+
+    /// What is new while no sound comes. If the session has ended, the next piece finds out.
+    async fn look(&mut self, now: Timestamp) {
+        let Some(session) = self.session.as_mut() else { return };
+        if let Ok(news) = within(LONGEST_HEARING, session.heard()).await {
+            self.learn(news, now);
+        }
+    }
+
+    fn learn(&mut self, news: transcription::Progress, now: Timestamp) {
+        // Without a connection nobody asked, and there was nothing to do.
+        let passed = now.duration_since(self.asked_at).min(LONGEST_BETWEEN);
+        self.asked_at = now;
+        let has_moved = news.done_ms > self.session_done_ms;
+        self.session_done_ms = news.done_ms;
+        let waits = news.heard_ms.saturating_sub(news.done_ms) > SURELY_WAITS_MS;
+        self.still = waits.then(|| match self.still {
+            Some(still) if !has_moved => still + passed,
+            _ => SignedDuration::ZERO,
+        });
+        let hangs = news.is_behind() && self.still.is_some_and(|still| still >= LONGEST_STILL);
+        let is_lost = |passage: &Passage| matches!(passage, Passage::Gap { .. });
+        let is_still_deaf = self.hearing == Hearing::Deaf && !has_moved;
+        self.hearing = if hangs || is_still_deaf || news.passages.iter().any(is_lost) {
+            Hearing::Deaf
+        } else if news.is_behind() {
+            Hearing::CatchingUp
+        } else {
+            Hearing::Fine
+        };
+        self.hear(news.passages);
     }
 
     /// Where a sample of the session is in the recording.
@@ -578,10 +665,10 @@ impl Live {
 }
 
 fn next(live: Option<&Live>, piece: u32) -> Answer {
-    if live.is_some_and(|live| live.is_deaf) {
-        Answer::NotHeard(piece)
-    } else {
-        Answer::Next(piece)
+    match live.map(|live| live.hearing) {
+        Some(Hearing::Deaf) => Answer::NotHeard(piece),
+        Some(Hearing::CatchingUp) => Answer::CatchingUp(piece),
+        Some(Hearing::Fine) | None => Answer::Next(piece),
     }
 }
 
@@ -619,15 +706,31 @@ impl Feature for Recordings {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        vec![JobSpec {
-            name: "recordings_tidy",
-            when: When::Every(Schedule::Minutes { minutes: 5 }),
-            missed: MissedRun::RunOnce,
-            max_attempts: 3,
-            runner: Runner::Everyday,
-            handler: Box::new(Tidy),
-        }]
+        jobs(&FileNotes::default())
     }
+}
+
+/// The jobs of [`Recordings`], with what makes the notes.
+pub fn jobs(filer: &FileNotes) -> Vec<JobSpec> {
+    let every = |minutes| When::Every(Schedule::Minutes { minutes });
+    let tidy = JobSpec {
+        name: "recordings_tidy",
+        when: every(5),
+        missed: MissedRun::RunOnce,
+        max_attempts: 3,
+        runner: Runner::Everyday,
+        handler: Box::new(Tidy),
+    };
+    let file = |name, when| JobSpec {
+        name,
+        when,
+        missed: MissedRun::RunOnce,
+        // What failed is tried again by the next run.
+        max_attempts: 1,
+        runner: Runner::Model,
+        handler: Box::new(filer.clone()),
+    };
+    vec![tidy, file(filing::JOB, When::OnDemand), file(filing::HOURLY, every(60))]
 }
 
 struct Tidy;
@@ -635,12 +738,12 @@ struct Tidy;
 #[async_trait]
 impl JobHandler for Tidy {
     async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
-        // It runs every 5 minutes, and nothing may be older.
-        let before = app.now() - TEXT_KEPT + SignedDuration::from_mins(10);
-        let deleted = app.services.store.recordings().forget_before(before).await?;
-        if deleted > 0 {
-            tracing::info!(deleted, "deleted what was said in old recordings");
+        let recordings = app.services.store.recordings();
+        if recordings.give_up_before(app.now() - NOTES_WAIT).await? > 0 {
+            tracing::warn!("deleted what was said in old recordings without notes");
+            filing::plan(app, app.now()).await?;
         }
+        recordings.forget_before(app.now() - LONGEST_KNOWN).await?;
         // After that, because this can wait for others.
         app.end_overdue_recording().await
     }

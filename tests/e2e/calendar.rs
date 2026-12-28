@@ -62,14 +62,19 @@ fn a_meeting_is_made_changed_and_deleted_as_its_card_says() {
 
     let change = json!({"meeting": "narwhal night", "day": null, "title": null,
         "start": "2027-01-12T19:00", "end": null, "location": null, "description": null,
-        "email_guests": null});
+        "add_guests": ["robin"], "remove_guests": null, "email_guests": true});
     let changed = "Dobby has changed the meeting!";
-    ask_and_approve(&mut club, place, ("change_meeting", &change), || {}, changed);
+    let card = ask_and_approve(&mut club, place, ("change_meeting", &change), || {}, changed);
+    assert!(card.contains("New guests: Robin\nEmails: This emails the one guest."), "{card}");
     assert_eq!(start(), "2027-01-13T03:00:00Z");
+    let saved = dashboard.record(&meeting).unwrap();
+    assert_eq!(saved["invitees"][0]["kind"], "user");
+    assert_eq!(saved["sendInvites"], true);
 
     // Someone moves it on the dashboard while the card waits. Their change stays.
     let mut again = change.clone();
     again["start"] = "2027-01-12T20:00".into();
+    (again["add_guests"], again["email_guests"]) = (Value::Null, Value::Null);
     let theirs = json!({"location": "Room 202"});
     let someone = || dashboard.edit(&meeting, &theirs);
     let left = "Someone changed that meeting since you asked";

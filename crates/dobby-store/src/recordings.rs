@@ -30,18 +30,24 @@ pub enum RecordingState {
     Recording,
     /// No more sound comes, and the rest of it becomes text.
     Writing,
-    /// All of it is text.
+    /// All of it is text, which waits for its notes.
     Heard,
-    /// Nothing could be made of it.
+    /// The dashboard has its notes. Nothing of what was said is left.
+    Noted,
+    /// Nothing could be heard.
     Failed,
+    /// The notes could not be made in time. Nothing of what was said is left.
+    GivenUp,
 }
 
 impl RecordingState {
-    const ALL: [(Self, &str); 4] = [
+    const ALL: [(Self, &str); 6] = [
         (Self::Recording, "recording"),
         (Self::Writing, "writing"),
         (Self::Heard, "heard"),
+        (Self::Noted, "noted"),
         (Self::Failed, "failed"),
+        (Self::GivenUp, "given_up"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -70,7 +76,7 @@ pub enum Begun {
     New(Recording),
     /// The same officer goes on with the same meeting. The earlier cookie is worth nothing now.
     Again(Recording),
-    /// Another one is under way.
+    /// Another one is under way, or this meeting has one that still waits for its notes.
     Busy(Recording),
 }
 
@@ -105,10 +111,12 @@ pub struct RecordingGap {
     pub why: GapReason,
 }
 
-/// Where a recording ended, and why there is no sound between the last piece and there.
+/// When a recording ended, and why there is no sound between the last piece and `at_ms`.
 #[derive(Clone, Copy, Debug)]
 pub struct RecordingEnd {
-    /// In milliseconds from the start.
+    /// The day in which its text may wait for the notes counts from here.
+    pub ended_at: Timestamp,
+    /// Up to where sound is missing, in milliseconds from the start.
     pub at_ms: u64,
     pub why: GapReason,
 }
@@ -135,6 +143,17 @@ impl Recordings<'_> {
             .write("starting a recording", move |db| {
                 let open = "state IN ('recording', 'writing')";
                 let Some(open) = find(db, open, [])? else {
+                    // Its notes would replace those of the first one.
+                    let waits = "state = 'heard' AND meeting = ?1";
+                    if let Some(waits) = find(db, waits, [&new.meeting])? {
+                        return Ok(Begun::Busy(waits));
+                    }
+                    // The dashboard must not hear of an earlier failure while this one goes on.
+                    db.execute(
+                        "UPDATE recordings SET is_settled = 1
+                         WHERE meeting = ?1 AND state IN ('failed', 'given_up')",
+                        [&new.meeting],
+                    )?;
                     let officer = to_db(new.officer.get());
                     db.execute(
                         "INSERT INTO recordings (meeting, officer_id, token_hash, form_key, state,
@@ -229,7 +248,7 @@ impl Recordings<'_> {
                 let ended = db.execute(
                     "UPDATE recordings SET state = 'writing', ended_at = ?2
                      WHERE id = ?1 AND state = 'recording'",
-                    params![id.get(), to_ms(now)],
+                    params![id.get(), to_ms(end.ended_at)],
                 )?;
                 if ended > 0 {
                     let ended = get(db, id.get())?;
@@ -346,25 +365,122 @@ impl Recordings<'_> {
         Ok(joined)
     }
 
-    /// Deletes ended ones with everything that was said, if they ended before this. Returns how many.
-    pub async fn forget_before(self, before: Timestamp) -> Result<usize> {
-        let ended = "ended_at <= ?1 AND state IN ('heard', 'failed')";
-        let old = self.0.read("looking for old recordings", move |db| {
-            db.query_row(
-                &format!("SELECT count(*) FROM recordings WHERE {ended}"),
-                [to_ms(before)],
-                |row| row.get::<_, i64>(0),
-            )
-        });
-        if old.await? == 0 {
-            return Ok(0);
-        }
+    /// Ended ones for which something is left to do: notes to make, or a failure to tell.
+    pub async fn unsettled(self) -> Result<Vec<Recording>> {
         self.0
-            .purge("deleting old recordings", Reindex::Soon, move |db| {
-                db.execute(&format!("DELETE FROM recordings WHERE {ended}"), [to_ms(before)])
+            .read("looking for recordings without notes", move |db| {
+                db.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM recordings WHERE state = 'heard'
+                     OR (state IN ('failed', 'given_up') AND is_settled = 0) ORDER BY id"
+                ))?
+                .query_map([], read)?
+                .collect()
             })
             .await
     }
+
+    /// The dashboard has the notes, so what was said is deleted.
+    pub async fn noted(self, id: RecordingId) -> Result<()> {
+        self.0
+            .purge("deleting what was said in a recording", Reindex::Soon, move |db| {
+                silence(db, "id = ?1", id.get(), "noted")
+            })
+            .await
+            .map(drop)
+    }
+
+    /// There will be no notes, so what was said is deleted.
+    pub async fn give_up(self, id: RecordingId) -> Result<()> {
+        self.0
+            .purge("giving up on a recording", Reindex::Soon, move |db| {
+                silence(db, "id = ?1", id.get(), "given_up")
+            })
+            .await
+            .map(drop)
+    }
+
+    /// Gives up on those that ended before this, whatever keeps their notes. Returns how many.
+    pub async fn give_up_before(self, before: Timestamp) -> Result<usize> {
+        let old = self.0.read("looking for old recordings", move |db| {
+            db.prepare_cached("SELECT 1 FROM recordings WHERE state = 'heard' AND ended_at <= ?1")?
+                .exists([to_ms(before)])
+        });
+        if !old.await? {
+            return Ok(0);
+        }
+        self.0
+            .purge("giving up on old recordings", Reindex::Soon, move |db| {
+                silence(db, "ended_at <= ?1", to_ms(before), "given_up")
+            })
+            .await
+    }
+
+    /// True only the first time, so that the officer hears once that the dashboard is away.
+    pub async fn hears_of_wait(self, id: RecordingId) -> Result<bool> {
+        self.0
+            .write("noting that an officer knows of a wait", move |db| {
+                let heard = db.execute(
+                    "UPDATE recordings SET has_heard_of_wait = 1 WHERE id = ?1 AND has_heard_of_wait = 0",
+                    [id.get()],
+                )?;
+                Ok(heard > 0)
+            })
+            .await
+    }
+
+    /// True only the first time, so that the officer hears once that there are no notes.
+    pub async fn hears_of_failure(self, id: RecordingId) -> Result<bool> {
+        self.0
+            .write("noting that an officer knows of a failure", move |db| {
+                let heard = db.execute(
+                    "UPDATE recordings SET has_heard_of_failure = 1
+                     WHERE id = ?1 AND has_heard_of_failure = 0",
+                    [id.get()],
+                )?;
+                Ok(heard > 0)
+            })
+            .await
+    }
+
+    /// The officer and the dashboard know that there are no notes.
+    pub async fn settle(self, id: RecordingId) -> Result<()> {
+        self.0
+            .write("noting that a failure is known", move |db| {
+                db.execute("UPDATE recordings SET is_settled = 1 WHERE id = ?1", [id.get()])
+                    .map(drop)
+            })
+            .await
+    }
+
+    /// Forgets that there were any, if they ended before this and hold no text any more.
+    pub async fn forget_before(self, before: Timestamp) -> Result<()> {
+        self.0
+            .write("forgetting old recordings", move |db| {
+                db.execute(
+                    "DELETE FROM recordings
+                     WHERE ended_at <= ?1 AND state IN ('noted', 'failed', 'given_up')",
+                    [to_ms(before)],
+                )
+                .map(drop)
+            })
+            .await
+    }
+}
+
+/// Deletes what was said in those that wait for their notes, and gives them another state. The gaps stay: the
+/// page shows them, and they hold nothing that was said.
+fn silence(db: &Connection, which: &str, value: i64, state: &str) -> rusqlite::Result<usize> {
+    db.execute(
+        &format!(
+            "DELETE FROM recording_text WHERE recording_id IN
+                 (SELECT id FROM recordings WHERE state = 'heard' AND {which})"
+        ),
+        [value],
+    )?;
+    db.execute(
+        &format!("UPDATE recordings SET state = ?2 WHERE state = 'heard' AND {which}"),
+        params![value, state],
+    )
 }
 
 fn add(

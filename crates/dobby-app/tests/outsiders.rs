@@ -32,9 +32,12 @@ async fn world(answers: impl IntoIterator<Item = Value>) -> TestApp {
     test.dashboard.edit(|state| {
         let mut left = FakeDashboard::officer("u2", UserId::new(5));
         left.active = false;
-        state.officers = vec![FakeDashboard::officer("u1", UserId::new(4)), left];
+        let ada = FakeDashboard::officer("u1", UserId::new(4));
+        // The dashboard answers only for an active officer.
+        state.officers = vec![ada, left, FakeDashboard::officer("u3", TestApp::OFFICER)];
         state.addresses =
             [(ADA, "u1"), (LEFT, "u2")].map(|(it, id)| (it.to_owned(), id.to_owned())).into();
+        state.addresses.extend((0..99).map(|n| (format!("ada{n}@example.org"), "u1".to_owned())));
     });
     test.connectors.edit(|state| {
         state.statuses.insert(Service::GoogleDrive, ConnectionStatus::Connected);
@@ -173,10 +176,14 @@ fn folders() -> Vec<(Value, ApprovalRule)> {
     let domain = json!({"type": "domain", "role": "reader", "domain": "example.org"});
     let mut cut = opened_by(&[person(ADA)]);
     cut["nextPageToken"] = json!("two");
-    let people = |count| opened_by(&vec![person(ADA); count]);
+    let people = |count| {
+        let all: Vec<_> = (0..count).map(|n| person(&format!("ada{n}@example.org"))).collect();
+        opened_by(&all)
+    };
     vec![
-        // With the club: 99 people, and a page that is full.
-        (people(98), ONE),
+        // As many as Dobby asks about, one more, and with the club a page that is full.
+        (people(15), ONE),
+        (people(16), TWO),
         (people(99), TWO),
         (opened_by(&[]), ONE),
         (opened_by(&[person(ADA)]), ONE),

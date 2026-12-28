@@ -9,10 +9,11 @@ use dobby_core::{
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
-        Approved, BotAnswer, BotStatus, Changes, Dashboard, Design, Event, EventChange, EventQuery,
-        Filing, Meeting, MeetingChange, MeetingNote, MeetingResult, Moment, NewDesign, NewMeeting,
-        NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteState, Officer, Program, Project,
-        ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision, Told,
+        Approved, BotAnswer, BotStatus, CalendarEmail, Changes, Dashboard, Design, Event,
+        EventChange, EventQuery, Filing, Meeting, MeetingChange, MeetingNote, MeetingResult,
+        Moment, NewDesign, NewMeeting, NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteState,
+        Officer, Program, Project, ProjectChange, Purchase, Reader, Receipt, RequestOptions,
+        Revision, Told,
     },
 };
 use jiff::civil::Date;
@@ -34,6 +35,10 @@ const WRITE_TRIES: u32 = 3;
 const PAGE: &str = "100";
 /// Where the dashboard has meeting notes.
 const NOTES: &str = "meeting-notes";
+/// What every dashboard answers for a route it doesn't have. Other words mean a missing record.
+const NO_ROUTE: &str = "Endpoint not found";
+/// How many addresses the dashboard takes in one request.
+const CHECKED_AT_ONCE: usize = 10;
 /// A thousand events are more than any question needs.
 const MAX_PAGES: usize = 10;
 /// No try of a write begins later than this after the first one: an approved action has two minutes.
@@ -312,6 +317,8 @@ struct Refusal {
 struct RefusalCode {
     code: String,
     #[serde(default)]
+    message: String,
+    #[serde(default)]
     details: Option<RefusalDetails>,
 }
 
@@ -322,13 +329,15 @@ struct RefusalDetails {
     reason: Option<Value>,
 }
 
-/// What came of a call about meeting notes. The dashboard's own answers name a code; without one, a 404
-/// means that it has no such page.
+/// What came of a call about meeting notes. A 404 can mean that these notes are gone, or that the
+/// dashboard is older than meeting notes. Then Dobby must keep what it has.
 fn read_note(call: &Call<'_>, reply: &Reply) -> Result<NoteAnswer> {
     let refusal = serde_json::from_slice::<Refusal>(&reply.body).ok().map(|refusal| refusal.error);
     match (reply.status, refusal) {
-        (StatusCode::NOT_FOUND, Some(_)) => return Ok(NoteAnswer::Over(NoteEnd::Gone)),
-        (StatusCode::NOT_FOUND, None) => {
+        (StatusCode::NOT_FOUND, Some(refusal)) if refusal.message != NO_ROUTE => {
+            return Ok(NoteAnswer::Over(NoteEnd::Gone));
+        }
+        (StatusCode::NOT_FOUND, _) => {
             return Err(Error::not_built(call.context)
                 .code(404)
                 .told("The dashboard has no meeting notes yet. Ask an admin to update it."));
@@ -498,19 +507,27 @@ impl Dashboard for Client {
         Ok(self.get::<OfficersAnswer>(call).await?.officers)
     }
 
-    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>> {
+    async fn are_active_officers(
+        &self,
+        officer: UserId,
+        addresses: &[Sensitive],
+    ) -> Result<Vec<bool>> {
         let context = "asking whose addresses these are";
-        let mut call = Call::read(context, &["officers", "check"], Reader::Dobby);
-        // Changes nothing. In the body, because an address in a URL ends up in logs.
-        call.method = Method::POST;
-        let addresses: Vec<&str> = addresses.iter().map(Sensitive::expose).collect();
-        call.body = Body::Json(json!({"emails": addresses}));
-        let active = self.get::<ActiveAnswer>(call).await?.active;
-        if active.len() == addresses.len() {
-            Ok(active)
-        } else {
-            Err(Error::new(ErrorKind::Unavailable, context))
+        let mut all = Vec::with_capacity(addresses.len());
+        for some in addresses.chunks(CHECKED_AT_ONCE) {
+            let path = ["officers", "check"];
+            let mut call = Call::read(context, &path, Reader::Officer(officer));
+            // Changes nothing. In the body, because an address in a URL ends up in logs.
+            call.method = Method::POST;
+            let some: Vec<&str> = some.iter().map(Sensitive::expose).collect();
+            call.body = Body::Json(json!({"emails": some}));
+            let active = self.get::<ActiveAnswer>(call).await?.active;
+            if active.len() != some.len() {
+                return Err(Error::new(ErrorKind::Unavailable, context));
+            }
+            all.extend(active);
         }
+        Ok(all)
     }
 
     async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>> {
@@ -653,6 +670,21 @@ impl Dashboard for Client {
         let mut call = Call::write("deleting a meeting", Method::DELETE, &path, by, Body::None);
         call.query = vec![("expectedUpdatedAt", seen.as_str().to_owned())];
         self.write::<Done>(call).await.map(drop)
+    }
+
+    async fn calendar_email(&self, officer: UserId) -> Result<CalendarEmail> {
+        let reader = Reader::Officer(officer);
+        self.get(Call::read("reading a calendar address", &["calendar-email"], reader)).await
+    }
+
+    async fn set_calendar_email(
+        &self,
+        by: Approved<'_>,
+        address: Option<&Sensitive>,
+    ) -> Result<CalendarEmail> {
+        let context = "changing a calendar address";
+        let body = Body::Json(json!({"calendarEmail": address.map(Sensitive::expose)}));
+        self.write(Call::write(context, Method::PUT, &["calendar-email"], by, body)).await
     }
 
     async fn request_options(&self, officer: UserId) -> Result<RequestOptions> {

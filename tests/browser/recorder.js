@@ -88,6 +88,10 @@ export class Recorder {
   cutOff = 0;
   /** The speech to text fails. */
   isDeaf = false;
+  /** Much sound waits at Dobby, and becomes text. */
+  isBehind = false;
+  /** How long Dobby needs to notice that it is deaf, in milliseconds. */
+  deafTakes = 0;
   /** Dobby takes nothing more. */
   hasEnded = false;
   /** How many times the page sent a piece, also if Dobby didn't take it. */
@@ -127,6 +131,11 @@ export class Recorder {
     return this.before + this.#time - this.#began;
   }
 
+  async #wait(ms) {
+    const ready = this.#time + ms;
+    while (this.#time < ready) await new Promise((done) => setTimeout(done, 5));
+  }
+
   async #handle(route) {
     const url = new URL(route.request().url());
     const known = FILES[url.pathname];
@@ -134,8 +143,7 @@ export class Recorder {
     if (this.isOffline) return route.abort("internetdisconnected");
     const says = (status, value) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
     if (url.pathname === "/recorder/start") {
-      const ready = this.#time + this.startTakes;
-      while (this.#time < ready) await new Promise((done) => setTimeout(done, 5));
+      await this.#wait(this.startTakes);
       this.#began = this.#seen = this.#time;
       const elapsedMs = this.elapsed;
       return says(200, { isNew: true, key: "key", next: 0, elapsedMs, longestMs: THREE_HOURS, awayMs: LONGEST_AWAY }).catch(() => {});
@@ -154,7 +162,11 @@ export class Recorder {
       const number = Number(url.pathname.split("/").at(-1));
       const at = Number(query.at);
       if (at > this.elapsed + 30_000) return says(400, { says: "no", elapsedMs: this.elapsed });
-      if (this.isDeaf) return says(200, { next: this.pieces.length, notHeard: true, elapsedMs: this.elapsed });
+      if (this.isDeaf) {
+        await this.#wait(this.deafTakes);
+        // The page may be gone by then.
+        return says(200, { next: this.pieces.length, notHeard: true, elapsedMs: this.elapsed }).catch(() => {});
+      }
       if (number === this.pieces.length) {
         this.#seen = this.#time;
         this.pieces.push({ at, gap: query.gap, ms: (route.request().postDataBuffer()?.length ?? 0) / 32 });
@@ -170,7 +182,8 @@ export class Recorder {
       this.hasEnded = true;
       return says(200, { ended: true });
     }
-    return says(200, { next: this.pieces.length, elapsedMs: this.elapsed });
+    const catchingUp = this.isBehind || undefined;
+    return says(200, { next: this.pieces.length, elapsedMs: this.elapsed, catchingUp });
   }
 
   /** Lets this much time pass in the page and for Dobby. Long steps are only for a page without a connection: with one,

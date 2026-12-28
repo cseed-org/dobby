@@ -43,6 +43,20 @@ pub struct Gap {
     pub from: Timestamp,
     /// `None` if nothing after it is.
     pub until: Option<Timestamp>,
+    pub why: Missing,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Missing {
+    /// For the model.
+    #[default]
+    TooMuch,
+    /// Of a recording.
+    Paused,
+    /// The recorder heard nothing: its tab was closed, or its phone was locked.
+    NotHeard,
+    /// Sound was lost, so words can be missing.
+    Lost,
 }
 
 /// In order. A piece is named by its index.
@@ -95,7 +109,7 @@ impl Transcript {
             add(piece.text.expose().as_bytes());
         }
         for gap in &self.gaps {
-            add(format!("{} {:?}", gap.from, gap.until).as_bytes());
+            add(format!("{} {:?} {:?}", gap.from, gap.until, gap.why).as_bytes());
         }
         hash.finish().as_ref().to_vec()
     }
@@ -118,7 +132,11 @@ impl Transcript {
     /// For a part that can't be read.
     pub fn gap(&self, part: &Range<usize>) -> Option<Gap> {
         let pieces = self.pieces.get(part.clone())?;
-        Some(Gap { from: pieces.first()?.at, until: Some(pieces.last()?.at) })
+        Some(Gap {
+            from: pieces.first()?.at,
+            until: Some(pieces.last()?.at),
+            why: Missing::TooMuch,
+        })
     }
 
     /// Who said something, with their IDs, in the order in which they first did.
@@ -138,7 +156,11 @@ impl Transcript {
     /// Leaves out what is too much for the model, and notes that something is missing.
     pub(super) fn shorten(mut self) -> Self {
         if let Some(rest) = self.chunks(0).get(MAX_CHUNKS) {
-            self.gaps.push(Gap { from: self.pieces[rest.start].at, until: None });
+            self.gaps.push(Gap {
+                from: self.pieces[rest.start].at,
+                until: None,
+                why: Missing::TooMuch,
+            });
             self.pieces.truncate(rest.start);
         }
         self
@@ -182,7 +204,11 @@ async fn read(app: &App, meeting: &Meeting) -> Result<Transcript> {
                 continue;
             }
             if count == MAX_MESSAGES {
-                transcript.gaps.push(Gap { from: message.sent_at, until: None });
+                transcript.gaps.push(Gap {
+                    from: message.sent_at,
+                    until: None,
+                    why: Missing::TooMuch,
+                });
                 break 'pages;
             }
             count += 1;

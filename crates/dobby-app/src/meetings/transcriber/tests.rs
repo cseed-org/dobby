@@ -41,3 +41,19 @@ fn the_recorder_waits_longer_than_the_speech_to_text_does() {
     assert!(LONGEST_START > limits.start + MOMENT);
     assert!(LONGEST_HEARING > limits.push && limits.push > limits.start);
 }
+
+/// Otherwise the page would say that the connection is gone.
+#[test]
+fn the_page_waits_longer_than_dobby_does() {
+    let script = include_str!("../../../../dobby/src/web/recorder.js");
+    let waits = |after: &str, end| {
+        let ms = script.split_once(after).unwrap().1.split(end).next().unwrap();
+        Duration::from_millis(ms.parse().unwrap())
+    };
+    let limits = Limits::default();
+    // For a start, and for a piece of sound.
+    let longest = waits("const START_WAIT_MS = ", ';');
+    assert!(longest > LONGEST_START && longest > LONGEST_HEARING);
+    // For everything else, which may have to wait until a start has failed.
+    assert!(waits("longestWait = ", ')') > limits.start + MOMENT);
+}
