@@ -64,6 +64,18 @@ button.danger:hover { background: var(--hover); }
 .filter select { width: 100%; }
 .filter button { margin: .75rem 0; }
 
+
+/* The recorder. What it shows and hides has no display of its own. */
+[hidden] { display: none !important; }
+meter { display: block; height: 1rem; margin-top: .25rem; max-width: 20rem; width: 100%; }
+button:disabled { cursor: not-allowed; opacity: .5; }
+#time { font-size: 2.25rem; font-variant-numeric: tabular-nums; font-weight: 600; line-height: 1.2; }
+.paused #time { color: var(--muted); }
+.buttons { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
+.buttons button { flex: 1 1 8rem; min-height: 3rem; }
+#start { min-height: 3rem; width: 100%; }
+[tabindex="-1"]:focus { box-shadow: none; outline: none; }
+
 .wide { margin-top: .5rem; overflow-x: auto; }
 /* A table scrolls rather than break its words, apart from long ones in a wide column. */
 table { border-collapse: collapse; overflow-wrap: break-word; width: 100%; }

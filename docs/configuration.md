@@ -113,7 +113,8 @@ Dobby uses one language model, from one of three providers. `./dobby setup model
   at the provider. When it is reached, or no credit is left, Dobby says so and its commands still work.
 - `setup` gets the list of models from the provider and suggests its newest middle-sized one. Models that the provider is about to
   switch off aren't offered.
-- Each provider has a key file of its own, and Dobby reads only the one that belongs to `provider`. If you change `provider` in the file
+- Each provider has a key file of its own, and Dobby uses only the one that belongs to `provider`. If another one is empty or can't be
+  read, Dobby writes a line in its log and starts all the same. If you change `provider` in the file
   by hand and there is no key for the new one, the model is not set up, and nothing is sent. The key for the provider before stays
   in its file, so that you can go back. Delete that file if you won't.
 - The addresses of OpenAI and Anthropic are fixed. `base_url` counts only for `"compatible"`, and its key belongs to that address: to

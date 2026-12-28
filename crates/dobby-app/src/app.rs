@@ -4,6 +4,7 @@ use crate::{
     dashboard::Checks,
     events::Turn,
     jobs::{Answer, Answering},
+    meetings::recording::Recorder,
 };
 use dobby_core::{
     Error, ErrorKind, Result,
@@ -12,7 +13,7 @@ use dobby_core::{
     ids::{ChannelId, GuildId, RoleId, UserId},
     output::Message,
     ports::{
-        Connectors, Dashboard, Discord, Model, Transcriber,
+        Connectors, Dashboard, Discord, MeetingNotes, Model, Transcriber,
         discord::{Destination, MessageRef},
     },
     redaction::Redactor,
@@ -44,6 +45,7 @@ pub struct Services {
     pub dashboard: Arc<dyn Dashboard>,
     pub connectors: Arc<dyn Connectors>,
     pub transcriber: Arc<dyn Transcriber>,
+    pub meeting_notes: Arc<dyn MeetingNotes>,
 }
 
 /// What every handler gets. A clone is the same app, for work that goes on in a task of its own.
@@ -63,6 +65,8 @@ pub struct App {
     pub(crate) questions: Arc<Questions>,
     /// How many commands were used.
     pub(crate) commands: Arc<Commands>,
+    /// The recording that is under way.
+    pub(crate) recorder: Arc<Recorder>,
     /// Whether Dobby's parts work.
     pub checks: Arc<Checks>,
 }
@@ -104,6 +108,7 @@ impl App {
             sending_card: Arc::default(),
             questions: Arc::default(),
             commands: Arc::default(),
+            recorder: Arc::default(),
             checks: Arc::default(),
         }
     }

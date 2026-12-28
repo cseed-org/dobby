@@ -43,8 +43,16 @@ const COPIED: &[&str] = &[
 
 /// Everyone signs in to Dobby's page again after a restore. Search indexes are left out too; triggers rebuild the one of summaries.
 #[cfg_attr(not(test), expect(dead_code))]
-const LEFT_OUT: &[&str] =
-    &["messages", "open_requests", "sessions", "unsent_notes", "used_sign_in_codes"];
+const LEFT_OUT: &[&str] = &[
+    "messages",
+    "open_requests",
+    "recording_gaps",
+    "recording_text",
+    "recordings",
+    "sessions",
+    "unsent_notes",
+    "used_sign_in_codes",
+];
 
 /// In `settings` of a backup, until Dobby starts on it for the first time.
 pub(crate) const RESTORED: &str = "restored_from_backup";

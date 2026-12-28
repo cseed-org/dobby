@@ -133,7 +133,8 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
   phone: someone who chose the other theme in the dashboard sees Dobby's page in the computer's colors there.
 - If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-scripts`, `allow-popups` and
   `allow-popups-to-escape-sandbox`. Without the first two, nobody can sign in or save, and without the last two, the
-  recorder doesn't open. The tests in browsers use a frame with exactly these.
+  recorder doesn't open. The page has no scripts and works without `allow-scripts` in Chromium and Firefox; WebKit wasn't
+  tried. The dashboard gives it anyway. That costs nothing: Dobby is another origin, and its own policy allows no scripts there.
 
 **Limits:** Dobby reads forms only from people who are signed in, up to 64 KB and for up to 10 seconds, and answers at most 64
 requests at once. It keeps at most 64 KB of a request's headers, and closes a connection whose headers don't end within 100
@@ -175,7 +176,29 @@ What the model found stays in memory until the notes are finished, so a slow mod
 
 A recorded meeting:
 
-1. The recorder is its own HTTPS page, opened from Dobby's page. It sends audio in short numbered pieces.
+1. The recorder is its own HTTPS page, `/recorder?meeting=<id>`, opened from the dashboard's Meeting Notes tab. It is the only
+   page of Dobby's with scripts, exactly two of them. It makes 16 kHz mono 16-bit samples itself, so Dobby never reads a
+   browser's audio format, and sends them in numbered pieces of five seconds. Each one stays in the page's memory until Dobby
+   has confirmed it. Dobby counts them once and in order.
+   - The club has one recording at a time. It ends when the officer stops it, after three hours, after 35 minutes without a
+     sign of the browser, or when the dashboard says that they may not record it. Dobby asks that every minute while the page
+     is there, otherwise every five; no answer doesn't end it.
+   - The page keeps half an hour of sound without a connection. Dobby waits longer than that, and sound from before the end of
+     the three hours still counts when it arrives after them. The page says until when Dobby waits, and afterwards how much is
+     lost.
+   - Only a whole answer counts as one. If Dobby expects another piece than the page has, the page counts on from there, after a
+     gap. A refusal ends the tab's recording only if Dobby itself says why.
+   - While the speech to text fails, Dobby says so with each piece, and the page tells people to take notes by hand.
+   - A start ends what it began even if the browser hangs up. The recording begins when the speech to text is ready.
+   - The page measures time by a clock that nobody can set, and corrects it by Dobby's answers.
+   - Being signed in lasts an hour, a recording longer. So a recording has its own cookie and key, which are good only for its
+     sound. Going on in another tab gives new ones, and the old ones stop working.
+   - Pauses, a closed tab and lost sound are kept as gaps, for the notes. The page says where the recording ended, and what is
+     missing before that is a gap too. If the speech to text breaks, everything since its last finished words is one.
+   - Before the start, the page compares one sentence with three seconds of the room. Below 5 dB, starting needs a second press.
+     It tells people again when a minute of the recording is that loud. The limits in `recorder.js` are estimates.
+   - It asks the browser not to remove noise, cancel echoes or adjust the volume: speech to text understood less after noise
+     was removed.
 2. The audio stays in locked memory while `dobby-transcribe` turns it into text.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.
