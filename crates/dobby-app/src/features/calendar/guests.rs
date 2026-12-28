@@ -250,6 +250,15 @@ impl Mail {
         text
     }
 
+    /// When emails are only turned on: whoever got one about the meeting as it is gets no other.
+    pub(super) fn turned_on(&self) -> String {
+        let mut text = self.with(true);
+        if !matches!(self.reach, Some(Reach { all: 0, .. })) {
+            text.push_str(" Guests who know this already get no email.");
+        }
+        text
+    }
+
     /// Asked whenever the person didn't say it themselves: no choice is the usual one.
     pub(super) fn question(&self) -> Error {
         let question = format!(

@@ -11,6 +11,7 @@ mod dashboard;
 mod discord;
 mod installation;
 mod lifecycle;
+mod recordings;
 mod tasks;
 mod threads;
 mod weekly;

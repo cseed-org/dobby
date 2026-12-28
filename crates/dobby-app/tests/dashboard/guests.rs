@@ -111,11 +111,20 @@ async fn a_new_description_alone_promises_no_email() {
     let card = ask(&world, "change_meeting", moved).await.unwrap();
     assert!(card.contains(all) && !card.contains(quiet), "{card}");
 
-    // Emails that were off and are turned on are news, whatever changes.
+    // Emails that were off and are turned on are news, but not for those who got one before.
+    let known = "Guests who know this already get no email.";
     let world = with(Some(three()), false).await;
-    let turned_on = json!({"meeting": "Planning", "description": "Ideas", "email_guests": true});
-    let card = ask(&world, "change_meeting", turned_on).await.unwrap();
-    assert!(card.contains(all) && !card.contains(quiet), "{card}");
+    let turned_on = json!({"meeting": "Planning", "email_guests": true});
+    let mut described = turned_on.clone();
+    described["description"] = "Ideas".into();
+    for change in [turned_on.clone(), described] {
+        let card = ask(&world, "change_meeting", change).await.unwrap();
+        assert!(card.contains(all) && card.contains(known) && !card.contains(quiet), "{card}");
+    }
+    let mut moved = turned_on;
+    moved["location"] = "Attic".into();
+    let card = ask(&world, "change_meeting", moved).await.unwrap();
+    assert!(card.contains(all) && !card.contains(known), "{card}");
 }
 
 #[tokio::test]
@@ -234,6 +243,7 @@ async fn a_meeting_without_guests_emails_nobody() {
     let change = json!({"meeting": "Planning", "email_guests": true});
     let card = ask(&world, "change_meeting", change).await.unwrap();
     assert!(card.contains("Emails: The meeting has no guests to email."), "{card}");
+    assert!(!card.contains("Guests who know"), "{card}");
 }
 
 #[tokio::test]

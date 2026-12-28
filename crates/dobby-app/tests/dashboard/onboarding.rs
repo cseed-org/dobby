@@ -54,7 +54,9 @@ async fn a_new_officer_is_welcomed_once() {
     });
     world.changed(ChangeKind::Officer, "u5").await;
     let [welcome] = &welcomes(&world)[..] else { panic!("one welcome") };
-    for part in ["Ada", "1. Fill in", "**Your team:** Events", "With Sam", "Synthetic mixer"] {
+    for part in
+        ["Ada", "1. Fill in", "/email", "**Your team:** Events", "With Sam", "Synthetic mixer"]
+    {
         assert!(welcome.contains(part), "{part} is missing in {welcome}");
     }
     assert!(!welcome.contains("Somebody else"));

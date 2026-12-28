@@ -2,6 +2,7 @@
 //! that others wrote, no private values, and nothing into its log.
 
 use dobby_core::ids::ChannelId;
+use dobby_store::Store;
 use dobby_testkit::{
     Simulation,
     discord::{Failure, SimulatedDiscord},
@@ -82,6 +83,41 @@ fn the_model_gets_no_private_values_and_nothing_that_others_wrote() {
     for value in private.into_iter().chain([id.as_str(), "treasurer"]) {
         assert!(!sent.contains(value), "{value} was sent: {sent}");
     }
+    club.end();
+}
+
+/// Told in a channel that Dobby remembers, and in a DM.
+#[test]
+fn an_address_that_someone_tells_dobby_is_neither_sent_nor_kept() {
+    const ADDRESS: &str = "sam.zanzibar@example.org";
+    let mut club = simulation();
+    let sam = club.officer("Sam");
+    let (channel, dm) = (club.discord.channel("general"), club.discord.dm(sam));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let store = Store::open(&club.dobby.database()).unwrap();
+        let now = Simulation::START.parse().unwrap();
+        store.channels().remember([channel].into(), sam, now).await.unwrap();
+    });
+    club.start();
+    club.say(sam, channel, "The wombats are booked");
+    let told = format!("my email is {ADDRESS}");
+    club.ask(sam, channel, &told);
+    club.say(sam, dm, &told);
+
+    let answers = club.discord.written_by_dobby();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for answer in answers {
+        assert!(answer.text.contains("/email") && !answer.text.contains("zanzibar"), "{answer:?}");
+    }
+    assert!(club.model.requests().is_empty());
+    assert!(!club.dobby.log().contains("zanzibar"));
+    let files = std::fs::read_dir(club.dobby.folder()).unwrap().map(|file| file.unwrap().path());
+    let database = files.filter(|file| file.to_string_lossy().contains(".sqlite3"));
+    let stored: Vec<u8> = database.flat_map(|file| std::fs::read(file).unwrap()).collect();
+    let has = |word: &str| stored.windows(word.len()).any(|part| part == word.as_bytes());
+    assert!(has("wombats"), "the channel is remembered");
+    assert!(!has("zanzibar"), "the address is stored");
     club.end();
 }
 

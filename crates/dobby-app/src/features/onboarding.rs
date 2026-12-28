@@ -29,7 +29,7 @@ pub const ONBOARDING_LINKS: Setting<Vec<OnboardingLink>> = Setting::new("onboard
 
 const CHECKLIST: [&str; 4] = [
     "Fill in your profile on the officer dashboard.",
-    "Check there, under Settings → Calendar, where your meeting invitations go.",
+    "Use `/email` to see or choose where your meeting invitations go.",
     "Say hello to your team.",
     "Send me `/help` to see what I can do for you.",
 ];

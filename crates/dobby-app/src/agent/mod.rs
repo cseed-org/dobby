@@ -7,6 +7,7 @@ mod client;
 mod extract;
 mod lanes;
 mod limits;
+mod own_address;
 mod redactor;
 
 use crate::{App, Feature};

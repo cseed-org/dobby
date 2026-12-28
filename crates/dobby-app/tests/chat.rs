@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use dobby_app::{
     App, Feature, Registry, Services,
     agent::{self, PatternRedactor},
-    features::confirmations,
+    features::{calendar, confirmations},
     memory,
     tool::{ApprovedCall, Effect, Proposal, ReadTool, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
@@ -763,4 +763,15 @@ async fn only_a_question_for_the_model_starts_a_thread() {
     let sent = chat.hear(mention(221, "hm?")).await;
     assert!(sent[0].0 == IN_CHANNEL && sent[0].1.contains("a lot of questions"), "{sent:?}");
     assert_eq!(threads(), 20);
+}
+
+#[tokio::test]
+async fn an_address_told_in_chat_leads_to_the_command_and_not_to_the_model() {
+    let chat = Chat::new(calendar::features()).await;
+    let told = "my email is sam@example.org";
+    for message in [mention(1, told), dm(2, told)] {
+        let [(_, answer)] = &chat.hear(message).await[..] else { panic!("one answer") };
+        assert!(answer.contains("/email") && !answer.contains("sam@"), "{answer}");
+    }
+    assert!(chat.model_saw().is_empty() && chat.thread().is_none());
 }

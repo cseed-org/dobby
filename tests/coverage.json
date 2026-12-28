@@ -13,6 +13,7 @@
     "crates/dobby-app/src/agent/extract.rs": 95,
     "crates/dobby-app/src/agent/lanes.rs": 95,
     "crates/dobby-app/src/agent/limits.rs": 95,
+    "crates/dobby-app/src/agent/own_address.rs": 95,
     "crates/dobby-app/src/agent/redactor.rs": 95,
     "crates/dobby-app/src/app.rs": 95,
     "crates/dobby-app/src/connectors/documents/changes.rs": 95,

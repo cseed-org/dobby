@@ -114,6 +114,7 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | A deleted message leaves later answers | `conversations.rs` |
 | A deleted message leaves summaries and search, and does not come back | `messages/tests.rs` in `crates/dobby-store`, `memory.rs` |
 | Emails, phone and card numbers, Discord IDs and links are replaced before text goes to the model | `model_requests.rs`, `conversations.rs` |
+| An officer's own address, told in chat, is neither sent to the model nor kept | `conversations.rs` |
 | The model gets a person's own exchanges with Dobby, and nobody else's messages | `conversations.rs` |
 | Finance and member contact records never reach the model | `dashboard.rs` for purchases. Dobby has no feature that looks up contacts: add a test with the first one |
 | Dobby sends no DM by itself from 21:00 to 9:00, and offers a task only once | `tasks.rs` in `tests/e2e` |

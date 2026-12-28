@@ -3,6 +3,7 @@
 
 mod dates;
 mod events;
+mod notes;
 mod records;
 mod routes;
 
@@ -243,6 +244,13 @@ impl SimulatedDashboard {
         let all = dates::with_meeting_dates(&blank("meeting"), all);
         let all = all.unwrap_or_else(|_| panic!("the dashboard refuses the dates of {title}"));
         self.add("meeting", "title", title, &all)
+    }
+
+    /// The draft of a meeting in person that this officer planned, for Dobby to record. What Dobby
+    /// files is the record's `result`. `"status": "shared"` and `"textEdited": true` are what the
+    /// officer can do with it.
+    pub fn meeting_draft(&self, officer: &str, title: &str) -> String {
+        lock(&self.world).add("meeting_note", Some(officer.into()), &json!({"title": title}))
     }
 
     fn add(&self, kind: &'static str, called: &str, name: &str, fields: &Value) -> String {
