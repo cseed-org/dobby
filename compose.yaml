@@ -36,6 +36,8 @@ services:
     environment:
       DISCORD_TOKEN_FILE: /data/secrets/discord-token
       MODEL_API_KEY_FILE: /data/secrets/model-api-key
+      OPENAI_API_KEY_FILE: /data/secrets/openai-api-key
+      ANTHROPIC_API_KEY_FILE: /data/secrets/anthropic-api-key
       DASHBOARD_TOKEN_FILE: /data/secrets/dashboard-token
       DASHBOARD_ACCESS_CLIENT_ID_FILE: /data/secrets/dashboard-access-client-id
       DASHBOARD_ACCESS_CLIENT_SECRET_FILE: /data/secrets/dashboard-access-client-secret

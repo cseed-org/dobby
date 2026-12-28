@@ -63,7 +63,7 @@ fn a_model_that_is_away_gets_the_person_an_apology() {
     let sam = club.officer("Sam");
     let channel = club.discord.channel("general");
     club.start();
-    // Nothing is queued, so the model answers with a 503.
+    // Nothing is queued, so the model answers with a 500.
     club.ask(sam, channel, "what is a quorum?");
     let said = club.discord.written_by_dobby();
     assert_eq!(said.len(), 1, "{said:?}");

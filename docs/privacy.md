@@ -66,7 +66,8 @@ your message. Discord archives it after a day without messages. In a DM, Dobby a
 
 ## What is sent to the model
 
-Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
+Dobby uses a language model from one provider, which an admin chose in `setup`: the club's own endpoint on Modal, which is the default,
+or OpenAI or Anthropic. Dobby never changes to another by itself. All of them are outside services, so this text leaves the machine:
 
 - your question or request, and the messages, summaries and decisions needed to answer it, with their dates and the
   authors' names;
@@ -97,7 +98,23 @@ several officers, Dobby asks you with their names, and the model doesn't get tho
 No part of a receipt is sent to the model, and neither are your answers to the questions of `/request`: code reads them. What
 you wrote before the questions began, such as "I need to buy pizza", was an ordinary message to Dobby.
 
-**To fill in** (before release): what Modal and the model server log or keep.
+### What the model's provider keeps
+
+As their own pages said in December 2026. Dobby can't check any of it.
+
+| Provider | Keeps requests and answers | Trains on them |
+| --- | --- | --- |
+| Modal, as a Server or an Endpoint | [Not at all](https://modal.com/docs/guide/security): it only passes them on | The model is the club's own, so nobody does |
+| Modal, as a Web Function | [Up to 7 days](https://modal.com/docs/guide/security) | As above |
+| OpenAI | [Up to 30 days](https://developers.openai.com/api/docs/guides/your-data), in logs against abuse; longer if a law or a case of abuse demands it. Dobby asks it not to store answers for later use (`store: false`) | Not unless the account's owner allows it |
+| Anthropic | [Up to 30 days](https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data). What it flags as against its rules: up to 2 years, and the scores of its safety checks up to 7. Longer if a law demands it | [Not without permission](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention) |
+| Any other server | Ask whoever runs it | Ask whoever runs it |
+
+Modal also keeps what a program there writes to its log: a day, or 30 days on the Team plan. The model server must not write requests
+into it. Anthropic keeps the form that Dobby asks answers in for up to a day. That form is the same for every club and holds nothing
+that anyone wrote.
+
+**To fill in** (before release): whether the club's endpoint on Modal is a Server or a Web Function, and what its model server logs.
 
 ## Other services
 

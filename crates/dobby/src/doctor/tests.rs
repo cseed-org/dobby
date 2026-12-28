@@ -1,5 +1,5 @@
 use super::*;
-use crate::setup::live::tests::model_answers;
+use crate::setup::live::tests::{hosted_answers, model_answers};
 use dobby_core::{
     access::AccessPolicy,
     ids::{ChannelId, RoleId},
@@ -167,6 +167,34 @@ async fn each_fault_is_named_with_its_fix() {
 }
 
 #[tokio::test]
+async fn it_asks_the_provider_that_was_chosen() {
+    for provider in [Provider::OpenAi, Provider::Anthropic] {
+        let (folder, services, mut config) = healthy().await;
+        config.model.provider = provider;
+        config.model.api_url = Some(format!("{}/hosted", services.uri()));
+        let models = ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "other"}]}));
+        Mock::given(path("/hosted/models")).respond_with(models).mount(&services).await;
+        for place in ["/hosted/responses", "/hosted/messages"] {
+            let answer = |request: &wiremock::Request| hosted_answers(request, "nothing");
+            Mock::given(path(place)).respond_with(answer).mount(&services).await;
+        }
+        let mut lines = Vec::new();
+        assert!(run(&[Check::Model], &config, |line| lines.push(line)).await.unwrap(), "{lines:?}");
+        assert!(!lines[0].contains("asleep"), "{lines:?}");
+        let asked = services.received_requests().await.unwrap();
+        assert!(asked.iter().all(|request| request.url.path().starts_with("/hosted/")));
+        assert!(look(Check::Settings, &config).await.line(Check::Settings).contains("provider"));
+
+        // The keys for the others are still there, and stay there.
+        let file = config.secret_file(provider.key_variable()).unwrap();
+        std::fs::remove_file(file).unwrap();
+        config.secrets = Config::load(Some(&folder.path().join("dobby.toml"))).unwrap().secrets;
+        assert!(look(Check::Model, &config).await.line(Check::Model).contains("not set up"));
+        assert_eq!(services.received_requests().await.unwrap().len(), asked.len());
+    }
+}
+
+#[tokio::test]
 async fn a_key_that_ends_soon_is_named() {
     let (_folder, _services, config) = healthy().await;
     let store = Store::open(&config.database()).unwrap();
@@ -199,6 +227,13 @@ async fn nothing_is_sent_to_an_address_that_run_refuses() {
         let line = look(check, &config).await.line(check);
         assert!(line.starts_with("BROKEN") && line.contains("must start with https://"), "{line}");
         assert!(!line.contains("0.0.0.0"), "{line}");
+        assert!(services.received_requests().await.unwrap().is_empty(), "{line}");
+    }
+    config.model.api_url = open("");
+    for provider in [Provider::OpenAi, Provider::Anthropic] {
+        config.model.provider = provider;
+        let line = look(Check::Model, &config).await.line(Check::Model);
+        assert!(line.contains("must start with https://"), "{line}");
         assert!(services.received_requests().await.unwrap().is_empty(), "{line}");
     }
     assert!(crate::discord::connect(&config).is_err());

@@ -39,7 +39,7 @@ async fn it_answers_in_order_then_by_rule_and_then_not_at_all() {
     );
     assert_eq!(choice(ask(&model, hello()).await).await["finish_reason"], "length");
     let other = json!([{"role": "user", "content": "other"}]);
-    assert_eq!(ask(&model, other).await.status(), 503);
+    assert_eq!(ask(&model, other).await.status(), 500);
     assert_eq!(model.requests().len(), 4);
     assert_eq!(model.wait_for_request("other")["messages"][0]["content"], "other");
 }

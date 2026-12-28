@@ -84,7 +84,8 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
   and `Downloads` for public files with a checksum.
 - **What the model gets** is `RedactedText`, from an `agent::redaction_scope()` made for that one request. What it returns
   is untrusted: check it, and restore placeholders only for the audience that will see them. Only `agent` asks the model
-  (tested): turn text into fields with `agent::extract`, and offer actions as tools. A tool that reads answers in a DM,
+  (tested): turn text into fields with `agent::extract`, and offer actions as tools. A schema must suit every
+  provider: `FakeModel` checks it against `dobby_testkit::schemas`. A tool that reads answers in a DM,
   unless its `visibility` says that everyone in the channel may see it.
   Tool schemas are strict (tested): every property is in `required`, and one that people may leave out also allows `null`,
   which the tool gets as not given.

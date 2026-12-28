@@ -490,7 +490,7 @@ fn summary_schema() -> Value {
     let decision = object(&json!({
         "subject": {"type": "string"},
         "value": {"type": "string"},
-        "status": {"enum": ["decided", "proposed", "unclear"]},
+        "status": {"type": "string", "enum": ["decided", "proposed", "unclear"]},
         "sources": quotes_schema(),
     }));
     let topic = object(&json!({
