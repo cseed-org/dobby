@@ -8,7 +8,7 @@ use dobby_core::{
     ids::{ChannelId, MessageId, UserId},
     output::Message,
     ports::{
-        Connectors, Dashboard, Discord, Model, Transcriber,
+        Connectors, Dashboard, Discord, MeetingNotes, Model, Transcriber,
         connectors::{ConnectionStatus, ConnectorCall, Service},
         dashboard::{
             Approved, BotStatus, Certainty, Check, DesignStage, DesignType, EventChange,
@@ -18,10 +18,10 @@ use dobby_core::{
             PurchaseType, Reader, Receipt, Recording, Told, Urgency,
         },
         discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage, ThreadInfo},
+        meeting_notes::NotesProgress,
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
     },
     redaction::RedactedText,
-    transcription::Passage,
 };
 use jiff::{Timestamp, civil};
 use serde_json::{Value, json};
@@ -419,15 +419,50 @@ async fn requests(port: &dyn Dashboard, there: &OnDashboard) {
     assert_eq!(port.design(officer, "someone-elses").await.unwrap(), None);
 }
 
-/// Silence is accepted and makes no text, and what was not recorded is a gap.
+/// Silence is accepted and makes no text.
 pub async fn transcriber(port: &dyn Transcriber) {
     let mut session = port.start().await.unwrap();
     session.push(&[0; 16_000]).await.unwrap();
-    session.gap(2000).await.unwrap();
     session.push(&[0; 16_000]).await.unwrap();
     let news = session.heard().await.unwrap();
-    assert_eq!(news.heard_ms, 4000);
-    assert!(news.done_ms <= news.heard_ms && !news.is_behind());
-    let all = [news.passages, session.finish().await.unwrap()].concat();
-    assert_eq!(all, [Passage::Gap { start_ms: 1000, end_ms: 3000 }]);
+    assert_eq!(news.heard_ms, 2000);
+    assert!(news.passages.is_empty() && news.done_ms <= news.heard_ms && !news.is_behind());
+    assert_eq!(session.finish().await.unwrap(), []);
+}
+
+/// `meeting` waits to be recorded by `officer`, and `done` has its notes. `other` is an active officer who
+/// started neither, and `left` isn't an officer any more.
+pub async fn recorder_notes(
+    port: &dyn MeetingNotes,
+    (officer, other, left): (UserId, UserId, UserId),
+    meeting: &str,
+    done: &str,
+) {
+    let noted = port.meeting(officer, meeting).await.unwrap().unwrap();
+    assert!(noted.to_record().is_some() && noted.url.starts_with("https://"), "{noted:?}");
+    assert!(port.meeting(officer, done).await.unwrap().unwrap().to_record().is_none());
+    assert_eq!(port.meeting(officer, "unknown").await.unwrap(), None);
+    assert_eq!(port.meeting(other, meeting).await.unwrap(), None, "someone else's");
+    let refused = port.meeting(left, meeting).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::NotAllowed);
+
+    let failed = NotesProgress::Failed("Dobby could not turn the sound into text.");
+    let steps = [
+        ("contract-1", NotesProgress::Recording),
+        ("contract-1", NotesProgress::Recording),
+        ("contract-2", failed),
+        ("contract-3", NotesProgress::Processing),
+    ];
+    for (key, progress) in steps {
+        port.set_progress(officer, meeting, progress, key).await.unwrap();
+    }
+    for (who, meeting, kind) in [
+        (officer, done, ErrorKind::Conflict),
+        (officer, "unknown", ErrorKind::NotFound),
+        (other, meeting, ErrorKind::NotFound),
+        (left, meeting, ErrorKind::NotAllowed),
+    ] {
+        let refused = port.set_progress(who, meeting, NotesProgress::Recording, "contract-4").await;
+        assert_eq!(refused.unwrap_err().kind(), kind);
+    }
 }

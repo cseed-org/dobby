@@ -17,6 +17,8 @@ mod protect;
 mod serve;
 #[cfg(all(target_os = "linux", feature = "speech"))]
 pub mod speech;
+#[cfg(target_os = "linux")]
+mod wall;
 
 pub use engine::{Engine, WINDOW};
 #[cfg(target_os = "linux")]

@@ -4,6 +4,7 @@ use crate::{
     memory,
     pieces::{Piece, Pieces},
     protect::{self, Memory, Pipes},
+    wall,
 };
 use dobby_core::transcription::{
     Event, FailureReason, PROTOCOL_VERSION, SAMPLE_RATE, Segment, Start,
@@ -21,20 +22,23 @@ type Outcome<T> = Result<T, FailureReason>;
 
 /// The whole program. `load` gets the model's folder.
 pub fn run<E: Engine>(memory: Memory, load: impl FnOnce(&str) -> Outcome<E>) -> ExitCode {
-    // A panic's own text can quote what was said.
-    std::panic::set_hook(Box::new(|_| {}));
+    // A panic's own text can quote what was said. And one thread that panics must not leave the others waiting.
+    std::panic::set_hook(Box::new(|_| protect::leave()));
     let Ok(Pipes { mut input, mut output }) = protect::pipes() else { return ExitCode::FAILURE };
     let sealed = protect::seal(memory).map_err(|_| FailureReason::MemoryNotLocked);
     let ended = sealed.and_then(|()| {
-        // From here on, because the model takes the most.
         let mut last_words = output.try_clone().map_err(|_| FailureReason::Internal)?;
+        let watch = memory::Watch::open().map_err(|_| FailureReason::Internal)?;
+        let start = read_start(&mut input)?;
+        wall::close_off(&start.model).ok_or(FailureReason::Internal)?;
+        // From here on, because the model takes the most.
         std::thread::spawn(move || {
-            memory::wait_until_full();
+            watch.wait_until_full();
             let _ = send(&mut last_words, &Event::Failed { reason: FailureReason::MemoryFull });
             protect::leave();
         });
-        let start = read_start(&mut input)?;
         let engine = load(&start.model)?;
+        wall::close_files().ok_or(FailureReason::Internal)?;
         send(&mut output, &Event::Ready)?;
         record(input, &mut output, engine)
     });
@@ -131,10 +135,15 @@ fn say(
 ) -> Outcome<()> {
     let text = engine.write(&piece.samples);
     let end = piece.start + piece.samples.len() as u64;
-    // The model gives marks alone for some noises.
-    if text.chars().any(char::is_alphanumeric) {
-        let (start_ms, end_ms) = (ms(piece.start), ms(end));
-        send(output, &Event::Segment(Segment { start_ms, end_ms, text: text.trim().into() }))?;
+    let (start_ms, end_ms) = (ms(piece.start), ms(end));
+    match text {
+        // The model gives marks alone for some noises.
+        Some(text) if text.chars().any(char::is_alphanumeric) => {
+            let text = text.trim().into();
+            send(output, &Event::Segment(Segment { start_ms, end_ms, text }))?;
+        }
+        Some(_) => {}
+        None => send(output, &Event::Lost { start_ms, end_ms })?,
     }
     // Dobby takes a long silence for a process that hangs.
     send(output, &progress(end, heard))
@@ -163,7 +172,7 @@ mod tests {
         let mut input = line.as_bytes();
         assert_eq!(read_start(&mut input), Ok(Start::new("/models")));
         assert_eq!(input, b"audio");
-        let old = &b"{\"version\":1,\"model\":\"/models\"}\n"[..];
+        let old = &b"{\"version\":2,\"model\":\"/models\"}\n"[..];
         for wrong in [old, b"{}\n", b"", &[b'x'; 9000]] {
             assert_eq!(read_start(&mut &*wrong), Err(FailureReason::BadInput));
         }
@@ -177,9 +186,9 @@ mod tests {
             window.iter().any(|sample| *sample != 0.0)
         }
 
-        fn write(&mut self, samples: &[f32]) -> String {
+        fn write(&mut self, samples: &[f32]) -> Option<String> {
             let loudest = samples.iter().copied().fold(0.0, f32::max);
-            if loudest == 0.25 { " - ".into() } else { format!(" {loudest}") }
+            Some(if loudest == 0.25 { " - ".into() } else { format!(" {loudest}") })
         }
     }
 

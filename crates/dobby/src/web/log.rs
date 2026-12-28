@@ -67,7 +67,27 @@ pub fn what(entry: &AuditEntry, names: &Names) -> String {
         "task.decline" => format!("Declined task {id}"),
         "task.done" => format!("Finished task {id}"),
         "task.remove" => format!("Deleted task {id}"),
+        "recording.start" => {
+            format!("Started {} and confirmed that everyone agreed", recording(id))
+        }
+        "recording.go_on" => {
+            format!("Went on with {} and confirmed that everyone agreed", recording(id))
+        }
+        "recording.stop" => format!("Ended {}", recording(id)),
+        "recording.drop" => format!(
+            "Deleted {}: speech to text didn't start, or nothing waited for its notes any more",
+            recording(id)
+        ),
         other => format!("{other} {}", entry.subject),
+    }
+}
+
+/// With the dashboard's ID of its meeting.
+fn recording(id: &str) -> String {
+    match id.split_once(':') {
+        Some((id, meeting)) if !meeting.is_empty() => format!("recording {id} (meeting {meeting})"),
+        Some((id, _)) => format!("recording {id}"),
+        None => format!("recording {id}"),
     }
 }
 

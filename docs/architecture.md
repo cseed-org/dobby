@@ -175,7 +175,29 @@ What the model found stays in memory until the notes are finished, so a slow mod
 
 A recorded meeting:
 
-1. The recorder is its own HTTPS page, opened from Dobby's page. It sends audio in short numbered pieces.
+1. The recorder is its own HTTPS page, `/recorder?meeting=<id>`, opened from the dashboard's Meeting Notes tab. It is the only
+   page of Dobby's with scripts, exactly two of them. It makes 16 kHz mono 16-bit samples itself, so Dobby never reads a
+   browser's audio format, and sends them in numbered pieces of five seconds. Each one stays in the page's memory until Dobby
+   has confirmed it. Dobby counts them once and in order.
+   - The club has one recording at a time. It ends when the officer stops it, after three hours, after 35 minutes without a
+     sign of the browser, or when the dashboard says that they may not record it. Dobby asks that every minute while the page
+     is there, otherwise every five; no answer doesn't end it.
+   - The page keeps half an hour of sound without a connection. Dobby waits longer than that, and sound from before the end of
+     the three hours still counts when it arrives after them. The page says until when Dobby waits, and afterwards how much is
+     lost.
+   - Only a whole answer counts as one. If Dobby expects another piece than the page has, the page counts on from there, after a
+     gap. A refusal ends the tab's recording only if Dobby itself says why.
+   - While the speech to text fails, Dobby says so with each piece, and the page tells people to take notes by hand.
+   - A start ends what it began even if the browser hangs up. The recording begins when the speech to text is ready.
+   - The page measures time by a clock that nobody can set, and corrects it by Dobby's answers.
+   - Being signed in lasts an hour, a recording longer. So a recording has its own cookie and key, which are good only for its
+     sound. Going on in another tab gives new ones, and the old ones stop working.
+   - Pauses, a closed tab and lost sound are kept as gaps, for the notes. The page says where the recording ended, and what is
+     missing before that is a gap too. If the speech to text breaks, everything since its last finished words is one.
+   - Before the start, the page compares one sentence with three seconds of the room. Below 5 dB, starting needs a second press.
+     It tells people again when a minute of the recording is that loud. The limits in `recorder.js` are estimates.
+   - It asks the browser not to remove noise, cancel echoes or adjust the volume: speech to text understood less after noise
+     was removed.
 2. The audio goes to `dobby-transcribe`, a process that runs only while something is recorded, and one recording at a time. It
    turns speech into text during the meeting:
    - Silero VAD tells speech from silence. Speech is cut at pauses, and after at most 30 seconds at the quietest moment.
@@ -190,7 +212,13 @@ A recorded meeting:
    - Finished text goes to Dobby during the recording, so a restart of Dobby loses only the audio that waits.
    - Every step has a time limit: 35 seconds to load the model, a minute to take a piece of audio, three minutes without a sign
      of life.
-   - If it breaks off or hangs, Dobby ends it and starts it again. The audio that was not text yet is lost, and the transcript has a gap there.
+   - If it breaks off or hangs, Dobby ends it and starts it again, up to five times in a recording. The audio that was not text yet
+     is lost, and the transcript has a gap there. If that doesn't help, or memory is short, Dobby tries again after a minute.
+   - The process runs as Dobby's user in the same container, so it gives up what it doesn't need. Before it loads the model: the
+     network, starting programs, reaching other processes, and changing or deleting files. After that, and before any sound:
+     opening files at all. While it loads, it can read only the model and what describes the computer, if the kernel has
+     Landlock. Raspberry Pi OS builds its kernel without it. There the speech libraries could read Dobby's files in this moment, but send them nowhere: all that leaves
+     the process is what it says to Dobby.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.
 4. The notes go to the draft that the officer made on the dashboard, by the same `deliver`.

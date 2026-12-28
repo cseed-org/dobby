@@ -7,11 +7,13 @@
 pub mod connectors;
 pub mod dashboard;
 pub mod discord;
+pub mod meeting_notes;
 pub mod model;
 pub mod transcriber;
 
 pub use connectors::Connectors;
 pub use dashboard::Dashboard;
 pub use discord::Discord;
+pub use meeting_notes::MeetingNotes;
 pub use model::Model;
 pub use transcriber::Transcriber;

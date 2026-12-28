@@ -6,7 +6,9 @@ set -eu
 IMAGE=ghcr.io/cseed-org/dobby
 PROFILE=COMPOSE_PROFILES=tunnel
 # What recording needs of the machine: see compose.yaml. A number that someone chose in .env stays.
-RECORDING="DOBBY_MEMLOCK=-1 DOBBY_MEMORY=2560m DOBBY_CPUS=2.0 DOBBY_CPU_SHARES=256"
+RECORDING="DOBBY_MEMLOCK=-1 DOBBY_MEMORY=2560m DOBBY_CPU_SHARES=256"
+# Two for the speech and one for Dobby itself.
+MOST_CPUS=3
 
 help() {
   cat <<'TEXT'
@@ -89,7 +91,10 @@ use_speech() {
     say "Dobby doesn't say whether it has a speech model, so nothing about that was changed."
     return
   fi
-  for line in $RECORDING; do
+  # Docker starts nothing that may use more processors than there are.
+  cpus=$(docker_ info --format '{{.NCPU}}')
+  if [ "$cpus" -gt "$MOST_CPUS" ]; then cpus=$MOST_CPUS; fi
+  for line in $RECORDING "DOBBY_CPUS=$cpus.0"; do
     if [ "$result" -eq 0 ]; then
       grep -qs "^${line%%=*}=" .env || add "$line"
     elif grep -qsxF -- "$line" .env; then

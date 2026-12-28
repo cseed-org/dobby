@@ -10,7 +10,6 @@ use dobby_core::{
 };
 use process::{Ended, Process};
 use std::{
-    collections::VecDeque,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -18,7 +17,7 @@ use std::{
 use tokio::{
     sync::{Semaphore, mpsc},
     task::JoinHandle,
-    time::timeout,
+    time::{Instant, timeout},
 };
 use zeroize::Zeroizing;
 
@@ -27,6 +26,12 @@ const MOST_SAMPLES: usize = MAX_FRAME_BYTES / 2;
 const SAMPLES_IN_MS: u64 = SAMPLE_RATE as u64 / 1000;
 /// With one that breaks off again and again, a recording would be mostly gaps.
 const MOST_RESTARTS: u32 = 5;
+/// In bytes, for text that nobody has asked for yet. All the words of three hours are a twentieth of it.
+const MOST_TEXT: usize = 4 * 1024 * 1024;
+/// What a passage takes beside its words.
+const PASSAGE: usize = 64;
+/// The place of a recording is free a moment after it was dropped.
+const MOMENT: Duration = Duration::from_secs(2);
 
 /// 16-bit samples as bytes, overwritten when they are dropped.
 type Audio = Zeroizing<Vec<u8>>;
@@ -42,6 +47,9 @@ pub struct Limits {
     pub silent: Duration,
     /// How often the process hears that Dobby is still here.
     pub still_here: Duration,
+    /// After a process broke off for good, none starts for this long. Loading the model again and again would
+    /// only take the memory and the disk from everything else on the computer.
+    pub rest: Duration,
 }
 
 impl Default for Limits {
@@ -51,6 +59,7 @@ impl Default for Limits {
             push: Duration::from_mins(1),
             silent: Duration::from_mins(3),
             still_here: Duration::from_secs(30),
+            rest: Duration::from_mins(1),
         }
     }
 }
@@ -59,7 +68,11 @@ pub struct ProcessTranscriber {
     settings: Arc<Settings>,
     /// The computer has room for one recording at a time.
     free: Arc<Semaphore>,
+    rests_until: Rest,
 }
+
+/// Until when no process starts.
+type Rest = Arc<Mutex<Option<Instant>>>;
 
 struct Settings {
     program: PathBuf,
@@ -71,24 +84,38 @@ impl ProcessTranscriber {
     /// `model` is the folder with the model's files.
     pub fn new(program: PathBuf, model: PathBuf, limits: Limits) -> Self {
         let settings = Arc::new(Settings { program, model, limits });
-        Self { settings, free: Arc::new(Semaphore::new(1)) }
+        Self { settings, free: Arc::new(Semaphore::new(1)), rests_until: Rest::default() }
     }
 }
 
 #[async_trait]
 impl Transcriber for ProcessTranscriber {
     async fn start(&self) -> Result<Box<dyn TranscriptionSession>> {
-        let place = Arc::clone(&self.free).try_acquire_owned().map_err(|_| {
-            Error::new(ErrorKind::Conflict, CONTEXT)
-                .told("Dobby is recording another meeting. It can do one at a time.")
+        let place = timeout(MOMENT, Arc::clone(&self.free).acquire_owned()).await;
+        let Ok(Ok(place)) = place else {
+            return Err(Error::new(ErrorKind::Conflict, CONTEXT)
+                .told("Dobby is recording another meeting. It can do one at a time."));
+        };
+        if lock(&self.rests_until).is_some_and(|until| Instant::now() < until) {
+            return Err(Error::new(ErrorKind::Unavailable, CONTEXT)
+                .told("Turning speech into text just broke off. Try again in a minute."));
+        }
+        let rest = self.settings.limits.rest;
+        let process = Process::start(&self.settings).await.inspect_err(|error| {
+            // Whatever else is wrong, it finds out at once.
+            if matches!(error.kind(), ErrorKind::Unavailable | ErrorKind::Timeout) {
+                *lock(&self.rests_until) = Some(Instant::now() + rest);
+            }
         })?;
-        let process = Process::start(&self.settings).await?;
         let (audio, incoming) = mpsc::channel(1);
         let text = Arc::<Mutex<Text>>::default();
         let settings = Arc::clone(&self.settings);
         let work = work(settings, process, incoming, Arc::clone(&text));
+        let rests_until = Arc::clone(&self.rests_until);
         let task = tokio::spawn(async move {
-            work.await;
+            if !work.await {
+                *lock(&rests_until) = Some(Instant::now() + rest);
+            }
             drop(place);
         });
         let limits = self.settings.limits;
@@ -100,20 +127,15 @@ impl Transcriber for ProcessTranscriber {
 #[derive(Default)]
 struct Text {
     passages: Vec<Passage>,
-    /// Not recorded. They wait until the text is that far, so that everything comes in order.
-    gaps: VecDeque<(u64, u64)>,
+    /// In bytes, about.
+    size: usize,
     done: u64,
 }
 
 impl Text {
     fn take(&mut self) -> Vec<Passage> {
-        while let Some((start_ms, end_ms)) =
-            self.gaps.pop_front_if(|(start, _)| *start <= self.done)
-        {
-            self.passages.push(Passage::Gap { start_ms, end_ms });
-        }
+        self.size = 0;
         let mut found = std::mem::take(&mut self.passages);
-        found.sort_by_key(Passage::start_ms);
         found.dedup_by(|next, last| match (next, last) {
             (Passage::Gap { start_ms, end_ms }, Passage::Gap { end_ms: last_end, .. })
                 if *start_ms <= *last_end =>
@@ -126,6 +148,18 @@ impl Text {
         found
     }
 
+    /// Keeps what the process said. False if that is more than anybody could have said.
+    fn add(&mut self, passage: Passage) -> bool {
+        let words = match &passage {
+            Passage::Speech(segment) => segment.text.expose().len(),
+            Passage::Gap { .. } => 0,
+        };
+        self.size += words + PASSAGE;
+        self.done = passage.start_ms();
+        self.passages.push(passage);
+        self.size <= MOST_TEXT
+    }
+
     /// The audio up to here is gone without its text.
     fn lose(&mut self, until: u64) {
         if self.done < until {
@@ -135,37 +169,42 @@ impl Text {
     }
 }
 
-fn lock(text: &Mutex<Text>) -> MutexGuard<'_, Text> {
-    text.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Feeds one process after the other until the recording ends or no process works.
+/// Feeds one process after the other until the recording ends. False if no process works.
 async fn work(
     settings: Arc<Settings>,
     mut process: Process,
     mut incoming: mpsc::Receiver<Audio>,
     text: Arc<Mutex<Text>>,
-) {
+) -> bool {
     let mut taken = 0;
     for restarts in 0.. {
         let ended = process.feed(&settings.limits, &mut incoming, &mut taken, &text).await;
         process.end().await;
         if matches!(ended, Ended::Done) {
-            return;
+            return true;
         }
         lock(&text).lose(taken / SAMPLES_IN_MS);
         tracing::warn!(restarts, "speech to text broke off, and what it had not written is lost");
-        if matches!(ended, Ended::BrokeAtTheEnd) || restarts == MOST_RESTARTS {
-            return;
+        match ended {
+            Ended::BrokeAtTheEnd => return true,
+            // The next one would find no memory either.
+            Ended::Full => return false,
+            _ if restarts == MOST_RESTARTS => return false,
+            _ => {}
         }
         process = match Process::start(&settings).await {
             Ok(process) => process.from(taken),
             Err(error) => {
                 tracing::error!(%error, "speech to text does not start again");
-                return;
+                return false;
             }
         };
     }
+    false
 }
 
 struct Session {
@@ -225,19 +264,6 @@ impl TranscriptionSession for Session {
         let mut audio = Zeroizing::new(Vec::with_capacity(samples.len() * 2));
         audio.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
         self.send(audio).await
-    }
-
-    async fn gap(&mut self, length_ms: u64) -> Result<()> {
-        // Silence in its place keeps the times right.
-        let mut left = length_ms.saturating_mul(SAMPLES_IN_MS);
-        while left > 0 {
-            let samples = left.min(MOST_SAMPLES as u64);
-            let start = self.heard / SAMPLES_IN_MS;
-            self.send(Zeroizing::new(vec![0; samples as usize * 2])).await?;
-            lock(&self.text).gaps.push_back((start, self.heard / SAMPLES_IN_MS));
-            left -= samples;
-        }
-        Ok(())
     }
 
     async fn heard(&mut self) -> Result<Progress> {

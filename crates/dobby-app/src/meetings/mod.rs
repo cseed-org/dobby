@@ -10,6 +10,7 @@ mod budget;
 mod deliver;
 mod notes;
 mod proof;
+pub mod recording;
 pub mod transcriber;
 mod transcript;
 mod work;
@@ -53,7 +54,7 @@ const ENDED: &str = "**Dobby has stopped noting this meeting.** What you write f
 const NOT_STARTED: &str = "This meeting is not being noted: something went wrong at the start.";
 
 pub fn features() -> Vec<Box<dyn Feature>> {
-    vec![Box::new(Meetings)]
+    vec![Box::new(Meetings), Box::new(recording::Recordings)]
 }
 
 struct Meetings;

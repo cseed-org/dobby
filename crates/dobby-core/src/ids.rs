@@ -92,6 +92,7 @@ local_ids! {
     DecisionId,
     JobId,
     MeetingId,
+    RecordingId,
     TaskId,
     TopicId,
 }

@@ -2,7 +2,7 @@ use crate::{Store, from_db, from_ms, to_db, to_ms};
 use dobby_core::{
     Result,
     action::KnownTool,
-    ids::{ActionId, UserId},
+    ids::{ActionId, RecordingId, UserId},
 };
 use jiff::Timestamp;
 use rusqlite::{Connection, params};
@@ -111,6 +111,28 @@ pub(crate) fn insert(
         "INSERT INTO audit_log (at, actor_id, action, subject, outcome) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?
     .execute(params![to_ms(at), actor.map(|id| to_db(id.get())), action, subject, outcome])?;
+    Ok(())
+}
+
+/// A step of a recording, with the dashboard's ID of its meeting. Whatever isn't such an ID is left out.
+pub(crate) fn insert_recording(
+    db: &Connection,
+    at: Timestamp,
+    actor: Option<UserId>,
+    step: &'static str,
+    (id, meeting): (RecordingId, &str),
+) -> rusqlite::Result<()> {
+    let is_id = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    let meeting = if meeting.len() <= 64 && meeting.bytes().all(is_id) { meeting } else { "" };
+    db.prepare_cached(
+        "INSERT INTO audit_log (at, actor_id, action, subject, outcome) VALUES (?1, ?2, ?3, ?4, 'done')",
+    )?
+    .execute(params![
+        to_ms(at),
+        actor.map(|id| to_db(id.get())),
+        step,
+        format!("recording:{id}:{meeting}")
+    ])?;
     Ok(())
 }
 
