@@ -4,7 +4,7 @@
 use super::{
     about::{self, Topic},
     notes::{self, Item, Kind, Notes, Section, Status},
-    transcript::{Gap, Transcript},
+    transcript::{Gap, Missing, Transcript},
 };
 use crate::{App, agent, features::tasks::plain, memory::sources::one_line};
 use async_trait::async_trait;
@@ -16,12 +16,14 @@ use dobby_core::{
     },
 };
 use dobby_store::meetings::UnsentNotes;
-use jiff::Timestamp;
-use std::{collections::VecDeque, mem, ops::Range};
+use jiff::{SignedDuration, Timestamp};
+use std::{cmp::Reverse, collections::VecDeque, mem, ops::Range};
 use tokio::time::Instant;
 
 /// How often in a row they begin anew because what was said changed, before that waits for an hour.
 const MAX_CHANGES: u32 = 3;
+/// So many can be missing in a recording. The other two lines are for what was left out or not proven.
+const MOST_GAPS: usize = MeetingResult::MAX_GAPS - 2;
 
 /// Where the text of a meeting comes from. It is read again right before the notes are sent, because what
 /// was changed or deleted meanwhile must not be in them.
@@ -85,6 +87,11 @@ impl Progress {
     /// The notes are finished and kept, so only sending them is left.
     pub const fn is_written(&self) -> bool {
         self.is_written
+    }
+
+    /// Whether anything that was said is in it.
+    pub(super) fn holds_text(&self) -> bool {
+        !self.transcript.pieces.is_empty() || !self.read.is_empty() || self.sections.is_some()
     }
 
     /// Goes on with what is there now. The first parts in which nobody changed anything aren't read again.
@@ -274,17 +281,6 @@ async fn result(
 ) -> Result<MeetingResult> {
     let zone = app.time_zone().await?;
     let clock = |at: Timestamp| at.to_zoned_datetime(zone.clone()).strftime("%H:%M").to_string();
-    let too_long = gaps.iter().map(|gap| {
-        let from = clock(gap.from);
-        match gap.until.map(clock) {
-            Some(until) => format!(
-                "This was too much for Dobby: what was said from {from} to {until} is not in the notes."
-            ),
-            None => format!(
-                "The meeting was too long for Dobby: what came after {from} is not in the notes."
-            ),
-        }
-    });
     let left_out: usize = notes.sections.iter().map(|section| section.left_out).sum();
     let items: Vec<NoteItem> =
         notes.sections.iter().flat_map(|section| &section.items).filter_map(note_item).collect();
@@ -294,7 +290,7 @@ async fn result(
     let more = if items.is_empty() { "" } else { " more" };
     let unproven =
         (unproven > 0).then(|| format!("{unproven}{more} could not be proven with what was said."));
-    let gaps = too_long.take(MeetingResult::MAX_GAPS - 2).chain(left_out).chain(unproven);
+    let gaps = name_gaps(gaps, clock).into_iter().chain(left_out).chain(unproven);
     Ok(MeetingResult {
         starts_at: draft.starts_at,
         ends_at: draft.ends_at,
@@ -304,6 +300,49 @@ async fn result(
         gaps: gaps.map(|gap| cut(&gap, MeetingResult::MAX_GAP)).collect(),
         items: items.into_iter().take(MeetingResult::MAX_ITEMS).collect(),
     })
+}
+
+/// First where something was said that isn't in the notes, because nobody at the meeting chose that. If there are too
+/// many, the longest ones are named and the others counted.
+fn name_gaps(gaps: &[Gap], clock: impl Fn(Timestamp) -> String) -> Vec<String> {
+    let is_lost = |gap: &Gap| matches!(gap.why, Missing::Lost | Missing::TooMuch);
+    let length =
+        |gap: &Gap| gap.until.map_or(SignedDuration::MAX, |until| until.duration_since(gap.from));
+    let mut named = gaps.to_vec();
+    let mut others = Vec::new();
+    if named.len() > MOST_GAPS {
+        named.sort_by_key(|gap| (!is_lost(gap), Reverse(length(gap))));
+        others = named.split_off(MOST_GAPS - 1);
+    }
+    named.sort_by_key(|gap| (!is_lost(gap), gap.from));
+    let lines = named.iter().map(|gap| {
+        let from = clock(gap.from);
+        let until = gap.until.map(&clock);
+        let when = match &until {
+            Some(until) if *until != from => format!("from {from} to {until}"),
+            _ => format!("at about {from}"),
+        };
+        match (gap.why, until) {
+            (Missing::Paused, _) => format!("The recording was paused {when}."),
+            (Missing::NotHeard, _) => format!("The recorder heard nothing {when}."),
+            (Missing::Lost, _) => format!("Sound was lost {when}, so words can be missing."),
+            (Missing::TooMuch, Some(until)) => format!(
+                "This was too much for Dobby: what was said from {from} to {until} is not in the notes."
+            ),
+            (Missing::TooMuch, None) => format!(
+                "The meeting was too long for Dobby: what came after {from} is not in the notes."
+            ),
+        }
+    });
+    let lost = others.iter().filter(|gap| is_lost(gap)).count();
+    let rest = match (others.len(), lost) {
+        (0, _) => None,
+        (count, 0) => Some(format!("And {count} more, shorter ones.")),
+        (count, lost) => {
+            Some(format!("And {count} more. In {lost} of them, words can be missing too."))
+        }
+    };
+    lines.chain(rest).collect()
 }
 
 /// The officers who said something, as far as anyone can tell. Without them, the notes are still good.

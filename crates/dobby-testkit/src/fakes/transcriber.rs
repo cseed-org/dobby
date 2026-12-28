@@ -21,6 +21,8 @@ pub struct TranscriberState {
     pub finished: Vec<Segment>,
     /// The audio from here to there broke off, and the next answer says so.
     pub lost: Option<(u64, u64)>,
+    /// How much of what was heard is no text yet.
+    pub late_ms: u64,
     pub starts: usize,
     /// The next finish waits here twice: once it has begun, and before it answers.
     pub hold_next_finish: Option<Arc<Barrier>>,
@@ -100,11 +102,11 @@ impl TranscriptionSession for FakeSession {
     async fn heard(&mut self) -> Result<Progress> {
         self.fake.may_hang("heard").await;
         let heard_ms = self.samples * 1000 / u64::from(SAMPLE_RATE);
-        let passages = self.fake.edit(|state| {
+        Ok(self.fake.edit(|state| {
             let said = std::mem::take(&mut state.finished);
-            state.passages(said)
-        });
-        Ok(Progress { passages, done_ms: heard_ms, heard_ms })
+            let done_ms = heard_ms.saturating_sub(state.late_ms);
+            Progress { passages: state.passages(said), done_ms, heard_ms }
+        }))
     }
 
     async fn finish(self: Box<Self>) -> Result<Vec<Passage>> {

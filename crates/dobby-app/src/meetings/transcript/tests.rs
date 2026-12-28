@@ -25,7 +25,7 @@ fn it_is_cut_between_pieces_and_what_is_too_much_becomes_a_gap() {
     long.pieces[2 * MAX_CHUNKS].at = Timestamp::MAX;
     let short = long.shorten();
     assert_eq!(short.pieces, whole.pieces);
-    assert_eq!(short.gaps, [Gap { from: Timestamp::MAX, until: None }]);
+    assert_eq!(short.gaps, [Gap { from: Timestamp::MAX, until: None, why: Missing::TooMuch }]);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn another_recording_has_another_version() {
     };
     let one = of(vec![said(100)], vec![]);
     assert_eq!((one.len(), &one), (32, &of(vec![said(100)], vec![])));
-    let gap = Gap { from: Timestamp::UNIX_EPOCH, until: None };
+    let gap = Gap { from: Timestamp::UNIX_EPOCH, until: None, why: Missing::TooMuch };
     let others = [
         of(vec![], vec![]),
         of(vec![said(101)], vec![]),

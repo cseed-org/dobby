@@ -20,14 +20,13 @@ use dobby_app::{
     http::is_this_machine,
     meetings::recording::{Answer, LONGEST, LONGEST_AWAY, LONGEST_PIECE, Piece, Stop, elapsed_ms},
 };
-use dobby_core::{Error, ErrorKind, Result, ids::UserId, ports::meeting_notes::NotedMeeting};
+use dobby_core::{Error, ErrorKind, Result, ids::UserId};
 use dobby_store::recordings::{Begun, GapReason, NewRecording, Recording, RecordingState};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     sync::{Mutex, PoisonError},
-    time::Duration,
 };
 
 pub const PLACE: &str = "/recorder";
@@ -35,8 +34,6 @@ const RECORDING: &str = "__Host-dobby-recording";
 /// Only the recorder's own page may send it, never a frame or another site.
 const RECORDING_COOKIE: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
 const KEY: &str = "x-dobby-key";
-/// A phone may have a slow connection. Longer than that, and the piece comes again.
-const WAIT_FOR_PIECE: Duration = Duration::from_secs(30);
 /// Pieces come every five seconds, and faster after a break in the connection.
 const REQUESTS_A_MINUTE: usize = 300;
 
@@ -76,9 +73,16 @@ fn address(meeting: Option<&str>) -> String {
 /// Whom the words go to for the notes: everyone in the room agrees to that.
 pub fn model(config: &ModelConfig) -> String {
     let own = "the club's language model";
+    // `docs/privacy.md` has the sources.
+    let hosted = |name: &str| {
+        format!(
+            "a language model of {name}, a hosted service. {name} can keep it for up to 30 days, or longer if it is \
+             flagged"
+        )
+    };
     match config.provider {
-        Provider::OpenAi => "a language model of OpenAI, a hosted service".into(),
-        Provider::Anthropic => "a language model of Anthropic, a hosted service".into(),
+        Provider::OpenAi => hosted("OpenAI"),
+        Provider::Anthropic => hosted("Anthropic"),
         Provider::Compatible => {
             let url = config.base_url.as_deref().and_then(|url| url::Url::parse(url).ok());
             match url.as_ref().and_then(url::Url::host_str) {
@@ -110,8 +114,7 @@ pub async fn show(State(site): Shared, RawQuery(query): RawQuery, headers: Heade
             let text = "Start a recording in the Meeting Notes tab of the officer dashboard.";
             return message(StatusCode::OK, text);
         };
-        let notes = &site.app.services.meeting_notes;
-        let noted = match notes.meeting(visitor.session.user, &meeting).await {
+        let noted = match site.app.to_record(visitor.session.user, &meeting).await {
             Err(error) if error.kind() == ErrorKind::NotAllowed => {
                 return message(
                     StatusCode::FORBIDDEN,
@@ -120,12 +123,13 @@ pub async fn show(State(site): Shared, RawQuery(query): RawQuery, headers: Heade
             }
             noted => noted?,
         };
-        let Some(draft) = noted.as_ref().and_then(NotedMeeting::to_record) else {
+        let Some((draft, url)) =
+            noted.as_ref().and_then(|note| Some((note.draft.as_ref()?, &note.url)))
+        else {
             let text = "There is nothing to record here. The meeting was deleted, has its notes already, or \
                         someone else started it.";
             return message(StatusCode::NOT_FOUND, text);
         };
-        let url = noted.as_ref().map_or("", |noted| &noted.url);
         let open = site.app.services.store.recordings().open().await?;
         let goes_on = open.is_some_and(|open| {
             open.officer == visitor.session.user
@@ -211,6 +215,9 @@ async fn begin(site: &Site, headers: &HeaderMap, body: Body) -> Result<Response>
 async fn busy(site: &Site, other: &Recording, officer: UserId) -> Response {
     let says = if other.state == RecordingState::Writing {
         "Dobby is still turning the last recording into text. Try again in a few minutes.".into()
+    } else if other.state == RecordingState::Heard {
+        "Dobby is still writing the notes of this meeting. Wait until they are in the dashboard."
+            .into()
     } else if other.officer == officer {
         format!(
             "You are recording another meeting. Stop that one first. If its tab is closed, it ends by itself \
@@ -266,6 +273,9 @@ fn answer(site: &Site, recording: &Recording, answer: &Answer) -> Response {
         Answer::NotHeard(next) => {
             json(&json!({ "next": next, "elapsedMs": elapsed, "notHeard": true }))
         }
+        Answer::CatchingUp(next) => {
+            json(&json!({ "next": next, "elapsedMs": elapsed, "catchingUp": true }))
+        }
         Answer::Ended => json(&json!({ "ended": true })),
         Answer::Dropped => json(&json!({ "ended": true, "dropped": true })),
     }
@@ -293,8 +303,12 @@ pub async fn take_piece(
             Err(refused) => return Ok(refused),
         };
         let body = to_bytes(body, LONGEST_PIECE * 2);
-        let Ok(Ok(body)) = tokio::time::timeout(WAIT_FOR_PIECE, body).await else {
-            return Ok(told(StatusCode::BAD_REQUEST, "That piece was too long or too slow."));
+        let Ok(body) = tokio::time::timeout(site.wait_for_piece, body).await else {
+            // The page sends it again. It would give up a piece that is wrong.
+            return Ok(told(StatusCode::REQUEST_TIMEOUT, "That piece came too slowly."));
+        };
+        let Ok(body) = body else {
+            return Ok(told(StatusCode::BAD_REQUEST, "That piece was too long."));
         };
         let (samples, rest) = body.as_chunks::<2>();
         let fields = Fields::parse(query.as_deref().unwrap_or_default().as_bytes());

@@ -1,9 +1,9 @@
-//! The recorder's addresses: who may use them, and what they take. `dobby-app/tests/recording.rs` has the
+//! The recorder's addresses: who may use them, and what they take. `dobby-app/tests/recording/` has the
 //! course of a recording.
 
 use super::*;
 use dobby_core::{ErrorKind, transcription::Segment};
-use dobby_testkit::fakes::FakeMeetingNotes;
+use dobby_testkit::fakes::FakeDashboard;
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
 
@@ -24,9 +24,10 @@ impl Recorder {
     async fn of(mut browser: Browser) -> Self {
         browser.sign_in(false).await;
         let user = TestApp::OFFICER;
-        browser.test.meeting_notes.edit(|state| {
+        browser.test.dashboard.edit(|state| {
+            state.officers = vec![FakeDashboard::officer("1", user)];
             for (id, title) in [("m1", "Weekly <b>meeting</b>"), ("m2", "Another")] {
-                state.meetings.insert((user, id.into()), FakeMeetingNotes::planned(title));
+                state.meeting_notes.push(FakeDashboard::planned_note(user, id, title));
             }
         });
         Self { browser, key: String::new() }
@@ -139,8 +140,7 @@ async fn what_is_not_theirs_to_record_is_not_shown() {
     assert!(!shown.text.contains("<script"));
     let shown = browser.get("/recorder").await;
     assert!(shown.text.contains("Meeting Notes tab"), "{}", shown.text);
-    let user = TestApp::OFFICER;
-    browser.test.meeting_notes.edit(|state| state.left.insert(user));
+    browser.test.dashboard.edit(|state| state.officers.clear());
     assert_eq!(browser.get(PAGE).await.status, StatusCode::FORBIDDEN);
 }
 
@@ -184,9 +184,10 @@ async fn another_officer_hears_who_records_but_not_what() {
         form_key: "key".into(),
     };
     let store = recorder.browser.test.app.services.store.clone();
-    recorder.browser.test.meeting_notes.edit(|state| {
-        let theirs = (new.officer, new.meeting.clone());
-        state.meetings.insert(theirs, FakeMeetingNotes::planned("Theirs"));
+    let theirs = FakeDashboard::planned_note(new.officer, &new.meeting, "Theirs");
+    recorder.browser.test.dashboard.edit(|state| {
+        state.officers.push(FakeDashboard::officer("3", new.officer));
+        state.meeting_notes.push(theirs);
     });
     store.recordings().begin(new, recorder.browser.test.app.now()).await.unwrap();
     let (status, busy) = recorder.start("m1", "yes").await;
@@ -248,6 +249,20 @@ async fn a_piece_has_a_size_a_form_and_a_rate() {
 }
 
 #[tokio::test]
+async fn a_piece_that_comes_too_slowly_is_not_called_wrong() {
+    let quick = |site: &mut Site| site.wait_for_piece = Duration::from_millis(20);
+    let mut recorder = Recorder::of(Browser::with(None, quick).await).await;
+    assert_eq!(recorder.start("m1", "yes").await.0, StatusCode::OK);
+    let to = "/recorder/pieces/0?at=0";
+    let mut slow = recorder.browser.request(Method::PUT, to, ORIGIN, saving::unfinished());
+    slow.headers_mut().insert("x-dobby-key", recorder.key.parse().unwrap());
+    let refused = recorder.browser.router.clone().oneshot(slow).await.unwrap();
+    // After a 400 the page would give the piece up.
+    assert_eq!(refused.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(recorder.piece(0).await.1["next"], 1);
+}
+
+#[tokio::test]
 async fn the_end_waits_for_every_piece_and_says_what_is_missing() {
     let recorder = Recorder::started().await;
     let said = Segment { start_ms: 0, end_ms: 900, text: "marigold".into() };
@@ -304,11 +319,24 @@ async fn a_failed_start_says_why_and_leaves_nothing_open() {
     // The page was there before they left the officers.
     let page = recorder.browser.get(PAGE).await.text;
     let key = page.split_once("data-key=\"").unwrap().1.split('"').next().unwrap().to_owned();
-    recorder.browser.test.meeting_notes.edit(|state| state.left.insert(TestApp::OFFICER));
+    recorder.browser.test.dashboard.edit(|state| state.officers.clear());
     let fields = [("key", &*key), ("meeting", "m1"), ("agreed", "yes")];
     let refused = recorder.browser.post("/recorder/start", &fields).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
     assert!(store.recordings().open().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_meeting_is_not_recorded_again_before_its_notes_are_there() {
+    let mut recorder = Recorder::started().await;
+    recorder.ask(Method::POST, "/recorder/stop?at=0&pieces=0", vec![]).await;
+    let tasks = &recorder.browser.test.app.tasks;
+    tasks.close();
+    tasks.wait().await;
+    tasks.reopen();
+    let (status, busy) = recorder.start("m1", "yes").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(busy["says"].as_str().unwrap().contains("still writing the notes"), "{busy}");
 }
 
 #[tokio::test]
@@ -340,9 +368,10 @@ async fn nobody_is_named_when_discord_does_not_know_them() {
         form_key: "key".into(),
     };
     let store = recorder.browser.test.app.services.store.clone();
-    recorder.browser.test.meeting_notes.edit(|state| {
-        let theirs = (new.officer, new.meeting.clone());
-        state.meetings.insert(theirs, FakeMeetingNotes::planned("Theirs"));
+    let theirs = FakeDashboard::planned_note(new.officer, &new.meeting, "Theirs");
+    recorder.browser.test.dashboard.edit(|state| {
+        state.officers.push(FakeDashboard::officer("3", new.officer));
+        state.meeting_notes.push(theirs);
     });
     store.recordings().begin(new, recorder.browser.test.app.now()).await.unwrap();
     let (_, busy) = recorder.start("m1", "yes").await;
@@ -379,7 +408,7 @@ async fn the_page_hears_how_long_it_records_and_whether_all_is_deleted() {
     let early = recorder.ask(Method::PUT, "/recorder/pieces/0?at=50000", vec![0; 2]).await;
     assert_eq!((early.0, &early.1["elapsedMs"]), (StatusCode::BAD_REQUEST, &json!(10_000)));
     recorder.browser.test.clock.advance(SignedDuration::from_mins(1));
-    recorder.browser.test.meeting_notes.edit(|state| state.meetings.clear());
+    recorder.browser.test.dashboard.edit(|state| state.meeting_notes.clear());
     let deleted = recorder.ask(Method::POST, "/recorder/still-there", vec![]).await;
     assert_eq!(deleted.1, json!({ "ended": true, "dropped": true }));
     let gone = recorder.ask(Method::POST, "/recorder/progress", vec![]).await;
@@ -416,8 +445,16 @@ async fn people_agree_to_where_the_text_really_goes() {
         ),
         ("base_url = 'http://127.0.0.1:8000/v1'", "to the club's language model."),
         ("", "to the club's language model."),
-        ("provider = 'openai'", "to a language model of OpenAI, a hosted service."),
-        ("provider = 'anthropic'", "to a language model of Anthropic, a hosted service."),
+        (
+            "provider = 'openai'",
+            "to a language model of OpenAI, a hosted service. OpenAI can keep it for up to 30 days, or longer if it \
+             is flagged.",
+        ),
+        (
+            "provider = 'anthropic'",
+            "to a language model of Anthropic, a hosted service. Anthropic can keep it for up to 30 days, or longer \
+             if it is flagged.",
+        ),
     ] {
         let config: Config = toml::from_str(&format!("[model]\n{settings}")).unwrap();
         let change = |site: &mut Site| site.model = crate::web::recorder::model(&config.model);

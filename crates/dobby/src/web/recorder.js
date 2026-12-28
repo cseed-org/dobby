@@ -61,6 +61,10 @@ let lastAnswer = { page: 0, wall: 0 };
 let trouble = false;
 /** Dobby gets the sound, but can't turn it into text. */
 let notHeard = false;
+/** Much sound waits at Dobby, and becomes text. */
+let catchingUp = false;
+/** Since Dobby last had everything as text. */
+let hasLost = false;
 let wake = () => {};
 
 function say(element, text) {
@@ -348,10 +352,18 @@ function countFrom(next) {
   const [first] = waiting;
   if (next === first.number) return;
   first.gap = "lost";
+  hasLost = true;
   waiting.forEach((piece, index) => {
     piece.number = next + index;
   });
   nextNumber = next + waiting.length;
+}
+
+/** What Dobby says about its speech to text. One failure alone alarms nobody. */
+function learn(answer, isSure) {
+  notHeard = Boolean(answer.notHeard) && (notHeard || isSure);
+  catchingUp = Boolean(answer.catchingUp);
+  hasLost = Boolean(answer.notHeard) || (hasLost && catchingUp);
 }
 
 async function send() {
@@ -361,10 +373,13 @@ async function send() {
   while (waiting.length > 0 && state !== "over") {
     const [first] = waiting;
     let answer;
+    let isSilent = false;
     try {
       const { number, at, gap: why, sound } = first;
-      answer = await ask("PUT", `/recorder/pieces/${number}?at=${at}&gap=${why}`, sound);
-    } catch {
+      // Dobby may have to start its speech to text again first.
+      answer = await ask("PUT", `/recorder/pieces/${number}?at=${at}&gap=${why}`, sound, START_WAIT_MS);
+    } catch (error) {
+      isSilent = error.name !== "TypeError";
       answer = { status: 0 };
     }
     // "End without the rest" was pressed meanwhile.
@@ -376,14 +391,14 @@ async function send() {
     // Without a number the answer was cut off: whether Dobby has the piece, it says the next time.
     const isAnswer = answer.status === 200 && Number.isInteger(answer.next);
     const isTaken = isAnswer && answer.next === first.number + 1;
-    if (isAnswer) notHeard = Boolean(answer.notHeard) && (notHeard || isTaken || tries > 0);
+    if (isAnswer) learn(answer, isTaken || tries > 0);
     if (isTaken) {
       waiting.shift();
       tries = 0;
       trouble = false;
     } else {
       tries++;
-      trouble = !isAnswer && tries > 1;
+      trouble = !isAnswer && (isSilent || tries > 1);
       if (isAnswer) countFrom(answer.next);
       // A piece from the future is one from a wrong clock.
       if (answer.elapsedMs !== undefined) first.at = Math.min(first.at, Math.round(answer.elapsedMs));
@@ -422,7 +437,7 @@ function inWords(pieces) {
 /** What people have to know about sound that isn't text yet. */
 function aboutWaiting() {
   if (!trouble) {
-    return notHeard ? "Dobby can't turn the sound into text now, and some of it is lost. Take notes by hand until this message is gone." : "";
+    return notHeard ? "Dobby can't turn the sound into text now, and some of it may be lost. Take notes by hand until this message is gone." : "";
   }
   const left = stillWaits();
   const time = new Date(Date.now() + left).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -439,6 +454,7 @@ function aboutWaiting() {
 function showWaiting() {
   const text = aboutWaiting();
   say(id("connection"), text);
+  say(id("catching-up"), text || !catchingUp ? "" : `Dobby is catching up.${hasLost || lostSound ? "" : " Nothing is lost."}`);
   if (state === "stopping") {
     const rest = waiting.length > 0 ? `Sending the last ${inWords(waiting.length)} of sound.` : "Everything has arrived.";
     say(id("sending"), text || rest);
@@ -529,7 +545,9 @@ async function stillThere() {
   if (sending) return;
   try {
     const answer = await ask("POST", "/recorder/still-there");
-    if (answer.ended || isRefused(answer)) over(answer);
+    if (answer.ended || isRefused(answer)) return over(answer);
+    if (answer.status === 200 && Number.isInteger(answer.next)) learn(answer, true);
+    showWaiting();
   } catch {
     // The next one may arrive.
   }
@@ -609,7 +627,7 @@ function over(answer) {
     return follow();
   }
   id("after-title").textContent = "This tab doesn't record any more";
-  say(id("sending"), answer.dropped ? DROPPED : answer.says || "Dobby doesn't take this recording any more.");
+  say(id("sending"), answer.dropped ? DROPPED : (answer.says || "Dobby doesn't take this recording any more.") + lost);
   id("after-title").focus();
 }
 
@@ -629,13 +647,14 @@ async function follow() {
       return say(id("sending"), answer.says);
     }
     if (answer.gaps) showGaps(answer.gaps);
-    if (answer.state === "heard") {
+    if (answer.state === "heard" || answer.state === "noted") {
       say(id("sending"), "The sound is text now and is deleted. Dobby writes the notes. Your draft will be in the dashboard in a few minutes, and only you see it. You can close this tab.");
       id("to-draft").hidden = false;
       return;
     }
-    if (answer.state === "failed") {
-      say(id("sending"), "Dobby couldn't turn the sound into text, and it is gone. Nothing of this meeting is kept. You can write the notes by hand in the dashboard.");
+    if (answer.state === "failed" || answer.state === "given_up") {
+      const what = answer.state === "failed" ? "turn the sound into text, and it is gone" : "write the notes";
+      say(id("sending"), `Dobby couldn't ${what}. Nothing of this meeting is kept. You can write the notes by hand in the dashboard.`);
       id("to-draft").hidden = false;
       return;
     }
