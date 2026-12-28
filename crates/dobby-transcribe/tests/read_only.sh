@@ -6,9 +6,11 @@ set -euo pipefail
 test=$(cargo test --locked -p dobby-transcribe --features speech --test speech --no-run --message-format json |
     jq -r 'select(.target.name == "speech" and .executable != null).executable')
 
+# `strict` leaves the home folders out: ProtectHome is for them.
 shut_in() {
     sudo systemd-run --quiet --wait --pipe --collect --uid "$(id -u)" --setenv "DOBBY_SPEECH_MODEL=$DOBBY_SPEECH_MODEL" \
-        -p ProtectSystem=strict -p PrivateNetwork=yes -p CapabilityBoundingSet= -p NoNewPrivileges=yes \
+        -p ProtectSystem=strict -p ProtectHome=read-only -p PrivateNetwork=yes \
+        -p CapabilityBoundingSet= -p NoNewPrivileges=yes \
         -p LimitMEMLOCK=infinity -p LimitCORE=infinity "$@"
 }
 
