@@ -1,11 +1,13 @@
-//! Takes away from this process what it never needs. It gets only sound, but code in the speech libraries or
-//! their model could still turn against Dobby, as whose user it runs, in the same container.
+//! Takes away from this process what it doesn't need. It gets only sound, but a fault in the speech libraries
+//! could let a sound or a model turn it against Dobby, as whose user it runs, in the same container.
 //!
-//! What is refused fails with an error, as it does without permission, so a library that asks for something
-//! it can do without goes on.
+//! There are two steps. While the model is loaded, the libraries do a lot, so a list says what is refused.
+//! Before the first sound comes a short list of what is still allowed. What is refused fails with an error, as
+//! it does without permission.
 
 use landlock::{
-    ABI, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetError, path_beneath_rules,
+    ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetError,
+    path_beneath_rules,
 };
 use libc::c_long;
 use rustix::process::getpid;
@@ -19,7 +21,7 @@ use std::collections::BTreeMap;
 /// in `/proc`.
 const READABLE: [&str; 5] = ["/proc", "/sys", "/usr", "/lib", "/dev/urandom"];
 
-/// The network, other programs and other processes, and every change to a file that needs no open one.
+/// The network, other programs and other processes, and every change to a file that isn't open for writing.
 const NEVER: &[c_long] = &[
     libc::SYS_socket,
     libc::SYS_socketpair,
@@ -52,28 +54,38 @@ const NEVER: &[c_long] = &[
     libc::SYS_openat2,
     libc::SYS_open_by_handle_at,
     libc::SYS_unlinkat,
+    libc::SYS_renameat,
     libc::SYS_renameat2,
     libc::SYS_mkdirat,
     libc::SYS_linkat,
     libc::SYS_symlinkat,
     libc::SYS_mknodat,
     libc::SYS_truncate,
+    // Those with an open file work also when it is open only for reading.
+    libc::SYS_fchmod,
     libc::SYS_fchmodat,
     libc::SYS_fchmodat2,
+    libc::SYS_fchown,
     libc::SYS_fchownat,
     libc::SYS_utimensat,
     libc::SYS_setxattr,
     libc::SYS_lsetxattr,
+    libc::SYS_fsetxattr,
     libc::SYS_removexattr,
     libc::SYS_lremovexattr,
+    libc::SYS_fremovexattr,
+    // The crate has no names for these yet: setxattrat, removexattrat and file_setattr.
+    463,
+    466,
+    469,
 ];
-/// The older names of some, which newer processors don't have.
+/// Older names of some. Compared with Linux' own tables (`scripts/syscall.tbl` and `syscall_64.tbl`): arm64 has
+/// none of these.
 #[cfg(target_arch = "x86_64")]
 const NEVER_OLD: &[c_long] = &[
     libc::SYS_creat,
     libc::SYS_unlink,
     libc::SYS_rename,
-    libc::SYS_renameat,
     libc::SYS_mkdir,
     libc::SYS_rmdir,
     libc::SYS_link,
@@ -90,8 +102,12 @@ const NEVER_OLD: &[c_long] = &[
 const NEVER_OLD: &[c_long] = &[];
 
 /// Signals. The process ends itself with one, so it may send them to itself.
-const ONLY_TO_ITSELF: &[c_long] =
+const SIGNALS: &[c_long] =
     &[libc::SYS_kill, libc::SYS_tgkill, libc::SYS_rt_sigqueueinfo, libc::SYS_rt_tgsigqueueinfo];
+
+/// Let the kernel send a signal to another process when something happens to a file.
+/// The crate has no names for the last two, F_SETSIG and F_SETOWN_EX.
+const SIGNALS_FOR_FILES: [i32; 3] = [libc::F_SETOWN, 10, 15];
 
 /// Opens a file, with what for in this argument.
 #[cfg(target_arch = "x86_64")]
@@ -99,23 +115,80 @@ const OPENING: &[(c_long, u8)] = &[(libc::SYS_openat, 2), (libc::SYS_open, 1)];
 #[cfg(not(target_arch = "x86_64"))]
 const OPENING: &[(c_long, u8)] = &[(libc::SYS_openat, 2)];
 
-/// What is refused, and when: without a rule always, and with several if one of them holds.
-type Refused = BTreeMap<c_long, Vec<SeccompRule>>;
+/// All that is left before the first sound, beside a signal to itself: the pipes and the two files that are
+/// open, memory, the threads that are there, time, and the end. `tests/speech.rs` looks whether the real
+/// model asks for more. None of it opens anything, starts anything or reaches another process.
+const ALLOWED: &[c_long] = &[
+    libc::SYS_read,
+    libc::SYS_write,
+    libc::SYS_lseek,
+    libc::SYS_close,
+    libc::SYS_ppoll,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_poll,
+    libc::SYS_brk,
+    libc::SYS_mmap,
+    libc::SYS_mremap,
+    libc::SYS_mprotect,
+    libc::SYS_madvise,
+    libc::SYS_munmap,
+    libc::SYS_futex,
+    libc::SYS_set_robust_list,
+    libc::SYS_rseq,
+    libc::SYS_sched_yield,
+    libc::SYS_sched_getaffinity,
+    libc::SYS_sigaltstack,
+    libc::SYS_rt_sigaction,
+    libc::SYS_rt_sigprocmask,
+    libc::SYS_rt_sigreturn,
+    libc::SYS_restart_syscall,
+    libc::SYS_getpid,
+    libc::SYS_gettid,
+    libc::SYS_clock_gettime,
+    libc::SYS_clock_nanosleep,
+    libc::SYS_getrandom,
+    libc::SYS_exit,
+    libc::SYS_exit_group,
+];
 
-/// Before the libraries do anything, and before there is another thread: later ones inherit it. From now on,
+/// Without a rule always, and with several if one of them holds.
+type Calls = BTreeMap<c_long, Vec<SeccompRule>>;
+
+/// Before the libraries are used, and before there is another thread: later ones inherit it. From now on,
 /// files are only read, and where the kernel has Landlock, only those of the model.
 pub fn close_off(model: &str) -> Option<()> {
-    // Without it, reading files ends with `close_files`.
+    // Without it, reading files ends with `close`.
     let _ = keep_to(model);
-    let mut refused: Refused =
+    apply_filter(&while_loading(own_id())?).ok()
+}
+
+/// Once the model is loaded and every thread is there, and before there is any sound. For all threads.
+pub fn close() -> Option<()> {
+    apply_filter_all_threads(&while_listening(own_id())?).ok()
+}
+
+fn own_id() -> u32 {
+    getpid().as_raw_nonzero().get().unsigned_abs()
+}
+
+fn while_loading(own: u32) -> Option<BpfProgram> {
+    let mut refused: Calls =
         NEVER.iter().chain(NEVER_OLD).map(|call| (*call, Vec::new())).collect();
-    let own = getpid().as_raw_nonzero().get().unsigned_abs();
-    let is_other = when(0, SeccompCmpOp::Ne, own)?;
-    refused.extend(ONLY_TO_ITSELF.iter().map(|call| (*call, vec![is_other.clone()])));
+    for call in SIGNALS {
+        refused.insert(*call, vec![when(&[(0, SeccompCmpOp::Ne, own)])?]);
+    }
+    // The limits of another process could end it. 0 is this one.
+    let is_other = when(&[(0, SeccompCmpOp::Ne, 0), (0, SeccompCmpOp::Ne, own)])?;
+    refused.insert(libc::SYS_prlimit64, vec![is_other]);
+    let signals = SIGNALS_FOR_FILES
+        .iter()
+        .map(|command| when(&[(1, SeccompCmpOp::Eq, command.unsigned_abs())]))
+        .collect::<Option<_>>()?;
+    refused.insert(libc::SYS_fcntl, signals);
     for (call, flags) in OPENING {
         let has = |mask: i32, value: i32| {
-            let (mask, value) = (mask.unsigned_abs(), value.unsigned_abs());
-            when(*flags, SeccompCmpOp::MaskedEq(mask.into()), value)
+            let is = SeccompCmpOp::MaskedEq(mask.unsigned_abs().into());
+            when(&[(*flags, is, value.unsigned_abs())])
         };
         let to_write = vec![
             has(libc::O_ACCMODE, libc::O_WRONLY)?,
@@ -125,12 +198,15 @@ pub fn close_off(model: &str) -> Option<()> {
         ];
         refused.insert(*call, to_write);
     }
-    refuse(refused, false)
+    program(refused, SeccompAction::Allow, refusal())
 }
 
-/// Once the model is loaded, and before there is any sound: no thread opens a file any more.
-pub fn close_files() -> Option<()> {
-    refuse(OPENING.iter().map(|(call, _)| (*call, Vec::new())).collect(), true)
+fn while_listening(own: u32) -> Option<BpfProgram> {
+    let mut allowed: Calls = ALLOWED.iter().map(|call| (*call, Vec::new())).collect();
+    for call in [libc::SYS_kill, libc::SYS_tgkill] {
+        allowed.insert(call, vec![when(&[(0, SeccompCmpOp::Eq, own)])?]);
+    }
+    program(allowed, refusal(), SeccompAction::Allow)
 }
 
 fn keep_to(model: &str) -> Result<(), RulesetError> {
@@ -145,22 +221,23 @@ fn keep_to(model: &str) -> Result<(), RulesetError> {
     Ok(())
 }
 
-fn when(argument: u8, is: SeccompCmpOp, value: u32) -> Option<SeccompRule> {
-    let condition =
-        SeccompCondition::new(argument, SeccompCmpArgLen::Dword, is, value.into()).ok()?;
-    SeccompRule::new(vec![condition]).ok()
+/// All of them have to hold: the number of an argument, and what it has to be.
+fn when(conditions: &[(u8, SeccompCmpOp, u32)]) -> Option<SeccompRule> {
+    let conditions = conditions.iter().map(|(argument, is, value)| {
+        let length = SeccompCmpArgLen::Dword;
+        SeccompCondition::new(*argument, length, is.clone(), u64::from(*value)).ok()
+    });
+    SeccompRule::new(conditions.collect::<Option<_>>()?).ok()
 }
 
-/// `None` if the system doesn't do it.
-fn refuse(calls: Refused, in_all_threads: bool) -> Option<()> {
-    let filter = SeccompFilter::new(
-        calls,
-        SeccompAction::Allow,
-        SeccompAction::Errno(libc::EPERM.unsigned_abs()),
-        std::env::consts::ARCH.try_into().ok()?,
-    );
-    let program: BpfProgram = filter.ok()?.try_into().ok()?;
-    let done =
-        if in_all_threads { apply_filter_all_threads(&program) } else { apply_filter(&program) };
-    done.ok()
+const fn refusal() -> SeccompAction {
+    SeccompAction::Errno(libc::EPERM.unsigned_abs())
 }
+
+fn program(calls: Calls, others: SeccompAction, these: SeccompAction) -> Option<BpfProgram> {
+    let here = std::env::consts::ARCH.try_into().ok()?;
+    SeccompFilter::new(calls, others, these, here).ok()?.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests;

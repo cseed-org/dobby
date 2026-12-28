@@ -82,7 +82,10 @@ impl Process {
             {
                 None => {}
                 Some(Event::Ready) => return Ok(()),
-                Some(Event::Failed { reason }) => return Err(refusal(reason)),
+                Some(Event::Failed { reason }) => {
+                    tracing::warn!(?reason, "speech to text didn't start");
+                    return Err(refusal(reason));
+                }
                 Some(_) => return Err(broke()),
             }
         }
@@ -260,6 +263,10 @@ fn refusal(reason: FailureReason) -> Error {
         FailureReason::MemoryNotLocked => Error::new(ErrorKind::NotConfigured, CONTEXT).told(
             "Dobby can't record yet: this computer doesn't let it keep the audio off the disk. Whoever \
              looks after Dobby's computer can try ./dobby restart.",
+        ),
+        FailureReason::NotClosedOff => Error::new(ErrorKind::NotConfigured, CONTEXT).told(
+            "Dobby can't record here: this computer doesn't let it close the speech program off from \
+             everything else. Ask an admin.",
         ),
         FailureReason::MemoryFull => Error::new(ErrorKind::Unavailable, CONTEXT)
             .told("Dobby can't record now: this computer is short of memory. Try again later."),

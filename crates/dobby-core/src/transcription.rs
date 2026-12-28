@@ -118,6 +118,8 @@ pub enum FailureReason {
     ModelMissing,
     /// The system doesn't let the process keep its memory off the disk.
     MemoryNotLocked,
+    /// The system doesn't let the process give up files, the network and other processes.
+    NotClosedOff,
     /// The process used more memory than it may, or the computer has none left.
     MemoryFull,
     Internal,

@@ -133,7 +133,8 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
   phone: someone who chose the other theme in the dashboard sees Dobby's page in the computer's colors there.
 - If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-scripts`, `allow-popups` and
   `allow-popups-to-escape-sandbox`. Without the first two, nobody can sign in or save, and without the last two, the
-  recorder doesn't open. The tests in browsers use a frame with exactly these.
+  recorder doesn't open. The page has no scripts and works without `allow-scripts` in Chromium and Firefox; WebKit wasn't
+  tried. The dashboard gives it anyway. That costs nothing: Dobby is another origin, and its own policy allows no scripts there.
 
 **Limits:** Dobby reads forms only from people who are signed in, up to 64 KB and for up to 10 seconds, and answers at most 64
 requests at once. It keeps at most 64 KB of a request's headers, and closes a connection whose headers don't end within 100
@@ -214,11 +215,16 @@ A recorded meeting:
      of life.
    - If it breaks off or hangs, Dobby ends it and starts it again, up to five times in a recording. The audio that was not text yet
      is lost, and the transcript has a gap there. If that doesn't help, or memory is short, Dobby tries again after a minute.
-   - The process runs as Dobby's user in the same container, so it gives up what it doesn't need. Before it loads the model: the
-     network, starting programs, reaching other processes, and changing or deleting files. After that, and before any sound:
-     opening files at all. While it loads, it can read only the model and what describes the computer, if the kernel has
-     Landlock. Raspberry Pi OS builds its kernel without it. There the speech libraries could read Dobby's files in this moment, but send them nowhere: all that leaves
-     the process is what it says to Dobby.
+   - The process runs as Dobby's user in the same container, so it gives up what it doesn't need, in two steps. Before it loads
+     the model: the network, starting programs, reaching other processes, and changing or deleting files. Before any sound:
+     everything but a short list, which is reading and writing its open pipes, memory, time and its own end. So it opens no file
+     and starts nothing any more. If the computer doesn't let it, it takes no sound.
+   - While it loads, it can read only the model and what describes the computer, if the kernel has Landlock. Raspberry Pi OS
+     builds its kernel without it. There, the speech libraries could read Dobby's files in this moment, but send them nowhere:
+     all that leaves the process is what it says to Dobby.
+   - **This wall is against a sound or a model that misuses a fault in the speech libraries, not against the libraries
+     themselves.** Their own first code runs when the program starts, before the wall is there, and could do what Dobby can. What
+     protects from that is the checksum: only the exact libraries that were tested get into the image.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.
 4. The notes go to the draft that the officer made on the dashboard, by the same `deliver`.

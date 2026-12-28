@@ -35,10 +35,15 @@ impl Watch {
     }
 }
 
-/// The system writes such a file anew each time it is read from its start.
+/// More than either file has.
+const MOST_BYTES: u64 = 64 * 1024;
+
+/// The system writes such a file anew each time it is read from its start. With a limit, reading doesn't ask for
+/// the length first, which the process may not do later.
 fn now(file: &mut File) -> String {
     let mut text = String::new();
-    let read = file.rewind().and_then(|()| file.read_to_string(&mut text));
+    let read =
+        file.rewind().and_then(|()| file.by_ref().take(MOST_BYTES).read_to_string(&mut text));
     read.map(|_| text).unwrap_or_default()
 }
 

@@ -197,7 +197,10 @@ jobs:
           cargo test --locked -p dobby-transcribe --features speech --no-run
       - name: Test it with the real model
         run: |
+          command -v strace || { sudo apt-get update; sudo apt-get install -y --no-install-recommends strace; }
           sudo prlimit --memlock=unlimited:unlimited --pid $$
+          # Also those with the made-up model: the two architectures have different system calls.
+          cargo test --locked -p dobby-transcribe --features speech --lib --bins --test process
           cargo test --locked -p dobby-transcribe --features speech --test speech -- --test-threads 1 --nocapture
       # What can't write anywhere leaves nothing on a disk.
       - name: Test it where nothing can be written
