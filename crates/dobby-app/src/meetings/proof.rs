@@ -70,8 +70,9 @@ const DAYS: [&[&str]; 19] = [
 ];
 const WORDS_LIKE_DAYS: [&str; 7] = ["may", "march", "mar", "sat", "sun", "mon", "wed"];
 /// What follows "May" at the start of a statement when it is no month.
-const AFTER_MAY: [&str; 12] = [
+const AFTER_MAY: [&str; 18] = [
     "need", "be", "have", "not", "also", "still", "only", "take", "cost", "require", "want", "get",
+    "move", "change", "go", "start", "happen", "cancel",
 ];
 /// Words that end in a full stop without ending their sentence, beside the short [`DAYS`].
 const SHORT: [&str; 7] = ["dr", "mr", "mrs", "ms", "st", "vs", "prof"];
@@ -201,10 +202,12 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 fn take_out(all: &mut Vec<&str>, name: &str) {
-    let name: Vec<String> = words(name).into_iter().map(str::to_lowercase).collect();
-    if name.is_empty() {
+    let name = words(name);
+    // One that is nothing but a day says when it is. This is also true for an empty one.
+    if days(&name, false).len() == name.len() {
         return;
     }
+    let name: Vec<String> = name.into_iter().map(str::to_lowercase).collect();
     let is_name =
         |some: &[&str]| some.iter().zip(&name).all(|(one, other)| one.to_lowercase() == *other);
     while let Some(at) = all.windows(name.len()).position(is_name) {
@@ -306,6 +309,8 @@ fn numbers(text: &str) -> Vec<Number> {
 
 /// The whole sentences that the quote stands in: a "not" can be in another part. With the headings of the list
 /// they are in, or the one right above their paragraph. All of the text if the quote isn't found.
+///
+/// How people write lists has no end. Add no case here that no real meeting had.
 pub fn sentences(text: &str, quote: &str) -> String {
     // Each word with the number of its sentence, and for each sentence the numbers of its headings.
     let (mut words, mut above, mut was_empty) = (Vec::new(), vec![Vec::new()], false);
@@ -313,6 +318,8 @@ pub fn sentences(text: &str, quote: &str) -> String {
     let mut headings: Vec<(usize, usize)> = Vec::new();
     // Whether the line before was one, and how far the item before is indented.
     let (mut is_under, mut item): (bool, Option<usize>) = (false, None);
+    // The numbers of the words that can go on with a list's last item, or have nothing to do with the list.
+    let mut loose: Vec<usize> = Vec::new();
     for line in text.lines() {
         let mut in_line = line.split_whitespace().peekable();
         let Some(first) = in_line.peek() else {
@@ -322,10 +329,11 @@ pub fn sentences(text: &str, quote: &str) -> String {
         let is_item = is_list_mark(first);
         let indent = line.chars().take_while(|c| c.is_whitespace()).count();
         let depth = 2 * indent + usize::from(is_item);
-        // A line can go on with the sentence before it, but not the next one of a list, and what follows a list
-        // with a capital letter is no part of it.
-        let is_after =
-            item.is_some_and(|item| indent <= item) && first.starts_with(char::is_uppercase);
+        // A line can go on with the sentence before it, but not the next one of a list. What follows a list with
+        // a capital letter is no part of it, unless it says "no" to the last item.
+        let is_below = !is_item && item.is_some_and(|item| indent <= item);
+        let is_after = is_below && first.starts_with(char::is_uppercase) && !is_negated(first);
+        let is_loose = is_below && !was_empty && !is_after && !is_under;
         if was_empty || is_item || is_after {
             let is_in_list = is_item || item.is_some() && indent > 0;
             if !is_in_list {
@@ -343,6 +351,9 @@ pub fn sentences(text: &str, quote: &str) -> String {
         }
         was_empty = false;
         for word in in_line {
+            if is_loose {
+                loose.push(words.len());
+            }
             words.push((word, above.len() - 1));
             if ends_sentence(word) {
                 above.push(above.last().cloned().unwrap_or_default());
@@ -362,14 +373,16 @@ pub fn sentences(text: &str, quote: &str) -> String {
         all.push(' ');
     }
     let quote = normal(quote);
-    let mut wanted: Vec<usize> = Vec::new();
+    let (mut wanted, mut over): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     for (at, _) in all.match_indices(&quote).filter(|_| !quote.is_empty()) {
         let first = ends.partition_point(|end| *end <= at);
         let last = ends.partition_point(|end| *end < at + quote.len());
-        wanted.extend(words.iter().take(last + 1).skip(first).map(|(_, sentence)| *sentence));
+        let found = words.iter().take(last + 1).skip(first).map(|(_, sentence)| *sentence);
+        if !(first..=last).all(|word| loose.contains(&word)) {
+            over.extend(found.clone().filter_map(|sentence| above.get(sentence)).flatten());
+        }
+        wanted.extend(found);
     }
-    let over: Vec<usize> =
-        wanted.iter().filter_map(|it| above.get(*it)).flatten().copied().collect();
     wanted.extend(over);
     let is_wanted = |sentence: usize| wanted.is_empty() || wanted.contains(&sentence);
     let words = words.into_iter().filter(|(_, sentence)| is_wanted(*sentence));
