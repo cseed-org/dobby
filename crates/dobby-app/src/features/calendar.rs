@@ -518,7 +518,15 @@ impl WriteTool for Change {
                 return Err(mail.question());
             }
             text.push_str(&guests.lines());
-            let _ = write!(text, "\nEmails: {}", mail.with(emails));
+            let only_description =
+                MeetingChange { description: change.description.clone(), ..Default::default() };
+            // The dashboard emails guests about every other change that Dobby can make.
+            let is_no_news = !is_about_guests && change == only_description;
+            if emails && meeting.send_invites && is_no_news {
+                text.push_str("\nEmails: Guests get no email about a new description alone.");
+            } else {
+                let _ = write!(text, "\nEmails: {}", mail.with(emails));
+            }
             (change.add_invitees, change.remove_invitees) = guests.invitees();
             change.send_invites = Some(emails);
         }
@@ -566,7 +574,9 @@ impl WriteTool for Delete {
         if !meeting.location.expose().is_empty() {
             let _ = write!(text, "\nLocation: {}", meeting.location.expose());
         }
-        let _ = write!(text, "\nGuests get an email: {}", yes_or_no(meeting.send_invites));
+        let officers = app.services.dashboard.officers().await?;
+        let (_, mail) = guests::change(&[], &[], &officers, &meeting)?;
+        let _ = write!(text, "\nEmails: {}", mail.with(meeting.send_invites));
         let card = Message::new("**Delete a meeting.** I'd delete this one:").exact(&text);
         let change = MeetingChange::default();
         let parameters = Seen { id: meeting.id, seen: meeting.updated_at, change };

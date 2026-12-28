@@ -93,11 +93,49 @@ async fn the_card_says_that_the_meeting_never_emails_again() {
     assert!(!saved(&world).send_invites);
 }
 
+/// The dashboard tells guests about a new time or place, but not about a new description.
+#[tokio::test]
+async fn a_new_description_alone_promises_no_email() {
+    let world = with(Some(three()), true).await;
+    let quiet = "Emails: Guests get no email about a new description alone.";
+    for text in ["Bring a laptop", ""] {
+        let change = json!({"meeting": "Planning", "description": text, "email_guests": true});
+        let card = ask(&world, "change_meeting", change).await.unwrap();
+        assert!(card.contains(quiet) && !card.contains("This emails"), "{card}");
+    }
+    assert!(world.approve().await.contains("changed the meeting"));
+    assert!(saved(&world).send_invites, "later changes still send emails");
+
+    let all = "Emails: This emails all 3 guests, 2 of them outside the club.";
+    let moved = json!({"meeting": "Planning", "description": "Ideas", "location": "Attic"});
+    let card = ask(&world, "change_meeting", moved).await.unwrap();
+    assert!(card.contains(all) && !card.contains(quiet), "{card}");
+
+    // Emails that were off and are turned on are news, whatever changes.
+    let world = with(Some(three()), false).await;
+    let turned_on = json!({"meeting": "Planning", "description": "Ideas", "email_guests": true});
+    let card = ask(&world, "change_meeting", turned_on).await.unwrap();
+    assert!(card.contains(all) && !card.contains(quiet), "{card}");
+}
+
+#[tokio::test]
+async fn deleting_says_who_gets_an_email() {
+    for (guests, send_invites, expected) in [
+        (Some(three()), true, "Emails: This emails all 3 guests, 2 of them outside the club."),
+        (None, true, "Emails: This emails all guests. Dobby can't tell how many they are"),
+        (Some(three()), false, "Emails: Nobody gets one, as before."),
+    ] {
+        let world = with(guests, send_invites).await;
+        let card = ask(&world, "delete_meeting", json!({"meeting": "Planning"})).await.unwrap();
+        assert!(card.contains(expected), "{card}");
+    }
+}
+
 #[tokio::test]
 async fn a_silent_meeting_says_that_an_email_would_be_the_first_one() {
     let world = with(Some(three()), false).await;
     let question = ask(&world, "change_meeting", add(&["maya"], None)).await.unwrap_err();
-    assert!(question.contains("2 of them outside the club. It is the first"), "{question}");
+    assert!(question.contains("2 of them outside the club. For some it can be"), "{question}");
     assert!(question.contains("Nobody gets one, as before."), "{question}");
     let card = ask(&world, "change_meeting", add(&["maya"], Some(false))).await.unwrap();
     assert!(card.contains("Emails: Nobody gets one, as before."), "{card}");

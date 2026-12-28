@@ -35,7 +35,7 @@ const WRITE_TRIES: u32 = 3;
 const PAGE: &str = "100";
 /// Where the dashboard has meeting notes.
 const NOTES: &str = "meeting-notes";
-/// What a dashboard without a route answers, up to 1.4. Since then it says which routes it has.
+/// What every dashboard answers for a route it doesn't have. Other words mean a missing record.
 const NO_ROUTE: &str = "Endpoint not found";
 /// How many addresses the dashboard takes in one request.
 const CHECKED_AT_ONCE: usize = 10;

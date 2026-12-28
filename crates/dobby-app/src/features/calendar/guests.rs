@@ -242,7 +242,7 @@ impl Mail {
             }
         };
         if !self.was_on && !matches!(self.reach, Some(Reach { all: 0, .. })) {
-            text.push_str(" It is the first invitation they get to this meeting.");
+            text.push_str(" For some it can be the first invitation.");
         }
         if self.takes_off {
             text.push_str(" Whoever is taken off can get one too.");

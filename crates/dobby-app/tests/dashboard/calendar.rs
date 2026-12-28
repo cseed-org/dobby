@@ -162,7 +162,7 @@ async fn a_meeting_that_changed_after_the_card_stays_as_it_is() {
     assert_eq!(world.test.dashboard.edit(|state| state.meetings.len()), 1);
 
     let card = ask(&world, "delete_meeting", json!({"meeting": "Planning"})).await.unwrap();
-    assert!(card.contains("Location: Hall\nGuests get an email: yes"), "{card}");
+    assert!(card.contains("Location: Hall\nEmails: This emails the one guest."), "{card}");
     assert!(world.approve().await.contains("deleted the meeting"));
     assert_eq!(world.test.dashboard.edit(|state| state.meetings.len()), 0);
 }
