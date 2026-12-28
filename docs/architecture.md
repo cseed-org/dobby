@@ -213,8 +213,16 @@ A recorded meeting:
      of life.
    - If it breaks off or hangs, Dobby ends it and starts it again, up to five times in a recording. The audio that was not text yet
      is lost, and the transcript has a gap there. If that doesn't help, or memory is short, Dobby tries again after a minute.
-   - The process is a wall for memory and crashes only. It runs as Dobby's user in the same container. Code that took it over
-     could read Dobby's files, its keys too, and use the network.
+   - The process runs as Dobby's user in the same container, so it gives up what it doesn't need, in two steps. Before it loads
+     the model: the network, starting programs, reaching other processes, and changing or deleting files. Before any sound:
+     everything but a short list, which is reading and writing its open pipes, memory, time and its own end. So it opens no file
+     and starts nothing any more. If the computer doesn't let it, it takes no sound.
+   - While it loads, it can read only the model and what describes the computer, if the kernel has Landlock. Raspberry Pi OS
+     builds its kernel without it. There, the speech libraries could read Dobby's files in this moment, but send them nowhere:
+     all that leaves the process is what it says to Dobby.
+   - **This wall is against a sound or a model that misuses a fault in the speech libraries, not against the libraries
+     themselves.** Their own first code runs when the program starts, before the wall is there, and could do what Dobby can. What
+     protects from that is the checksum: only the exact libraries that were tested get into the image.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.
 4. The notes go to the draft that the officer made on the dashboard, by the same `deliver`.

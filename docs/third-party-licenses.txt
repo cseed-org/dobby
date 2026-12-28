@@ -3,7 +3,10 @@ See NOTICE for the whole list.
 
 ==============================================================================
 ONNX Runtime (https://github.com/microsoft/onnxruntime)
-Its own components are listed in ThirdPartyNotices.txt there.
+The licenses of its own components, among them Eigen, Protocol Buffers, Abseil, RE2, cpuinfo, FlatBuffers,
+KleidiAI and JSON for Modern C++, are in onnxruntime-third-party-notices.txt beside this file in the image, and at
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/ThirdPartyNotices.txt
+Eigen is under the Mozilla Public License 2.0. Its source: https://gitlab.com/libeigen/eigen
 ==============================================================================
 
 MIT License

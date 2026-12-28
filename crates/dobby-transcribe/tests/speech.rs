@@ -208,7 +208,61 @@ async fn its_memory_stays_off_the_disk() {
     println!("{} MB in memory", kilobytes("VmRSS") / 1024);
     assert!(kilobytes("VmLck") >= kilobytes("VmRSS"));
     assert_eq!(kilobytes("VmSwap"), 0);
+    // The real model works behind the wall: see `wall.rs`.
+    assert_eq!(kilobytes("Seccomp:"), 2);
     assert!(!session.finish().await.unwrap().is_empty());
+}
+
+/// What it asks the system for once it is closed off, watched with `strace`. The library could go on without
+/// something that it is refused, and only be slower or wrong now and then.
+#[tokio::test]
+async fn it_needs_nothing_that_it_is_refused() {
+    let name = |end: &str| std::env::temp_dir().join(format!("dobby-{}-{end}", std::process::id()));
+    let (starter, trace) = (name("strace"), name("trace"));
+    let line = format!("exec strace -f -qq -o {} {}", trace.display(), program().display());
+    std::fs::write(&starter, format!("#!/bin/sh\n{line}\n")).unwrap();
+    std::fs::set_permissions(&starter, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let transcriber = ProcessTranscriber::new(starter.clone(), model(), Limits::default());
+    let mut session = transcriber.start().await.unwrap();
+    let silence = vec![0; 2 * SECOND];
+    session.push(&[&sentence()[..], &silence, &sentence(), &silence].concat()).await.unwrap();
+    let said: Vec<_> = session.finish().await.unwrap().into_iter().map(speech).collect();
+    let lines = std::fs::read_to_string(&trace).unwrap();
+    std::fs::remove_file(starter).unwrap();
+    std::fs::remove_file(trace).unwrap();
+    assert_eq!(words(&said).matches(ASK).count(), 2);
+
+    // The process, then the call, which can end on a later line than it began.
+    let call = |line: &str| {
+        let line = line.split_once(' ').unwrap_or_default().1.trim_start();
+        let line = line.strip_prefix("<... ").unwrap_or(line);
+        line.split(['(', ' ']).next().unwrap_or_default().to_owned()
+    };
+    let count = |lines: &[&str]| {
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        for line in lines.iter().copied() {
+            *counts.entry(call(line)).or_default() += 1;
+        }
+        counts
+    };
+    let lines: Vec<_> = lines.lines().collect();
+    let steps: Vec<_> = (0..lines.len()).filter(|at| call(lines[*at]) == "seccomp").collect();
+    let (first, last) = (steps[0], steps[steps.len() - 1]);
+    assert!(first < last);
+    let refused = |lines: &[&str]| {
+        count(&lines.iter().copied().filter(|line| line.contains(" EPERM ")).collect::<Vec<_>>())
+    };
+    println!("refused while it loads: {:?}", refused(&lines[first..last]));
+    println!("asked for after that: {:?}", count(&lines[last..]));
+    let mut refused = refused(&lines[last..]);
+    for line in lines[last..].iter().filter(|line| line.contains(" EPERM ")) {
+        println!("refused after that: {line}");
+    }
+    // The C library asks once for a setting of the system's memory, and does without.
+    if refused.get("openat") == Some(&1) {
+        refused.remove("openat");
+    }
+    assert!(refused.is_empty(), "{refused:?}");
 }
 
 /// The library would end the process without saying why.

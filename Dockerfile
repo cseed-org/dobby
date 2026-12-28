@@ -29,6 +29,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=build /out/dobby /out/dobby-transcribe /usr/local/bin/
 COPY LICENSE NOTICE docs/third-party-licenses.txt /usr/share/doc/dobby/
+# The version of ONNX Runtime that this version of sherpa-onnx is built with.
+ADD --checksum=sha256:0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2 --chmod=0644 \
+    https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/ThirdPartyNotices.txt \
+    /usr/share/doc/dobby/onnxruntime-third-party-notices.txt
 # A new volume takes its folder's owner.
 COPY --from=build --chown=10001:10001 --chmod=0700 /out/data /data
 COPY --from=build --chown=10001:10001 --chmod=0700 /out/tunnel /tunnel

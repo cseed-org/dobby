@@ -39,6 +39,9 @@ hyper = { version = "1.13.1", default-features = false, features = ["http1", "se
 hyper-util = { version = "0.1.22", default-features = false, features = ["service", "tokio"] }
 # The container has no time zone files, so the database is compiled in.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
+# These and seccompiler close dobby-transcribe off from files, the network and other processes.
+landlock = "0.4.8"
+libc = "0.2.192"
 # 0.28 rewrote its API days ago.
 maud = "0.27.0"
 proptest = { version = "1.9.0", default-features = false, features = ["std"] }
@@ -52,6 +55,7 @@ rusqlite_migration = "2.9.0"
 rpassword = "7.5.5"
 # Only for how much space the disk has left, and to leave no memory behind after a crash.
 rustix = { version = "1.1.7", features = ["fs", "process"] }
+seccompiler = "0.5.0"
 secrecy = "0.10.3"
 # Speech to text, only in dobby-transcribe with its feature `speech`. The Dockerfile pins its libraries.
 sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["static"] }

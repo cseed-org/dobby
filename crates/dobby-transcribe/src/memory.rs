@@ -1,22 +1,50 @@
 //! Watches the memory. Docker's limit does nothing on a Raspberry Pi whose kernel leaves it out, and
 //! without one a process that grows takes everything else on the computer with it.
 
-use std::{fs, thread::sleep, time::Duration};
+use std::{
+    fs::File,
+    io::{self, Read, Seek},
+    thread::sleep,
+    time::Duration,
+};
 
 /// In kilobytes. The model needs 1.3 GB, and three hours of audio that waits 0.35 GB.
 const MOST_USED: u64 = 2 * 1024 * 1024;
 /// What has to be left for everything else on the computer.
 const LEAST_FREE: u64 = 256 * 1024;
 
-/// Returns when the process has to end.
-pub fn wait_until_full() {
-    loop {
-        let read = |file| fs::read_to_string(file).unwrap_or_default();
-        if is_full(&read("/proc/self/status"), &read("/proc/meminfo")) {
-            return;
-        }
-        sleep(Duration::from_secs(1));
+/// Both stay open, because the process can't open them again later.
+pub struct Watch {
+    process: File,
+    computer: File,
+}
+
+impl Watch {
+    pub fn open() -> io::Result<Self> {
+        Ok(Self {
+            process: File::open("/proc/self/status")?,
+            computer: File::open("/proc/meminfo")?,
+        })
     }
+
+    /// Returns when the process has to end.
+    pub fn wait_until_full(mut self) {
+        while !is_full(&now(&mut self.process), &now(&mut self.computer)) {
+            sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// More than either file has.
+const MOST_BYTES: u64 = 64 * 1024;
+
+/// The system writes such a file anew each time it is read from its start. With a limit, reading doesn't ask for
+/// the length first, which the process may not do later.
+fn now(file: &mut File) -> String {
+    let mut text = String::new();
+    let read =
+        file.rewind().and_then(|()| file.by_ref().take(MOST_BYTES).read_to_string(&mut text));
+    read.map(|_| text).unwrap_or_default()
 }
 
 fn is_full(process: &str, computer: &str) -> bool {
@@ -51,8 +79,13 @@ mod tests {
 
     #[test]
     fn it_understands_this_computer() {
-        let of = |file, name| kilobytes(&fs::read_to_string(file).unwrap(), name).unwrap();
-        assert!((100..MOST_USED).contains(&of("/proc/self/status", "VmRSS:")));
-        assert!(of("/proc/meminfo", "MemAvailable:") > 0);
+        let Watch { mut process, mut computer } = Watch::open().unwrap();
+        let mut used = || kilobytes(&now(&mut process), "VmRSS:").unwrap();
+        assert!((100..MOST_USED).contains(&used()));
+        assert!(kilobytes(&now(&mut computer), "MemAvailable:").unwrap() > 0);
+        // It isn't what the file said when it was opened.
+        let before = used();
+        let much = vec![1_u8; 50 * 1024 * 1024];
+        assert!(used() > before + 40 * 1024, "{}", much.len());
     }
 }

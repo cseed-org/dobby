@@ -4,6 +4,7 @@ use crate::{
     memory,
     pieces::{Piece, Pieces},
     protect::{self, Memory, Pipes},
+    wall,
 };
 use dobby_core::transcription::{
     Event, FailureReason, PROTOCOL_VERSION, SAMPLE_RATE, Segment, Start,
@@ -26,16 +27,17 @@ pub fn run<E: Engine>(memory: Memory, load: impl FnOnce(&str) -> Outcome<E>) -> 
     let Ok(Pipes { mut input, mut output }) = protect::pipes() else { return ExitCode::FAILURE };
     let sealed = protect::seal(memory).map_err(|_| FailureReason::MemoryNotLocked);
     let ended = sealed.and_then(|()| {
-        // From here on, because the model takes the most.
         let mut last_words = output.try_clone().map_err(|_| FailureReason::Internal)?;
+        let watch = memory::Watch::open().map_err(|_| FailureReason::Internal)?;
+        let start = read_start(&mut input)?;
+        wall::close_off(&start.model).ok_or(FailureReason::NotClosedOff)?;
+        // From here on, because the model takes the most.
         std::thread::spawn(move || {
-            memory::wait_until_full();
+            watch.wait_until_full();
             let _ = send(&mut last_words, &Event::Failed { reason: FailureReason::MemoryFull });
             protect::leave();
         });
-        let start = read_start(&mut input)?;
         let engine = load(&start.model)?;
-        send(&mut output, &Event::Ready)?;
         record(input, &mut output, engine)
     });
     let last = match ended {
@@ -76,7 +78,7 @@ fn record(input: File, output: &mut impl Write, engine: impl Engine) -> Outcome<
                 protect::leave();
             }
         });
-        let ended = write_down(&queue, output, engine);
+        let ended = listen(&queue, output, engine);
         if ended.is_err() {
             // The other thread may wait for audio that never comes. The reason first.
             if let Err(reason) = ended {
@@ -86,6 +88,13 @@ fn record(input: File, output: &mut impl Write, engine: impl Engine) -> Outcome<
         }
         ended
     })
+}
+
+/// Dobby sends audio only after [`Event::Ready`]. Until then every thread has to be there.
+fn listen(queue: &Queue, output: &mut impl Write, engine: impl Engine) -> Outcome<()> {
+    wall::close().ok_or(FailureReason::NotClosedOff)?;
+    send(output, &Event::Ready)?;
+    write_down(queue, output, engine)
 }
 
 /// Turns the audio into text, piece by piece, until the recording ends.
