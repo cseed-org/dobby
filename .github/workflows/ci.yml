@@ -281,6 +281,7 @@ jobs:
             --cap-drop ALL --ulimit memlock=-1:-1 --entrypoint /usr/local/bin/dobby-transcribe "$DOBBY_IMAGE") || true
           echo "$said"
           [[ "$said" == *model_missing* ]]
+          docker compose cp dobby:/usr/share/doc/dobby/onnxruntime-third-party-notices.txt - | tar -xO | grep MPL > /dev/null
           curl -fsS http://127.0.0.1:8080/health/ready
           docker compose exec -T dobby /usr/local/bin/dobby backup
       - name: It keeps its data and stops cleanly

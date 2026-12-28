@@ -18,7 +18,8 @@ the Apache License, Version 2.0. That build contains:
 - simple-sentencepiece, Apache License, Version 2.0
 - utf8proc, Copyright (c) Steven G. Johnson, Jiahao Chen, Tony Kelman, Jonas Fonseca and others, MIT License
 
-The texts of the licenses other than Apache are in docs/third-party-licenses.txt.
+The texts of the licenses other than Apache are in docs/third-party-licenses.txt, and those of ONNX Runtime's own
+components in the image, in /usr/share/doc/dobby/onnxruntime-third-party-notices.txt.
 
 The speech models are not part of Dobby or its image:
 

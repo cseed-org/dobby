@@ -51,7 +51,9 @@ sudo prlimit --memlock=unlimited:unlimited --pid $$
 cargo test -p dobby-transcribe --features speech --test speech
 ```
 
-To update sherpa-onnx, change its version and checksums in `Cargo.toml`, `Dockerfile` and `scripts/speech.sh`.
+To update sherpa-onnx, change its version and checksums in `Cargo.toml`, `Dockerfile` and `scripts/speech.sh`. Its
+`cmake/onnxruntime-linux-aarch64-static.cmake` says which ONNX Runtime it has: the `Dockerfile` gets the notices of that version,
+and `docs/third-party-licenses.txt` names it.
 
 To try Dobby in Discord, use your own test server and a separate bot token, never the club's.
 

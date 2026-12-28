@@ -1,6 +1,6 @@
 //! Dobby's client and the process together, with a made-up model: see `src/bin/pretend.rs`.
 #![cfg(target_os = "linux")]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::print_stdout)]
 
 use dobby_app::meetings::transcriber::{Limits, ProcessTranscriber};
 use dobby_core::{
@@ -390,6 +390,31 @@ async fn nobody_else_can_look_into_it() {
         seen += 1;
     }
     assert!(seen > 0);
+}
+
+/// Nor does a thread that was there before, and while the model is loaded no file can be written. What it tries is
+/// in `pretend.rs`.
+#[tokio::test]
+async fn code_that_took_it_over_reaches_nothing() {
+    let mut session = with("", limits()).start().await.unwrap();
+    session.push(&sound(671, 1)).await.unwrap();
+    session.push(&sound(0, 2)).await.unwrap();
+    session.push(&sound(673, 1)).await.unwrap();
+    let expected = [said(0, 1, "nothing, nothing"), said(3, 4, "wrote false")];
+    check(&session.finish().await.unwrap(), &expected);
+}
+
+/// Where the kernel can keep it to them.
+#[tokio::test]
+async fn while_it_loads_it_reads_only_the_model() {
+    let modules = std::fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
+    if !modules.contains("landlock") {
+        println!("NOT TESTED: this kernel doesn't say that it has Landlock");
+        return;
+    }
+    let mut session = with("", limits()).start().await.unwrap();
+    session.push(&sound(672, 1)).await.unwrap();
+    check(&session.finish().await.unwrap(), &[said(0, 1, "read false")]);
 }
 
 /// A meeting of three hours, faster than any real one: nothing is lost, and all of it is in order.
