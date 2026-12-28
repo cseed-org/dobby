@@ -255,7 +255,9 @@ async fn it_needs_nothing_that_it_is_refused() {
     println!("refused while it loads: {:?}", refused(&lines[first..last]));
     println!("asked for after that: {:?}", count(&lines[last..]));
     let mut refused = refused(&lines[last..]);
-    println!("refused after that: {refused:?}");
+    for line in lines[last..].iter().filter(|line| line.contains(" EPERM ")) {
+        println!("refused after that: {line}");
+    }
     // The C library asks once for a setting of the system's memory, and does without.
     if refused.get("openat") == Some(&1) {
         refused.remove("openat");
