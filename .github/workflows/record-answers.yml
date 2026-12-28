@@ -1,0 +1,48 @@
+name: record answers
+on:
+  push:
+    branches: [test/dashboard-answers]
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: cseed-org/officer-dashboard
+          ref: fae510a048359248a8245e4fe5f91ab8a9665d7e
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - run: npm ci
+      - name: Keep one successful answer of each of Dobby's routes
+        run: |
+          cat > "$RUNNER_TEMP/patch.mjs" <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const file = 'scripts/contract-check.mjs';
+          const text = readFileSync(file, 'utf8');
+          const mark = '\n  responses++;\n';
+          if (text.split(mark).length !== 2) throw new Error('the script has changed');
+          const keep = `
+            const own = '/api/agent/dobby/';
+            if (spec.path.startsWith(own) && res.status < 300) {
+              const route = spec.path.slice(own.length).replace(/:\\w+/g, '*');
+              appendFileSync(process.env.ANSWERS, JSON.stringify({ method: spec.method, route, status: res.status, body: json ?? null }) + '\\n');
+            }`;
+          const patched = text.replace(mark, () => keep + mark);
+          writeFileSync(file, "import { appendFileSync } from 'node:fs';\n" + patched.replace(/^#!.*\n/, ''));
+          JS
+          node "$RUNNER_TEMP/patch.mjs"
+          ANSWERS="$RUNNER_TEMP/answers.jsonl" npm run contract-check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: answers
+          path: ${{ runner.temp }}/answers.jsonl
+          retention-days: 1
