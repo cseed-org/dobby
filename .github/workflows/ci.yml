@@ -336,9 +336,10 @@ jobs:
           ./dobby restart
           docker compose up -d --wait --wait-timeout 60
           start='{"version":3,"model":"/data/speech/parakeet-v2"}'
-          said=$(echo "$start" | docker compose run --rm -T --entrypoint /usr/local/bin/dobby-transcribe dobby) || true
+          # The end of the recording follows at once. An input that just ends means that Dobby is gone.
+          said=$(printf '%s\n\0\0\0\0' "$start" | docker compose run --rm -T --entrypoint /usr/local/bin/dobby-transcribe dobby) || true
           echo "$said"
-          [[ "$said" == *'"ready"'* ]]
+          [[ "$said" == *'"ready"'*'"done"'* ]]
           echo y | ./dobby setup speech
           ./dobby restart
           docker compose up -d --wait --wait-timeout 60
