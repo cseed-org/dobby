@@ -86,6 +86,9 @@ Before sending, Dobby replaces emails, phone and card numbers, Discord IDs and l
 on the machine afterwards, only where the people who read the answer could already see them. **Names and everything else in
 the text are not replaced.**
 
+An officer who tells Dobby their own address in chat, such as "my email is …", is pointed to `/email`. Code writes that
+answer: nothing of the message is sent to the model, and Dobby doesn't keep it.
+
 Dobby finds these values by their form, so some are sent as they are: seven-digit phone numbers without a dash and without a
 word such as "call" nearby, foreign ones without `+` or a leading 0, phone numbers with slashes, card numbers with a typing
 error or with anything but single spaces or dashes between the digits, a card's expiry date and security code, web addresses

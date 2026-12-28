@@ -70,12 +70,14 @@ pub struct Refusal {
     code: &'static str,
     /// Set when no working client asks this.
     problem: Option<String>,
+    /// Which conflict over meeting notes it is.
+    reason: Option<&'static str>,
 }
 
 pub type Answer = Result<Value, Refusal>;
 
 pub fn refuse(status: u16, code: &'static str) -> Refusal {
-    Refusal { status, code, problem: None }
+    Refusal { status, code, problem: None, reason: None }
 }
 
 /// What a person can cause, such as an end before the start.
@@ -85,7 +87,7 @@ pub fn invalid() -> Refusal {
 
 /// What only a mistake of Dobby's can cause.
 pub fn wrong(problem: impl Into<String>) -> Refusal {
-    Refusal { status: 400, code: "bad_request", problem: Some(problem.into()) }
+    Refusal { problem: Some(problem.into()), ..invalid() }
 }
 
 fn not_found() -> Refusal {
@@ -96,9 +98,14 @@ fn conflict() -> Refusal {
     refuse(409, "conflict")
 }
 
+/// Dobby has nothing more to do for a meeting's notes.
+pub fn over(reason: &'static str) -> Refusal {
+    Refusal { reason: Some(reason), ..conflict() }
+}
+
 /// A request that got past the door.
 pub struct Call<'a> {
-    path: Vec<&'a str>,
+    pub path: Vec<&'a str>,
     query: Vec<(String, String)>,
     /// The officer's ID on the dashboard.
     pub officer: Option<String>,
@@ -161,7 +168,7 @@ pub(super) async fn respond(
             if let Some(problem) = refusal.problem {
                 world.unexpected.push(format!("{method} {path}: {problem}"));
             }
-            refused(refusal.status, refusal.code)
+            refused_for(refusal.status, refusal.code, refusal.reason)
         }
     }
 }
@@ -179,7 +186,14 @@ fn with_body(status: u16, body: &Value) -> Response {
 }
 
 fn refused(status: u16, code: &str) -> Response {
-    let error = json!({"code": code, "message": "Synthetic text of the dashboard"});
+    refused_for(status, code, None)
+}
+
+fn refused_for(status: u16, code: &str, reason: Option<&str>) -> Response {
+    let mut error = json!({"code": code, "message": "Synthetic text of the dashboard"});
+    if let Some(reason) = reason {
+        error["details"] = json!({"reason": reason});
+    }
     with_body(status, &json!({"error": error}))
 }
 
@@ -221,7 +235,7 @@ impl Call<'_> {
     }
 
     /// The JSON object that was sent, with no other fields than these.
-    fn fields(&self, allowed: &[&str]) -> Answer {
+    pub fn fields(&self, allowed: &[&str]) -> Answer {
         let sent: Value =
             serde_json::from_slice(self.body).map_err(|_| wrong("the body is not JSON"))?;
         let fields = sent.as_object().ok_or_else(|| wrong("the body is no object"))?;
@@ -245,7 +259,7 @@ impl Call<'_> {
     }
 }
 
-fn need_text(fields: &Value, names: &[&str]) -> Result<(), Refusal> {
+pub fn need_text(fields: &Value, names: &[&str]) -> Result<(), Refusal> {
     let is_there =
         |name: &&&str| fields[**name].as_str().is_some_and(|text| !text.trim().is_empty());
     match names.iter().find(|name| !is_there(name)) {
@@ -254,7 +268,7 @@ fn need_text(fields: &Value, names: &[&str]) -> Result<(), Refusal> {
     }
 }
 
-fn need_one_of(fields: &Value, name: &str, allowed: &[&str]) -> Result<(), Refusal> {
+pub fn need_one_of(fields: &Value, name: &str, allowed: &[&str]) -> Result<(), Refusal> {
     let known = fields[name].as_str().is_some_and(|text| allowed.contains(&text));
     if known || fields.get(name).is_none() {
         Ok(())
@@ -335,7 +349,7 @@ impl World {
         }
         let problem =
             (sent != Some(SimulatedDashboard::TOKEN)).then(|| "the token is wrong".to_owned());
-        Err(Refusal { status: 401, code: "unauthenticated", problem })
+        Err(Refusal { problem, ..refuse(401, "unauthenticated") })
     }
 
     /// `POST /api/bot/status`, which both of the club's bots use.
@@ -370,7 +384,7 @@ impl World {
         let scope = match path[0] {
             "purchase-requests" | "design-requests" | "request-options" => requests,
             "officers" => read,
-            "calendar-email" => change,
+            "calendar-email" | "meeting-notes" => change,
             _ if method == Method::GET => read,
             _ => change,
         };
@@ -422,7 +436,7 @@ impl World {
     }
 
     /// Another officer's request is not there.
-    fn own(&self, kind: &str, id: &str, officer: &str) -> Answer {
+    pub fn own(&self, kind: &str, id: &str, officer: &str) -> Answer {
         let record = self.record(id).filter(|record| record.owner.as_deref() == Some(officer));
         record.ok_or_else(not_found)?;
         self.one(kind, id)
@@ -448,6 +462,7 @@ impl World {
             ["projects"] => json!({"projects": self.list("project")}),
             ["calendar"] => self.calendar(call)?,
             ["calendar-email"] => self.calendar_email(owner()?),
+            ["meeting-notes", id] => self.meeting_note(id, owner()?)?,
             ["request-options"] => {
                 owner()?;
                 json!({"expenseAccounts": [{"id": "account-1", "name": "Synthetic events"}],
@@ -522,6 +537,7 @@ impl World {
                 json!({"ok": true})
             }
             ("PUT", ["calendar-email"]) => self.set_calendar_email(call, &officer)?,
+            (_, ["meeting-notes", ..]) => self.write_note(method, call, &officer)?,
             (_, ["purchase-requests", ..]) => self.write_purchase(method, call, &officer)?,
             ("POST", ["design-requests"]) => {
                 let mut sent = call.fields(DESIGN_FIELDS)?;
@@ -692,7 +708,7 @@ impl World {
     }
 
     /// Does it only the first time its key comes, and returns the ID of what it changed or made.
-    fn once(
+    pub fn once(
         &mut self,
         call: &Call<'_>,
         officer: &str,
@@ -744,10 +760,10 @@ impl World {
 
 fn no_officer() -> Refusal {
     let problem = Some("no officer is named".into());
-    Refusal { status: 403, code: "forbidden", problem }
+    Refusal { problem, ..refuse(403, "forbidden") }
 }
 
-fn no_route() -> Refusal {
+pub fn no_route() -> Refusal {
     Refusal { problem: Some("no such route".into()), ..not_found() }
 }
 

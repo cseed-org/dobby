@@ -333,7 +333,7 @@ async fn calendar_email(port: &dyn Dashboard, there: &OnDashboard) {
     assert_eq!(refused.kind(), ErrorKind::NotAllowed);
 }
 
-/// Meeting notes, which the simulated dashboard doesn't have yet. `there` as for [`dashboard`].
+/// Meeting notes. `there` as for [`dashboard`].
 pub async fn meeting_notes(port: &dyn Dashboard, there: &OnDashboard) {
     let officer = there.officer;
     let by = |key| Filing::new(officer, key);

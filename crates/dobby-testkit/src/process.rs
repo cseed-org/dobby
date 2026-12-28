@@ -90,12 +90,18 @@ impl DobbyProcess {
             let seen = self.idle_report().map_or(0, |idle| idle.reports);
             self.wait_until_idle(seen + 2, 0);
         }
-        let (new, file) = (self.folder.path().join("clock.new"), self.folder.path().join("clock"));
-        fs::write(&new, time).unwrap();
-        fs::rename(new, file).unwrap();
+        self.move_clock(time);
         if self.running.is_some() {
             self.wait_until_idle(1, 0);
         }
+    }
+
+    /// Moves the clock and waits for nothing, for a test that stops the program in the middle of what
+    /// is due then.
+    pub fn move_clock(&self, time: &str) {
+        let (new, file) = (self.folder.path().join("clock.new"), self.folder.path().join("clock"));
+        fs::write(&new, time).unwrap();
+        fs::rename(new, file).unwrap();
     }
 
     /// Waits until the program has heard this message or a later one since it started, and has

@@ -522,11 +522,14 @@ impl WriteTool for Change {
                 MeetingChange { description: change.description.clone(), ..Default::default() };
             // The dashboard emails guests about every other change that Dobby can make.
             let is_no_news = !is_about_guests && change == only_description;
-            if emails && meeting.send_invites && is_no_news {
-                text.push_str("\nEmails: Guests get no email about a new description alone.");
-            } else {
-                let _ = write!(text, "\nEmails: {}", mail.with(emails));
-            }
+            let mail = match (emails, meeting.send_invites) {
+                (true, true) if is_no_news => {
+                    "Guests get no email about a new description alone.".into()
+                }
+                (true, false) if is_no_news => mail.turned_on(),
+                _ => mail.with(emails),
+            };
+            let _ = write!(text, "\nEmails: {mail}");
             (change.add_invitees, change.remove_invitees) = guests.invitees();
             change.send_invites = Some(emails);
         }

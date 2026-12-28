@@ -6,7 +6,7 @@
 use super::{
     ASLEEP, ask, in_voice,
     lanes::{Lane, Selection, route, select},
-    no_answer, redaction_scope,
+    no_answer, own_address, redaction_scope,
 };
 use crate::{
     App, Caller, Feature, HelpEntry,
@@ -210,6 +210,9 @@ impl Conversation for Talk {
         }
         if question.chars().count() > MAX_QUESTION_CHARS {
             return Ok(Some(Message::new(TOO_LONG)));
+        }
+        if let Some(answer) = own_address::answer(app, call.caller, question) {
+            return Ok(Some(answer));
         }
         let Some(_busy) = Busy::start(&self.busy, user) else {
             return Ok(Some(Message::new(STILL_BUSY)));

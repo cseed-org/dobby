@@ -51,6 +51,9 @@ pub fn blank(kind: &str) -> Value {
             "submittedAt": null, "decidedAt": null, "comment": null, "attachments": 0}),
         "design_request" => json!({"title": "", "type": "", "stage": "new", "urgency": "normal",
             "dueDate": null, "eventId": null, "assignee": null}),
+        "meeting_note" => json!({"title": "", "kind": "in_person", "status": "draft",
+            "recording": null, "reason": null, "startsAt": null, "endsAt": null, "event": null,
+            "attendees": [], "restricted": false, "textEdited": false, "result": null}),
         _ => panic!("there are no {kind} records"),
     }
 }
@@ -111,6 +114,10 @@ impl World {
 
     fn note_change(&mut self, id: &str) {
         let Some(record) = self.records.iter().find(|record| record.id() == id) else { return };
+        // The dashboard's list of changes has no meeting notes.
+        if record.kind == "meeting_note" {
+            return;
+        }
         let is_request = matches!(record.kind, "purchase_request" | "design_request");
         // Private to its requester until it is submitted.
         if record.text("status") == "draft" && is_request {
