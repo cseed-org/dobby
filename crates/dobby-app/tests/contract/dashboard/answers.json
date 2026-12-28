@@ -1,5 +1,5 @@
 {
-  "commit": "4b8b77e40a29a6fac0b420508e4926b8337a2e60",
+  "commit": "fae510a048359248a8245e4fe5f91ab8a9665d7e",
   "answers": [
     {
       "method": "GET",
@@ -65,8 +65,8 @@
             "id": "event-event-founder-talk",
             "calendarKey": "events",
             "title": "Founder Fireside",
-            "startsAt": "2026-12-26T06:32:45.092Z",
-            "endsAt": "2026-12-26T07:32:45.092Z",
+            "startsAt": "2026-12-27T22:59:16.123Z",
+            "endsAt": "2026-12-27T23:59:16.123Z",
             "allDay": false,
             "tentativeFrom": null,
             "tentativeTo": null,
@@ -76,8 +76,14 @@
             "sourceKind": "event",
             "sourceId": "event-founder-talk",
             "sendInvites": true,
+            "guests": {
+              "officers": [],
+              "teams": [],
+              "everyone": true,
+              "emails": 0
+            },
             "editable": false,
-            "updatedAt": "2026-12-27T06:32:45.098Z"
+            "updatedAt": "2026-12-28T22:59:16.124Z"
           }
         ]
       }
@@ -91,8 +97,8 @@
           "id": "event-founder-talk",
           "name": "Founder Fireside",
           "status": "published",
-          "startsAt": "2026-12-26T06:32:45.092Z",
-          "endsAt": "2026-12-26T07:32:45.092Z",
+          "startsAt": "2026-12-27T22:59:16.123Z",
+          "endsAt": "2026-12-27T23:59:16.123Z",
           "tentativeFrom": null,
           "tentativeTo": null,
           "location": "Business Hall 300",
@@ -129,7 +135,7 @@
             "registered": 51,
             "checkedIn": 28
           },
-          "updatedAt": "2026-12-27T06:32:45.095Z"
+          "updatedAt": "2026-12-28T22:59:16.124Z"
         }
       }
     },
@@ -142,8 +148,8 @@
           "id": "event-founder-talk",
           "name": "Founder Fireside",
           "status": "published",
-          "startsAt": "2026-12-26T06:32:45.092Z",
-          "endsAt": "2026-12-26T07:32:45.092Z",
+          "startsAt": "2026-12-27T22:59:16.123Z",
+          "endsAt": "2026-12-27T23:59:16.123Z",
           "tentativeFrom": null,
           "tentativeTo": null,
           "location": "Room 9",
@@ -180,7 +186,7 @@
             "registered": 51,
             "checkedIn": 28
           },
-          "updatedAt": "2026-12-27T06:32:45.593Z"
+          "updatedAt": "2026-12-28T22:59:16.336Z"
         }
       }
     },
@@ -223,7 +229,7 @@
           "track": "Creative",
           "stage": "Building",
           "cohort": "Fall 2026",
-          "updatedAt": "2026-12-27T06:32:45.651Z"
+          "updatedAt": "2026-12-28T22:59:16.348Z"
         }
       }
     },
@@ -233,7 +239,7 @@
       "status": 200,
       "body": {
         "meeting": {
-          "id": "fdffc67f-df65-4521-8457-7652e5a13688",
+          "id": "652b6a37-564e-464c-8067-2dd32a2d2d4c",
           "calendarKey": "internal",
           "title": "Contract check meeting",
           "startsAt": "2026-12-10T18:00:00-08:00",
@@ -247,8 +253,14 @@
           "sourceKind": "manual",
           "sourceId": null,
           "sendInvites": false,
+          "guests": {
+            "officers": [],
+            "teams": [],
+            "everyone": true,
+            "emails": 0
+          },
           "editable": true,
-          "updatedAt": "2026-12-27T06:32:45.662Z"
+          "updatedAt": "2026-12-28T22:59:16.351Z"
         }
       }
     },
@@ -258,7 +270,7 @@
       "status": 200,
       "body": {
         "meeting": {
-          "id": "fdffc67f-df65-4521-8457-7652e5a13688",
+          "id": "652b6a37-564e-464c-8067-2dd32a2d2d4c",
           "calendarKey": "internal",
           "title": "Contract check meeting 2",
           "startsAt": "2026-12-10T18:00:00-08:00",
@@ -272,8 +284,19 @@
           "sourceKind": "manual",
           "sourceId": null,
           "sendInvites": false,
+          "guests": {
+            "officers": [
+              {
+                "id": "user-marcus",
+                "name": "Marcus Chen"
+              }
+            ],
+            "teams": [],
+            "everyone": true,
+            "emails": 0
+          },
           "editable": true,
-          "updatedAt": "2026-12-27T06:32:45.691Z"
+          "updatedAt": "2026-12-28T22:59:16.359Z"
         }
       }
     },
@@ -283,6 +306,132 @@
       "status": 200,
       "body": {
         "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "route": "officers/check",
+      "status": 200,
+      "body": {
+        "active": [
+          false
+        ]
+      }
+    },
+    {
+      "method": "PUT",
+      "route": "calendar-email",
+      "status": 200,
+      "body": {
+        "accountEmail": "sam@example.org",
+        "calendarEmail": "owner.calendar@example.org",
+        "effectiveEmail": "owner.calendar@example.org"
+      }
+    },
+    {
+      "method": "GET",
+      "route": "calendar-email",
+      "status": 200,
+      "body": {
+        "accountEmail": "sam@example.org",
+        "calendarEmail": null,
+        "effectiveEmail": "sam@example.org"
+      }
+    },
+    {
+      "method": "POST",
+      "route": "meeting-notes",
+      "status": 200,
+      "body": {
+        "meeting": {
+          "id": "8b3fd9f0-ad66-4c39-a9c6-b9b335867b9a",
+          "status": "draft",
+          "recording": "processing",
+          "url": "http://127.0.0.1:43777/meeting-notes?id=8b3fd9f0-ad66-4c39-a9c6-b9b335867b9a",
+          "updatedAt": "2026-12-28T22:59:16.376Z",
+          "draft": {
+            "title": "Contract check notes",
+            "kind": "discord",
+            "startsAt": "2026-11-21T02:00:00.000Z",
+            "endsAt": null,
+            "event": null,
+            "attendees": [],
+            "restricted": false,
+            "textEdited": false
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "route": "meeting-notes/*",
+      "status": 200,
+      "body": {
+        "meeting": {
+          "id": "8b3fd9f0-ad66-4c39-a9c6-b9b335867b9a",
+          "status": "draft",
+          "recording": "processing",
+          "url": "http://127.0.0.1:43777/meeting-notes?id=8b3fd9f0-ad66-4c39-a9c6-b9b335867b9a",
+          "updatedAt": "2026-12-28T22:59:16.376Z",
+          "draft": {
+            "title": "Contract check notes",
+            "kind": "discord",
+            "startsAt": "2026-11-21T02:00:00.000Z",
+            "endsAt": null,
+            "event": null,
+            "attendees": [],
+            "restricted": false,
+            "textEdited": false
+          }
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "route": "meeting-notes/*/state",
+      "status": 200,
+      "body": {
+        "meeting": {
+          "id": "8b3fd9f0-ad66-4c39-a9c6-b9b335867b9a",
+          "status": "draft",
+          "recording": "failed",
+          "url": "http://127.0.0.1:43777/meeting-notes?id=8b3fd9f0-ad66-4c39-a9c6-b9b335867b9a",
+          "updatedAt": "2026-12-28T22:59:16.384Z",
+          "draft": {
+            "title": "Contract check notes",
+            "kind": "discord",
+            "startsAt": "2026-11-21T02:00:00.000Z",
+            "endsAt": null,
+            "event": null,
+            "attendees": [],
+            "restricted": false,
+            "textEdited": false
+          }
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "route": "meeting-notes/*/result",
+      "status": 200,
+      "body": {
+        "meeting": {
+          "id": "8b3fd9f0-ad66-4c39-a9c6-b9b335867b9a",
+          "status": "draft",
+          "recording": "done",
+          "url": "http://127.0.0.1:43777/meeting-notes?id=8b3fd9f0-ad66-4c39-a9c6-b9b335867b9a",
+          "updatedAt": "2026-12-28T22:59:16.387Z",
+          "draft": {
+            "title": "Contract check notes",
+            "kind": "discord",
+            "startsAt": "2026-11-21T02:00:00.000Z",
+            "endsAt": null,
+            "event": null,
+            "attendees": [],
+            "restricted": false,
+            "textEdited": false
+          }
+        }
       }
     },
     {
@@ -318,7 +467,7 @@
       "status": 200,
       "body": {
         "request": {
-          "id": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+          "id": "b36500b0-6f1c-4466-a4e6-afb912d24cfe",
           "number": "2027-0013",
           "type": "club_purchase",
           "title": "Contract check kits",
@@ -326,12 +475,12 @@
           "status": "draft",
           "totalCents": 10000,
           "eventId": "event-founder-talk",
-          "neededBy": "2027-01-26",
+          "neededBy": "2027-01-27",
           "submittedAt": null,
           "decidedAt": null,
           "comment": null,
           "attachments": 0,
-          "updatedAt": "2026-12-27T06:32:45.718Z"
+          "updatedAt": "2026-12-28T22:59:16.397Z"
         }
       }
     },
@@ -342,9 +491,9 @@
       "body": {
         "attachment": {
           "filename": "receipt.pdf",
-          "id": "6d64823c-287b-4c8a-99c1-91b2a2500585",
+          "id": "c39c8074-9453-438b-8ebf-f79cce8dc0db",
           "kind": "receipt",
-          "requestId": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+          "requestId": "b36500b0-6f1c-4466-a4e6-afb912d24cfe",
           "sizeBytes": 34
         }
       }
@@ -355,7 +504,7 @@
       "status": 200,
       "body": {
         "request": {
-          "id": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+          "id": "b36500b0-6f1c-4466-a4e6-afb912d24cfe",
           "number": "2027-0013",
           "type": "club_purchase",
           "title": "Contract check kits",
@@ -363,12 +512,12 @@
           "status": "submitted",
           "totalCents": 10000,
           "eventId": "event-founder-talk",
-          "neededBy": "2027-01-26",
-          "submittedAt": "2026-12-27T06:32:45.739Z",
+          "neededBy": "2027-01-27",
+          "submittedAt": "2026-12-28T22:59:16.404Z",
           "decidedAt": null,
           "comment": null,
           "attachments": 1,
-          "updatedAt": "2026-12-27T06:32:45.739Z"
+          "updatedAt": "2026-12-28T22:59:16.404Z"
         }
       }
     },
@@ -378,7 +527,7 @@
       "status": 200,
       "body": {
         "request": {
-          "id": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+          "id": "b36500b0-6f1c-4466-a4e6-afb912d24cfe",
           "number": "2027-0013",
           "type": "club_purchase",
           "title": "Contract check kits",
@@ -386,12 +535,12 @@
           "status": "submitted",
           "totalCents": 10000,
           "eventId": "event-founder-talk",
-          "neededBy": "2027-01-26",
-          "submittedAt": "2026-12-27T06:32:45.739Z",
+          "neededBy": "2027-01-27",
+          "submittedAt": "2026-12-28T22:59:16.404Z",
           "decidedAt": null,
           "comment": null,
           "attachments": 1,
-          "updatedAt": "2026-12-27T06:32:45.739Z"
+          "updatedAt": "2026-12-28T22:59:16.404Z"
         }
       }
     },
@@ -418,7 +567,7 @@
             "updatedAt": "2026-10-30T12:00:00.000Z"
           },
           {
-            "id": "158536dd-1057-4670-bbaa-85829b7a8fc5",
+            "id": "edf75c4f-b91e-488e-9edc-ce6d95d6d80d",
             "number": "2027-0009",
             "type": "club_purchase",
             "title": "Contract check kits",
@@ -426,12 +575,12 @@
             "status": "denied",
             "totalCents": 10000,
             "eventId": null,
-            "neededBy": "2027-01-26",
-            "submittedAt": "2026-12-27T06:32:45.423Z",
-            "decidedAt": "2026-12-27T06:32:45.427Z",
+            "neededBy": "2027-01-27",
+            "submittedAt": "2026-12-28T22:59:16.274Z",
+            "decidedAt": "2026-12-28T22:59:16.277Z",
             "comment": "Out of budget",
             "attachments": 0,
-            "updatedAt": "2026-12-27T06:32:45.427Z"
+            "updatedAt": "2026-12-28T22:59:16.277Z"
           }
         ]
       }
@@ -442,7 +591,7 @@
       "status": 200,
       "body": {
         "request": {
-          "id": "2fbc0efa-e050-4c09-8507-45798b8e0b66",
+          "id": "bd2a010a-844f-440b-a521-1deb1d8b4301",
           "title": "Contract check poster",
           "type": "poster",
           "stage": "new",
@@ -450,7 +599,7 @@
           "dueDate": null,
           "eventId": "event-founder-talk",
           "assignee": null,
-          "updatedAt": "2026-12-27T06:32:45.780Z"
+          "updatedAt": "2026-12-28T22:59:16.414Z"
         }
       }
     },
@@ -460,7 +609,7 @@
       "status": 200,
       "body": {
         "request": {
-          "id": "2fbc0efa-e050-4c09-8507-45798b8e0b66",
+          "id": "bd2a010a-844f-440b-a521-1deb1d8b4301",
           "title": "Contract check poster",
           "type": "poster",
           "stage": "new",
@@ -468,7 +617,7 @@
           "dueDate": null,
           "eventId": "event-founder-talk",
           "assignee": null,
-          "updatedAt": "2026-12-27T06:32:45.780Z"
+          "updatedAt": "2026-12-28T22:59:16.414Z"
         }
       }
     },
@@ -527,21 +676,26 @@
           },
           {
             "type": "meeting",
-            "id": "fdffc67f-df65-4521-8457-7652e5a13688",
+            "id": "652b6a37-564e-464c-8067-2dd32a2d2d4c",
+            "officerId": null
+          },
+          {
+            "type": "officer",
+            "id": "user-leadership",
             "officerId": null
           },
           {
             "type": "purchase_request",
-            "id": "e753a34c-f7ef-4613-9ab3-eab12889de40",
+            "id": "b36500b0-6f1c-4466-a4e6-afb912d24cfe",
             "officerId": "user-priya"
           },
           {
             "type": "design_request",
-            "id": "2fbc0efa-e050-4c09-8507-45798b8e0b66",
+            "id": "bd2a010a-844f-440b-a521-1deb1d8b4301",
             "officerId": "user-priya"
           }
         ],
-        "cursor": "0dbc13fe-ee11-41e9-9357-971157876929",
+        "cursor": "d34f15d8-585a-473e-a39b-56087081791f",
         "more": false,
         "reset": false
       }
