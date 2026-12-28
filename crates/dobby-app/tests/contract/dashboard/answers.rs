@@ -6,8 +6,9 @@
 use super::{OFFICER, client::connect};
 use dobby_core::ports::dashboard::{
     Approved, ChangeKind, Dashboard, DesignStage, DesignState, DesignType, EventChange, EventQuery,
-    EventStatus, MeetingChange, MeetingKind, NewDesign, NewMeeting, NewPurchase, ProjectChange,
-    PurchaseStatus, PurchaseType, Reader, Receipt, Revision, Urgency,
+    EventStatus, Filing, MeetingChange, MeetingKind, MeetingResult, NewDesign, NewMeeting,
+    NewMeetingNote, NewPurchase, NoteAnswer, NoteKind, NoteState, NoteStatus, ProjectChange,
+    PurchaseStatus, PurchaseType, Reader, Receipt, Recording, Revision, Urgency,
 };
 use jiff::civil::date;
 use serde::Deserialize;
@@ -94,6 +95,12 @@ async fn every_real_answer_is_understood() {
     let change = MeetingChange::default();
     meetings.push(port.change_meeting(by.clone(), "x", &seen, &change).await.unwrap());
     assert!(meetings.iter().all(|meeting| meeting.kind != MeetingKind::Other));
+    assert!(meetings.iter().all(|meeting| meeting.guests.is_some()));
+    let is_invited = |id: &str| {
+        let guests = meetings.iter().filter_map(|meeting| meeting.guests.as_ref());
+        guests.flat_map(|guests| &guests.officers).any(|officer| officer.id == id)
+    };
+    assert!(is_invited("user-marcus"));
     port.delete_meeting(by.clone(), "x", &seen).await.unwrap();
 
     let options = port.request_options(OFFICER).await.unwrap();
@@ -135,4 +142,50 @@ async fn every_real_answer_is_understood() {
     designs.push(port.create_design(by, &new).await.unwrap());
     designs.push(port.design(OFFICER, "x").await.unwrap().unwrap());
     assert!(designs.iter().all(|design| design.stage != DesignStage::Other));
+    addresses(&port).await;
+    notes(&port).await;
+}
+
+async fn addresses(port: &dyn Dashboard) {
+    let nobody = port.are_active_officers(OFFICER, &["nobody@example.org".into()]).await.unwrap();
+    assert_eq!(nobody, [false]);
+    let by = Approved::new(OFFICER, "synthetic-key");
+    let chosen = port.set_calendar_email(by, Some(&"synthetic@example.org".into())).await.unwrap();
+    assert!(chosen.calendar_email.is_some() && chosen.effective_email == chosen.calendar_email);
+    let account = port.calendar_email(OFFICER).await.unwrap();
+    assert!(account.calendar_email.is_none() && account.account_email.is_some());
+    assert_eq!(account.effective_email, account.account_email);
+}
+
+async fn notes(port: &dyn Dashboard) {
+    let by = Filing::new(OFFICER, "synthetic-key");
+    let new = NewMeetingNote {
+        title: "Synthetic".into(),
+        starts_at: "2026-12-26T19:00:00Z".parse().unwrap(),
+        ends_at: None,
+        recording: Recording::Processing,
+        restricted: false,
+        attendee_ids: vec![],
+        event_id: None,
+    };
+    let failed = NoteState { recording: Recording::Failed, reason: Some("Synthetic") };
+    let result = MeetingResult {
+        starts_at: None,
+        ends_at: None,
+        attendee_ids: vec![],
+        summary: String::new(),
+        gaps: vec![],
+        items: vec![],
+    };
+    for (answer, recording) in [
+        (port.new_meeting_note(by, &new).await, Recording::Processing),
+        (port.meeting_note(OFFICER, "x").await, Recording::Processing),
+        (port.set_note_state(by, "x", &failed).await, Recording::Failed),
+        (port.file_meeting_result(by, "x", &result).await, Recording::Done),
+    ] {
+        let NoteAnswer::Now(note) = answer.unwrap() else { panic!("{recording:?}") };
+        assert_eq!((note.status, note.recording), (NoteStatus::Draft, Some(recording)));
+        assert!(note.url.contains("/meeting-notes?id="), "{}", note.url);
+        assert_eq!(note.draft.unwrap().kind, NoteKind::Discord);
+    }
 }
