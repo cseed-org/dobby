@@ -33,7 +33,7 @@ type Audio = Zeroizing<Vec<u8>>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// For reading the model from the disk. The recorder's page waits 40 seconds.
+    /// For reading the model from the disk. The recorder waits 80 seconds.
     pub start: Duration,
     /// For taking a piece of audio. A start in between has to fit in.
     pub push: Duration,

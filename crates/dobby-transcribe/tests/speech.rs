@@ -219,7 +219,7 @@ async fn a_model_that_it_may_not_read_is_named() {
     for file in MODEL_FILES {
         std::fs::write(folder.join(file), "").unwrap();
     }
-    let nobody = std::fs::Permissions::from_mode(0);
+    let nobody = std::fs::Permissions::from_mode(0o0);
     std::fs::set_permissions(folder.join(MODEL_FILES[4]), nobody).unwrap();
     let transcriber = ProcessTranscriber::new(program(), folder.clone(), Limits::default());
     let Err(refused) = transcriber.start().await else { panic!("it started") };

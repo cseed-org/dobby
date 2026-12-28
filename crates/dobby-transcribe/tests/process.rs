@@ -4,7 +4,7 @@
 
 use dobby_app::meetings::transcriber::{Limits, ProcessTranscriber};
 use dobby_core::{
-    ErrorKind,
+    Error, ErrorKind,
     ports::transcriber::{Transcriber, TranscriptionSession},
     transcription::{Passage, Segment},
 };
@@ -165,17 +165,59 @@ async fn one_that_breaks_off_at_the_end_or_again_and_again_still_gives_what_ther
     assert_eq!(session.finish().await.unwrap(), [Passage::Gap { start_ms: 0, end_ms: pushed }]);
 }
 
+async fn refusal(transcriber: ProcessTranscriber) -> Error {
+    match transcriber.start().await {
+        Ok(_) => panic!("it started"),
+        Err(error) => error,
+    }
+}
+
 #[tokio::test]
 async fn it_says_why_it_cannot_start() {
-    let kind = async |transcriber: ProcessTranscriber| match transcriber.start().await {
-        Ok(_) => panic!("it started"),
-        Err(error) => error.kind(),
-    };
-    assert_eq!(kind(with("missing", limits())).await, ErrorKind::NotConfigured);
+    for (model, kind, told) in [
+        ("missing", ErrorKind::NotConfigured, "speech model isn't installed"),
+        ("unlocked", ErrorKind::NotConfigured, "keep the audio off the disk"),
+        ("full", ErrorKind::Unavailable, "short of memory"),
+        ("unbuilt", Error::not_built("").kind(), ""),
+        ("broken", ErrorKind::Internal, ""),
+    ] {
+        let error = refusal(with(model, limits())).await;
+        assert_eq!(error.kind(), kind, "{model}");
+        assert!(error.user_text().contains(told), "{model}: {}", error.user_text());
+    }
     let short = Limits { start: Duration::from_millis(300), ..limits() };
-    assert_eq!(kind(with("hangs", short)).await, ErrorKind::Timeout);
+    assert_eq!(refusal(with("hangs", short)).await.kind(), ErrorKind::Timeout);
     let gone = ProcessTranscriber::new("/nowhere/program".into(), "".into(), limits());
-    assert_eq!(kind(gone).await, ErrorKind::NotConfigured);
+    assert_eq!(refusal(gone).await.kind(), ErrorKind::NotConfigured);
+}
+
+/// Another program in its place, see `nonsense.sh`. It never ends by itself, so waiting for it would
+/// be a `Timeout`.
+#[tokio::test]
+async fn one_that_talks_nonsense_or_does_not_listen_is_ended() {
+    let nonsense = |model: &str| {
+        let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/nonsense.sh");
+        let patient = Limits { silent: Duration::from_secs(60), ..limits() };
+        ProcessTranscriber::new(program.into(), model.into(), patient)
+    };
+    for model in ["unready", "babbles"] {
+        assert_eq!(refusal(nonsense(model)).await.kind(), ErrorKind::Unavailable, "{model}");
+    }
+    for model in ["hasty", "deaf"] {
+        let mut session = nonsense(model).start().await.unwrap();
+        let mut pushed = 0;
+        let refused = loop {
+            match session.push(&sound(1, 1)).await {
+                Ok(()) => pushed += 1000,
+                Err(error) => break error,
+            }
+            assert!(pushed < 1_000_000, "{model}: it goes on forever");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(refused.kind(), ErrorKind::Unavailable, "{model}");
+        let lost = [Passage::Gap { start_ms: 0, end_ms: pushed }];
+        assert_eq!(session.finish().await.unwrap(), lost, "{model}");
+    }
 }
 
 #[tokio::test]

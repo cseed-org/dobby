@@ -29,6 +29,10 @@ mod pretend {
     pub fn load(folder: &str) -> Result<Pretend, FailureReason> {
         match folder {
             "missing" => Err(FailureReason::ModelMissing),
+            "unbuilt" => Err(FailureReason::NotBuilt),
+            "unlocked" => Err(FailureReason::MemoryNotLocked),
+            "full" => Err(FailureReason::MemoryFull),
+            "broken" => Err(FailureReason::Internal),
             "hangs" => loop {
                 sleep(Duration::from_secs(60));
             },
