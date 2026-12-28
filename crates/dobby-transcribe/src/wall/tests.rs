@@ -17,7 +17,7 @@ fn run(program: &[sock_filter], call: c_long, arguments: &[u32]) -> u32 {
         0 => u32::try_from(call).unwrap(),
         4 => architecture,
         _ => {
-            assert!(at >= 16 && at % 8 == 0, "it looks at {at}");
+            assert!(at >= 16 && at.is_multiple_of(8), "it looks at {at}");
             arguments.get((at as usize - 16) / 8).copied().unwrap_or_default()
         }
     };

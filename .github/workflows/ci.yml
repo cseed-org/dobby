@@ -193,7 +193,6 @@ jobs:
           echo "DOBBY_SPEECH_MODEL=$PWD/speech/model" >> "$GITHUB_ENV"
           echo "SHERPA_ONNX_ARCHIVE_DIR=$PWD/speech/libs" >> "$GITHUB_ENV"
           export SHERPA_ONNX_ARCHIVE_DIR="$PWD/speech/libs"
-          cargo clippy --locked -p dobby-transcribe --features speech --all-targets -- -D warnings
           cargo test --locked -p dobby-transcribe --features speech --no-run
       - name: Test it with the real model
         run: |
@@ -207,6 +206,9 @@ jobs:
         run: crates/dobby-transcribe/tests/read_only.sh
       - name: Crashes leave no dump
         run: crates/dobby-transcribe/tests/no_dump.sh
+      # Last, so that a matter of style never hides whether the real model works.
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p dobby-transcribe --features speech --all-targets -- -D warnings
 
   cargo-deny:
     runs-on: ubuntu-latest
