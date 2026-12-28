@@ -7,11 +7,14 @@ use crate::{
     connectors::{actions::drive, answer},
     dashboard::status::OFFICERS_CHECK,
 };
-use dobby_core::{Error, ErrorKind, Result, Sensitive, ports::connectors::Service};
+use dobby_core::{Error, ErrorKind, Result, Sensitive, ids::UserId, ports::connectors::Service};
 use serde_json::json;
 
 /// If this many people or more can open a folder, Dobby looks no further and can't tell.
 const LOOKED_AT: usize = 100;
+/// Nor does it ask about more addresses than this. The dashboard answers for 30 a minute, and Dobby asks
+/// for the card and once more after the approval.
+const ASKED_ABOUT: usize = 15;
 
 /// Who a file would be open to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,11 +34,14 @@ fn unless_known(result: Result<Reach>, what: &'static str) -> Reach {
     })
 }
 
-/// Whether each of these addresses is an active officer's, as the dashboard says now.
-pub async fn whose(app: &App, addresses: Vec<Sensitive>) -> Reach {
+/// Whether each of these addresses is an active officer's, as the dashboard says now to `asker`.
+pub async fn whose(app: &App, asker: UserId, addresses: Vec<Sensitive>) -> Reach {
+    if addresses.len() > ASKED_ABOUT {
+        return Reach::Unknown;
+    }
     let ask = async {
         app.need_from_dashboard(OFFICERS_CHECK).await?;
-        let answers = app.services.dashboard.are_active_officers(&addresses).await?;
+        let answers = app.services.dashboard.are_active_officers(asker, &addresses).await?;
         Ok(if answers.len() != addresses.len() {
             Reach::Unknown
         } else if answers.into_iter().all(|is_officer| is_officer) {
@@ -48,10 +54,10 @@ pub async fn whose(app: &App, addresses: Vec<Sensitive>) -> Reach {
 }
 
 /// `Officers` if nobody but active officers and the club's own account can open this folder.
-pub async fn who_opens(app: &App, folder: &Document) -> Reach {
+pub async fn who_opens(app: &App, asker: UserId, folder: &Document) -> Reach {
     match addresses(app, folder).await {
         Ok(Ok(addresses)) if addresses.is_empty() => Reach::Officers,
-        Ok(Ok(addresses)) => whose(app, addresses).await,
+        Ok(Ok(addresses)) => whose(app, asker, addresses).await,
         Ok(Err(reach)) => reach,
         Err(error) => unless_known(Err(error), "folder"),
     }

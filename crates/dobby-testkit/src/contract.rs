@@ -15,7 +15,7 @@ use dobby_core::{
             EventQuery, EventTime, Field, Filing, Invitee, MeetingChange, MeetingResult, Moment,
             NewDesign, NewMeeting, NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteItem,
             NoteItemKind, NoteKind, NoteState, NoteStatus, ProjectChange, PurchaseStatus,
-            PurchaseType, Reader, Receipt, Recording, Told, Urgency,
+            PurchaseType, Reader, Receipt, Recording, Ref, Told, Urgency,
         },
         discord::{ChannelPlace, Destination, MessageRange, MessageRef, PostedMessage, ThreadInfo},
         model::{ModelMessage, ModelRequest, OutputFormat, ToolDefinition},
@@ -177,7 +177,7 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     let officers = port.officers().await.unwrap();
     assert!(officers.iter().any(|known| known.discord_id == Some(officer) && known.active));
     let asked = ["nobody@example.org", email, &email.to_uppercase()].map(Sensitive::from);
-    assert_eq!(port.are_active_officers(&asked).await.unwrap(), [false, true, true]);
+    assert_eq!(port.are_active_officers(officer, &asked).await.unwrap(), [false, true, true]);
 
     let event = port.event(reader, id).await.unwrap().unwrap();
     assert_eq!(port.event(Reader::Dobby, id).await.unwrap().unwrap(), event);
@@ -242,11 +242,95 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     let refusals = [
         port.event(Reader::Officer(stranger), id).await.unwrap_err(),
         port.purchases(stranger).await.unwrap_err(),
+        port.are_active_officers(stranger, &asked).await.unwrap_err(),
         port.submit_purchase(Approved::new(stranger, "contract-04"), "x").await.unwrap_err(),
     ];
     for refused in refusals {
         assert_eq!(refused.kind(), ErrorKind::NotAllowed);
     }
+}
+
+/// The guests of a meeting that exists, and where an officer's own invitations go. `there` as for
+/// [`dashboard`]; the officer is in its team.
+pub async fn guests(port: &dyn Dashboard, there: &OnDashboard) {
+    let (officer, team) = (there.officer, there.team.clone());
+    let by = |key| Approved::new(officer, key);
+    let officers = port.officers().await.unwrap();
+    let person = officers.iter().find(|known| known.discord_id == Some(officer)).unwrap();
+    let person = person.id.clone();
+    let at = |time: &str| Some(Moment::At(time.parse().unwrap()));
+    let new = NewMeeting {
+        calendar_key: "internal".into(),
+        title: "Synthetic planning".into(),
+        description: None,
+        location: None,
+        starts_at: at("2027-01-13T02:00:00Z"),
+        ends_at: at("2027-01-13T03:00:00Z"),
+        tentative_from: None,
+        tentative_to: None,
+        invitees: vec![Invitee::Subteam(team.clone())],
+        send_invites: false,
+    };
+    let ids = |all: &[Ref]| all.iter().map(|one| one.id.clone()).collect::<Vec<_>>();
+    let meeting = port.create_meeting(by("contract-60"), &new).await.unwrap();
+    let guests = meeting.guests.unwrap();
+    assert_eq!(ids(&guests.teams), std::slice::from_ref(&team));
+    assert!(guests.officers.is_empty() && !guests.everyone && guests.emails == 0);
+
+    let change = MeetingChange {
+        add_invitees: vec![Invitee::User(person.clone())],
+        remove_invitees: vec![Invitee::Subteam(team.clone())],
+        send_invites: Some(false),
+        ..MeetingChange::default()
+    };
+    let (id, seen) = (&meeting.id, &meeting.updated_at);
+    let changed = port.change_meeting(by("contract-61"), id, seen, &change).await.unwrap();
+    let guests = changed.guests.clone().unwrap();
+    assert_eq!(ids(&guests.officers), std::slice::from_ref(&person));
+    assert!(guests.teams.is_empty());
+    assert_eq!(port.change_meeting(by("contract-61"), id, seen, &change).await.unwrap(), changed);
+
+    let (add, remove) = (&change.add_invitees, &change.remove_invitees);
+    let unknown = vec![Invitee::User("nobody".into())];
+    let wrong = [
+        ("contract-62", vec![], remove.clone(), "only someone invited by name can be taken off"),
+        ("contract-63", add.clone(), add.clone(), "nobody is added and taken off at once"),
+        ("contract-64", unknown, vec![], "only an officer or a team can be added"),
+    ];
+    for (key, add_invitees, remove_invitees, why) in wrong {
+        let change = MeetingChange { add_invitees, remove_invitees, ..change.clone() };
+        let refused = port.change_meeting(by(key), id, &changed.updated_at, &change).await;
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput, "{why}");
+    }
+
+    calendar_email(port, there).await;
+}
+
+async fn calendar_email(port: &dyn Dashboard, there: &OnDashboard) {
+    let (officer, stranger) = (there.officer, there.stranger);
+    let by = |key| Approved::new(officer, key);
+    let account = Sensitive::from(there.email.as_str());
+    let before = port.calendar_email(officer).await.unwrap();
+    assert_eq!(before.account_email.as_ref(), Some(&account));
+    assert_eq!((&before.calendar_email, &before.effective_email), (&None, &before.account_email));
+
+    let other = Sensitive::from(" Calendar@Example.org ");
+    for _ in 0..2 {
+        let now = port.set_calendar_email(by("contract-70"), Some(&other)).await.unwrap();
+        assert_eq!(now.account_email.as_ref(), Some(&account));
+        assert_eq!(now.calendar_email, Some("calendar@example.org".into()));
+        assert_eq!(now.effective_email, now.calendar_email);
+        assert_eq!(port.calendar_email(officer).await.unwrap(), now);
+    }
+    let wrong = port.set_calendar_email(by("contract-71"), Some(&"nowhere".into())).await;
+    assert_eq!(wrong.unwrap_err().kind(), ErrorKind::InvalidInput);
+    assert_eq!(port.set_calendar_email(by("contract-72"), None).await.unwrap(), before);
+
+    let refused = port.calendar_email(stranger).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::NotAllowed);
+    let by = Approved::new(stranger, "contract-73");
+    let refused = port.set_calendar_email(by, Some(&other)).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::NotAllowed);
 }
 
 /// Meeting notes, which the simulated dashboard doesn't have yet. `there` as for [`dashboard`].
@@ -276,6 +360,10 @@ pub async fn meeting_notes(port: &dyn Dashboard, there: &OnDashboard) {
     let other = NewMeetingNote { restricted: true, ..new.clone() };
     let reused = port.new_meeting_note(by("contract-n1"), &other).await.unwrap_err();
     assert_eq!(reused.kind(), ErrorKind::Conflict);
+    let backwards =
+        NewMeetingNote { ends_at: Some("2026-12-26T18:00:00Z".parse().unwrap()), ..new.clone() };
+    let refused = port.new_meeting_note(by("contract-n9"), &backwards).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput);
 
     let id = &*made.id;
     assert_eq!(now(port.meeting_note(officer, id).await.unwrap()), made);
@@ -311,9 +399,13 @@ pub async fn meeting_notes(port: &dyn Dashboard, there: &OnDashboard) {
     assert_eq!(filed.recording, Some(Recording::Done));
     let late = port.set_note_state(by("contract-n5"), id, &failed).await.unwrap();
     assert_eq!(late, NoteAnswer::Over(NoteEnd::Done));
-    let linked = NoteItem { text: "See https://example.org".into(), ..item };
-    let wrong = MeetingResult { items: vec![linked], ..result.clone() };
-    let refused = port.file_meeting_result(by("contract-n6"), id, &wrong).await.unwrap_err();
+    let linked = NoteItem { text: "See https://example.org".into(), ..item.clone() };
+    // The dashboard takes the address out by itself.
+    let linked = MeetingResult { items: vec![linked], ..result.clone() };
+    now(port.file_meeting_result(by("contract-n6"), id, &linked).await.unwrap());
+    let endless = NoteItem { text: "a".repeat(NoteItem::MAX_TEXT + 1), ..item };
+    let wrong = MeetingResult { items: vec![endless], ..result.clone() };
+    let refused = port.file_meeting_result(by("contract-n8"), id, &wrong).await.unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::InvalidInput);
     let newer = MeetingResult { summary: "Synthetic".into(), ..result };
     let reused = port.file_meeting_result(by("contract-n4"), id, &newer).await.unwrap_err();

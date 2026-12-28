@@ -24,6 +24,17 @@ fn invitees_are_written_as_the_dashboard_wants_them() {
     let sent = serde_json::to_value([Invitee::User("u1".into()), Invitee::Subteam("t1".into())]);
     let expected = json!([{"kind": "user", "ref": "u1"}, {"kind": "subteam", "ref": "t1"}]);
     assert_eq!(sent.unwrap(), expected);
+
+    let change = MeetingChange {
+        add_invitees: vec![Invitee::User("u1".into())],
+        remove_invitees: vec![Invitee::Subteam("t1".into())],
+        ..MeetingChange::default()
+    };
+    let sent = serde_json::to_value(&change).unwrap();
+    let expected = json!({"addInvitees": [{"kind": "user", "id": "u1"}],
+        "removeInvitees": [{"kind": "subteam", "id": "t1"}]});
+    assert_eq!(sent, expected);
+    assert_eq!(serde_json::from_value::<MeetingChange>(sent).unwrap(), change);
 }
 
 #[test]

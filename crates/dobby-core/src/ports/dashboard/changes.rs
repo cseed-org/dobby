@@ -114,7 +114,35 @@ pub struct NewMeeting {
     pub send_invites: bool,
 }
 
-/// Who is invited stays as it is.
+/// A change of guests names them by `id`, where a new meeting has `ref`.
+mod by_id {
+    use super::Invitee;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+    enum Guest {
+        User(String),
+        Subteam(String),
+    }
+
+    pub fn serialize<S: Serializer>(all: &[Invitee], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(all.iter().map(|one| match one {
+            Invitee::User(id) => Guest::User(id.clone()),
+            Invitee::Subteam(id) => Guest::Subteam(id.clone()),
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Invitee>, D::Error> {
+        let all = Vec::<Guest>::deserialize(from)?;
+        let invitee = |one| match one {
+            Guest::User(id) => Invitee::User(id),
+            Guest::Subteam(id) => Invitee::Subteam(id),
+        };
+        Ok(all.into_iter().map(invitee).collect())
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct MeetingChange {
@@ -132,8 +160,13 @@ pub struct MeetingChange {
     pub tentative_from: Field<Date>,
     #[serde(skip_serializing_if = "Field::is_keep")]
     pub tentative_to: Field<Date>,
-    /// The dashboard wants it whenever the meeting emails its guests: true tells them of this
-    /// change, false stops all emails.
+    #[serde(with = "by_id", skip_serializing_if = "Vec::is_empty")]
+    pub add_invitees: Vec<Invitee>,
+    /// Only those invited by name. Someone who comes with their team can't be taken off alone.
+    #[serde(with = "by_id", skip_serializing_if = "Vec::is_empty")]
+    pub remove_invitees: Vec<Invitee>,
+    /// The dashboard wants it whenever the meeting emails its guests: true tells all of them of this
+    /// change, also those outside the club, and false stops all emails.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub send_invites: Option<bool>,
 }

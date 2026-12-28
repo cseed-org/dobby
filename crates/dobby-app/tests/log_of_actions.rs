@@ -150,6 +150,7 @@ fn every_tool_that_changes_something_has_the_approvals_it_should() {
         ("post_to_instagram", two),
         ("post_to_linkedin", two),
         ("reply_to_instagram_dm", one),
+        ("set_calendar_address", one),
         ("share_document", two),
         ("submit_design_request", one),
         ("submit_purchase_request", one),

@@ -3,7 +3,7 @@
 use super::OFFICER;
 use dobby_app::dashboard::{Access, Client, Connection};
 use dobby_core::{
-    ErrorKind,
+    ErrorKind, Sensitive,
     ports::dashboard::{
         Approved, BotStatus, Certainty, ChangeKind, Dashboard, DesignState, EventQuery,
         EventStatus, EventTime, Filing, MeetingResult, Moment, NewMeeting, NewMeetingNote,
@@ -362,7 +362,8 @@ async fn a_dashboard_that_is_down_is_unavailable() {
 #[tokio::test]
 async fn whose_an_address_is_stays_unknown_if_the_dashboard_does_not_say() {
     let ask = async |client: Client| {
-        client.are_active_officers(&["ada@example.org".into(), "b@example.org".into()]).await
+        let addresses = ["ada@example.org".into(), "b@example.org".into()];
+        client.are_active_officers(OFFICER, &addresses).await
     };
     let answer =
         |active: Value| ResponseTemplate::new(200).set_body_json(json!({"active": active}));
@@ -373,11 +374,28 @@ async fn whose_an_address_is_stays_unknown_if_the_dashboard_does_not_say() {
     assert_eq!(sent, json!({"emails": ["ada@example.org", "b@example.org"]}));
     assert_eq!(request.url.path(), "/api/agent/dobby/officers/check");
     assert_eq!(request.url.query(), None);
+    assert_eq!(request.headers["x-dobby-officer"], OFFICER.to_string().as_str());
     let (_server, client) = answering(answer(json!([true])), 1).await;
     assert_eq!(ask(client).await.unwrap_err().kind(), ErrorKind::Unavailable);
     // A dashboard without this route.
     let (_server, client) = answering(refusal(404, "not_found"), 1).await;
     assert_eq!(ask(client).await.unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn more_addresses_than_the_dashboard_takes_are_asked_in_parts() {
+    let dashboard = SimulatedDashboard::start();
+    let officer = dashboard.officer(OFFICER, "Sam");
+    dashboard.set_email(&officer, "a11@example.org");
+    let address = |n| Sensitive::from(format!("a{n}@example.org").as_str());
+    let addresses: Vec<_> = (0..12).map(address).collect();
+    let client = connect(dashboard.url());
+    let answers = client.are_active_officers(OFFICER, &addresses).await.unwrap();
+    assert_eq!(answers, [[false; 11].as_slice(), &[true]].concat(), "in the order asked");
+    let sizes = dashboard.requests().into_iter();
+    let sizes: Vec<_> = sizes.map(|it| it.body["emails"].as_array().unwrap().len()).collect();
+    assert_eq!((sizes, dashboard.unexpected()), (vec![10, 2], vec![]));
+    assert!(client.are_active_officers(OFFICER, &[]).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -569,8 +587,11 @@ async fn an_end_of_meeting_notes_is_told_from_a_failure() {
         assert_eq!(answer, NoteAnswer::Over(end));
     }
     let no_page = ResponseTemplate::new(404).set_body_string("<html>not found</html>");
+    // As dashboards before 1.5 answer. Taken for "gone", it would cost the officer the notes.
+    let no_route = json!({"error": {"code": "not_found", "message": "Endpoint not found"}});
     for (answer, kind) in [
         (no_page, ErrorKind::NotBuilt),
+        (ResponseTemplate::new(404).set_body_json(no_route), ErrorKind::NotBuilt),
         (refusal(409, "conflict"), ErrorKind::Conflict),
         (conflict(json!({"reason": "added_later"})), ErrorKind::Conflict),
         (refusal(400, "bad_request"), ErrorKind::InvalidInput),

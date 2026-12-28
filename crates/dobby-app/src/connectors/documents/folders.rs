@@ -115,7 +115,7 @@ impl WriteTool for Move {
             "The file then has the new folder's sharing: whoever can open or edit that folder can do the \
              same with the file. People who had it only through the old folder lose it.",
         );
-        let opens = who_opens(app, &to).await;
+        let opens = who_opens(app, call.caller.user, &to).await;
         let card = match opens {
             Reach::Officers => card,
             Reach::Others => card.then(
@@ -155,7 +155,9 @@ impl WriteTool for Move {
             ));
         }
         let folder = check_folder(app, to).await?;
-        if !self.needs_second(parameters) && who_opens(app, &folder).await != Reach::Officers {
+        if !self.needs_second(parameters)
+            && who_opens(app, call.requester, &folder).await != Reach::Officers
+        {
             return Err(Error::new(ErrorKind::Conflict, CONTEXT).told(
                 "Dobby can't tell any more that only active officers can open that folder, so it moved \
                  nothing. Ask once more, then a second officer has to approve it too.",

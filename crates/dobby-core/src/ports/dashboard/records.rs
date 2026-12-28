@@ -239,7 +239,31 @@ pub enum MeetingKind {
     Other,
 }
 
-/// Who is invited and the description are left out by the dashboard.
+/// Who is invited to a meeting.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Guests {
+    /// Those invited by name. Whoever left the club is still in it.
+    pub officers: Vec<Ref>,
+    pub teams: Vec<Ref>,
+    /// Every active officer.
+    pub everyone: bool,
+    /// How many are invited by an email address, which the dashboard doesn't give.
+    pub emails: u32,
+}
+
+/// Where an officer's own meeting invitations go.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEmail {
+    /// The one they sign in with.
+    pub account_email: Option<Sensitive>,
+    /// The one they chose instead.
+    pub calendar_email: Option<Sensitive>,
+    /// The one of the two that is used.
+    pub effective_email: Option<Sensitive>,
+}
+
+/// The dashboard leaves out the description.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Meeting {
@@ -260,6 +284,8 @@ pub struct Meeting {
     pub source_id: Option<String>,
     /// Google emails the guests about changes.
     pub send_invites: bool,
+    /// `None` if this dashboard doesn't say.
+    pub guests: Option<Guests>,
     /// Whether Dobby may change it: a single meeting made in the dashboard.
     pub editable: bool,
     pub updated_at: Revision,

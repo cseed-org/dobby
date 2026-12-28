@@ -1,11 +1,13 @@
 //! The club's calendar on the dashboard: `/events`, changes, each on a card first, and `/email`.
 
+mod address;
 mod agenda;
 mod guests;
 
 use crate::{
     App, Feature, HelpEntry,
-    command::{CommandCall, CommandHandler, CommandSpec},
+    command::CommandSpec,
+    dashboard::status::MEETING_GUESTS,
     tool::{ApprovedCall, Effect, Proposal, ToolCall, ToolOutput, ToolSpec, WriteTool},
 };
 use async_trait::async_trait;
@@ -28,7 +30,6 @@ use jiff::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
-use twilight_interactions::command::{CommandModel, CreateCommand};
 
 const PREPARING: &str = "preparing a calendar change";
 const USUAL_LENGTH: SignedDuration = SignedDuration::from_hours(1);
@@ -45,10 +46,6 @@ pub fn features() -> Vec<Box<dyn Feature>> {
 
 struct Calendar;
 
-#[derive(CommandModel, CreateCommand)]
-#[command(name = "email", desc = "Choose where your meeting invitations go")]
-struct EmailCommand {}
-
 impl Feature for Calendar {
     fn name(&self) -> &'static str {
         "calendar"
@@ -62,7 +59,11 @@ impl Feature for Calendar {
                 "/events [when] [until] [except]",
                 "What is on the club calendar: meetings, events and programs",
             ),
-            entry("/email", "Where your meeting invitations go"),
+            entry(
+                "/email [address] [reset]",
+                "Where your own meeting invitations go: see it, choose another address, or go back \
+                 to your account's",
+            ),
         ]
     }
 
@@ -70,7 +71,7 @@ impl Feature for Calendar {
         let (access, reply) = (AccessLevel::Officer, Visibility::Private);
         vec![
             CommandSpec::new::<agenda::EventsCommand>(access, reply, agenda::Agenda),
-            CommandSpec::new::<EmailCommand>(access, reply, Calendar),
+            CommandSpec::new::<address::EmailCommand>(access, reply, address::Email),
         ]
     }
 
@@ -84,19 +85,9 @@ impl Feature for Calendar {
             tool(create_definition(), Box::new(Create)),
             tool(change_definition(), Box::new(Change)),
             tool(delete_definition(), Box::new(Delete)),
+            tool(address::definition(), Box::new(address::SetAddress)),
             agenda::tool(),
         ]
-    }
-}
-
-/// The dashboard has no way yet to set it for someone.
-#[async_trait]
-impl CommandHandler for Calendar {
-    async fn run(&self, _: &App, _: CommandCall) -> Result<Message> {
-        Err(Error::new(ErrorKind::NotBuilt, "setting a calendar address").told(
-            "Dobby can't change that yet. You can: on the officer dashboard, under Settings → \
-             Calendar.",
-        ))
     }
 }
 
@@ -147,10 +138,18 @@ fn create_definition() -> ToolDefinition {
 }
 
 fn change_definition() -> ToolDefinition {
+    let guests = |whom: &str| {
+        json!({
+            "type": ["array", "null"],
+            "items": {"type": "string"},
+            "description": format!("{whom}, exactly as the person said it: a first or full name, an \
+                                    @mention, or a team. Never emails.")
+        })
+    };
     ToolDefinition {
         name: "change_meeting",
         description: "Proposes a change to one meeting on the club calendar. The person confirms it \
-                      on a card. Give null for what stays as it is. Guests can't be changed.",
+                      on a card. Give null for what stays as it is.",
         parameters: json!({
             "type": "object",
             "properties": {
@@ -173,13 +172,17 @@ fn change_definition() -> ToolDefinition {
                     "type": ["string", "null"],
                     "description": "The new one. Empty only to remove it."
                 },
+                "add_guests": guests("Whom to invite as well"),
+                "remove_guests": guests("Whom to take off the guest list"),
                 "email_guests": {
                     "type": ["boolean", "null"],
-                    "description": "Whether guests get emails about it. As now if null."
+                    "description": "Whether all guests get an email about it. Only what the person said, \
+                                    never your own choice. Null if they said nothing about emails."
                 }
             },
             "required": [
-                "meeting", "day", "title", "start", "end", "location", "description", "email_guests"
+                "meeting", "day", "title", "start", "end", "location", "description", "add_guests",
+                "remove_guests", "email_guests"
             ],
             "additionalProperties": false
         }),
@@ -444,6 +447,8 @@ struct ChangeArguments {
     end: Option<DateTime>,
     location: Option<String>,
     description: Option<String>,
+    add_guests: Option<Vec<String>>,
+    remove_guests: Option<Vec<String>>,
     email_guests: Option<bool>,
 }
 
@@ -494,13 +499,36 @@ impl WriteTool for Change {
                 change.description = Some(description);
             }
         }
+        let add = wanted.add_guests.unwrap_or_default();
+        let remove = wanted.remove_guests.unwrap_or_default();
+        let is_about_guests = !add.is_empty() || !remove.is_empty();
+        if is_about_guests {
+            app.need_from_dashboard(MEETING_GUESTS).await?;
+        }
         let emails = wanted.email_guests.unwrap_or(meeting.send_invites);
-        if change == MeetingChange::default() && emails == meeting.send_invites {
+        if change == MeetingChange::default() && emails == meeting.send_invites && !is_about_guests
+        {
             return Err(refuse("That changes nothing: the meeting is like that already."));
         }
-        if emails || meeting.send_invites {
+        if emails || meeting.send_invites || is_about_guests {
+            let officers = app.services.dashboard.officers().await?;
+            let (guests, mail) = guests::change(&add, &remove, &officers, &meeting)?;
+            // One officer more or less can email everyone, so nobody decides that but the person.
+            if is_about_guests && wanted.email_guests.is_none() {
+                return Err(mail.question());
+            }
+            text.push_str(&guests.lines());
+            let only_description =
+                MeetingChange { description: change.description.clone(), ..Default::default() };
+            // The dashboard emails guests about every other change that Dobby can make.
+            let is_no_news = !is_about_guests && change == only_description;
+            if emails && meeting.send_invites && is_no_news {
+                text.push_str("\nEmails: Guests get no email about a new description alone.");
+            } else {
+                let _ = write!(text, "\nEmails: {}", mail.with(emails));
+            }
+            (change.add_invitees, change.remove_invitees) = guests.invitees();
             change.send_invites = Some(emails);
-            let _ = write!(text, "\nGuests get an email: {}", yes_or_no(emails));
         }
         let card = Message::new("**Change a meeting.** I'd do this:").exact(&text);
         let parameters = Seen { id: meeting.id, seen: meeting.updated_at, change };
@@ -546,7 +574,9 @@ impl WriteTool for Delete {
         if !meeting.location.expose().is_empty() {
             let _ = write!(text, "\nLocation: {}", meeting.location.expose());
         }
-        let _ = write!(text, "\nGuests get an email: {}", yes_or_no(meeting.send_invites));
+        let officers = app.services.dashboard.officers().await?;
+        let (_, mail) = guests::change(&[], &[], &officers, &meeting)?;
+        let _ = write!(text, "\nEmails: {}", mail.with(meeting.send_invites));
         let card = Message::new("**Delete a meeting.** I'd delete this one:").exact(&text);
         let change = MeetingChange::default();
         let parameters = Seen { id: meeting.id, seen: meeting.updated_at, change };

@@ -7,10 +7,10 @@ use dobby_core::{
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
-        Approved, BotStatus, Changes, Dashboard, Design, Event, EventChange, EventQuery, Filing,
-        Meeting, MeetingChange, MeetingResult, NewDesign, NewMeeting, NewMeetingNote, NewPurchase,
-        NoteAnswer, NoteState, Officer, Program, Project, ProjectChange, Purchase, Reader, Receipt,
-        RequestOptions, Revision, Told,
+        Approved, BotStatus, CalendarEmail, Changes, Dashboard, Design, Event, EventChange,
+        EventQuery, Filing, Meeting, MeetingChange, MeetingResult, NewDesign, NewMeeting,
+        NewMeetingNote, NewPurchase, NoteAnswer, NoteState, Officer, Program, Project,
+        ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision, Told,
     },
 };
 use jiff::{SignedDuration, Timestamp, civil::Date};
@@ -146,8 +146,12 @@ impl Dashboard for Shared {
     }
 
     /// Asked each time: it decides who has to approve.
-    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>> {
-        self.inner.are_active_officers(addresses).await
+    async fn are_active_officers(
+        &self,
+        officer: UserId,
+        addresses: &[Sensitive],
+    ) -> Result<Vec<bool>> {
+        self.inner.are_active_officers(officer, addresses).await
     }
 
     async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>> {
@@ -240,6 +244,18 @@ impl Dashboard for Shared {
 
     async fn delete_meeting(&self, by: Approved<'_>, id: &str, seen: &Revision) -> Result<()> {
         self.written(self.inner.delete_meeting(by, id, seen)).await
+    }
+
+    async fn calendar_email(&self, officer: UserId) -> Result<CalendarEmail> {
+        self.own(officer, self.inner.calendar_email(officer)).await
+    }
+
+    async fn set_calendar_email(
+        &self,
+        by: Approved<'_>,
+        address: Option<&Sensitive>,
+    ) -> Result<CalendarEmail> {
+        self.written(self.inner.set_calendar_email(by, address)).await
     }
 
     async fn request_options(&self, officer: UserId) -> Result<RequestOptions> {

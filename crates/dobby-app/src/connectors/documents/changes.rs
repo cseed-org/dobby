@@ -247,7 +247,7 @@ impl WriteTool for Share {
         let card = named("Share this file?", &document)?;
         let card = card.then(format!("This person can then {may}, and gets an email:"));
         let card = card.exact(email);
-        let whose = whose(app, vec![email.into()]).await;
+        let whose = whose(app, call.caller.user, vec![email.into()]).await;
         let card = match whose {
             Reach::Officers => card,
             Reach::Others => card.then(
@@ -279,7 +279,8 @@ impl WriteTool for Share {
         let id = parameter(parameters, "document")?;
         let email = parameter(parameters, "email")?;
         // They can have left since the card.
-        if !self.needs_second(parameters) && whose(app, vec![email.into()]).await != Reach::Officers
+        if !self.needs_second(parameters)
+            && whose(app, call.requester, vec![email.into()]).await != Reach::Officers
         {
             return Err(Error::new(ErrorKind::Conflict, CONTEXT).told(
                 "Dobby can't tell any more that this is an active officer's address, so it shared nothing. \
