@@ -14,8 +14,16 @@ services:
     # A crash leaves no copy of the memory on a disk.
     ulimits:
       core: 0
-    mem_limit: 512m
-    cpus: 1.0
+      memlock: ${DOBBY_MEMLOCK:-8388608}
+    # Only with a speech model, ./dobby writes other numbers for these three and memlock to .env. A recording
+    # needs 1.3 GB, all of it locked in memory, and two processors beside the one for Dobby itself, whose page has
+    # to answer meanwhile. It gets only what nobody else wants.
+    # Some kernels, such as the Raspberry Pi's, ignore mem_limit. There it counts that the speech process
+    # watches its own memory: above 2 GB, or when the machine runs short, it ends itself.
+    mem_limit: ${DOBBY_MEMORY:-512m}
+    cpus: ${DOBBY_CPUS:-1.0}
+    # 0 is the usual share, like every other container.
+    cpu_shares: ${DOBBY_CPU_SHARES:-0}
     # Dobby stops within 20 seconds.
     stop_grace_period: 30s
     tmpfs:

@@ -2,9 +2,12 @@
 # Gets what a build of dobby-transcribe with the feature `speech` needs, and the model for its tests:
 #   scripts/speech.sh <folder>
 # Afterwards <folder>/libs is for SHERPA_ONNX_ARCHIVE_DIR and <folder>/model for DOBBY_SPEECH_MODEL.
+# With --archive before the folder, it gets only the model's archive, as it is, into that folder.
 # About 520 MB. Everything is pinned by its SHA-256. The Dockerfile pins the same libraries.
 set -eu
 
+only=
+if [ "$1" = --archive ]; then only=archive; shift; fi
 folder=$1
 releases=https://github.com/k2-fsa/sherpa-onnx/releases/download
 version=2.0.4
@@ -23,13 +26,23 @@ get() {
     mv "$3.new" "$3"
 }
 
+get_archive() {
+    get "$releases/asr-models/$model.tar.bz2" \
+        32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775 "$folder/$model.tar.bz2"
+}
+
+if [ -n "$only" ]; then
+    mkdir -p "$folder"
+    get_archive
+    exit
+fi
+
 mkdir -p "$folder/libs" "$folder/model"
 [ -f "$folder/libs/$library" ] || get "$releases/v$version/$library" "$sum" "$folder/libs/$library"
 [ -f "$folder/model/silero_vad.onnx" ] || get "$releases/asr-models/silero_vad.onnx" \
     9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6 "$folder/model/silero_vad.onnx"
 if [ ! -f "$folder/model/tokens.txt" ]; then
-    get "$releases/asr-models/$model.tar.bz2" \
-        32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775 "$folder/$model.tar.bz2"
+    get_archive
     tar -xjf "$folder/$model.tar.bz2" -C "$folder"
     mv "$folder/$model/test_wavs/0.wav" "$folder/model/sentence.wav"
     mv "$folder/$model"/*.int8.* "$folder/$model/tokens.txt" "$folder/model/"

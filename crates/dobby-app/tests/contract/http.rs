@@ -1,6 +1,6 @@
 //! What the shared HTTP client makes of answers, which every client builds on.
 
-use dobby_app::http::Http;
+use dobby_app::http::{Downloads, Http};
 use dobby_core::{Error, ErrorKind, Result};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -145,4 +145,38 @@ async fn a_request_sent_without_the_helpers_does_not_panic() {
     let http = Http::following_results(LIMIT).unwrap();
     let response = http.request(Method::POST, &(server.uri() + "/start")).send().await;
     assert_eq!(response.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn a_download_goes_on_from_a_byte_and_never_to_an_unprotected_address() {
+    let server = MockServer::start().await;
+    let to = |place: &str| ResponseTemplate::new(302).insert_header("location", place);
+    let rest = ResponseTemplate::new(206)
+        .insert_header("content-range", "bytes 5-8/9")
+        .set_body_string("rest");
+    let mounts = [
+        ("/file", to("/there")),
+        ("/there", rest),
+        ("/plain", to("http://files.example.org/file")),
+        ("/circle", to("/circle")),
+        ("/odd", ResponseTemplate::new(206).set_body_string("rest")),
+    ];
+    for (place, answer) in mounts {
+        Mock::given(path(place)).respond_with(answer).mount(&server).await;
+    }
+    let files = Downloads::new().unwrap();
+    let open =
+        async |place: &str| files.open("testing", &format!("{}{place}", server.uri()), 5).await;
+    let mut download = open("/file").await.unwrap();
+    assert_eq!(download.starts_at, 5);
+    assert_eq!(download.chunk().await.unwrap().unwrap().as_ref(), b"rest");
+    assert!(download.chunk().await.unwrap().is_none());
+    let asked = server.received_requests().await.unwrap();
+    assert!(asked.iter().all(|request| request.headers["range"] == "bytes=5-"));
+
+    for place in ["/plain", "/circle"] {
+        let error = open(place).await.err().unwrap();
+        assert!(error.to_string().contains("code 302"), "{place}: {error}");
+    }
+    assert_eq!(open("/odd").await.err().unwrap().kind(), ErrorKind::Unavailable);
 }

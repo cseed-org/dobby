@@ -11,6 +11,7 @@ use crate::{
     restore::{self, Channels},
     run,
     setup::{self, Step, console::Console},
+    speech,
 };
 use clap::{Parser, Subcommand};
 use dobby_core::Result;
@@ -20,8 +21,8 @@ use std::{
     process::ExitCode,
 };
 
-/// What `has-tunnel` ends with when there is none. A failure ends with 1 or 2.
-const NO_TUNNEL: u8 = 3;
+/// What `has-tunnel` and `has-speech` end with when there is none. A failure ends with 1 or 2.
+const NOT_THERE: u8 = 3;
 
 /// Dobby, the CSEED Discord bot.
 #[derive(Debug, Parser)]
@@ -74,6 +75,9 @@ enum Command {
     /// Whether a tunnel is set up beside Dobby: ends with 0, or with 3 if not. For `./dobby`.
     #[command(hide = true)]
     HasTunnel,
+    /// The same for the speech model.
+    #[command(hide = true)]
+    HasSpeech,
     /// Ask the running Dobby whether it works. For the container's health check.
     Health {
         #[arg(value_enum, default_value = "ready")]
@@ -113,10 +117,10 @@ pub fn main() -> ExitCode {
         Command::Restore { file, discard_current, channels } => {
             with(load(), |config| report(restore::run(config, &file, discard_current, channels)))
         }
-        Command::HasTunnel => with(load(), |config| {
-            let is_set = config.secrets.is_set(TUNNEL_TOKEN);
-            if is_set { ExitCode::SUCCESS } else { ExitCode::from(NO_TUNNEL) }
-        }),
+        Command::HasTunnel => with(load(), |config| is_there(config.secrets.is_set(TUNNEL_TOKEN))),
+        Command::HasSpeech => {
+            with(load(), |config| is_there(speech::is_installed(&config.data_dir)))
+        }
         Command::Health { probe } => {
             with(load(), |config| report(health::ask(config.listen, probe)))
         }
@@ -128,6 +132,10 @@ fn with(config: Result<Config, ConfigError>, run: impl FnOnce(&Config) -> ExitCo
         Ok(config) => run(&config),
         Err(error) => fail(&error),
     }
+}
+
+fn is_there(is_there: bool) -> ExitCode {
+    if is_there { ExitCode::SUCCESS } else { ExitCode::from(NOT_THERE) }
 }
 
 fn report(result: Result<()>) -> ExitCode {

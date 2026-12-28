@@ -1,6 +1,6 @@
 //! Dobby's client and the process together, with a made-up model: see `src/bin/pretend.rs`.
 #![cfg(target_os = "linux")]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::print_stdout)]
 
 use dobby_app::meetings::transcriber::{Limits, ProcessTranscriber};
 use dobby_core::{
@@ -184,6 +184,7 @@ async fn it_says_why_it_cannot_start() {
     for (model, kind, told) in [
         ("missing", ErrorKind::NotConfigured, "speech model isn't installed"),
         ("unlocked", ErrorKind::NotConfigured, "keep the audio off the disk"),
+        ("open", ErrorKind::NotConfigured, "close the speech program off"),
         ("full", ErrorKind::Unavailable, "short of memory"),
         ("unbuilt", Error::not_built("").kind(), ""),
         ("broken", ErrorKind::Internal, ""),
@@ -390,6 +391,32 @@ async fn nobody_else_can_look_into_it() {
         seen += 1;
     }
     assert!(seen > 0);
+}
+
+/// Nor does a thread that was there before. What it tries is in `pretend.rs`.
+#[tokio::test]
+async fn code_that_took_it_over_reaches_nothing() {
+    let mut session = with("", limits()).start().await.unwrap();
+    session.push(&sound(671, 1)).await.unwrap();
+    check(&session.finish().await.unwrap(), &[said(0, 1, "nothing, nothing")]);
+}
+
+/// The model and what describes the computer, but not another file, if the kernel can tell them apart. In CI
+/// it has to.
+#[tokio::test]
+async fn while_it_loads_it_only_reads() {
+    let modules = std::fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
+    let has_landlock = modules.contains("landlock") || std::env::var_os("CI").is_some();
+    if !has_landlock {
+        println!("NOT TESTED: this kernel doesn't say that it has Landlock");
+    }
+    let transcriber = with("", limits());
+    assert_eq!(transcriber.has_landlock(), None);
+    let mut session = transcriber.start().await.unwrap();
+    assert_eq!(transcriber.has_landlock(), Some(has_landlock));
+    session.push(&sound(672, 1)).await.unwrap();
+    let possible = if has_landlock { "nothing" } else { "read" };
+    check(&session.finish().await.unwrap(), &[said(0, 1, possible)]);
 }
 
 /// A meeting of three hours, faster than any real one: nothing is lost, and all of it is in order.

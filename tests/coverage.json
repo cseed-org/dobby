@@ -81,6 +81,7 @@
     "crates/dobby/src/discord/access.rs": 95,
     "crates/dobby/src/discord/client.rs": 95,
     "crates/dobby-store/src/sign_in.rs": 95,
+    "crates/dobby/src/speech.rs": 90,
     "crates/dobby-transcribe/src/input.rs": 90,
     "crates/dobby-transcribe/src/pieces.rs": 90,
     "crates/dobby/src/web/audit.rs": 95,

@@ -5,7 +5,7 @@ mod connectors;
 mod dashboard;
 pub mod model;
 mod redactor;
-mod transcriber;
+pub mod transcriber;
 
 use crate::{config::Config, discord};
 use dobby_app::{App, Registry, Services, features};

@@ -10,7 +10,7 @@ yanked = "deny"
 [licenses]
 allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 private = { ignore = true }
-# Only the build script of sherpa-onnx uses them. They are not in the program.
+# Dobby unpacks the speech model with libbz2-rs-sys. The others are only in the build script of sherpa-onnx.
 exceptions = [
     { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
     { crate = "ppmd-rust", allow = ["MIT-0"] },

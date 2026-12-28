@@ -193,17 +193,22 @@ jobs:
           echo "DOBBY_SPEECH_MODEL=$PWD/speech/model" >> "$GITHUB_ENV"
           echo "SHERPA_ONNX_ARCHIVE_DIR=$PWD/speech/libs" >> "$GITHUB_ENV"
           export SHERPA_ONNX_ARCHIVE_DIR="$PWD/speech/libs"
-          cargo clippy --locked -p dobby-transcribe --features speech --all-targets -- -D warnings
           cargo test --locked -p dobby-transcribe --features speech --no-run
       - name: Test it with the real model
         run: |
+          command -v strace || { sudo apt-get update; sudo apt-get install -y --no-install-recommends strace; }
           sudo prlimit --memlock=unlimited:unlimited --pid $$
+          # Also those with the made-up model: the two architectures have different system calls.
+          cargo test --locked -p dobby-transcribe --features speech --lib --bins --test process
           cargo test --locked -p dobby-transcribe --features speech --test speech -- --test-threads 1 --nocapture
       # What can't write anywhere leaves nothing on a disk.
       - name: Test it where nothing can be written
         run: crates/dobby-transcribe/tests/read_only.sh
       - name: Crashes leave no dump
         run: crates/dobby-transcribe/tests/no_dump.sh
+      # Last, so that a matter of style never hides whether the real model works.
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p dobby-transcribe --features speech --all-targets -- -D warnings
 
   cargo-deny:
     runs-on: ubuntu-latest
@@ -281,6 +286,7 @@ jobs:
             --cap-drop ALL --ulimit memlock=-1:-1 --entrypoint /usr/local/bin/dobby-transcribe "$DOBBY_IMAGE") || true
           echo "$said"
           [[ "$said" == *model_missing* ]]
+          docker compose cp dobby:/usr/share/doc/dobby/onnxruntime-third-party-notices.txt - | tar -xO | grep MPL > /dev/null
           curl -fsS http://127.0.0.1:8080/health/ready
           docker compose exec -T dobby /usr/local/bin/dobby backup
       - name: It keeps its data and stops cleanly
@@ -305,6 +311,55 @@ jobs:
           if docker compose run --rm -T dobby restore - < dobby-backup.sqlite3; then echo "::error::restored under a running Dobby"; exit 1; fi
           ./dobby restore - < dobby-backup.sqlite3
           docker compose up -d --wait --wait-timeout 60
+      # Its archive has 480 MB, so it comes from the cache. A test compares the checksum in this script with Dobby's.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: archive
+        with:
+          path: archive
+          key: speech-archive-${{ hashFiles('scripts/speech.sh') }}
+      - if: github.event_name == 'push' && steps.archive.outputs.cache-hit != 'true'
+        run: scripts/speech.sh --archive archive
+      - if: github.event_name == 'push' && steps.archive.outputs.cache-hit != 'true' && matrix.arch == 'amd64'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: archive
+          key: speech-archive-${{ hashFiles('scripts/speech.sh') }}
+      - name: Get the speech model, start it as Dobby does, and remove it
+        run: |
+          # As if the download had broken off right at its end. Without it, Dobby gets all of it from GitHub.
+          if [ -d archive ]; then
+            docker run --rm --volume dobby_data:/data --volume "$PWD/archive:/archive:ro" debian:trixie-slim sh -c \
+              'mkdir -p /data/speech && cp /archive/* /data/speech/parakeet-v2.part && chown -R 10001:10001 /data/speech'
+          fi
+          echo y | ./dobby setup speech
+          grep -x DOBBY_CPUS=3.0 .env
+          ./dobby restart
+          docker compose up -d --wait --wait-timeout 60
+          start='{"version":3,"model":"/data/speech/parakeet-v2"}'
+          # The end of the recording follows at once. An input that just ends means that Dobby is gone.
+          said=$(printf '%s\n\0\0\0\0' "$start" | docker compose run --rm -T --entrypoint /usr/local/bin/dobby-transcribe dobby) || true
+          echo "$said"
+          [[ "$said" == *'"ready"'*'"done"'* ]]
+          # Most of GitHub's computers have swap on a disk, where Dobby must refuse to record.
+          swaps=$(swapon --show=NAME --noheadings --raw)
+          if ./dobby doctor speech > doctor.txt; then
+            echo "NOT TESTED: this computer has no swap on a disk"
+          else
+            cat doctor.txt
+            grep -q "^BROKEN  *speech .*doesn't record. Fix: docs/install.md#swap" doctor.txt
+            sudo swapoff -a
+            ./dobby doctor speech > doctor.txt || { cat doctor.txt; exit 1; }
+            # The installation below looks at it too.
+            for swap in $swaps; do sudo swapon "$swap"; done
+          fi
+          cat doctor.txt
+          grep -q '^ok  *speech .*each file right' doctor.txt
+          grep -q '^ok  *speech .*heard a made-up sound and ended' doctor.txt
+          grep -q '^ok  *speech .*can read only its model' doctor.txt
+          echo y | ./dobby setup speech
+          ./dobby restart
+          docker compose up -d --wait --wait-timeout 60
+          if grep 'DOBBY_[MC]' .env; then echo "::error::it keeps the memory"; exit 1; fi
       - if: failure()
         run: docker compose logs --tail 100
       - if: always()

@@ -112,7 +112,8 @@ The rule doesn't cover:
 - Raspberry Pi OS moves idle memory to disk by default, and that includes such a folder.
 - The speech libraries make copies of the audio that Dobby can't find, so the process locks all of its memory. It overwrites
   its own copies when they are done, and the system clears the rest when the process ends, after each recording.
-- `doctor` fails when swap is on a disk.
+- Dobby's own process holds the audio for a moment too, and isn't locked. So with swap on a disk Dobby doesn't record, and
+  `doctor` fails.
 
 ## Speech to text: Parakeet through sherpa-onnx, inside Dobby
 
@@ -126,6 +127,9 @@ form. No separate transcription server.
 - Moonshine base and Whisper base get more than 40 of 100 words wrong.
 - In a loud crowd (5 dB below the speaker) half of the words are wrong with either. Removing the noise first makes it worse.
 - A third thread saves one second in nine, and the officer dashboard runs on the same computer. So it gets two.
+- Not in the image: most of the 660 MB would be downloaded for nothing, at every update. `setup` asks, and the default is no.
+- From sherpa-onnx's release, as measured. Its copy on Hugging Face has another encoder, which nobody here has tried.
+- The Raspberry Pi's kernel ignores Docker's memory limit, so the process also watches its own memory.
 - Telling speakers apart took 12 seconds for each minute and gave 22 of 100 words to the wrong person or nobody. Left out.
 - Silero alone doesn't end a stretch while people talk on, and hardly ever in a crowd, so Dobby's own code makes the cuts.
 

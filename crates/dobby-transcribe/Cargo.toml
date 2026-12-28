@@ -19,7 +19,10 @@ serde_json.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
+libc.workspace = true
 rustix = { workspace = true, features = ["event", "mm", "stdio", "thread"] }
+seccompiler.workspace = true
 sherpa-onnx = { workspace = true, optional = true }
 
 [dev-dependencies]

@@ -24,6 +24,17 @@ In the container, everything is in the `data` volume, at `/data`:
 | `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page, and the public key that checks the dashboard's sign-in codes |
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |
+| `speech/` | Optional: the [speech model](install.md#record-meetings-in-person). It is in no backup, and `./dobby setup speech` gets it again |
+
+How much of the machine Dobby may use is in the file `.env` in Dobby's folder. `./dobby` writes these four only while there is a
+speech model, and `./dobby doctor speech` says whether they are enough for a recording. A number of your own stays:
+
+| Setting | Without a speech model | With one |
+| --- | --- | --- |
+| `DOBBY_MEMORY`: the most memory | 512 MB | 2560 MB |
+| `DOBBY_MEMLOCK`: how much of it may be kept off the disk, in bytes | 8 MB | All (`-1`) |
+| `DOBBY_CPUS`: the most processors | 1 | 3, or as many as there are |
+| `DOBBY_CPU_SHARES`: Dobby's share when the machine is busy. 0 is the usual one | 0 | 256, which is less |
 
 ## Backups
 
