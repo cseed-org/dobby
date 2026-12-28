@@ -1,15 +1,17 @@
 #!/bin/sh
 # Tries on a real machine, such as a Raspberry Pi, whether Dobby could record a meeting there, and what that
-# costs. It takes about 15 minutes, most of it for the download of the speech model:
+# costs. It takes about 15 minutes, most of it for the download of the speech model, and never more than 25:
 #
-#   sh recording.sh <test-1> <http://localhost:3000>
+#   sh recording.sh <test-1> <http://localhost:8080/health> [--remove-image]
 #
-# The first is the tag of a test image. The second is the address of a program on this machine that has to stay
-# quick meanwhile: this asks for its /healthz every second, and stops by itself when that takes too long.
+# The first is the tag of a test image. If that image is on this machine already, it isn't downloaded, and it
+# stays, unless --remove-image says otherwise. The second is the whole address of something that has to stay quick meanwhile, and that answers with 200. This asks for
+# exactly that every second, and stops by itself when it takes too long.
 #
 # All of it is in a folder and a Compose project of its own. Nothing connects to Discord, no port is opened, and
-# no sudo is needed. Afterwards everything is removed, also after Ctrl+C. What it prints names neither the
-# machine nor the address. With VERBOSE=1 it also shows what Docker says, which can.
+# no sudo is needed. Afterwards everything is removed, also after Ctrl+C. If something couldn't be, the last line
+# names it. What it prints names neither the machine nor the address. With VERBOSE=1 it also shows what Docker
+# says, which can.
 set -eu
 export LC_ALL=C
 
@@ -19,11 +21,21 @@ VOLUMES="${PROJECT}_data ${PROJECT}_tunnel"
 NETWORK=${PROJECT}_default
 TAG=${1:-}
 ADDRESS=${2:-}
+OPTION=${3:-}
+OFFICIAL=ghcr.io/cseed-org/dobby
 REPOSITORY=${DOBBY_REPOSITORY:-https://github.com/cseed-org/dobby.git}
-IMAGE=${DOBBY_IMAGE:-ghcr.io/cseed-org/dobby:$TAG}
-# In seconds, and how often.
+IMAGE=${DOBBY_IMAGE:-$OFFICIAL:$TAG}
+# In seconds: an answer that is quick, one that is too slow, and how many of those end the test.
+QUICK=1
 TOO_LONG=3
 TOO_OFTEN=3
+# In seconds, together 25 minutes: for the test, and then for removing it. CI takes less.
+LIMIT=${DOBBY_TEST_LIMIT:-1320}
+CLEANING=${DOBBY_TEST_CLEANING:-120}
+# In kB. For the model while it is loaded, for the model on the disk while it is unpacked, and for the image.
+MEMORY=1800000
+DISK=1600000
+IMAGE_DISK=500000
 
 ROOT=
 FOLDER=
@@ -32,32 +44,60 @@ MADE=
 WORK=
 WATCHERS=
 HAD_IMAGE=yes
+# Whether it is removed at the end.
+IMAGE_GOES=no
+# When removing has to be done.
+UNTIL=
 
 say() { printf '%s\n' "$*"; }
 fail() { say "Stopped: $*"; exit 1; }
 
-# Only what this run started: no other has this folder.
-# shellcheck disable=SC2329 # clean uses it
-our_containers() {
-  docker ps --all --quiet --no-trunc --filter "label=com.docker.compose.project.working_dir=${FOLDER:?}/dobby"
+# In hundredths of a second since the machine started. The clock may be set meanwhile, and this never is.
+now() {
+  read -r up _ </proc/uptime
+  echo "${up%.*}${up#*.}"
+}
+seconds() { awk -v hundredths="$1" 'BEGIN { printf "%.1f", hundredths / 100 }'; }
+
+# Docker may hang. For what the shell waits for itself.
+limited() {
+  most=20
+  if [ -n "$UNTIL" ]; then
+    rest=$(((UNTIL - $(now)) / 100))
+    [ "$rest" -gt 0 ] || return 124
+    [ "$rest" -ge "$most" ] || most=$rest
+  fi
+  timeout -k 2 "$most" "$@"
 }
 
-# Whether something of this name is on the machine, from whomever.
+# Only what this run started: no other has this folder. $1 is what to say of each.
+our_containers() {
+  limited docker ps --all --no-trunc --filter "label=com.docker.compose.project.working_dir=${FOLDER:?}/dobby" --format "$1"
+}
+
+# Whether there is one with exactly this name, from whomever. No answer counts as yes.
 is_there() {
-  [ -n "$(docker ps --all --quiet --filter "label=com.docker.compose.project=$PROJECT")" ] && return
-  for volume in $VOLUMES; do docker volume inspect "$volume" >/dev/null 2>&1 && return; done
-  docker network inspect "$NETWORK" >/dev/null 2>&1
+  case $1 in
+    image) listed=$(limited docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null) || return 0 ;;
+    *) listed=$(limited docker "$1" ls --format '{{.Name}}' 2>/dev/null) || return 0 ;;
+  esac
+  printf '%s\n' "$listed" | grep -qxF -- "$2"
+}
+
+is_something_there() {
+  found=$(limited docker ps --all --quiet --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null) || return 0
+  [ -z "$found" ] || return 0
+  for volume in $VOLUMES; do if is_there volume "$volume"; then return 0; fi; done
+  is_there network "$NETWORK"
 }
 
 make_the_folder() {
-  # Without links in it, and as Docker will name it.
-  ROOT=$(cd "${TMPDIR:-/tmp}" && pwd -P)
   FOLDER=$(mktemp -d "${ROOT:?}/$PROJECT.XXXXXXXX")
   MADE=$(stat -c %d:%i "$FOLDER")
 }
 
 # Whether FOLDER is still the one that this run made. Nothing is deleted without this.
-# shellcheck disable=SC2329 # clean uses it
+# shellcheck disable=SC2329 # the trap runs it
 is_our_folder() {
   [ -n "${ROOT:-}" ] && [ -n "${FOLDER:-}" ] && [ -n "${MADE:-}" ] || return 1
   random=${FOLDER#"$ROOT/$PROJECT."}
@@ -68,7 +108,7 @@ is_our_folder() {
 }
 
 # With everything that it started, such as a download.
-# shellcheck disable=SC2329 # clean uses it
+# shellcheck disable=SC2329 # the trap runs it
 end() {
   [ "$1" -gt 1 ] || return 0
   children=$(pgrep -P "$1")
@@ -76,72 +116,104 @@ end() {
   for child in $children; do end "$child"; done
 }
 
+# What is still there, each with its whole name.
+# shellcheck disable=SC2329 # the trap runs it
+left_over() {
+  if names=$(our_containers '{{.Names}}' 2>/dev/null); then
+    for name in $names; do printf ', container %s' "$name"; done
+  else
+    printf ', each container that begins with %s-dobby-run-' "$PROJECT"
+  fi
+  if is_there network "$NETWORK"; then printf ', network %s' "$NETWORK"; fi
+  for volume in $VOLUMES; do if is_there volume "$volume"; then printf ', volume %s' "$volume"; fi; done
+  if [ "$IMAGE_GOES" = yes ] && is_there image "$IMAGE"; then printf ', image %s' "$IMAGE"; fi
+  if [ -e "$FOLDER" ]; then printf ', folder for temporary files %s' "${FOLDER##*/}"; fi
+}
+
 # shellcheck disable=SC2329 # the trap runs it
 clean() {
   result=$?
   # The terminal may be gone, and whatever fails here, the rest still has to go.
   set +e
-  trap '' HUP INT TERM PIPE
+  trap '' HUP INT TERM PIPE USR1 USR2
+  UNTIL=$(($(now) + CLEANING * 100))
   cd /
   for process in $WORK $WATCHERS; do end "$process"; done
   if ! is_our_folder; then
     say "The folder of this test isn't the one that it made, so nothing was deleted."
-    say "Look for $PROJECT in: docker ps -a, docker volume ls, docker network ls, and the folder for temporary files"
+    say "LEFT, look for them: containers that begin with $PROJECT-dobby-run-, network $NETWORK, volumes $VOLUMES"
     exit 1
   fi
-  [ ! -e "$FOLDER/slow" ] || say "Stopped: the other program took more than $TOO_LONG seconds $TOO_OFTEN times."
   # Twice, because Docker may just be starting one.
   for _ in 1 2; do
-    for container in $(our_containers); do docker rm --force "${container:?}" >/dev/null 2>&1; done
+    for container in $(our_containers '{{.ID}}' 2>/dev/null); do limited docker rm --force "${container:?}" >/dev/null 2>&1; done
     sleep 1
   done
   # By their whole names. None of them was there when this began, or it would not have.
-  docker network rm "${NETWORK:?}" >/dev/null 2>&1
-  for volume in $VOLUMES; do docker volume rm "${volume:?}" >/dev/null 2>&1; done
-  [ "$HAD_IMAGE" = yes ] || docker image rm "${IMAGE:?}" >/dev/null 2>&1
-  left=$(our_containers)
-  rm -rf --one-file-system -- "${FOLDER:?}"
-  if [ -n "$left" ] || is_there || [ -e "$FOLDER" ]; then
-    say "Not all of it could be removed. Look for $PROJECT in: docker ps -a, docker volume ls, docker network ls"
-    result=1
-  else
-    say "Everything of this test is removed."
+  limited docker network rm "${NETWORK:?}" >/dev/null 2>&1
+  for volume in $VOLUMES; do limited docker volume rm "${volume:?}" >/dev/null 2>&1; done
+  [ "$IMAGE_GOES" = no ] || limited docker image rm "${IMAGE:?}" >/dev/null 2>&1
+  timeout -k 2 20 rm -rf --one-file-system -- "${FOLDER:?}"
+  left=$(left_over)
+  if [ -n "$left" ]; then
+    say "LEFT, remove it by hand:${left#,}"
+    exit 1
   fi
+  [ "$IMAGE_GOES" = yes ] || say "The image $IMAGE was here before, and stays."
+  say "Everything of this test is removed."
   exit "$result"
 }
 
-# In the background, because the shell would otherwise wait for its end before it stops.
+# Without waiting for the shell to reap it.
+is_running() {
+  { read -r about <"/proc/$1/stat"; } 2>/dev/null || return 1
+  case $about in *') Z '*) return 1 ;; esac
+}
+
+# In the background, because the shell would otherwise wait for its end before it stops. Without one of its
+# watchers the test doesn't go on, whatever ended it.
 attend() {
   WORK=$!
+  while is_running "$WORK"; do
+    for watcher in $WATCHERS; do
+      is_running "$watcher" || fail "one of its own watchers ended, so nobody would see that something gets slow."
+    done
+    sleep 0.5
+  done
   ended=0
   wait "$WORK" || ended=$?
   WORK=
   return "$ended"
 }
 
-# In hundredths of a second since the machine started. The clock may be set meanwhile, and this never is.
-now() {
-  read -r up _ </proc/uptime
-  echo "${up%.*}${up#*.}"
+# Nothing of this login's settings for curl counts, and the address is asked as it is.
+ask() {
+  answer=$(curl -q --silent --globoff --noproxy '*' --output /dev/null --max-time 10 --write-out '%{http_code} %{time_total}' "$ADDRESS") || return 1
+  [ "${answer% *}" = 200 ] || return 1
+  echo "${answer#* }"
 }
-seconds() { awk -v hundredths="$1" 'BEGIN { printf "%.1f", hundredths / 100 }'; }
+is_over() { awk -v took="$1" -v most="$2" 'BEGIN { exit !(took > most) }'; }
 
-ask() { curl --silent --fail --output /dev/null --max-time 10 --write-out '%{time_total}' "$ADDRESS/healthz"; }
-
-# No answer counts as the slowest one.
+# No answer counts as the slowest one. It says so with a signal, because the disk may be full.
 watch_the_other() {
   slow=0
   while :; do
     took=$(ask) || took=10
-    echo "$(cat "$FOLDER/part") $took" >>"$FOLDER/answers"
-    if awk -v took="$took" -v most="$TOO_LONG" 'BEGIN { exit !(took > most) }'; then slow=$((slow + 1)); fi
+    { echo "$(cat "$FOLDER/part") $took" >>"$FOLDER/answers"; } 2>/dev/null || true
+    if is_over "$took" "$TOO_LONG"; then slow=$((slow + 1)); fi
     if [ "$slow" -ge "$TOO_OFTEN" ]; then
-      touch "$FOLDER/slow"
-      kill -TERM $$
-      return
+      kill -USR1 $$
+      # Until it is ended with the rest.
+      sleep "$LIMIT"
     fi
     sleep 1
   done
+}
+
+watch_the_time() {
+  sleep "$1"
+  kill -USR2 $$
+  sleep "$LIMIT"
 }
 
 answers() {
@@ -152,21 +224,34 @@ answers() {
 
 # The most memory that Dobby and the speech program had, in kB: what the kernel remembers of each process.
 watch_the_memory() {
-  most=0
+  highest=0
   while :; do
     sum=0
-    for container in $(docker ps --quiet --filter "label=com.docker.compose.project=$PROJECT"); do
-      for process in $(docker top "$container" -eo pid 2>/dev/null | tail -n +2); do
+    for container in $(our_containers '{{.ID}}' 2>/dev/null); do
+      for process in $(limited docker top "$container" -eo pid 2>/dev/null | tail -n +2); do
         had=$(awk '$1 == "VmHWM:" { print $2 }' "/proc/$process/status" 2>/dev/null) || had=
         sum=$((sum + ${had:-0}))
       done
     done
-    if [ "$sum" -gt "$most" ]; then
-      most=$sum
-      echo "$most" >"$FOLDER/memory"
+    if [ "$sum" -gt "$highest" ]; then
+      highest=$sum
+      echo "$highest" >"$FOLDER/memory"
     fi
-    sleep 0.3
+    sleep 2
   done
+}
+
+free_memory() { awk '$1 == "MemAvailable:" { print $2 }' /proc/meminfo; }
+free_disk() { df -Pk "$(limited docker info --format '{{.DockerRootDir}}')" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
+
+# Before anything is downloaded. What the system doesn't tell is no reason to refuse.
+look_for_room() {
+  free=$(free_memory)
+  [ "${free:-$MEMORY}" -ge "$MEMORY" ] || fail "it needs $((MEMORY / 1000)) MB of free memory, and there are $((free / 1000))."
+  needed=$DISK
+  if [ "$HAD_IMAGE" = no ]; then needed=$((needed + IMAGE_DISK)); fi
+  free=$(free_disk) || free=
+  [ "${free:-$needed}" -ge "$needed" ] || fail "it needs $((needed / 1000)) MB of free disk space for Docker, and there are $((free / 1000))."
 }
 
 throttled() {
@@ -209,7 +294,7 @@ start_speech() {
     printf '{"version":3,"model":"%s"}\n' "$1"
     # A moment longer, so that its memory is seen. Then the end of the recording.
     while [ ! -e "$FOLDER/$2.ready" ] && [ ! -e "$FOLDER/$2.ended" ]; do sleep 0.2; done
-    sleep 2
+    sleep 5
     printf '\0\0\0\0'
   } | docker compose run --rm -T --entrypoint /usr/local/bin/dobby-transcribe dobby 2>&3 | {
     while IFS= read -r line; do
@@ -222,36 +307,52 @@ start_speech() {
 took() { seconds $(($(cat "$FOLDER/$1.$2") - $(cat "$FOLDER/$1.begun"))); }
 
 main() {
-  case $TAG in test-[0-9]*) ;; *) say "sh recording.sh <test-1> <http://localhost:3000>"; exit 2 ;; esac
-  case $ADDRESS in http://* | https://*) ADDRESS=${ADDRESS%/} ;; *) say "The second is an address: http://localhost:3000"; exit 2 ;; esac
-  for program in docker git curl; do
+  usage="sh recording.sh <test-1> <http://localhost:8080/health> [--remove-image]"
+  case $TAG in test-[0-9]*) ;; *) say "$usage"; exit 2 ;; esac
+  case $ADDRESS in http://?* | https://?*) ;; *) say "$usage"; exit 2 ;; esac
+  case $OPTION in '') ;; --remove-image) IMAGE_GOES=yes ;; *) say "$usage"; exit 2 ;; esac
+  begun=$(now)
+  for program in docker git curl flock pgrep timeout; do
     command -v "$program" >/dev/null || fail "$program is missing."
   done
+  # Without links in it, and as Docker will name it.
+  ROOT=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+  # For as long as this runs. It locks the folder itself, so no file is left.
+  exec 9<"$ROOT"
+  flock -n 9 || fail "another one runs already."
   # As this login's Docker is reached. With it set, ./dobby never takes sudo.
-  DOCKER_HOST=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+  DOCKER_HOST=${DOCKER_HOST:-$(limited docker context inspect --format '{{.Endpoints.docker.Host}}')}
   export DOCKER_HOST
-  docker info >/dev/null 2>&1 || fail "this login can't use Docker."
-  if is_there; then fail "something named $PROJECT is here already. It was left alone."; fi
-  ask >/dev/null || fail "the other program doesn't answer at /healthz."
+  limited docker info >/dev/null 2>&1 || fail "this login can't use Docker, or Docker doesn't answer."
+  if is_something_there; then fail "something named $PROJECT is here already. It was left alone."; fi
+  for _ in 1 2 3; do
+    took=$(ask) || fail "the address doesn't answer with 200. Give all of it, also the path."
+    if is_over "$took" "$QUICK"; then fail "the address takes more than $QUICK second already."; fi
+  done
+  if ! is_there image "$IMAGE"; then HAD_IMAGE=no IMAGE_GOES=yes; fi
+  look_for_room
   if [ "${VERBOSE:-}" = 1 ]; then exec 3>&2; else exec 3>/dev/null; fi
 
   # Nothing of another Dobby counts here.
   unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES DOBBY_PORT DOBBY_MEMORY DOBBY_MEMLOCK DOBBY_CPUS DOBBY_CPU_SHARES
   export COMPOSE_PROJECT_NAME="$PROJECT" DOBBY_IMAGE="$IMAGE"
-  make_the_folder
-  trap clean EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 141' PIPE
   trap 'exit 143' TERM
-  docker image inspect "$IMAGE" >/dev/null 2>&1 || HAD_IMAGE=no
+  trap 'fail "the address took more than $TOO_LONG seconds $TOO_OFTEN times."' USR1
+  trap 'fail "it took longer than it may."' USR2
+  make_the_folder
+  trap clean EXIT
+  echo before >"$FOLDER/part"
+  watch_the_time $((LIMIT - ($(now) - begun) / 100)) &
+  WATCHERS=$!
+  watch_the_other &
+  WATCHERS="$WATCHERS $!"
 
   say "Before"
   state "  this machine"
   say "  swap: $(swap)"
-  echo before >"$FOLDER/part"
-  watch_the_other &
-  WATCHERS=$!
   sleep 15 &
   attend
 
@@ -260,11 +361,23 @@ main() {
   git clone --quiet --depth 1 --branch "$TAG" "$REPOSITORY" "$FOLDER/dobby" 2>&3 &
   attend || fail "its files can't be downloaded."
   cd "$FOLDER/dobby"
-  [ "$(docker compose config 2>&3 | sed -n 's/^name: //p')" = "$PROJECT" ] || fail "Compose would not keep this apart."
-  begun=$(now)
-  ./dobby pull 2>&3 >&3 &
-  attend || fail "its image can't be downloaded."
-  say "  image here after $(seconds $(($(now) - begun))) s"
+  docker compose config >"$FOLDER/config" 2>&3 &
+  attend || fail "Compose can't read its files."
+  [ "$(sed -n 's/^name: //p' "$FOLDER/config")" = "$PROJECT" ] || fail "Compose would not keep this apart."
+  if [ "$HAD_IMAGE" = yes ]; then
+    case $IMAGE in
+      "$OFFICIAL":*)
+        built=$(limited docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" 2>&3) || built=
+        [ "$built" = "$(git rev-parse HEAD)" ] || fail "the image that is here was not built from the files of $TAG."
+        ;;
+    esac
+    say "  the image is here already"
+  else
+    begun=$(now)
+    ./dobby pull 2>&3 >&3 &
+    attend || fail "its image can't be downloaded."
+    say "  image here after $(seconds $(($(now) - begun))) s"
+  fi
 
   begun=$(now)
   echo y >"$FOLDER/yes"
