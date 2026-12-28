@@ -176,6 +176,10 @@ async fn another_officer_hears_who_records_but_not_what() {
         form_key: "key".into(),
     };
     let store = recorder.browser.test.app.services.store.clone();
+    recorder.browser.test.meeting_notes.edit(|state| {
+        let theirs = (new.officer, new.meeting.clone());
+        state.meetings.insert(theirs, FakeMeetingNotes::planned("Theirs"));
+    });
     store.recordings().begin(new, recorder.browser.test.app.now()).await.unwrap();
     let (status, busy) = recorder.start("m1", "yes").await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -224,6 +228,8 @@ async fn a_piece_has_a_size_a_form_and_a_rate() {
         assert_eq!(put(to, bytes).await.0, StatusCode::BAD_REQUEST, "{to}, {bytes}");
     }
     assert_eq!(recorder.browser.test.transcriber.edit(|state| state.samples_heard), 0);
+    let store = &recorder.browser.test.app.services.store;
+    assert!(store.recordings().open().await.unwrap().is_some(), "no wrong time ends it");
     let mut last = StatusCode::OK;
     for _ in 0..300 {
         last = recorder.ask(Method::POST, "/recorder/still-there", vec![]).await.0;
@@ -325,6 +331,10 @@ async fn nobody_is_named_when_discord_does_not_know_them() {
         form_key: "key".into(),
     };
     let store = recorder.browser.test.app.services.store.clone();
+    recorder.browser.test.meeting_notes.edit(|state| {
+        let theirs = (new.officer, new.meeting.clone());
+        state.meetings.insert(theirs, FakeMeetingNotes::planned("Theirs"));
+    });
     store.recordings().begin(new, recorder.browser.test.app.now()).await.unwrap();
     let (_, busy) = recorder.start("m1", "yes").await;
     assert!(busy["says"].as_str().unwrap().starts_with("Another officer is"), "{busy}");

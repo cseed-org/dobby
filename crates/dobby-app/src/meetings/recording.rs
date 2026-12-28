@@ -219,15 +219,15 @@ impl App {
         if piece.samples.is_empty() || piece.samples.len() > LONGEST_PIECE {
             return Err(wrong());
         }
-        if piece.at_ms >= LONGEST_MS {
-            drop(live);
-            self.end_by_itself(&recording).await?;
-            return Ok(Answer::Ended);
-        }
         let at_ms = piece.at_ms.max(recording.heard_ms);
         let end_ms = at_ms + to_ms(piece.samples.len() as u64);
         if end_ms > elapsed_ms(&recording, self.now()) + CLOCKS_APART_MS {
             return Err(wrong());
+        }
+        if piece.at_ms >= LONGEST_MS {
+            drop(live);
+            self.end_by_itself(&recording).await?;
+            return Ok(Answer::Ended);
         }
         let heard = self.take_up(&mut live, &recording).await?;
         if heard.pushed == piece.number {
