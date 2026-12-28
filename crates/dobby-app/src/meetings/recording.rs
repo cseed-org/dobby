@@ -1,10 +1,14 @@
 //! The course of a recording: who may start it, its sound in numbered pieces, and its end.
 //!
 //! - The sound goes from the request straight to the speech to text and is never stored. What was said
-//!   is in the database until the notes are made, at most [`TEXT_KEPT`].
+//!   is in the database until the notes are made, at most [`NOTES_WAIT`].
 //! - Pieces count once and in order. The browser keeps each one until Dobby has confirmed it.
 //! - The club has one recording at a time: a small computer can't turn two into text.
 
+use super::{
+    filing::{self, FileNotes},
+    work::say_state,
+};
 use crate::{
     App, Feature,
     jobs::{JobHandler, JobSpec, Runner, When},
@@ -14,7 +18,7 @@ use dobby_core::{
     Error, ErrorKind, Result,
     ids::{RecordingId, UserId},
     ports::{
-        meeting_notes::{NotedMeeting, NotesProgress},
+        dashboard::{MeetingNote, NoteAnswer, NoteDraft, NoteKind, Recording as Stage},
         transcriber::TranscriptionSession,
     },
     schedule::{MissedRun, Schedule},
@@ -39,7 +43,11 @@ const LONGEST_MS: u64 = 3 * 3600 * 1000;
 /// How long a browser may be away before the recording ends by itself. Longer than the half hour of sound that
 /// `recorder.js` keeps without a connection: all of that still counts when the browser is back.
 pub const LONGEST_AWAY: SignedDuration = SignedDuration::from_mins(35);
-pub const TEXT_KEPT: SignedDuration = SignedDuration::from_hours(24);
+/// How long after its end a recording waits for its notes. Then its text is deleted, whatever keeps them. A job
+/// does that every 5 minutes, so that nothing is ever older than a day.
+pub const NOTES_WAIT: SignedDuration = SignedDuration::from_mins(24 * 60 - 10);
+/// Then the dashboard has been told, or never will be.
+const LONGEST_KNOWN: SignedDuration = SignedDuration::from_hours(73);
 /// 10 seconds: twice what the recorder sends.
 pub const LONGEST_PIECE: usize = 10 * SAMPLE_RATE as usize;
 
@@ -143,8 +151,7 @@ impl App {
     }
 
     async fn begin(&self, new: NewRecording) -> Result<Option<Begun>> {
-        let noted = self.services.meeting_notes.meeting(new.officer, &new.meeting).await?;
-        if noted.as_ref().and_then(NotedMeeting::to_record).is_none() {
+        if self.to_record(new.officer, &new.meeting).await?.is_none() {
             return Ok(None);
         }
         // One that nobody looked after any more must not be in the way.
@@ -176,7 +183,7 @@ impl App {
             return Ok(Some(begun));
         }
         let recording = recordings.ready(recording.id, self.now()).await?;
-        self.tell_progress(&recording, NotesProgress::Recording).await;
+        self.tell_progress(&recording, Stage::Recording).await;
         Ok(Some(Begun::New(recording)))
     }
 
@@ -198,6 +205,18 @@ impl App {
             *live = Some(new);
         }
         live.as_mut().ok_or_else(|| Error::internal("taking up a recording"))
+    }
+
+    /// The meeting with its draft, if it is this officer's and waits to be recorded in person.
+    pub async fn to_record(&self, officer: UserId, meeting: &str) -> Result<Option<MeetingNote>> {
+        let waits = |note: &MeetingNote| {
+            let is_in_person = |draft: &NoteDraft| draft.kind == NoteKind::InPerson;
+            note.recording != Some(Stage::Done) && note.draft.as_ref().is_some_and(is_in_person)
+        };
+        Ok(match self.services.dashboard.meeting_note(officer, meeting).await? {
+            NoteAnswer::Now(note) => Some(*note).filter(waits),
+            NoteAnswer::Over(_) => None,
+        })
     }
 
     pub async fn recording_of(&self, token: RecordingToken) -> Result<Option<Recording>> {
@@ -350,9 +369,9 @@ impl App {
                 _ => *asked = Some((recording.id, now)),
             }
         }
-        match self.services.meeting_notes.meeting(recording.officer, &recording.meeting).await {
-            Ok(noted) if noted.as_ref().and_then(NotedMeeting::to_record).is_some() => Wanted::Yes,
-            Ok(_) => Wanted::Gone,
+        match self.to_record(recording.officer, &recording.meeting).await {
+            Ok(Some(_)) => Wanted::Yes,
+            Ok(None) => Wanted::Gone,
             Err(error) if error.kind() == ErrorKind::NotAllowed => Wanted::NoMore,
             Err(error) => {
                 tracing::warn!(%error, "the dashboard could not confirm a recording");
@@ -362,18 +381,9 @@ impl App {
     }
 
     /// The tab shows it. The recording doesn't depend on that.
-    async fn tell_progress(&self, recording: &Recording, progress: NotesProgress) {
-        let what = match progress {
-            NotesProgress::Recording => "recording",
-            NotesProgress::Processing => "processing",
-            NotesProgress::Failed(_) => "failed",
-        };
-        // With the time, because a restored database gives numbers again.
-        let started = recording.started_at.as_millisecond();
-        let key = format!("recording-{}-{started}-{what}", recording.id);
-        let (officer, meeting) = (recording.officer, &recording.meeting);
-        let told = self.services.meeting_notes.set_progress(officer, meeting, progress, &key);
-        if let Err(error) = told.await {
+    async fn tell_progress(&self, recording: &Recording, stage: Stage) {
+        let said = say_state(self, recording.officer, &recording.meeting, stage, None).await;
+        if let Err(error) = said {
             tracing::warn!(%error, "the dashboard could not be told how far a recording is");
         }
     }
@@ -422,7 +432,7 @@ impl App {
         let Some(recording) = recordings.open().await?.filter(|open| open.id == id) else {
             return Ok(());
         };
-        self.tell_progress(&recording, NotesProgress::Processing).await;
+        self.tell_progress(&recording, Stage::Processing).await;
         self.take_up(&mut live, &recording).await?;
         let Some(mut live) = live.take() else { return Ok(()) };
         if let Some(session) = live.session.take() {
@@ -434,9 +444,10 @@ impl App {
                 }
             }
         }
-        if recordings.finish(id, live.text, live.gaps).await? == RecordingState::Failed {
-            let reason = "The sound of this meeting could not be turned into text.";
-            self.tell_progress(&recording, NotesProgress::Failed(reason)).await;
+        recordings.finish(id, live.text, live.gaps).await?;
+        // Without it, the hourly job finds it.
+        if let Err(error) = filing::plan(self, self.now()).await {
+            tracing::warn!(%error, "a recording's notes have to wait for an hour");
         }
         Ok(())
     }
@@ -597,14 +608,26 @@ impl Feature for Recordings {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        vec![JobSpec {
+        let every = |minutes| When::Every(Schedule::Minutes { minutes });
+        let tidy = JobSpec {
             name: "recordings_tidy",
-            when: When::Every(Schedule::Minutes { minutes: 5 }),
+            when: every(5),
             missed: MissedRun::RunOnce,
             max_attempts: 3,
             runner: Runner::Everyday,
             handler: Box::new(Tidy),
-        }]
+        };
+        let filer = FileNotes::default();
+        let file = |name, when| JobSpec {
+            name,
+            when,
+            missed: MissedRun::RunOnce,
+            // What failed is tried again by the next run.
+            max_attempts: 1,
+            runner: Runner::Model,
+            handler: Box::new(filer.clone()),
+        };
+        vec![tidy, file(filing::JOB, When::OnDemand), file(filing::HOURLY, every(60))]
     }
 }
 
@@ -613,12 +636,12 @@ struct Tidy;
 #[async_trait]
 impl JobHandler for Tidy {
     async fn run(&self, app: &App, _: &ClaimedJob) -> Result<()> {
-        // It runs every 5 minutes, and nothing may be older.
-        let before = app.now() - TEXT_KEPT + SignedDuration::from_mins(10);
-        let deleted = app.services.store.recordings().forget_before(before).await?;
-        if deleted > 0 {
-            tracing::info!(deleted, "deleted what was said in old recordings");
+        let recordings = app.services.store.recordings();
+        if recordings.give_up_before(app.now() - NOTES_WAIT).await? > 0 {
+            tracing::warn!("deleted what was said in old recordings without notes");
+            filing::plan(app, app.now()).await?;
         }
+        recordings.forget_before(app.now() - LONGEST_KNOWN).await?;
         // After that, because this can wait for others.
         app.end_overdue_recording().await
     }

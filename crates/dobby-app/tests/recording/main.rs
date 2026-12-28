@@ -1,19 +1,29 @@
 //! The course of a recording, with a fake speech to text and a fake dashboard.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod filing;
+
 use dobby_app::{
     App,
     jobs::{JobRunner, Runner},
     meetings::recording::{Answer, LONGEST_AWAY, LONGEST_PIECE, Piece, Recordings, Stop},
 };
 use dobby_core::{
-    ErrorKind, Result, Sensitive, ids::UserId, ports::meeting_notes::NotesProgress,
+    ErrorKind, Result, Sensitive,
+    ids::UserId,
+    ports::{
+        dashboard::{MeetingNote, NoteKind, Officer, Recording as Stage},
+        discord::Member,
+    },
     transcription::Segment,
 };
 use dobby_store::recordings::{
-    Begun, GapReason, NewRecording, RecordingEnd, RecordingGap, RecordingState,
+    Begun, GapReason, NewRecording, Recording, RecordingEnd, RecordingGap, RecordingState,
 };
-use dobby_testkit::{TestApp, fakes::FakeMeetingNotes};
+use dobby_testkit::{
+    TestApp,
+    fakes::{DashboardState, FakeDashboard, NoteHere},
+};
 use jiff::SignedDuration;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Barrier;
@@ -28,8 +38,10 @@ struct World {
     app: Arc<App>,
 }
 
+/// Kim's meeting, or Sam's.
 fn new(officer: UserId, token: u8) -> NewRecording {
-    NewRecording { meeting: "m1".into(), officer, token: [token; 32], form_key: "key".into() }
+    let meeting = if officer == KIM { "m1" } else { "m2" };
+    NewRecording { meeting: meeting.into(), officer, token: [token; 32], form_key: "key".into() }
 }
 
 fn said(start_ms: u64, end_ms: u64, text: &str) -> Segment {
@@ -40,15 +52,26 @@ fn piece(number: u32, at_ms: u64) -> Piece {
     Piece { number, at_ms, samples: vec![7; FIVE_SECONDS], gap: GapReason::Away }
 }
 
+fn officers() -> Vec<Officer> {
+    vec![FakeDashboard::officer("1", TestApp::OFFICER), FakeDashboard::officer("5", KIM)]
+}
+
+/// Kim's.
+fn note(state: &mut DashboardState) -> &mut NoteHere {
+    state.meeting_notes.iter_mut().find(|here| here.officer == KIM).unwrap()
+}
+
 impl World {
     async fn new() -> Self {
         let test = TestApp::new(&[Box::new(Recordings)]).await;
-        test.meeting_notes.edit(|state| {
-            for officer in [KIM, TestApp::OFFICER] {
-                state
-                    .meetings
-                    .insert((officer, "m1".into()), FakeMeetingNotes::planned("Weekly meeting"));
-            }
+        let kim =
+            Member { user: KIM, display_name: "Kim".into(), roles: [TestApp::OFFICER_ROLE].into() };
+        test.discord.edit(|state| state.members.insert(KIM, kim));
+        test.dashboard.edit(|state| {
+            state.officers = officers();
+            state.meeting_notes = [(KIM, "m1"), (TestApp::OFFICER, "m2")]
+                .map(|(officer, id)| FakeDashboard::planned_note(officer, id, "Weekly meeting"))
+                .into();
         });
         let app = Arc::clone(&test.app);
         Self { test, app }
@@ -109,8 +132,14 @@ impl World {
         self.app.services.store.recordings().gaps(recording.id).await.unwrap()
     }
 
-    fn progress(&self) -> Vec<NotesProgress> {
-        self.test.meeting_notes.edit(|state| state.progress.iter().map(|(_, now)| *now).collect())
+    /// What the dashboard heard of how far it is.
+    fn stages(&self) -> Vec<Stage> {
+        self.test.dashboard.edit(|state| state.note_states.clone())
+    }
+
+    /// Kim isn't an active officer on the dashboard any more.
+    fn kim_leaves(&self) {
+        self.test.dashboard.edit(|state| state.officers.retain(|it| it.discord_id != Some(KIM)));
     }
 
     fn samples(&self) -> usize {
@@ -140,7 +169,7 @@ async fn a_recording_becomes_text_with_its_pauses() {
     assert_eq!(world.text().await, [(1_000, "Hello.".into()), (71_000, "Bye.".into())]);
     let gap = RecordingGap { from_ms: 10_000, to_ms: 70_000, why: GapReason::Paused };
     assert_eq!(world.gaps().await, [gap]);
-    assert_eq!(world.progress(), [NotesProgress::Recording, NotesProgress::Processing]);
+    assert_eq!(world.stages(), [Stage::Recording, Stage::Processing]);
     assert_eq!(world.hear(3, 75_000).await.unwrap(), Answer::Ended);
 }
 
@@ -181,23 +210,25 @@ async fn a_piece_has_limits() {
 async fn only_a_meeting_that_waits_for_it_is_recorded() {
     let world = World::new().await;
     let begin = |officer, token| world.app.begin_recording(new(officer, token));
-    let stranger = UserId::new(8);
-    assert!(begin(stranger, 1).await.unwrap().is_none(), "someone else's");
-    let change = |change: &dyn Fn(&mut dobby_core::ports::meeting_notes::NotedMeeting)| {
-        let mut noted = FakeMeetingNotes::planned("Weekly meeting");
-        change(&mut noted);
-        world.test.meeting_notes.edit(|state| state.meetings.insert((KIM, "m1".into()), noted));
+    let stranger = begin(UserId::new(8), 1).await.unwrap_err();
+    assert_eq!(stranger.kind(), ErrorKind::NotAllowed);
+    let theirs = NewRecording { meeting: "m2".into(), ..new(KIM, 1) };
+    assert!(world.app.begin_recording(theirs).await.unwrap().is_none(), "someone else's");
+    let change = |change: &dyn Fn(&mut MeetingNote)| {
+        let mut planned = FakeDashboard::planned_note(KIM, "m1", "Weekly meeting");
+        change(&mut planned.note);
+        world.test.dashboard.edit(|state| *note(state) = planned);
     };
-    change(&|noted| noted.is_done = true);
+    change(&|noted| noted.recording = Some(Stage::Done));
     assert!(begin(KIM, 1).await.unwrap().is_none());
     change(&|noted| noted.draft = None);
     assert!(begin(KIM, 1).await.unwrap().is_none());
-    change(&|noted| noted.draft.as_mut().unwrap().is_in_person = false);
+    change(&|noted| noted.draft.as_mut().unwrap().kind = NoteKind::Written);
     assert!(begin(KIM, 1).await.unwrap().is_none());
     change(&|_| {});
-    world.test.meeting_notes.edit(|state| state.left.insert(KIM));
+    world.kim_leaves();
     assert_eq!(begin(KIM, 1).await.unwrap_err().kind(), ErrorKind::NotAllowed);
-    world.test.meeting_notes.edit(|state| state.left.clear());
+    world.test.dashboard.edit(|state| state.officers = officers());
 
     // Without speech to text nobody talks for nothing, and the next one can start.
     world.test.transcriber.fail_next(ErrorKind::Unavailable);
@@ -212,10 +243,10 @@ async fn the_dashboard_can_end_it_but_not_by_being_away() {
     let world = World::recording().await;
     world.hear(0, 0).await.unwrap();
     world.pass(60);
-    world.test.meeting_notes.fail_next(ErrorKind::Unavailable);
+    world.test.dashboard.fail_next(ErrorKind::Unavailable);
     assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::Next(2));
     world.pass(60);
-    world.test.meeting_notes.edit(|state| state.left.insert(KIM));
+    world.kim_leaves();
     assert_eq!(world.hear(2, 10_000).await.unwrap(), Answer::Ended);
     assert_eq!(world.state().await, Some(RecordingState::Heard));
 
@@ -224,7 +255,7 @@ async fn the_dashboard_can_end_it_but_not_by_being_away() {
     world.finished(said(0, 900, "Hello."));
     world.hear(0, 0).await.unwrap();
     world.pass(60);
-    world.test.meeting_notes.edit(|state| state.meetings.clear());
+    world.test.dashboard.edit(|state| state.meeting_notes.clear());
     assert_eq!(world.app.recording_seen(TOKEN).await.unwrap(), Answer::Dropped);
     assert_eq!(world.state().await, None);
 }
@@ -249,7 +280,8 @@ async fn it_ends_by_itself_and_its_text_is_deleted_after_a_day() {
     assert_eq!(world.text().await.len(), 1);
     world.pass(3600);
     world.run_jobs().await;
-    assert_eq!(world.state().await, None);
+    assert_eq!(world.state().await, Some(RecordingState::GivenUp), "nothing made its notes");
+    assert!(world.text().await.is_empty());
 }
 
 #[tokio::test]
@@ -325,7 +357,13 @@ async fn sound_without_a_word_of_text_has_failed_and_the_tab_hears_it() {
     world.test.transcriber.fail_next(ErrorKind::Internal);
     world.stop(Some(1), 0).await.unwrap();
     assert_eq!(world.state().await, Some(RecordingState::Failed));
-    assert!(matches!(world.progress()[..], [_, _, NotesProgress::Failed(_)]));
+    world.file().await;
+    assert_eq!(world.stages().last(), Some(&Stage::Failed));
+    assert!(world.dms()[0].contains("couldn't turn the sound"), "{:?}", world.dms());
+    world.later(60).await;
+    assert_eq!(world.dms().len(), 1, "it is said once");
+    // They may try again.
+    assert!(matches!(world.app.begin_recording(new(KIM, 3)).await, Ok(Some(Begun::New(_)))));
 }
 
 fn gap(from_ms: u64, to_ms: u64, why: GapReason) -> RecordingGap {
@@ -334,7 +372,7 @@ fn gap(from_ms: u64, to_ms: u64, why: GapReason) -> RecordingGap {
 
 #[tokio::test]
 async fn the_page_keeps_no_sound_longer_than_dobby_waits_for_it() {
-    let script = include_str!("../../dobby/src/web/recorder.js");
+    let script = include_str!("../../../dobby/src/web/recorder.js");
     let pieces = script.split_once("const MOST_WAITING = ").unwrap().1.split(';').next().unwrap();
     let kept = SignedDuration::from_secs(pieces.parse::<i64>().unwrap() * 5);
     assert!(kept >= SignedDuration::from_mins(30), "the page says half an hour");
@@ -422,7 +460,7 @@ async fn a_start_goes_on_when_the_browser_hangs_up() {
     let Some(Begun::Again(recording)) = again else { panic!("{again:?}") };
     assert_eq!(recording.started_at, world.app.now(), "it begins when Dobby hears");
     assert_eq!(world.test.transcriber.edit(|state| state.starts), 1);
-    assert_eq!(world.progress(), [NotesProgress::Recording]);
+    assert_eq!(world.stages(), [Stage::Recording]);
     assert_eq!(world.hear(0, 0).await.unwrap(), Answer::Next(1));
 }
 
@@ -482,7 +520,8 @@ async fn old_text_is_deleted_before_the_job_waits_for_an_open_recording() {
     hold.wait().await;
     world.pass(35 * 60);
     let deleted = async {
-        while world.app.recording_of(TOKEN).await.unwrap().is_some() {
+        let is_old = |it: Recording| it.state == RecordingState::Heard;
+        while world.app.recording_of(TOKEN).await.unwrap().is_some_and(is_old) {
             tokio::task::yield_now().await;
         }
         assert!(!taking.is_finished());
@@ -529,7 +568,7 @@ async fn a_deleted_meeting_is_noticed_while_its_tab_is_closed() {
     world.finished(said(0, 900, "Hello."));
     world.hear(0, 0).await.unwrap();
     world.run_jobs().await;
-    world.test.meeting_notes.edit(|state| state.meetings.clear());
+    world.test.dashboard.edit(|state| state.meeting_notes.clear());
     world.pass(300);
     world.run_jobs().await;
     assert_eq!(world.state().await, None);

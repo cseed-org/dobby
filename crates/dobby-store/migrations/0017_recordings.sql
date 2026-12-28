@@ -8,8 +8,16 @@ CREATE TABLE recordings (
     -- Of the cookie that may send its sound.
     token_hash BLOB NOT NULL UNIQUE,
     form_key TEXT NOT NULL,
-    -- 'writing': no more sound comes, and the rest of it becomes text.
-    state TEXT NOT NULL CHECK (state IN ('recording', 'writing', 'heard', 'failed')),
+    -- 'writing': no more sound comes, and the rest of it becomes text. 'heard': all of it is. 'noted': its notes
+    -- are on the dashboard. 'failed': nothing could be heard. 'given_up': the notes could not be made.
+    state TEXT NOT NULL
+        CHECK (state IN ('recording', 'writing', 'heard', 'noted', 'failed', 'given_up')),
+    -- The officer knows that the dashboard is away.
+    has_heard_of_wait INTEGER NOT NULL DEFAULT 0,
+    -- The officer knows that there are no notes.
+    has_heard_of_failure INTEGER NOT NULL DEFAULT 0,
+    -- For 'failed' and 'given_up': the dashboard knows too.
+    is_settled INTEGER NOT NULL DEFAULT 0,
     started_at INTEGER NOT NULL,
     -- When the browser was last there.
     seen_at INTEGER NOT NULL,
@@ -20,6 +28,7 @@ CREATE TABLE recordings (
 ) STRICT;
 -- One at a time for the whole club.
 CREATE UNIQUE INDEX recordings_open ON recordings ((1)) WHERE state IN ('recording', 'writing');
+CREATE INDEX recordings_by_meeting ON recordings (meeting);
 
 CREATE TABLE recording_text (
     id INTEGER PRIMARY KEY,

@@ -8,7 +8,7 @@ use dobby_app::{
 use dobby_core::{
     access::AccessLevel,
     ids::{ChannelId, RoleId},
-    ports::{connectors::ConnectionStatus, meeting_notes::NotesDraft},
+    ports::{connectors::ConnectionStatus, dashboard::NoteDraft},
     schedule::Weekday,
 };
 use dobby_store::{DigestEnd, LastDigest};
@@ -512,7 +512,7 @@ const ANNOUNCEMENT: &str =
 pub fn recorder(
     key: &str,
     meeting: &str,
-    draft: &NotesDraft,
+    draft: &NoteDraft,
     url: &str,
     model: &str,
     goes_on: bool,
@@ -522,9 +522,9 @@ pub fn recorder(
         div id="recorder" data-key=(key) data-meeting=(meeting) data-goes-on=[goes_on.then_some("yes")] {
             section {
                 h2 { (draft.title.expose()) }
-                @if let Some(event) = &draft.event { p { "Event: " (event.expose()) } }
+                @if let Some(event) = &draft.event { p { "Event: " (event.name.expose()) } }
                 @if !draft.attendees.is_empty() {
-                    p { "There: " (draft.attendees.iter().map(|name| name.expose()).collect::<Vec<_>>().join(", ")) }
+                    p { "There: " (draft.attendees.iter().map(|person| person.name.expose()).collect::<Vec<_>>().join(", ")) }
                 }
                 p class="quiet" { "Something wrong? Change it in the dashboard, also later." }
             }

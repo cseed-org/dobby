@@ -8,6 +8,7 @@
 mod about;
 mod budget;
 mod deliver;
+mod filing;
 mod notes;
 mod proof;
 pub mod recording;
@@ -16,7 +17,7 @@ mod work;
 
 pub use about::Topic;
 pub use deliver::{Delivery, Draft, Progress, Source, deliver, deliver_unsent};
-pub use transcript::{Gap, Piece, Transcript};
+pub use transcript::{Gap, Missing, Piece, Transcript};
 
 use crate::{
     App, Caller, Feature, HelpEntry,

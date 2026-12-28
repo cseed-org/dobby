@@ -361,10 +361,13 @@ async function send() {
   while (waiting.length > 0 && state !== "over") {
     const [first] = waiting;
     let answer;
+    let isSilent = false;
     try {
       const { number, at, gap: why, sound } = first;
-      answer = await ask("PUT", `/recorder/pieces/${number}?at=${at}&gap=${why}`, sound);
-    } catch {
+      // Dobby may have to start its speech to text again first.
+      answer = await ask("PUT", `/recorder/pieces/${number}?at=${at}&gap=${why}`, sound, START_WAIT_MS);
+    } catch (error) {
+      isSilent = error.name !== "TypeError";
       answer = { status: 0 };
     }
     // "End without the rest" was pressed meanwhile.
@@ -383,7 +386,7 @@ async function send() {
       trouble = false;
     } else {
       tries++;
-      trouble = !isAnswer && tries > 1;
+      trouble = !isAnswer && (isSilent || tries > 1);
       if (isAnswer) countFrom(answer.next);
       // A piece from the future is one from a wrong clock.
       if (answer.elapsedMs !== undefined) first.at = Math.min(first.at, Math.round(answer.elapsedMs));
@@ -609,7 +612,7 @@ function over(answer) {
     return follow();
   }
   id("after-title").textContent = "This tab doesn't record any more";
-  say(id("sending"), answer.dropped ? DROPPED : answer.says || "Dobby doesn't take this recording any more.");
+  say(id("sending"), answer.dropped ? DROPPED : (answer.says || "Dobby doesn't take this recording any more.") + lost);
   id("after-title").focus();
 }
 
@@ -629,13 +632,14 @@ async function follow() {
       return say(id("sending"), answer.says);
     }
     if (answer.gaps) showGaps(answer.gaps);
-    if (answer.state === "heard") {
+    if (answer.state === "heard" || answer.state === "noted") {
       say(id("sending"), "The sound is text now and is deleted. Dobby writes the notes. Your draft will be in the dashboard in a few minutes, and only you see it. You can close this tab.");
       id("to-draft").hidden = false;
       return;
     }
-    if (answer.state === "failed") {
-      say(id("sending"), "Dobby couldn't turn the sound into text, and it is gone. Nothing of this meeting is kept. You can write the notes by hand in the dashboard.");
+    if (answer.state === "failed" || answer.state === "given_up") {
+      const what = answer.state === "failed" ? "turn the sound into text, and it is gone" : "write the notes";
+      say(id("sending"), `Dobby couldn't ${what}. Nothing of this meeting is kept. You can write the notes by hand in the dashboard.`);
       id("to-draft").hidden = false;
       return;
     }

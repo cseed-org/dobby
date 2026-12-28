@@ -76,6 +76,8 @@ pub struct Site {
     recent: recorder::Recent,
     /// How long a browser may take to send a form.
     wait_for_form: Duration,
+    /// A phone may have a slow connection. Longer than that, and the piece of a recording comes again.
+    wait_for_piece: Duration,
     /// How long the audit log waits for names from Discord.
     wait_for_names: Duration,
     /// Held from looking at the settings until one is saved, so that two admins can't overwrite each
@@ -126,6 +128,7 @@ impl Site {
             requests: Semaphore::new(REQUESTS_AT_ONCE),
             recent: recorder::Recent::default(),
             wait_for_form: Duration::from_secs(10),
+            wait_for_piece: Duration::from_secs(30),
             wait_for_names: Duration::from_secs(5),
             saving: Mutex::new(()),
             wait_to_save: Duration::from_secs(10),

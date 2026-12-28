@@ -187,7 +187,9 @@ A recorded meeting:
      lost.
    - Only a whole answer counts as one. If Dobby expects another piece than the page has, the page counts on from there, after a
      gap. A refusal ends the tab's recording only if Dobby itself says why.
-   - While the speech to text fails, Dobby says so with each piece, and the page tells people to take notes by hand.
+   - While the speech to text fails, Dobby says so with each piece, and the page tells people to take notes by hand. A piece may
+     take as long as a new start of the speech to text, so that one that hangs doesn't look like a lost connection.
+   - A tab that was taken over says how much of its sound had not arrived.
    - A start ends what it began even if the browser hangs up. The recording begins when the speech to text is ready.
    - The page measures time by a clock that nobody can set, and corrects it by Dobby's answers.
    - Being signed in lasts an hour, a recording longer. So a recording has its own cookie and key, which are good only for its
@@ -201,5 +203,10 @@ A recorded meeting:
 2. The audio stays in locked memory while `dobby-transcribe` turns it into text.
 3. The extractor lane turns the text into notes. Code checks that they stay within about 120 words per event, and asks the
    model once for a shorter version if they don't.
-4. The notes go to the draft that the officer made on the dashboard, by the same `deliver`.
-5. The audio and transcript are deleted.
+4. The notes go to the draft that the officer made on the dashboard, by the same `deliver`, once all of the recording is text.
+   - Dobby checks that the draft still waits and that whoever recorded it is still an officer before the first request to the
+     model, and asks about the officer again right before it files the notes. If not, everything is deleted. If nobody can tell, it waits.
+   - It tries again for a day, and tells the dashboard every hour that it is still at it. Then it gives up, tells the officer in
+     a DM, and tells the dashboard until that knows.
+   - A meeting can't be recorded again while its notes are being made: they would replace those of the first recording.
+5. The transcript is deleted as soon as the dashboard has the notes, and the officer hears in a DM that the draft is ready.

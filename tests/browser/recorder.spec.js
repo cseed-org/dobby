@@ -122,6 +122,7 @@ for (const [what, answer] of [
   ["with a number that never changes", [200, { next: 0 }]],
   ["403, but not from Dobby", [403, {}]],
   ["410, but not from Dobby", [410, {}]],
+  ["that a piece came too slowly", [408, { says: "That piece came too slowly." }]],
 ]) {
   test(`an answer ${what} ends nothing, and the page waits before it asks again`, async ({ recorder }) => {
     await recorder.record();
@@ -146,6 +147,32 @@ test("people hear that the sound doesn't become text", async ({ recorder }) => {
   expect(await recorder.says("connection")).not.toContain("No connection");
   recorder.isDeaf = false;
   await recorder.until(async () => !(await saysSo()), "it works again");
+});
+
+test("a speech to text that hangs doesn't look like a dead connection", async ({ recorder }) => {
+  await recorder.record();
+  await recorder.pass(12);
+  recorder.isDeaf = true;
+  // As long as Dobby waits for it to start again.
+  recorder.deafTakes = 80_000;
+  const said = new Set();
+  await recorder.until(async () => {
+    const text = await recorder.says("connection");
+    said.add(text);
+    return /can't turn the sound into text/.test(text);
+  }, "it says what is wrong");
+  expect([...said].filter((text) => /No connection/.test(text))).toEqual([]);
+});
+
+test("a tab that was taken over says how much sound it drops", async ({ recorder }) => {
+  await recorder.record();
+  await recorder.pass(12);
+  recorder.isOffline = true;
+  await recorder.pass(10 * MINUTE, 5);
+  recorder.answer = [410, { says: "It goes on in another tab." }];
+  recorder.isOffline = false;
+  await recorder.until(() => recorder.isShown("after"), "it ends");
+  expect(await recorder.says("sending")).toMatch(/^It goes on in another tab\. The last (9|10) minutes of sound had not arrived and are lost\.$/);
 });
 
 test("ending without the rest says where the recording ended", async ({ recorder }) => {
@@ -243,7 +270,7 @@ test("after a sleep that the page didn't notice, Dobby's clock counts", async ({
 
 for (const [what, answer, says] of [
   ["a deleted meeting is called deleted", [200, { ended: true, dropped: true }], /meeting was deleted/],
-  ["another tab is not", [410, { says: "It goes on in another tab." }], /^It goes on in another tab\.$/],
+  ["another tab is not", [410, { says: "It goes on in another tab." }], /^It goes on in another tab\.( The last \d+ seconds of sound had not arrived and are lost\.)?$/],
 ]) {
   test(what, async ({ recorder }) => {
     await recorder.record();

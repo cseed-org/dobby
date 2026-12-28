@@ -4,7 +4,7 @@
 use super::{
     about::{self, Topic},
     notes::{self, Item, Kind, Notes, Section, Status},
-    transcript::{Gap, Transcript},
+    transcript::{Gap, Missing, Transcript},
 };
 use crate::{App, agent, features::tasks::plain, memory::sources::one_line};
 use async_trait::async_trait;
@@ -276,11 +276,19 @@ async fn result(
     let clock = |at: Timestamp| at.to_zoned_datetime(zone.clone()).strftime("%H:%M").to_string();
     let too_long = gaps.iter().map(|gap| {
         let from = clock(gap.from);
-        match gap.until.map(clock) {
-            Some(until) => format!(
+        let until = gap.until.map(clock);
+        let when = match &until {
+            Some(until) if *until != from => format!("from {from} to {until}"),
+            _ => format!("at about {from}"),
+        };
+        match (gap.why, until) {
+            (Missing::Paused, _) => format!("The recording was paused {when}."),
+            (Missing::NotHeard, _) => format!("The recorder heard nothing {when}."),
+            (Missing::Lost, _) => format!("Sound was lost {when}, so words can be missing."),
+            (Missing::TooMuch, Some(until)) => format!(
                 "This was too much for Dobby: what was said from {from} to {until} is not in the notes."
             ),
-            None => format!(
+            (Missing::TooMuch, None) => format!(
                 "The meeting was too long for Dobby: what came after {from} is not in the notes."
             ),
         }

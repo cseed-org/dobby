@@ -2,7 +2,7 @@
 
 use super::notes::{draft, filed, found, item, requests, result, world, written};
 use dobby_app::meetings::{
-    Delivery, Draft, Gap, Piece, Progress, Topic, Transcript, deliver, deliver_unsent,
+    Delivery, Draft, Gap, Missing, Piece, Progress, Topic, Transcript, deliver, deliver_unsent,
 };
 use dobby_core::{
     ErrorKind,
@@ -31,7 +31,7 @@ fn spoken(test: &TestApp, texts: &[&str]) -> Transcript {
     };
     Transcript {
         pieces: texts.iter().map(piece).collect(),
-        gaps: vec![Gap { from: at, until: None }],
+        gaps: vec![Gap { from: at, until: None, why: Missing::TooMuch }],
     }
 }
 
@@ -172,4 +172,33 @@ async fn a_second_recording_is_not_taken_for_the_first() {
     file("The mixer is in the gym", "the mixer is in the gym").await.unwrap();
     let filed = filed(&test);
     assert!(filed.len() == 2 && filed[1].ends_with("The mixer is in the gym"), "{filed:?}");
+}
+
+#[tokio::test]
+async fn the_notes_say_what_a_recording_misses_and_why() {
+    let test = world().await;
+    let there = on_the_dashboard(&test).await;
+    let gap = |from, to, why| {
+        let at = |minute| test.app.now() + SignedDuration::from_mins(minute);
+        Gap { from: at(from), until: Some(at(to)), why }
+    };
+    let gaps = vec![
+        gap(1, 2, Missing::Paused),
+        gap(3, 13, Missing::NotHeard),
+        gap(14, 16, Missing::Lost),
+        gap(20, 20, Missing::Lost),
+    ];
+    let transcript = Transcript { pieces: vec![], gaps };
+    let mut progress = Progress::default();
+    deliver(&test.app, &there, &transcript, &mut progress, soon()).await.unwrap();
+    assert_eq!(
+        filed(&test),
+        [
+            "",
+            "The recording was paused from 04:01 to 04:02.",
+            "The recorder heard nothing from 04:03 to 04:13.",
+            "Sound was lost from 04:14 to 04:16, so words can be missing.",
+            "Sound was lost at about 04:20, so words can be missing.",
+        ]
+    );
 }
