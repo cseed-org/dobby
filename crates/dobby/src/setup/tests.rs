@@ -82,10 +82,20 @@ impl Club {
         lines: &[&str],
         model: Model,
     ) -> (Result<()>, String) {
+        self.setup_on(only, lines, model, || Swap::Off).await
+    }
+
+    async fn setup_on(
+        &self,
+        only: Option<Step>,
+        lines: &[&str],
+        model: Model,
+        swap: fn() -> Swap,
+    ) -> (Result<()>, String) {
         let typed = lines.iter().map(|line| format!("{line}\n")).collect::<String>();
         let (mut input, mut output) = (typed.as_bytes(), Vec::new());
         let mut console = Console::new(&mut input, &mut output, false);
-        let ended = run_with(&self.file(), only, &mut console, model).await;
+        let ended = run_with(&self.file(), only, &mut console, model, swap).await;
         (ended, String::from_utf8(output).unwrap())
     }
 
@@ -540,6 +550,25 @@ async fn recording_is_added_only_when_someone_wants_it() {
     let (ended, said) = club.setup_with(Some(Step::Speech), &["y"], model).await;
     ended.unwrap();
     assert!(said.contains("Removed.") && !has_model(), "{said}");
+}
+
+#[tokio::test]
+async fn it_says_before_the_download_that_this_machine_cannot_record() {
+    let club = Club::new().await;
+    let cases: [(fn() -> Swap, _); 4] = [
+        (|| Swap::OnDisk, Some("moves memory to its disk")),
+        (|| Swap::Unknown, Some("can't tell")),
+        (|| Swap::InMemory, None),
+        (|| Swap::Off, None),
+    ];
+    for (look, problem) in cases {
+        let (ended, said) =
+            club.setup_on(Some(Step::Speech), &[""], small_model(true).await, look).await;
+        ended.unwrap();
+        let (before, _) = said.split_once("Record meetings in person?").unwrap();
+        assert_eq!(before.contains("docs/install.md#swap"), problem.is_some(), "{said}");
+        assert!(problem.is_none_or(|problem| before.contains(problem)), "{said}");
+    }
 }
 
 #[tokio::test]

@@ -30,6 +30,11 @@ impl Swap {
     }
 }
 
+/// Of this machine.
+pub fn here() -> Swap {
+    look(Path::new("/proc"), Path::new("/sys"))
+}
+
 pub fn look(proc: &Path, sys: &Path) -> Swap {
     let Ok(swaps) = std::fs::read_to_string(proc.join("swaps")) else { return Swap::Unknown };
     let mut found = Swap::Off;

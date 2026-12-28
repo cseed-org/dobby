@@ -13,6 +13,7 @@ use crate::{
         COMPOSIO_API_KEY, Config, ConfigError, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET,
         DASHBOARD_TOKEN, DISCORD_TOKEN, LUMA_API_KEY,
     },
+    doctor::swap::{self, Swap},
     lock,
     speech::{self as speech_model, Model},
 };
@@ -89,7 +90,7 @@ impl Step {
 
 /// `only` changes one value. Otherwise it asks for all that is missing.
 pub async fn run(file: &Path, only: Option<Step>, console: &mut Console<'_>) -> Result<()> {
-    run_with(file, only, console, Model::parakeet()).await
+    run_with(file, only, console, Model::parakeet(), swap::here).await
 }
 
 async fn run_with(
@@ -97,10 +98,11 @@ async fn run_with(
     only: Option<Step>,
     console: &mut Console<'_>,
     model: Model,
+    swap: fn() -> Swap,
 ) -> Result<()> {
     let config = open(file, console)?;
     let live = Live::new(&config)?;
-    let mut setup = Setup { file: file.to_owned(), config, live, console, model };
+    let mut setup = Setup { file: file.to_owned(), config, live, console, model, swap };
     if let Some(step) = only {
         setup.step(step).await?;
         return setup.say_how_to_start();
@@ -186,6 +188,8 @@ struct Setup<'a, 'b> {
     console: &'a mut Console<'b>,
     /// The speech model that it gets.
     model: Model,
+    /// Whether memory can end up on this machine's disk.
+    swap: fn() -> Swap,
 }
 
 impl Setup<'_, '_> {

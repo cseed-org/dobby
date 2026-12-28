@@ -9,11 +9,10 @@ use dobby_core::{
     Error, ErrorKind, Result,
     ports::transcriber::{Transcriber, TranscriptionSession},
 };
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 pub fn connect(config: &Config) -> Result<Arc<dyn Transcriber>> {
-    let look = || swap::look(Path::new("/proc"), Path::new("/sys"));
-    Ok(Arc::new(OffTheDisk { transcriber: process(config)?, look }))
+    Ok(Arc::new(OffTheDisk { transcriber: process(config)?, look: swap::here }))
 }
 
 /// The program is in the image beside Dobby. Without the model's files it says so.

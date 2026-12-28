@@ -3,6 +3,7 @@
 use super::Setup;
 use crate::{
     disk,
+    doctor::swap,
     speech::{self, Found},
 };
 use dobby_core::Result;
@@ -43,6 +44,12 @@ impl Setup<'_, '_> {
              is CC BY 4.0: https://creativecommons.org/licenses/by/4.0/\n\
              Without it, everything else works.",
         )?;
+        if let Some(problem) = (self.swap)().problem() {
+            self.console.say(&format!(
+                "\nNobody can record here yet: {problem}. The model alone doesn't change that. Fix: {}\n",
+                swap::FIX
+            ))?;
+        }
         if !self.console.agree(question)? {
             if found == Found::Nothing {
                 return self.console.say("No speech model, then. For later: ./dobby setup speech");
