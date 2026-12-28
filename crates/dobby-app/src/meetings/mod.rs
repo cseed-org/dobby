@@ -11,6 +11,7 @@ mod deliver;
 mod notes;
 mod proof;
 pub mod recording;
+pub mod transcriber;
 mod transcript;
 mod work;
 

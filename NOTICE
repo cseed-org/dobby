@@ -4,3 +4,24 @@ Copyright 2026 CSEED
 The code is licensed under the Apache License, Version 2.0 (see LICENSE).
 The CSEED name, logos and brand imagery are excluded from that license;
 all rights reserved. See TRADEMARKS.md for the covered assets and policy.
+
+Third-party software
+
+The container image has dobby-transcribe, which contains the official build of sherpa-onnx 2.0.4
+(https://github.com/k2-fsa/sherpa-onnx), Copyright (c) 2022-2026 Xiaomi Corporation, licensed under
+the Apache License, Version 2.0. That build contains:
+
+- ONNX Runtime, Copyright (c) Microsoft Corporation, MIT License
+- kaldi-native-fbank, kaldi-decoder and kaldifst, Apache License, Version 2.0
+- OpenFst, Copyright 2005-2026 Google LLC, Apache License, Version 2.0
+- KISS FFT, Copyright (c) 2003-2010 Mark Borgerding, BSD 3-Clause License
+- simple-sentencepiece, Apache License, Version 2.0
+- utf8proc, Copyright (c) Steven G. Johnson, Jiahao Chen, Tony Kelman, Jonas Fonseca and others, MIT License
+
+The texts of the licenses other than Apache are in docs/third-party-licenses.txt.
+
+The speech models are not part of Dobby or its image:
+
+- Parakeet TDT 0.6B v2 and v3 by NVIDIA, licensed under Creative Commons Attribution 4.0
+  (https://creativecommons.org/licenses/by/4.0/), converted to ONNX by the sherpa-onnx project
+- Silero VAD, Copyright (c) 2020-present Silero Team, MIT License

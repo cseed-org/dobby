@@ -1,0 +1,58 @@
+//! Watches the memory. Docker's limit does nothing on a Raspberry Pi whose kernel leaves it out, and
+//! without one a process that grows takes everything else on the computer with it.
+
+use std::{fs, thread::sleep, time::Duration};
+
+/// In kilobytes. The model needs 1.3 GB, and three hours of audio that waits 0.35 GB.
+const MOST_USED: u64 = 2 * 1024 * 1024;
+/// What has to be left for everything else on the computer.
+const LEAST_FREE: u64 = 256 * 1024;
+
+/// Returns when the process has to end.
+pub fn wait_until_full() {
+    loop {
+        let read = |file| fs::read_to_string(file).unwrap_or_default();
+        if is_full(&read("/proc/self/status"), &read("/proc/meminfo")) {
+            return;
+        }
+        sleep(Duration::from_secs(1));
+    }
+}
+
+fn is_full(process: &str, computer: &str) -> bool {
+    // Nobody could tell when it is too much.
+    let Some(used) = kilobytes(process, "VmRSS:") else { return true };
+    used > MOST_USED || kilobytes(computer, "MemAvailable:").is_some_and(|free| free < LEAST_FREE)
+}
+
+fn kilobytes(text: &str, name: &str) -> Option<u64> {
+    let value = text.lines().find_map(|line| line.strip_prefix(name))?;
+    value.trim().strip_suffix("kB")?.trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_is_full_when_it_grew_too_much_or_nothing_is_left() {
+        let full = |used: u64, free: u64| {
+            is_full(
+                &format!("Name:\tpretend\nVmRSS:\t {used} kB\nVmSwap:\t 0 kB\n"),
+                &format!("MemFree:  1 kB\nMemAvailable:  {free} kB\n"),
+            )
+        };
+        assert!(!full(1_300_000, 8_000_000));
+        assert!(!full(MOST_USED, LEAST_FREE));
+        assert!(full(MOST_USED + 1, 8_000_000));
+        assert!(full(1_300_000, LEAST_FREE - 1));
+        assert!(is_full("", ""));
+    }
+
+    #[test]
+    fn it_understands_this_computer() {
+        let of = |file, name| kilobytes(&fs::read_to_string(file).unwrap(), name).unwrap();
+        assert!((100..MOST_USED).contains(&of("/proc/self/status", "VmRSS:")));
+        assert!(of("/proc/meminfo", "MemAvailable:") > 0);
+    }
+}

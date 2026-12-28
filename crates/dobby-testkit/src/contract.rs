@@ -423,7 +423,10 @@ async fn requests(port: &dyn Dashboard, there: &OnDashboard) {
 pub async fn transcriber(port: &dyn Transcriber) {
     let mut session = port.start().await.unwrap();
     session.push(&[0; 16_000]).await.unwrap();
-    assert_eq!(session.heard().await.unwrap(), []);
+    session.push(&[0; 16_000]).await.unwrap();
+    let news = session.heard().await.unwrap();
+    assert_eq!(news.heard_ms, 2000);
+    assert!(news.passages.is_empty() && news.done_ms <= news.heard_ms && !news.is_behind());
     assert_eq!(session.finish().await.unwrap(), []);
 }
 

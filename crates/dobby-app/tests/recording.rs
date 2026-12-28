@@ -523,6 +523,37 @@ async fn a_crash_loses_everything_since_the_last_words_and_says_so() {
     assert!(gaps.iter().any(|gap| gap.why == GapReason::Lost), "{gaps:?}");
 }
 
+/// The speech to text started again by itself, and lost the end of what was said before a pause.
+#[tokio::test]
+async fn what_the_speech_to_text_lost_is_a_gap_at_its_place() {
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    world.pass(60);
+    world.finished(said(0, 3_000, "Before."));
+    world.finished(said(6_000, 7_000, "After."));
+    world.test.transcriber.edit(|state| state.lost = Some((3_000, 5_000)));
+    let paused = Piece { gap: GapReason::Paused, ..piece(1, 60_000) };
+    assert_eq!(world.app.take_piece(TOKEN, paused).await.unwrap(), Answer::Next(2));
+    assert_eq!(world.text().await, [(0, "Before.".into()), (61_000, "After.".into())]);
+    let gaps = world.gaps().await;
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    assert!(gaps.contains(&gap(3_000, 5_000, GapReason::Lost)), "{gaps:?}");
+    assert!(gaps.contains(&gap(5_000, 60_000, GapReason::Paused)), "{gaps:?}");
+    assert_eq!(world.test.transcriber.edit(|state| state.starts), 1);
+}
+
+#[tokio::test]
+async fn what_was_finished_before_a_failure_is_kept() {
+    let world = World::recording().await;
+    world.hear(0, 0).await.unwrap();
+    world.finished(said(0, 3_000, "Just in time."));
+    world.test.transcriber.fail_next(ErrorKind::Internal);
+    assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::NotHeard(1));
+    assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::Next(2));
+    assert_eq!(world.text().await, [(0, "Just in time.".into())]);
+    assert_eq!(world.gaps().await, [gap(3_000, 5_000, GapReason::Lost)]);
+}
+
 #[tokio::test]
 async fn a_deleted_meeting_is_noticed_while_its_tab_is_closed() {
     let world = World::recording().await;

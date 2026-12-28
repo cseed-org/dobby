@@ -1,6 +1,8 @@
 # cargo-deny: known vulnerabilities, licenses and where crates come from.
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# Also what only the feature `speech` of dobby-transcribe brings.
+all-features = true
 
 [advisories]
 yanked = "deny"
@@ -8,6 +10,13 @@ yanked = "deny"
 [licenses]
 allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 private = { ignore = true }
+# Only the build script of sherpa-onnx uses them. They are not in the program.
+exceptions = [
+    { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
+    { crate = "ppmd-rust", allow = ["MIT-0"] },
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "zstd-sys", allow = ["BSD-2-Clause"] },
+]
 
 [bans]
 multiple-versions = "warn"

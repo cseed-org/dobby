@@ -53,6 +53,8 @@ rpassword = "7.5.5"
 # Only for how much space the disk has left, and to leave no memory behind after a crash.
 rustix = { version = "1.1.7", features = ["fs", "process"] }
 secrecy = "0.10.3"
+# Speech to text, only in dobby-transcribe with its feature `speech`. The Dockerfile pins its libraries.
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["static"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
@@ -69,6 +71,8 @@ twilight-interactions = "0.18.0"
 twilight-model = "0.18.0"
 url = "2.5.9"
 wiremock = "0.6.5"
+# Overwrites audio in memory when it is done.
+zeroize = "1.9.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

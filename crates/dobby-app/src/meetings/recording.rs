@@ -18,7 +18,7 @@ use dobby_core::{
         transcriber::TranscriptionSession,
     },
     schedule::{MissedRun, Schedule},
-    transcription::{SAMPLE_RATE, Segment},
+    transcription::{Passage, SAMPLE_RATE, Segment},
 };
 use dobby_store::{
     ClaimedJob,
@@ -50,8 +50,10 @@ const CLOCKS_APART_MS: u64 = 30_000;
 /// The speech to text hangs if it takes longer than these. Without them, it would block every recording, and the
 /// jobs that wait for one. Loading its model is the slow part of a start; less than the 100 seconds after
 /// which Cloudflare gives up.
-const LONGEST_START: Duration = Duration::from_secs(80);
-const LONGEST_HEARING: Duration = Duration::from_secs(20);
+pub(super) const LONGEST_START: Duration = Duration::from_secs(80);
+/// The speech to text starts again by itself when it breaks off, and has its own, shorter limits for that. This
+/// one is only for when they fail too.
+pub(super) const LONGEST_HEARING: Duration = Duration::from_secs(70);
 /// The rest can be all of three hours.
 const LONGEST_FINISH: Duration = Duration::from_mins(30);
 /// After that many failures, the speech to text goes on without a piece.
@@ -504,7 +506,11 @@ impl Live {
             Err(error) => {
                 tracing::warn!(%error, "a piece of a recording could not become text");
                 self.is_deaf = true;
-                if self.session.take().is_some() {
+                if let Some(mut session) = self.session.take() {
+                    // What it had finished before, and what it knows to be lost.
+                    if let Ok(last) = within(LONGEST_HEARING, session.heard()).await {
+                        self.hear(last.passages);
+                    }
                     // This piece is sent again.
                     self.lose_until(self.time(self.samples).min(at_ms));
                 }
@@ -522,7 +528,7 @@ impl Live {
         Pushed::Taken
     }
 
-    async fn try_push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Result<Vec<Segment>> {
+    async fn try_push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Result<Vec<Passage>> {
         if self.session.is_none() {
             self.start(app).await?;
         }
@@ -535,7 +541,7 @@ impl Live {
             self.places.push((self.samples, at_ms));
         }
         self.samples += samples.len() as u64;
-        within(LONGEST_HEARING, session.heard()).await
+        Ok(within(LONGEST_HEARING, session.heard()).await?.passages)
     }
 
     /// Where a sample of the session is in the recording.
@@ -544,13 +550,29 @@ impl Live {
         place.map_or(0, |(from, ms)| ms + to_ms(sample - from))
     }
 
-    fn hear(&mut self, said: Vec<Segment>) {
+    /// The same for the end of something. If the recorder paused right there, that is before the pause.
+    fn end_time(&self, sample: u64) -> u64 {
+        let place = self.places.iter().rev().find(|(from, _)| *from < sample);
+        place.map_or_else(|| self.time(sample), |(from, ms)| ms + to_ms(sample - from))
+    }
+
+    fn hear(&mut self, passages: Vec<Passage>) {
         let samples = |ms: u64| ms.saturating_mul(u64::from(SAMPLE_RATE)) / 1000;
-        for said in said {
-            let (start_ms, end_ms) =
-                (self.time(samples(said.start_ms)), self.time(samples(said.end_ms)));
+        for passage in passages {
+            let end_ms = match passage {
+                Passage::Speech(said) => {
+                    let start_ms = self.time(samples(said.start_ms));
+                    let end_ms = self.end_time(samples(said.end_ms));
+                    self.text.push(Segment { start_ms, end_ms, text: said.text });
+                    end_ms
+                }
+                Passage::Gap { start_ms, end_ms } => {
+                    let end_ms = self.end_time(samples(end_ms));
+                    self.gap(self.time(samples(start_ms)), end_ms, GapReason::Lost);
+                    end_ms
+                }
+            };
             self.done_ms = self.done_ms.max(end_ms);
-            self.text.push(Segment { start_ms, end_ms, text: said.text });
         }
     }
 }

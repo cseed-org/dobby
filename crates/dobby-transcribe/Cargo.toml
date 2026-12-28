@@ -8,9 +8,24 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The real speech model. Its build script takes the libraries from SHERPA_ONNX_ARCHIVE_DIR: see the
+# Dockerfile. Without that it would download them unchecked.
+speech = ["dep:sherpa-onnx"]
+
 [dependencies]
 dobby-core.workspace = true
 serde_json.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["event", "mm", "stdio", "thread"] }
+sherpa-onnx = { workspace = true, optional = true }
+
+[dev-dependencies]
+dobby-app.workspace = true
+dobby-testkit.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true
