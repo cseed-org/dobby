@@ -124,8 +124,6 @@ const ALLOWED: &[c_long] = &[
     libc::SYS_lseek,
     libc::SYS_close,
     libc::SYS_ppoll,
-    #[cfg(target_arch = "x86_64")]
-    libc::SYS_poll,
     libc::SYS_brk,
     libc::SYS_mmap,
     libc::SYS_mremap,
@@ -206,6 +204,9 @@ fn while_listening(own: u32) -> Option<BpfProgram> {
     for call in [libc::SYS_kill, libc::SYS_tgkill] {
         allowed.insert(call, vec![when(&[(0, SeccompCmpOp::Eq, own)])?]);
     }
+    // Whether a file is open. A build for tests asks before it closes one.
+    let is_open = when(&[(1, SeccompCmpOp::Eq, libc::F_GETFD.unsigned_abs())])?;
+    allowed.insert(libc::SYS_fcntl, vec![is_open]);
     program(allowed, refusal(), SeccompAction::Allow)
 }
 
