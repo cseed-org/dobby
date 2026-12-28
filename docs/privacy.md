@@ -123,7 +123,7 @@ that anyone wrote.
   Discord ID of the officer who asked or confirmed, or who started the meeting. With the notes come its times, the event it
   is about, which officers wrote something, and whether not every officer can read the channel. When you share a file in Drive or move one, Dobby sends it the address, or
   the addresses of who can open the folder, and learns only whether each is an active officer's. Dobby holds the dashboard's answers in memory and reuses them for 30
-  seconds at most.
+  seconds at most. Every minute Dobby also tells it its version, when it started, and which of its own parts work, and nothing else.
 - **Cloudflare**, in the suggested setup, carries Dobby's page and the recorder's audio, and can technically read both.
 - **Notion, Drive, Instagram and LinkedIn** (through Composio) and **Luma** get only the fields that your request needs. Posts
   wait for approval. For a picture, Composio and Instagram get the address of the file on the approved card. Whoever has that

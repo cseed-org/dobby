@@ -141,6 +141,7 @@ pub fn home(
     visitor: &Visitor,
     nobody_may: bool,
     shortage: Option<&str>,
+    key_trouble: Option<&str>,
     discord_answers: bool,
     services: &[ServiceHealth],
     zone: &TimeZone,
@@ -153,6 +154,7 @@ pub fn home(
                 code { "docker image prune" } "."
             }
         }
+        @if let Some(trouble) = key_trouble { p class="notice" { (trouble) } }
         section {
             h2 { "Discord" }
             @if discord_answers { p class="good" { "Connected." } }
@@ -257,11 +259,15 @@ fn setting(
             @if let Some(notice) = notice.filter(|notice| notice.what == to) {
                 p class={ "notice" @if notice.is_saved { " done" } } role="status" { (notice.text) }
             }
-            form method="post" action={ "/settings/" (to) "#" (to) } aria-labelledby=(name) {
-                (key(visitor))
-                input type="hidden" name="was" value=(current.version(to));
-                (fields_of(current, to))
-                button { "Save" }
+            @if to == "time-zone" && current.dashboard_gives_zone {
+                p { (current.zone) ", as the officer dashboard says. Change it there." }
+            } @else {
+                form method="post" action={ "/settings/" (to) "#" (to) } aria-labelledby=(name) {
+                    (key(visitor))
+                    input type="hidden" name="was" value=(current.version(to));
+                    (fields_of(current, to))
+                    button { "Save" }
+                }
             }
         }
     }
@@ -357,7 +363,8 @@ fn time_zone(current: &Current) -> Markup {
         }
         p class="quiet" {
             "It has to be the same as the club's time zone in the officer dashboard. Otherwise \
-             events at the edge of a week can be missing from the digest."
+             events at the edge of a week can be missing from the digest. A newer dashboard tells it to \
+             Dobby, and this setting goes away."
         }
     }
 }

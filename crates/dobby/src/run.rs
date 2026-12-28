@@ -1,5 +1,8 @@
 use crate::{clock, config::Config, discord, disk, health, lock::DataLock, server, web, wiring};
-use dobby_app::jobs::{IdleReport, JobRunner, Runner};
+use dobby_app::{
+    dashboard::status,
+    jobs::{IdleReport, JobRunner, Runner},
+};
 use dobby_core::{Error, Result};
 use dobby_store::Store;
 use std::{sync::Arc, time::Duration};
@@ -88,7 +91,7 @@ async fn serve(config: &Config) -> Result<()> {
     };
 
     let work = async {
-        let ((), (), (), (), connected, (), (), ()) = tokio::join!(
+        let ((), (), (), (), connected, (), (), (), ()) = tokio::join!(
             server,
             everyday.run(&app, stopping.clone()),
             for_model.run(&app, stopping.clone()),
@@ -96,7 +99,8 @@ async fn serve(config: &Config) -> Result<()> {
             discord::run(config, &app, stopping.clone()),
             sweeping,
             disk::watch(|| disk::Space::in_folder(&config.data_dir), stopping.clone()),
-            clock::look(config, stopping.clone())
+            clock::look(config, stopping.clone()),
+            status::tell(&app, env!("CARGO_PKG_VERSION"), stopping.clone())
         );
         // Answers and approved actions that are still under way.
         app.tasks.close();

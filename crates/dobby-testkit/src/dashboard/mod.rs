@@ -59,7 +59,11 @@ struct World {
     saves: i64,
     /// The officers' time zone.
     zone: TimeZone,
-    token_works: bool,
+    /// `None` when it was revoked.
+    token: Option<String>,
+    /// What Dobby told about itself, and what it hears: `None` before the dashboard had this route.
+    statuses: Vec<Value>,
+    says: Option<Value>,
     scopes: Vec<&'static str>,
     needs_access: bool,
     records: Vec<Record>,
@@ -94,7 +98,13 @@ impl SimulatedDashboard {
             now: "2026-12-26T12:00:00Z".parse().unwrap(),
             saves: 0,
             zone: dates::club_zone(),
-            token_works: true,
+            token: Some(Self::TOKEN.into()),
+            statuses: Vec::new(),
+            says: Some(json!({
+                "apiVersion": 1, "features": ["launchpad-roles", "dobby", "officers-check"],
+                "clubTimezone": "America/Los_Angeles", "now": "2026-12-26T12:00:00.000Z",
+                "key": {"expiresAt": null},
+            })),
             scopes: SCOPES.to_vec(),
             needs_access: false,
             records: Vec::new(),
@@ -144,7 +154,31 @@ impl SimulatedDashboard {
 
     /// As when an admin revokes Dobby's token.
     pub fn revoke_token(&self) {
-        lock(&self.world).token_works = false;
+        lock(&self.world).token = None;
+    }
+
+    /// Only this token works from now on.
+    pub fn set_token(&self, token: &str) {
+        lock(&self.world).token = Some(token.into());
+    }
+
+    /// Changes fields of what Dobby hears when it tells how it is.
+    pub fn say(&self, fields: &Value) {
+        merge(lock(&self.world).says.as_mut().unwrap(), fields);
+    }
+
+    /// As a dashboard from before Dobby could tell it.
+    pub fn be_older(&self) {
+        lock(&self.world).says = None;
+    }
+
+    /// Waits until Dobby told `count` times how it is, also if it was refused, and returns the last.
+    pub fn wait_for_status(&self, count: usize) -> Value {
+        let find = || {
+            let world = lock(&self.world);
+            world.statuses.last().filter(|_| world.statuses.len() >= count).cloned()
+        };
+        wait_for(find).unwrap_or_else(|| panic!("Dobby did not tell how it is"))
     }
 
     /// From now on the token lacks this scope, such as `dobby:requests`. Without `dobby:write` and

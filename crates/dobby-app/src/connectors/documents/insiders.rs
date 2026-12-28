@@ -5,6 +5,7 @@ use super::places::{Document, Owner};
 use crate::{
     App,
     connectors::{actions::drive, answer},
+    dashboard::status::OFFICERS_CHECK,
 };
 use dobby_core::{Error, ErrorKind, Result, Sensitive, ports::connectors::Service};
 use serde_json::json;
@@ -33,6 +34,7 @@ fn unless_known(result: Result<Reach>, what: &'static str) -> Reach {
 /// Whether each of these addresses is an active officer's, as the dashboard says now.
 pub async fn whose(app: &App, addresses: Vec<Sensitive>) -> Reach {
     let ask = async {
+        app.need_from_dashboard(OFFICERS_CHECK).await?;
         let answers = app.services.dashboard.are_active_officers(&addresses).await?;
         Ok(if answers.len() != addresses.len() {
             Reach::Unknown
