@@ -1,0 +1,191 @@
+name: Test image
+
+# Publishes one image that is marked as a test version, for trying a commit on a real machine before a release.
+# It runs only for a tag test-<number> whose commit is on rewrite/rust and passed CI there, and never touches
+# latest or a version. From `build` on it is the same as release-image.yml: a test compares the two.
+on:
+  push:
+    tags: ['test-*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # pipefail
+
+concurrency:
+  group: test-image
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/cseed-org/dobby
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # The branch's CI may still run.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+      version: ${{ steps.commit.outputs.version }}
+      tags: ${{ steps.commit.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Require a test tag of a commit on rewrite/rust
+        id: commit
+        run: |
+          if [[ ! "$TAG" =~ ^test-[1-9][0-9]*$ ]]; then
+            echo "::error::$TAG is not a test-<number> tag; no image is published for it."
+            exit 1
+          fi
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
+          relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...rewrite/rust" --jq .status)
+          if [[ "$relation" != ahead && "$relation" != identical ]]; then
+            echo "::error::$TAG ($commit) is not on rewrite/rust; refusing to publish it."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Refuse to replace a published version
+        env:
+          VERSION: ${{ steps.commit.outputs.version }}
+        run: |
+          name="${IMAGE#ghcr.io/}"
+          token=$(curl -fsS --retry 3 -u "$GITHUB_ACTOR:$GH_TOKEN" "https://ghcr.io/token?scope=repository:$name:pull" | jq -r .token)
+          status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json' "https://ghcr.io/v2/$name/manifests/$VERSION")
+          case "$status" in
+            404) echo "$IMAGE:$VERSION does not exist yet." ;;
+            200) echo "::error::$IMAGE:$VERSION is already published. Use the next number instead."; exit 1 ;;
+            *) echo "::error::GHCR answered $status for $IMAGE:$VERSION, so it is unclear whether it exists."; exit 1 ;;
+          esac
+      - name: Require green CI on rewrite/rust for this commit
+        env:
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          for _ in {1..160}; do
+            # An API error counts as "not finished yet".
+            result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f head_sha="$COMMIT" -f event=push -f branch=rewrite/rust \
+              --jq '.workflow_runs[0] | select(.status == "completed") | .conclusion' || true)
+            case "$result" in
+              success) echo "CI passed for $COMMIT."; exit 0 ;;
+              failure | cancelled | timed_out | action_required | startup_failure | skipped | neutral | stale)
+                echo "::error::CI on rewrite/rust ended with '$result' for $COMMIT; refusing to publish. Fix or rerun CI, then rerun this workflow."
+                exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo '::error::CI on rewrite/rust did not finish in time. Rerun this workflow when it is green.'
+          exit 1
+
+  build:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # Pushed without a tag: nobody can pull it by name until the publish job.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+          no-cache: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.check.outputs.commit }}
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+      - name: Record the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "$DIGEST" > "$RUNNER_TEMP/$ARCH.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: Publish one image for both platforms
+        id: publish
+        env:
+          COMMIT: ${{ needs.check.outputs.commit }}
+          VERSION: ${{ needs.check.outputs.version }}
+          TAGS: ${{ needs.check.outputs.tags }}
+        run: |
+          amd64=$(cat "$RUNNER_TEMP/digests/amd64.txt")
+          arm64=$(cat "$RUNNER_TEMP/digests/arm64.txt")
+          args=()
+          for tag in $TAGS; do args+=(--tag "$IMAGE:$tag"); done
+          docker buildx imagetools create "${args[@]}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.revision=$COMMIT" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+            "$IMAGE@$amd64" "$IMAGE@$arm64"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')
+          platforms=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --raw | jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(" ")')
+          [[ "$platforms" == "amd64 arm64" ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published \`$IMAGE:$VERSION\` as \`$digest\` ($TAGS)." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true

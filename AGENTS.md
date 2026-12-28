@@ -116,7 +116,7 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
 | `speech` | `dobby-transcribe/tests/speech.rs`, and the scripts beside it | The real speech model, on both architectures. The rest of that crate is in `unit`, with a made-up model |
 | `browser` | `tests/browser/` | Dobby's page in Chromium, Firefox and WebKit, only when it changes ([how](docs/testing.md#dobbys-page-in-browsers)) |
 | `privacy` | `tests/privacy/` | Promises to people: a failure blocks every merge |
-| `image` | `tests/install/` | `install.sh` and `./dobby` on a clean Debian, with real Docker packages |
+| `image` | `tests/install/`, `tests/pi/` | `install.sh` and `./dobby` on a clean Debian, with real Docker packages, and the test for a real machine |
 | `coverage` | `tests/coverage.json` | The least coverage, overall and for sensitive files. Raise a number, never lower it. Add new files that decide about access, approvals or private text, with their tests in a sibling `tests.rs`, which does not count |
 
 - Time is simulated: move `FakeClock`, or `DobbyProcess::set_time` for the real program, which returns when everything due

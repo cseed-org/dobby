@@ -35,7 +35,7 @@ jobs:
       # Installs what rust-toolchain.toml names.
       - run: rustup toolchain install
       - run: cargo fmt --all --check
-      - run: shellcheck dobby install.sh scripts/*.sh tests/install/*.sh crates/dobby-transcribe/tests/*.sh
+      - run: shellcheck dobby install.sh scripts/*.sh tests/install/*.sh tests/pi/*.sh crates/dobby-transcribe/tests/*.sh
 
   clippy:
     runs-on: ubuntu-latest
@@ -364,6 +364,8 @@ jobs:
         run: docker compose logs --tail 100
       - if: always()
         run: docker compose down --volumes
+      - name: The test for a real machine measures, stops by itself and leaves nothing
+        run: tests/pi/try.sh "$DOBBY_IMAGE"
       # Last, when nothing else is on port 8080 or in the way.
       - name: Install it with install.sh on a clean Debian
         run: tests/install/run.sh "$DOBBY_IMAGE"
