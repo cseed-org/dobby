@@ -20,6 +20,15 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+  - package-ecosystem: npm
+    directory: /tests/browser
+    commit-message:
+      prefix: deps
+      prefix-development: deps-dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   # The tunnel in compose.yaml.
   - package-ecosystem: docker-compose
     directory: /

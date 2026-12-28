@@ -6,20 +6,17 @@ use dobby_app::meetings::transcriber::{Limits, ProcessTranscriber};
 use dobby_core::{
     ErrorKind,
     ports::transcriber::{Transcriber, TranscriptionSession},
-    transcription::{Passage, Segment},
+    transcription::{MODEL_FILES, Passage, Segment},
 };
 use dobby_testkit::contract;
-use std::path::{Path, PathBuf};
+use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
 const SECOND: usize = 16_000;
 /// Part of the sentence that comes with the model.
 const ASK: &str = "it is certainly very like the old portrait";
 
 fn program() -> PathBuf {
-    let built = Path::new(env!("CARGO_BIN_EXE_dobby-transcribe"));
-    // Beside the test when it runs somewhere else.
-    let beside = std::env::current_exe().unwrap().with_file_name("dobby-transcribe");
-    if beside.is_file() { beside } else { built.into() }
+    env!("CARGO_BIN_EXE_dobby-transcribe").into()
 }
 
 fn model() -> PathBuf {
@@ -214,12 +211,28 @@ async fn its_memory_stays_off_the_disk() {
     assert!(!session.finish().await.unwrap().is_empty());
 }
 
+/// The library would end the process without saying why.
+#[tokio::test]
+async fn a_model_that_it_may_not_read_is_named() {
+    let folder = std::env::temp_dir().join(format!("dobby-unreadable-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    for file in MODEL_FILES {
+        std::fs::write(folder.join(file), "").unwrap();
+    }
+    let nobody = std::fs::Permissions::from_mode(0);
+    std::fs::set_permissions(folder.join(MODEL_FILES[4]), nobody).unwrap();
+    let transcriber = ProcessTranscriber::new(program(), folder.clone(), Limits::default());
+    let Err(refused) = transcriber.start().await else { panic!("it started") };
+    std::fs::remove_dir_all(folder).unwrap();
+    assert_eq!(refused.kind(), ErrorKind::NotConfigured);
+    assert!(refused.user_text().contains("speech model"), "{}", refused.user_text());
+}
+
 #[tokio::test]
 async fn without_locked_memory_it_takes_no_audio() {
     let folder = std::env::temp_dir().join(format!("dobby-unlocked-{}", std::process::id()));
     std::fs::write(&folder, format!("#!/bin/sh\nulimit -l 64\nexec {}\n", program().display()))
         .unwrap();
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
     let transcriber = ProcessTranscriber::new(folder.clone(), model(), Limits::default());
     let Err(refused) = transcriber.start().await else { panic!("it started") };

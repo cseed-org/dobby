@@ -33,5 +33,7 @@ if [ ! -f "$folder/model/tokens.txt" ]; then
     tar -xjf "$folder/$model.tar.bz2" -C "$folder"
     mv "$folder/$model/test_wavs/0.wav" "$folder/model/sentence.wav"
     mv "$folder/$model"/*.int8.* "$folder/$model/tokens.txt" "$folder/model/"
+    # One of them is for its owner only.
+    chmod a+r "$folder/model"/*
     rm -r "${folder:?}/${model:?}" "${folder:?}/${model:?}.tar.bz2"
 fi

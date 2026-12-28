@@ -110,3 +110,96 @@ async fn another_day_is_no_proof_and_an_uncertain_owner_is_said() {
     ];
     assert_eq!(filed(&test), all);
 }
+
+#[tokio::test]
+async fn a_not_in_a_heading_an_answer_or_after_a_title_counts_too() {
+    let test = world().await;
+    let list = "We are not doing these this year:\n- book the gym\n- rent the hall";
+    let (answer, title) =
+        ("book the gym? no, too expensive", "We will not ask Dr. Lee to book the gym");
+    held(&test, None, &[("Sam", list), ("Raj", answer), ("Eve", title)]).await;
+    end(&test).await;
+    let book = |text, source, quote| item("decision", "decided", text, None, source, quote);
+    found(
+        &test,
+        &[
+            book("Book the gym", 1, "book the gym"),
+            book("Book the gym", 2, "book the gym"),
+            book("Lee books the gym", 3, "Lee to book the gym"),
+        ],
+    );
+    written(&test, "", &[(1, "Book the gym"), (2, "Book the gym"), (3, "Lee books the gym")]);
+    write(&test).await;
+    let whole = [
+        "".to_owned(),
+        "[] decision: Sam: \"We are not doing these this year: - book the gym\"".to_owned(),
+        format!("[] decision: Raj: \"{answer}\""),
+        format!("[] decision: Eve: \"{title}\""),
+    ];
+    assert_eq!(filed(&test), whole);
+}
+
+#[tokio::test]
+async fn a_day_in_the_name_of_an_event_is_no_date() {
+    let test = world().await;
+    let said = [
+        ("Sam", "next is the March mixer, then Founder Friday"),
+        ("Raj", "it moves to the gym"),
+        ("Eve", "that one gets pizza"),
+    ];
+    held(&test, None, &said).await;
+    end(&test).await;
+    let moves = |name: &str| {
+        let text = format!("The {name} moves to the gym");
+        item("change", "decided", &text, Some(name), 2, "it moves to the gym")
+    };
+    let pizza = "Founder Friday gets pizza";
+    let pizza =
+        item("decision", "decided", pizza, Some("Founder Friday"), 3, "that one gets pizza");
+    // Nobody said anything of April.
+    found(&test, &[moves("March mixer"), moves("April mixer"), pizza]);
+    written(
+        &test,
+        "",
+        &[(1, "The March mixer moves to the gym"), (2, "Founder Friday gets pizza")],
+    );
+    write(&test).await;
+    let filed = filed(&test).join("\n");
+    assert!(filed.contains("The March mixer moves to the gym"), "{filed}");
+    assert!(filed.contains("Founder Friday gets pizza") && !filed.contains("April"), "{filed}");
+    assert!(filed.contains("1 more could not be proven"), "{filed}");
+}
+
+#[tokio::test]
+async fn what_follows_a_list_is_not_turned_into_its_opposite() {
+    let test = world().await;
+    let list =
+        "We are not doing these this year:\n- the gala\n- the retreat\n\nThe mixer is on the lawn.";
+    let text = "The mixer is on the lawn";
+    held(&test, None, &[("Sam", list)]).await;
+    end(&test).await;
+    found(&test, &[item("decision", "decided", text, None, 1, text)]);
+    written(&test, "", &[(1, text)]);
+    write(&test).await;
+    assert_eq!(filed(&test), ["".to_owned(), format!("[] decision: {text}")]);
+}
+
+#[tokio::test]
+async fn the_name_of_an_event_proves_no_day_for_it() {
+    let test = world().await;
+    let said = [("Sam", "next is the friday social"), ("Raj", "it moves to thursday")];
+    held(&test, None, &said).await;
+    end(&test).await;
+    let moved = |day: &str| {
+        let text = format!("The Friday social moves to {day}");
+        item("change", "decided", &text, Some("friday social"), 2, "it moves to thursday")
+    };
+    found(&test, &[moved("Friday"), moved("Thursday")]);
+    // The shorter wording can't bring it in either.
+    written(&test, "", &[(1, "The Friday social moves to Friday")]);
+    write(&test).await;
+    let filed = filed(&test).join("\n");
+    assert!(filed.contains("The Friday social moves to Thursday"), "{filed}");
+    assert!(!filed.contains("moves to Friday"), "{filed}");
+    assert!(filed.contains("1 more could not be proven"), "{filed}");
+}

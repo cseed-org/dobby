@@ -6,7 +6,7 @@ use sherpa_onnx::{
     OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, SileroVadModelConfig,
     VadModelConfig, VoiceActivityDetector,
 };
-use std::path::Path;
+use std::{fs::File, path::Path};
 
 const RATE: i32 = SAMPLE_RATE as i32;
 /// Two cores of a Raspberry Pi stay free for everything else. A minute of speech takes 9 seconds there, and
@@ -31,8 +31,9 @@ pub struct Parakeet {
 impl Parakeet {
     pub fn load(folder: &str) -> Result<Self, FailureReason> {
         let folder = Path::new(folder);
-        // The library ends the process when a file is missing.
-        if !MODEL_FILES.iter().all(|file| folder.join(file).is_file()) {
+        // The library ends the process without a word when it can't read a file. The archive of the model
+        // gives one of them to its owner only.
+        if !MODEL_FILES.iter().all(|file| File::open(folder.join(file)).is_ok()) {
             return Err(FailureReason::ModelMissing);
         }
         // Parakeet finds its weights itself, beside the encoder.

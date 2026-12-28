@@ -33,6 +33,10 @@ data/
 .venv*/
 __pycache__/
 node_modules/
+
+# Reports of tests/browser
+playwright-report/
+test-results/
 .next/
 next-env.d.ts
 .*_cache/

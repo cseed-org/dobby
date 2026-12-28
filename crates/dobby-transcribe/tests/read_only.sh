@@ -20,4 +20,5 @@ for folder in /tmp /var/tmp "$PWD" "$HOME"; do
     fi
 done
 
-shut_in "$test" --test-threads 1 --skip without_locked_memory
+# Two of them write a file themselves.
+shut_in "$test" --test-threads 1 --skip without_locked_memory --skip may_not_read
