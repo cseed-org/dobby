@@ -30,7 +30,7 @@ pub fn run<E: Engine>(memory: Memory, load: impl FnOnce(&str) -> Outcome<E>) -> 
         let mut last_words = output.try_clone().map_err(|_| FailureReason::Internal)?;
         let watch = memory::Watch::open().map_err(|_| FailureReason::Internal)?;
         let start = read_start(&mut input)?;
-        wall::close_off(&start.model).ok_or(FailureReason::NotClosedOff)?;
+        let has_landlock = wall::close_off(&start.model).ok_or(FailureReason::NotClosedOff)?;
         // From here on, because the model takes the most.
         std::thread::spawn(move || {
             watch.wait_until_full();
@@ -38,7 +38,7 @@ pub fn run<E: Engine>(memory: Memory, load: impl FnOnce(&str) -> Outcome<E>) -> 
             protect::leave();
         });
         let engine = load(&start.model)?;
-        record(input, &mut output, engine)
+        record(input, &mut output, engine, &Event::Ready { has_landlock })
     });
     let last = match ended {
         Ok(()) => Event::Done,
@@ -70,7 +70,7 @@ fn send(output: &mut impl Write, event: &Event) -> Outcome<()> {
     output.write_all(&line).map_err(|_| FailureReason::Internal)
 }
 
-fn record(input: File, output: &mut impl Write, engine: impl Engine) -> Outcome<()> {
+fn record(input: File, output: &mut impl Write, engine: impl Engine, ready: &Event) -> Outcome<()> {
     let queue = Queue::default();
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -78,7 +78,7 @@ fn record(input: File, output: &mut impl Write, engine: impl Engine) -> Outcome<
                 protect::leave();
             }
         });
-        let ended = listen(&queue, output, engine);
+        let ended = listen(&queue, output, engine, ready);
         if ended.is_err() {
             // The other thread may wait for audio that never comes. The reason first.
             if let Err(reason) = ended {
@@ -90,10 +90,15 @@ fn record(input: File, output: &mut impl Write, engine: impl Engine) -> Outcome<
     })
 }
 
-/// Dobby sends audio only after [`Event::Ready`]. Until then every thread has to be there.
-fn listen(queue: &Queue, output: &mut impl Write, engine: impl Engine) -> Outcome<()> {
+/// Dobby sends audio only after `ready`. Until then every thread has to be there.
+fn listen(
+    queue: &Queue,
+    output: &mut impl Write,
+    engine: impl Engine,
+    ready: &Event,
+) -> Outcome<()> {
     wall::close().ok_or(FailureReason::NotClosedOff)?;
-    send(output, &Event::Ready)?;
+    send(output, ready)?;
     write_down(queue, output, engine)
 }
 

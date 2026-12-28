@@ -1,6 +1,7 @@
 //! `dobby doctor`: tries every part, and says in one line each what is wrong and how to fix it. Never
 //! says to what a setting is set.
 
+mod speech;
 pub mod swap;
 
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
     disk::Space,
     lock::{self, InUse},
     setup::live::{Access, Endpoint, Live, Outsiders, Problem},
+    speech::is_installed,
 };
 use dobby_app::{
     agent::Provider, app::ACCESS_POLICY, dashboard::status::KNOWN,
@@ -30,6 +32,7 @@ pub enum Check {
     Database,
     Disk,
     Swap,
+    Speech,
     Clock,
     Discord,
     Model,
@@ -42,13 +45,14 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Settings,
         Self::Running,
         Self::Files,
         Self::Database,
         Self::Disk,
         Self::Swap,
+        Self::Speech,
         Self::Clock,
         Self::Discord,
         Self::Model,
@@ -68,6 +72,9 @@ impl Check {
             Self::Database => "the database is whole",
             Self::Disk => "the disk has space left",
             Self::Swap => "memory never goes to a disk, where a recording could stay",
+            Self::Speech => {
+                "Dobby can record in person, tried with a made-up sound. By name, it also reads the whole model"
+            }
             Self::Clock => "this machine's clock is right, compared with Discord's",
             Self::Discord => "the bot's token, its intents, its server and its permissions",
             Self::Model => {
@@ -125,8 +132,10 @@ fn from_problem(problem: &Problem) -> Finding {
 
 const NOT_SET_UP: &str = "./dobby setup";
 
-pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
-    match check {
+/// `is_asked`: this is the only check that someone wants.
+pub async fn examine(check: Check, config: &Config, live: &Live, is_asked: bool) -> Vec<Finding> {
+    let finding = match check {
+        Check::Speech => return speech::look(config, is_asked).await,
         Check::Settings => settings(config),
         Check::Running => running(config),
         Check::Files => files(config),
@@ -142,17 +151,18 @@ pub async fn examine(check: Check, config: &Config, live: &Live) -> Finding {
         Check::Approvals => approvals(config, live).await,
         Check::Composio => {
             let Some(key) = config.secrets.get(COMPOSIO_API_KEY) else {
-                return Finding::Unused("no key, so no Notion, Drive, Instagram or LinkedIn");
+                return vec![Finding::Unused("no key, so no Notion, Drive, Instagram or LinkedIn")];
             };
             optional(live.composio(key).await)
         }
         Check::Luma => {
             let Some(key) = config.secrets.get(LUMA_API_KEY) else {
-                return Finding::Unused("no key");
+                return vec![Finding::Unused("no key")];
             };
             optional(live.luma(key).await)
         }
-    }
+    };
+    vec![finding]
 }
 
 fn optional(checked: std::result::Result<(), Problem>) -> Finding {
@@ -306,16 +316,10 @@ fn space(space: Space) -> Finding {
 }
 
 fn judge(swap: &Swap) -> Finding {
-    let fix = "docs/install.md#swap";
-    match swap {
-        Swap::Off => Finding::Good("off".into()),
-        Swap::InMemory => Finding::Good("only compressed memory, never a disk".into()),
-        Swap::OnDisk => {
-            broken("this machine moves memory to a disk, so a recording could end up there", fix)
-        }
-        Swap::Unknown => {
-            broken("Dobby can't tell whether this machine moves memory to a disk", fix)
-        }
+    match swap.problem() {
+        Some(problem) => broken(problem, swap::FIX),
+        None if *swap == Swap::Off => Finding::Good("off".into()),
+        None => Finding::Good("only compressed memory, never a disk".into()),
     }
 }
 
@@ -489,7 +493,7 @@ async fn page(config: &Config, live: &Live) -> Finding {
     }
 }
 
-/// Prints one line per check, and returns whether nothing is broken.
+/// Prints the lines of each check, and returns whether nothing is broken.
 pub async fn run(checks: &[Check], config: &Config, mut print: impl FnMut(String)) -> Result<bool> {
     let live = Live::new(config)?;
     let mut is_healthy = true;
@@ -502,9 +506,13 @@ pub async fn run(checks: &[Check], config: &Config, mut print: impl FnMut(String
                 Provider::OpenAi | Provider::Anthropic => "Asking the model…".into(),
             });
         }
-        let finding = examine(*check, config, &live).await;
-        is_healthy &= !matches!(finding, Finding::Broken(_));
-        print(finding.line(*check));
+        if *check == Check::Speech && is_installed(&config.data_dir) {
+            print("Trying the speech model with a made-up sound…".into());
+        }
+        for finding in examine(*check, config, &live, checks.len() == 1).await {
+            is_healthy &= !matches!(finding, Finding::Broken(_));
+            print(finding.line(*check));
+        }
     }
     Ok(is_healthy)
 }

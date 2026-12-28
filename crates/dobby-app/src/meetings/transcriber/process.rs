@@ -60,7 +60,12 @@ impl Process {
         let mut process = Self { child, input, output, line: vec![], first: 0 };
         let start = Start::new(settings.model.to_string_lossy());
         let ready = timeout(settings.limits.start, process.ready(&start)).await;
-        ready.map_err(|_| Error::new(ErrorKind::Timeout, CONTEXT))??;
+        let has_landlock = ready.map_err(|_| Error::new(ErrorKind::Timeout, CONTEXT))??;
+        if settings.has_landlock.set(has_landlock).is_ok() && !has_landlock {
+            tracing::warn!(
+                "this kernel has no Landlock: ./dobby doctor speech says what that means"
+            );
+        }
         Ok(process)
     }
 
@@ -68,7 +73,8 @@ impl Process {
         Self { first, ..self }
     }
 
-    async fn ready(&mut self, start: &Start) -> Result<()> {
+    /// Returns whether the kernel has Landlock.
+    async fn ready(&mut self, start: &Start) -> Result<bool> {
         let broke = || Error::new(ErrorKind::Unavailable, CONTEXT);
         let line = serde_json::to_string(start).map_err(|_| broke())? + "\n";
         // If it ended already, its last words say why.
@@ -81,7 +87,7 @@ impl Process {
                 .next()
             {
                 None => {}
-                Some(Event::Ready) => return Ok(()),
+                Some(Event::Ready { has_landlock }) => return Ok(has_landlock),
                 Some(Event::Failed { reason }) => {
                     tracing::warn!(?reason, "speech to text didn't start");
                     return Err(refusal(reason));
@@ -187,7 +193,7 @@ impl Process {
                     let is_full = reason == FailureReason::MemoryFull;
                     return Err(if is_full { Ended::Full } else { broke() });
                 }
-                Event::Done | Event::Ready => return Err(broke()),
+                Event::Done | Event::Ready { .. } => return Err(broke()),
             };
             if !text.add(passage) {
                 return Err(broke());
@@ -256,11 +262,13 @@ async fn write_some(input: &mut ChildStdin, writing: &mut Option<(Audio, usize)>
 fn refusal(reason: FailureReason) -> Error {
     match reason {
         FailureReason::NotBuilt => Error::not_built(CONTEXT),
-        FailureReason::ModelMissing => Error::new(ErrorKind::NotConfigured, CONTEXT)
-            .told("Dobby can't record yet: its speech model isn't installed. Ask an admin."),
+        FailureReason::ModelMissing => Error::new(ErrorKind::NotConfigured, CONTEXT).told(
+            "Dobby can't record yet: its speech model isn't installed. Whoever looks after Dobby's \
+             computer can add it: ./dobby setup speech, then ./dobby restart.",
+        ),
         FailureReason::MemoryNotLocked => Error::new(ErrorKind::NotConfigured, CONTEXT).told(
-            "Dobby can't record here: this computer doesn't let it keep the audio off the disk. Ask an \
-             admin.",
+            "Dobby can't record yet: this computer doesn't let it keep the audio off the disk. Whoever \
+             looks after Dobby's computer can try ./dobby restart.",
         ),
         FailureReason::NotClosedOff => Error::new(ErrorKind::NotConfigured, CONTEXT).told(
             "Dobby can't record here: this computer doesn't let it close the speech program off from \

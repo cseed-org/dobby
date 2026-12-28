@@ -12,6 +12,7 @@ mod restore;
 mod run;
 mod server;
 mod setup;
+mod speech;
 mod web;
 mod wiring;
 

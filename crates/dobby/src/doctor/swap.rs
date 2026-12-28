@@ -12,6 +12,29 @@ pub enum Swap {
     Unknown,
 }
 
+pub const FIX: &str = "docs/install.md#swap";
+
+impl Swap {
+    /// Why Dobby doesn't record.
+    pub const fn problem(&self) -> Option<&'static str> {
+        match self {
+            Self::Off | Self::InMemory => None,
+            Self::OnDisk => Some(
+                "this machine moves memory to its disk, where a part of a recording could stay, so Dobby \
+                 doesn't record",
+            ),
+            Self::Unknown => Some(
+                "Dobby can't tell whether this machine moves memory to its disk, so it doesn't record",
+            ),
+        }
+    }
+}
+
+/// Of this machine.
+pub fn here() -> Swap {
+    look(Path::new("/proc"), Path::new("/sys"))
+}
+
 pub fn look(proc: &Path, sys: &Path) -> Swap {
     let Ok(swaps) = std::fs::read_to_string(proc.join("swaps")) else { return Swap::Unknown };
     let mut found = Swap::Off;

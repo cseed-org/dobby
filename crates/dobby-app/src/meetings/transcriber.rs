@@ -11,7 +11,7 @@ use dobby_core::{
 use process::{Ended, Process};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
 use tokio::{
@@ -78,13 +78,21 @@ struct Settings {
     program: PathBuf,
     model: PathBuf,
     limits: Limits,
+    /// As the first process said.
+    has_landlock: OnceLock<bool>,
 }
 
 impl ProcessTranscriber {
     /// `model` is the folder with the model's files.
     pub fn new(program: PathBuf, model: PathBuf, limits: Limits) -> Self {
-        let settings = Arc::new(Settings { program, model, limits });
+        let settings = Arc::new(Settings { program, model, limits, has_landlock: OnceLock::new() });
         Self { settings, free: Arc::new(Semaphore::new(1)), rests_until: Rest::default() }
+    }
+
+    /// Whether the kernel could keep the process to the files of the model while it loaded. `None` before the
+    /// first one was ready.
+    pub fn has_landlock(&self) -> Option<bool> {
+        self.settings.has_landlock.get().copied()
     }
 }
 

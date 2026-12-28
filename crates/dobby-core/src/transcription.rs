@@ -16,6 +16,8 @@ pub const SAMPLE_RATE: u32 = 16_000;
 pub const MAX_FRAME_BYTES: usize = 30 * SAMPLE_RATE as usize * 2;
 pub const STILL_HERE: u32 = u32::MAX;
 pub const MAX_QUIET: Duration = Duration::from_mins(5);
+/// The process has to be allowed to keep this many bytes off the disk. It never uses as many.
+pub const MOST_MEMORY: u64 = 3 * 1024 * 1024 * 1024;
 /// The files in the folder of the model. All but the last are Parakeet's.
 pub const MODEL_FILES: [&str; 6] = [
     "encoder.int8.onnx",
@@ -45,7 +47,11 @@ impl Start {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// The model is loaded; audio may follow.
-    Ready,
+    Ready {
+        /// Whether this kernel could keep the process to the files of the model while it loaded.
+        #[serde(default)]
+        has_landlock: bool,
+    },
     Segment(Segment),
     /// Something was said, and could not become text.
     Lost {

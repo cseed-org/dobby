@@ -6,7 +6,7 @@ mod dashboard;
 mod meeting_notes;
 pub mod model;
 mod redactor;
-mod transcriber;
+pub mod transcriber;
 
 use crate::{config::Config, discord};
 use dobby_app::{App, Registry, Services, features};
