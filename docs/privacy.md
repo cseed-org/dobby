@@ -191,6 +191,8 @@ In person, with a recording:
   ([RCW 9.73.030](https://app.leg.wa.gov/rcw/default.aspx?cite=9.73.030)).
 - If you don't want to be recorded, say so before it starts.
 - Speech becomes text on Dobby's own machine. There, the audio stays in memory that can't be moved to disk.
+- The speech model comes from GitHub once, when an admin adds it. Nothing about a meeting ever goes there, and the model learns
+  nothing from what it hears. [Install](install.md#record-meetings-in-person) says how to remove it.
 - Dobby doesn't work out who is speaking. The organizer picks who attended, so tasks reach the right person.
 - If Dobby crashes, no copy of its memory is written to disk.
 - After the notes are made, the audio and transcript are deleted. The notes remain.

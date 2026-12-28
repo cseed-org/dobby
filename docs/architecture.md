@@ -179,12 +179,14 @@ A recorded meeting:
 2. The audio goes to `dobby-transcribe`, a process that runs only while something is recorded, and one recording at a time. It
    turns speech into text during the meeting:
    - Silero VAD tells speech from silence. Speech is cut at pauses, and after at most 30 seconds at the quietest moment.
-   - Parakeet, a speech model, writes each piece down, through sherpa-onnx, with two threads and a low priority.
+   - Parakeet, a speech model, writes each piece down, through sherpa-onnx, with two threads and the lowest priority.
    - Audio that comes faster than the model works waits in memory, a whole recording if need be. Dobby can say when the text is more than
      three minutes behind.
    - The process locks its memory before it takes any audio, and refuses to work if the system doesn't allow that. It leaves no
      dump after a crash. It ends itself above 2 GB, when the computer runs out of memory, and when Dobby ends or says nothing
      for five minutes.
+   - The model is not in the image. `setup` gets it when someone asks for it: one archive from sherpa-onnx's releases, with the
+     SHA-256 of everything in Dobby's code. It is unpacked beside the place where it is used, and moved there as a whole.
    - Finished text goes to Dobby during the recording, so a restart of Dobby loses only the audio that waits.
    - Every step has a time limit: 35 seconds to load the model, a minute to take a piece of audio, three minutes without a sign
      of life.

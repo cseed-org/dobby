@@ -23,6 +23,7 @@ In the container, everything is in the `data` volume, at `/data`:
 | `dobby.toml` | What isn't secret: the server's ID and the addresses of the model, the dashboard and Dobby's page, and the public key that checks the dashboard's sign-in codes |
 | `dobby.sqlite3` | The database |
 | `backups/` | Backups made without naming a file |
+| `speech/` | Optional: the [speech model](install.md#record-meetings-in-person). It is in no backup, and `./dobby setup speech` gets it again |
 
 ## Backups
 

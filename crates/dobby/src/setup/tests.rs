@@ -1,5 +1,5 @@
 use super::*;
-use crate::{config::TUNNEL_TOKEN, setup::live::tests::model_answers};
+use crate::{config::TUNNEL_TOKEN, setup::live::tests::model_answers, speech::tests::small_model};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -61,10 +61,19 @@ impl Club {
 
     /// Types these lines, and returns how it ended and everything it said.
     async fn setup(&self, only: Option<Step>, lines: &[&str]) -> (Result<()>, String) {
+        self.setup_with(only, lines, Model::parakeet()).await
+    }
+
+    async fn setup_with(
+        &self,
+        only: Option<Step>,
+        lines: &[&str],
+        model: Model,
+    ) -> (Result<()>, String) {
         let typed = lines.iter().map(|line| format!("{line}\n")).collect::<String>();
         let (mut input, mut output) = (typed.as_bytes(), Vec::new());
         let mut console = Console::new(&mut input, &mut output, false);
-        let ended = run(&self.file(), only, &mut console).await;
+        let ended = run_with(&self.file(), only, &mut console, model).await;
         (ended, String::from_utf8(output).unwrap())
     }
 
@@ -101,6 +110,7 @@ async fn a_first_run_asks_for_everything_and_never_repeats_a_secret() {
         "synthetic-dashboard",
         "dobby.example.org",
         "synthetic-composio",
+        "",
         "",
         "",
     ];
@@ -142,7 +152,7 @@ async fn it_goes_on_where_it_stopped() {
     assert!(club.config().discord.guild_id.is_some(), "what worked is saved");
 
     let uri = club.services.uri();
-    let lines = [&*uri, "synthetic-model", &uri, "n", "synthetic-dashboard", "", "", "", ""];
+    let lines = [&*uri, "synthetic-model", &uri, "n", "synthetic-dashboard", "", "", "", "", ""];
     let (ended, said) = club.setup(None, &lines).await;
     ended.unwrap();
     assert_eq!(said.matches("Already set").count(), 2, "{said}");
@@ -318,7 +328,7 @@ async fn what_was_left_undone_is_named_in_the_next_run() {
     club.first("/api/v10/users/@me/guilds", 200, lacking).await;
     let (_, said) = club.setup(None, &[""]).await;
     assert_eq!(said.matches("Dobby still needs these permissions").count(), 1, "{said}");
-    assert!(said.contains("3 of 7"), "it goes on: {said}");
+    assert!(said.contains("3 of 8"), "it goes on: {said}");
 
     let elsewhere = json!([{"id": "10", "name": "Other", "permissions": ALL_PERMISSIONS}]);
     club.first("/api/v10/users/@me/guilds", 200, elsewhere.clone()).await;
@@ -492,4 +502,44 @@ async fn no_token_changes_nothing() {
     let club = Club::new().await;
     club.setup(Some(Step::Page), &["tunnel", ""]).await.0.unwrap();
     assert_eq!((club.secret(TUNNEL_TOKEN), club.config().site.url), (None, None));
+}
+
+#[tokio::test]
+async fn recording_is_added_only_when_someone_wants_it() {
+    let club = Club::new().await;
+    let has_model = || speech_model::is_installed(club.folder.path());
+    let (ended, said) = club.setup(Some(Step::Speech), &[""]).await;
+    ended.unwrap();
+    assert!(said.contains("NVIDIA") && said.contains("CC BY 4.0"), "{said}");
+    assert!(!has_model());
+
+    let model = small_model(true).await;
+    let (ended, said) = club.setup_with(Some(Step::Speech), &["y"], model).await;
+    ended.unwrap();
+    assert!(said.contains("Installed."), "{said}");
+    assert!(has_model());
+
+    club.setup(Some(Step::Speech), &[""]).await.0.unwrap();
+    assert!(has_model());
+    club.setup(Some(Step::Speech), &["y"]).await.0.unwrap();
+    assert!(!has_model());
+}
+
+#[tokio::test]
+async fn without_the_speech_model_the_rest_is_set_up_all_the_same() {
+    let club = Club::new().await;
+    let model = small_model(false).await;
+    let (ended, _) = club.setup_with(Some(Step::Speech), &["y"], model).await;
+    assert!(ended.unwrap_err().user_text().contains("can't be downloaded now"));
+    // Whoever doesn't want it any more keeps nothing of it.
+    assert!(club.folder.path().join("speech").exists());
+    club.setup(Some(Step::Speech), &["n"]).await.0.unwrap();
+    assert!(!club.folder.path().join("speech").exists());
+
+    let uri = club.services.uri();
+    let lines = ["synthetic-discord", "y", &uri, "synthetic-model", &uri, "n", "synthetic-token"];
+    let lines = [&lines[..], &["", "", "", "y", ""]].concat();
+    let (ended, said) = club.setup_with(None, &lines, small_model(false).await).await;
+    ended.unwrap();
+    assert!(said.contains("can't be downloaded now") && said.contains("./dobby start"), "{said}");
 }

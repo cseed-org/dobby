@@ -5,7 +5,7 @@ use dobby_core::{Error, ErrorKind, Result};
 use jiff::{Timestamp, fmt::rfc2822};
 use reqwest::{
     Method, Request, RequestBuilder, Response, StatusCode, Url,
-    header::{DATE, RETRY_AFTER},
+    header::{CONTENT_RANGE, DATE, RANGE, RETRY_AFTER},
     redirect::Policy,
 };
 use serde::de::DeserializeOwned;
@@ -15,6 +15,9 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// The model's endpoint sends the client on every few minutes until the answer is ready.
 const MAX_REDIRECTS: usize = 20;
 const MAX_JSON_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_REDIRECTS_OF_A_FILE: usize = 5;
+/// A download may take hours, but something has to come.
+const QUIET: Duration = Duration::from_secs(60);
 
 tokio::task_local! {
     /// Whether the service answered this request with a 303, so it took what was sent.
@@ -154,6 +157,70 @@ impl Http {
             }
         };
         ACCEPTED.scope(Cell::new(false), work).await
+    }
+}
+
+/// For big public files with a known checksum. It follows redirects to any HTTPS address, as GitHub's
+/// downloads need, so it takes no headers: nothing secret can go with it.
+#[derive(Clone, Debug)]
+pub struct Downloads(reqwest::Client);
+
+impl Downloads {
+    pub fn new() -> Result<Self> {
+        let redirects = Policy::custom(|attempt| {
+            let next = attempt.url();
+            let is_safe = next.scheme() == "https" || next.host_str().is_some_and(is_this_machine);
+            if is_safe && attempt.previous().len() <= MAX_REDIRECTS_OF_A_FILE {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        });
+        reqwest::Client::builder()
+            .connect_timeout(CONNECT)
+            .read_timeout(QUIET)
+            .redirect(redirects)
+            .user_agent("dobby")
+            .build()
+            .map(Self)
+            .map_err(|error| Error::internal("starting the HTTP client").caused_by(error))
+    }
+
+    /// Asks for the file from this byte on. The server may send all of it: see
+    /// [`starts_at`](Download::starts_at).
+    pub async fn open(&self, context: &'static str, url: &str, from: u64) -> Result<Download> {
+        let mut request = self.0.get(url);
+        if from > 0 {
+            request = request.header(RANGE, format!("bytes={from}-"));
+        }
+        let response = request.send().await.map_err(|error| failed(context, error))?;
+        check(context, &response)?;
+        let starts_at = if response.status() == StatusCode::PARTIAL_CONTENT {
+            first_byte(&response).ok_or(Error::new(ErrorKind::Unavailable, context))?
+        } else {
+            0
+        };
+        Ok(Download { context, response, starts_at })
+    }
+}
+
+/// From a header such as `bytes 500-999/1000`.
+fn first_byte(response: &Response) -> Option<u64> {
+    let range = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+    range.strip_prefix("bytes ")?.split_once('-')?.0.parse().ok()
+}
+
+pub struct Download {
+    context: &'static str,
+    response: Response,
+    /// Of the file's bytes, the first that comes.
+    pub starts_at: u64,
+}
+
+impl Download {
+    /// The next bytes. `None` at the end.
+    pub async fn chunk(&mut self) -> Result<Option<impl AsRef<[u8]> + use<>>> {
+        self.response.chunk().await.map_err(|error| failed(self.context, error))
     }
 }
 

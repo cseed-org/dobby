@@ -16,8 +16,9 @@ use std::{
 
 /// Beyond this the system gives the process no more memory. It ends itself before: see [`crate::memory`].
 pub const MOST_MEMORY: u64 = 3 * 1024 * 1024 * 1024;
-/// Everything else on the computer goes first.
-const NICENESS: i32 = 10;
+/// The lowest priority: Dobby itself goes first. For everything else on the computer, `cpu_shares` in
+/// `compose.yaml` does the same.
+const NICENESS: i32 = 19;
 
 /// The two pipes to Dobby. Nothing else in this process can write to them.
 pub struct Pipes {

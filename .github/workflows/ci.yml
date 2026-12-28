@@ -305,6 +305,20 @@ jobs:
           if docker compose run --rm -T dobby restore - < dobby-backup.sqlite3; then echo "::error::restored under a running Dobby"; exit 1; fi
           ./dobby restore - < dobby-backup.sqlite3
           docker compose up -d --wait --wait-timeout 60
+      # The real one: about 480 MB from GitHub.
+      - name: Get the speech model, start it as Dobby does, and remove it
+        run: |
+          echo y | ./dobby setup speech
+          ./dobby restart
+          docker compose up -d --wait --wait-timeout 60
+          start='{"version":2,"model":"/data/speech/parakeet-v2"}'
+          said=$(echo "$start" | docker compose run --rm -T --entrypoint /usr/local/bin/dobby-transcribe dobby) || true
+          echo "$said"
+          [[ "$said" == *'"ready"'* ]]
+          echo y | ./dobby setup speech
+          ./dobby restart
+          docker compose up -d --wait --wait-timeout 60
+          if grep DOBBY_MEM .env; then echo "::error::it keeps the memory"; exit 1; fi
       - if: failure()
         run: docker compose logs --tail 100
       - if: always()

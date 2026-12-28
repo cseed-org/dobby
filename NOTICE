@@ -20,8 +20,11 @@ the Apache License, Version 2.0. That build contains:
 
 The texts of the licenses other than Apache are in docs/third-party-licenses.txt.
 
-The speech models are not part of Dobby or its image:
+The speech models are not part of Dobby or its image. `./dobby setup speech` downloads the first and the last of
+these three from the releases of the sherpa-onnx project:
 
-- Parakeet TDT 0.6B v2 and v3 by NVIDIA, licensed under Creative Commons Attribution 4.0
-  (https://creativecommons.org/licenses/by/4.0/), converted to ONNX by the sherpa-onnx project
-- Silero VAD, Copyright (c) 2020-present Silero Team, MIT License
+- Parakeet TDT 0.6B v2 by NVIDIA (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), licensed under
+  Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed: converted to ONNX
+  and to 8-bit numbers by the sherpa-onnx project
+- Parakeet TDT 0.6B v3 by NVIDIA, with the same license and changes. Only for measurements
+- Silero VAD (https://github.com/snakers4/silero-vad), Copyright (c) 2020-present Silero Team, MIT License

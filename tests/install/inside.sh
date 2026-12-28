@@ -277,6 +277,31 @@ grep -qx OTHER=kept /home/robin/dobby/.env || fail "another setting is gone"
 robin 'dobby/dobby status'
 says "Up "
 
+say "only with a speech model does Dobby get more of the machine"
+limits() { docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.CpuShares}}' dobby-dobby-1; }
+[ "$(limits)" = "536870912 1000000000 1024" ] || fail "without a model: $(limits)"
+speech=$(docker volume inspect --format '{{.Mountpoint}}' dobby_data)/speech
+mkdir -p "$speech/made-up"
+for file in encoder.int8.onnx encoder.int8.weights decoder.int8.onnx joiner.int8.onnx tokens.txt silero_vad.onnx; do
+  echo synthetic >"$speech/made-up/$file"
+done
+chown -R 10001:10001 "$speech"
+echo DOBBY_CPUS=1.5 >>/home/robin/dobby/.env
+robin 'dobby/dobby start'
+[ "$(limits)" = "2684354560 1500000000 256" ] || fail "with a model: $(limits)"
+# Enter keeps it. Taking it away gives everything back, but for the number that Robin chose.
+types 'dobby/dobby setup speech' <<<''
+grep -qx DOBBY_MEMLOCK=-1 /home/robin/dobby/.env || fail "it was kept, but not its memory"
+types 'dobby/dobby setup speech' <<<y
+says "Removed."
+[ ! -e "$speech" ] || fail "the model is still there"
+grep '^DOBBY_[MC]' /home/robin/dobby/.env >/tmp/said
+[ "$(cat /tmp/said)" = DOBBY_CPUS=1.5 ] || fail "other numbers are left"
+sed -i '/DOBBY_CPUS/d' /home/robin/dobby/.env
+grep -qx OTHER=kept /home/robin/dobby/.env || fail "another setting is gone"
+robin 'dobby/dobby restart'
+[ "$(limits)" = "536870912 1000000000 1024" ] || fail "after the model: $(limits)"
+
 say "an update that can't be downloaded changes nothing"
 sed -i '/DOBBY_IMAGE/d' /home/robin/.profile
 unset DOBBY_IMAGE

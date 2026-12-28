@@ -5,6 +5,8 @@ set -eu
 
 IMAGE=ghcr.io/cseed-org/dobby
 PROFILE=COMPOSE_PROFILES=tunnel
+# What recording needs of the machine: see compose.yaml. A number that someone chose in .env stays.
+RECORDING="DOBBY_MEMLOCK=-1 DOBBY_MEMORY=2560m DOBBY_CPUS=2.0 DOBBY_CPU_SHARES=256"
 
 help() {
   cat <<'TEXT'
@@ -50,26 +52,50 @@ agree() {
   case $answer in [Yy] | [Yy][Ee][Ss]) ;; *) return 1 ;; esac
 }
 
+# A line of .env, which Compose reads.
+add() {
+  # A file that someone wrote may end in the middle of a line.
+  if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then echo >>.env; fi
+  echo "$1" >>.env
+}
+drop() {
+  others=$(grep -vxF -- "$1" .env || true)
+  printf '%s' "${others:+$others
+}" >.env
+}
+
 # Compose starts the tunnel only with its profile, which .env keeps. Only the program knows whether it has a
 # token: 3 is no, and anything else is no answer.
 use_tunnel() {
   result=0
   said=$(compose run --rm -T dobby has-tunnel </dev/null 2>&1) || result=$?
   if [ "$result" -eq 0 ]; then
-    if ! grep -qsx "$PROFILE" .env; then
-      # A file that someone wrote may end in the middle of a line.
-      if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then echo >>.env; fi
-      echo "$PROFILE" >>.env
-    fi
+    grep -qsx "$PROFILE" .env || add "$PROFILE"
   elif [ "$result" -eq 3 ] && grep -qsx "$PROFILE" .env; then
     compose rm --stop --force tunnel
-    others=$(grep -vx "$PROFILE" .env || true)
-    printf '%s' "${others:+$others
-}" >.env
+    drop "$PROFILE"
   elif [ "$result" -ne 3 ]; then
     say "$said"
     say "Dobby doesn't say whether it has a tunnel, so nothing about that was changed."
   fi
+}
+
+# The same for a speech model, without which Dobby gets no more of the machine than it needs.
+use_speech() {
+  result=0
+  said=$(compose run --rm -T dobby has-speech </dev/null 2>&1) || result=$?
+  if [ "$result" -ne 0 ] && [ "$result" -ne 3 ]; then
+    say "$said"
+    say "Dobby doesn't say whether it has a speech model, so nothing about that was changed."
+    return
+  fi
+  for line in $RECORDING; do
+    if [ "$result" -eq 0 ]; then
+      grep -qs "^${line%%=*}=" .env || add "$line"
+    elif grep -qsxF -- "$line" .env; then
+      drop "$line"
+    fi
+  done
 }
 
 setup() {
@@ -77,6 +103,7 @@ setup() {
   program setup "$@" || ended=$?
   # Also when it stopped in the middle: what worked is saved.
   use_tunnel
+  use_speech
   return "$ended"
 }
 
@@ -133,6 +160,7 @@ start() {
   ready
   # Also here: a setup that lost its terminal saved the token, and nothing more.
   use_tunnel
+  use_speech
   compose up -d "$@"
 }
 

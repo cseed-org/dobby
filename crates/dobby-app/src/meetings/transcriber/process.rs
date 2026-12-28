@@ -219,11 +219,13 @@ async fn write_some(input: &mut ChildStdin, writing: &mut Option<(Audio, usize)>
 fn refusal(reason: FailureReason) -> Error {
     match reason {
         FailureReason::NotBuilt => Error::not_built(CONTEXT),
-        FailureReason::ModelMissing => Error::new(ErrorKind::NotConfigured, CONTEXT)
-            .told("Dobby can't record yet: its speech model isn't installed. Ask an admin."),
+        FailureReason::ModelMissing => Error::new(ErrorKind::NotConfigured, CONTEXT).told(
+            "Dobby can't record yet: its speech model isn't installed. Whoever looks after Dobby's \
+             computer can add it: ./dobby setup speech, then ./dobby restart.",
+        ),
         FailureReason::MemoryNotLocked => Error::new(ErrorKind::NotConfigured, CONTEXT).told(
-            "Dobby can't record here: this computer doesn't let it keep the audio off the disk. Ask an \
-             admin.",
+            "Dobby can't record yet: this computer doesn't let it keep the audio off the disk. Whoever \
+             looks after Dobby's computer can try ./dobby restart.",
         ),
         FailureReason::MemoryFull => Error::new(ErrorKind::Unavailable, CONTEXT)
             .told("Dobby can't record now: this computer is short of memory. Try again later."),

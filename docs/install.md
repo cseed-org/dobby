@@ -117,7 +117,7 @@ If Dobby was already running before `setup`, the last command changes nothing: r
 
 ## What setup asks
 
-`setup` goes through seven parts, tries each value for real and saves it as soon as it works:
+`setup` goes through eight parts, tries each value for real and saves it as soon as it works:
 
 | Part | It asks for |
 | --- | --- |
@@ -127,11 +127,12 @@ If Dobby was already running before `setup`, the last command changes nothing: r
 | Officer dashboard | Its address and Dobby's token, and the service token if it is behind Cloudflare Access |
 | Dobby's page | Its HTTPS address, or `tunnel` to [run a Cloudflare Tunnel beside Dobby](#give-dobbys-page-an-address). Press Enter to do this later |
 | Composio, Luma | Their keys. Press Enter if you don't use them. Later, `setup composio` or `setup luma` can change or remove one |
+| Recording meetings | Whether officers want to [record meetings in person](#record-meetings-in-person). If you press Enter, nothing is downloaded |
 
 What you paste as a key or token stays hidden. `setup` writes them to files that only Dobby can read; [Configuration](configuration.md)
 lists the files. If you stop halfway, run it again: it continues where you were, and names what is still missing in Discord.
 
-To change one value later, name its part (`discord`, `server`, `model`, `dashboard`, `page`, `composio` or `luma`), then restart Dobby:
+To change one value later, name its part (`discord`, `server`, `model`, `dashboard`, `page`, `composio`, `luma` or `speech`), then restart Dobby:
 
 ```sh
 ./dobby setup model
@@ -246,6 +247,37 @@ Send the address to `http://localhost:8080` on Dobby's machine. If the file `.en
 use the number there instead of 8080. A tunnel or proxy that runs in a container can't reach `localhost`: put it on Dobby's
 Docker network and use `http://dobby:8080`. Then run `./dobby setup page`, enter the address, and run
 `./dobby restart`.
+
+## Record meetings in person
+
+Officers can record a meeting on Dobby's page, and this machine turns the speech into text. That needs a speech model, which
+isn't part of Dobby. `setup` asks for it, and you can add it at any time:
+
+```sh
+./dobby setup speech
+./dobby restart
+```
+
+- **Needs:** a download of 480 MB, which then takes 660 MB of disk, and 1.2 GB while it installs. `setup` looks first whether
+  there is enough space. While someone records, Dobby uses about 1.3 GB of memory and up to two processor cores, and lets other
+  programs go first. It understands English.
+- **If it breaks off,** run the first command again: it goes on where it stopped. Each file's checksum is checked, and Dobby uses
+  the model only when all of it is there and right.
+- **Remove it:** run the same two commands, and say yes when `setup` asks whether to remove it. Finished notes stay.
+  [Uninstalling](#uninstall) Dobby deletes it too.
+
+Without the model everything else works, and the recorder says what is missing. An update of Dobby never downloads a model. If a
+new version comes with a better one, the old one works on until you run `./dobby setup speech`.
+
+`./dobby` writes what a recording needs of the machine to the file `.env` in Dobby's folder, and takes it out again with the
+model: `DOBBY_MEMORY`, `DOBBY_CPUS`, `DOBBY_CPU_SHARES` and `DOBBY_MEMLOCK`. A number that you choose there yourself stays.
+Raspberry Pi OS ignores a container's memory limit. There, the speech program watches its own memory: above 2 GB, or when the
+machine runs short, it ends, and the notes have a gap at that place.
+
+The model is [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project
+converted it to a smaller form, and Dobby downloads it from that project's releases on GitHub. With it comes
+[Silero VAD](https://github.com/snakers4/silero-vad), under the MIT license, which tells speech from silence.
 
 ## Check it
 

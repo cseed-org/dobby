@@ -80,7 +80,8 @@ A new table also goes into a list in `backup.rs`: copied, or left out because it
 - **Approvals**: a card shows what will happen with `Message::exact`, never shortened and in messages of its own. Everything a write needs is in its
   parameters, also the channel. Give `ApprovedCall::key` to services that ignore a repeat.
 - **HTTP** goes through `dobby_app::http`, which maps failures to an `ErrorKind` and never repeats a write. `Http::new`
-  follows no redirect; `Http::following_results` is for the model only.
+  follows no redirect; `Http::following_results` is for the model only,
+  and `Downloads` for public files with a checksum.
 - **What the model gets** is `RedactedText`, from an `agent::redaction_scope()` made for that one request. What it returns
   is untrusted: check it, and restore placeholders only for the audience that will see them. Only `agent` asks the model
   (tested): turn text into fields with `agent::extract`, and offer actions as tools. A tool that reads answers in a DM,
