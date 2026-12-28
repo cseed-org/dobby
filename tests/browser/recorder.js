@@ -1,22 +1,19 @@
-// The recorder's page in a real browser, without Dobby: its answers, its time and its microphone are made up.
-// So half an hour without a connection takes seconds.
+// The recorder's page without Dobby: its answers, its time and its microphone are made up. So half an hour without a
+// connection takes seconds.
+import { test as base, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { chromium } from "playwright-core";
+import { join } from "node:path";
+import { DOBBY } from "./club.js";
 
-const ORIGIN = "https://dobby.example.org";
-const HOUR = 3_600_000;
-const file = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const START = Date.parse("2026-12-26T12:00:00Z");
+export const THREE_HOURS = 3 * 3_600_000;
+const web = (name) => readFileSync(join(import.meta.dirname, "../../crates/dobby/src/web", name), "utf8");
 const FILES = {
-  // `the_browser_tests_have_the_page_as_it_is` in dobby/src/web/tests/recorder.rs keeps it up to date.
-  "/recorder": ["text/html; charset=utf-8", file("recorder.html")],
-  "/recorder.js": ["text/javascript", file("../../crates/dobby/src/web/recorder.js")],
-  "/recorder-microphone.js": ["text/javascript", file("../../crates/dobby/src/web/recorder-microphone.js")],
-  "/style.css": ["text/css", file("../../crates/dobby/src/web/style.css")],
+  "/recorder": ["text/html; charset=utf-8", readFileSync(join(import.meta.dirname, "recorder.html"), "utf8")],
+  "/recorder.js": ["text/javascript", web("recorder.js")],
+  "/recorder-microphone.js": ["text/javascript", web("recorder-microphone.js")],
+  "/style.css": ["text/css", web("style.css")],
 };
-
-export function launch(...args) {
-  return chromium.launch({ channel: "chrome", args });
-}
 
 /** Runs in the page: a microphone that gives a batch every tenth of a second, while `microphone.isOn`. */
 function madeUpMicrophone() {
@@ -27,8 +24,13 @@ function madeUpMicrophone() {
     getSettings: () => ({ deviceId: "one" }),
     stop() {},
   });
-  navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [track], getAudioTracks: () => [track] });
-  navigator.mediaDevices.enumerateDevices = async () => [{ kind: "audioinput", label: "One", deviceId: "one" }];
+  // WebKit on Linux has none.
+  Object.defineProperty(navigator, "mediaDevices", {
+    value: {
+      getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }),
+      enumerateDevices: async () => [{ kind: "audioinput", label: "One", deviceId: "one" }],
+    },
+  });
   let node;
   window.AudioContext = class extends EventTarget {
     state = "running";
@@ -49,15 +51,15 @@ function madeUpMicrophone() {
     port = {};
     constructor() {
       node = this;
+      setInterval(() => {
+        const { isOn, level } = window.microphone;
+        if (!isOn || node !== this) return;
+        const samples = new Int16Array(1600).fill(level * 32767);
+        this.port.onmessage?.({ data: { samples, level, peak: level, until: performance.now() / 1000 } });
+      }, 100);
     }
     connect() {}
   };
-  setInterval(() => {
-    const { isOn, level } = window.microphone;
-    if (!isOn) return;
-    const samples = new Int16Array(1600).fill(level * 32767);
-    node?.port.onmessage?.({ data: { samples, level, peak: level, until: performance.now() / 1000 } });
-  }, 100);
   // By the made-up time as well.
   AbortSignal.timeout = (ms) => {
     const control = new AbortController();
@@ -66,39 +68,44 @@ function madeUpMicrophone() {
   };
 }
 
-export class Recorder {
+class Recorder {
   /** Pieces that Dobby took: `{ at, gap, ms }`, in milliseconds. */
   pieces = [];
   /** What the page said at the end. */
   stops = [];
+  /** Mistakes in the scripts. */
+  errors = [];
   isOffline = false;
-  /** The answer to every request about the recording, if not the usual one. */
+  /** The answer to every request about the recording, if not the usual one: status and content. */
   answer = null;
+  /** In milliseconds. */
   startTakes = 0;
   /** How much of the recording was over when the page began, for one that goes on. */
   before = 0;
-  #time = 0;
+  #madeUp = 0;
   #began = 0;
 
-  static async open(browser, { hasMadeUpTime = true } = {}) {
-    const recorder = new Recorder();
-    const context = await browser.newContext({ viewport: { width: 360, height: 760 } });
-    const page = await context.newPage();
-    recorder.page = page;
-    page.setDefaultTimeout(10_000);
-    page.on("pageerror", (error) => recorder.errors.push(error.message));
-    page.on("dialog", (dialog) => dialog.accept());
-    if (hasMadeUpTime) {
-      await page.clock.install({ time: new Date("2026-12-26T12:00:00Z") });
-      await page.addInitScript(madeUpMicrophone);
-    }
-    await page.route("**/*", (route) => recorder.#handle(route));
-    await page.goto(`${ORIGIN}/recorder?meeting=m1`);
-    if (hasMadeUpTime) await page.clock.pauseAt(new Date("2026-12-26T12:01:00Z"));
-    return recorder;
+  constructor(page, { time, microphone }) {
+    this.page = page;
+    this.hasMadeUp = { time: time === "made up", microphone: microphone === "made up" };
   }
-  errors = [];
 
+  async open() {
+    const { page } = this;
+    page.on("pageerror", (error) => this.errors.push(error.message));
+    if (this.hasMadeUp.time) await page.clock.install({ time: START });
+    if (this.hasMadeUp.microphone) await page.context().addInitScript(madeUpMicrophone);
+    await page.route("**/*", (route) => this.#handle(route));
+    await page.goto(`${DOBBY}/recorder?meeting=m1`);
+    if (this.hasMadeUp.time) await page.clock.pauseAt(START + 60_000);
+  }
+
+  /** Dobby's time. The page's is never ahead of it. */
+  get #time() {
+    return this.hasMadeUp.time ? this.#madeUp : Date.now();
+  }
+
+  /** How long Dobby records, in milliseconds. */
   get elapsed() {
     return this.before + this.#time - this.#began;
   }
@@ -114,7 +121,7 @@ export class Recorder {
       while (this.#time < ready) await new Promise((done) => setTimeout(done, 5));
       this.#began = this.#time;
       const elapsedMs = this.elapsed;
-      return says(200, { isNew: true, key: "key", next: 0, elapsedMs, longestMs: 3 * HOUR }).catch(() => {});
+      return says(200, { isNew: true, key: "key", next: 0, elapsedMs, longestMs: THREE_HOURS }).catch(() => {});
     }
     if (this.answer) return says(...this.answer);
     const query = Object.fromEntries(url.searchParams);
@@ -123,7 +130,7 @@ export class Recorder {
       const at = Number(query.at);
       if (at > this.elapsed + 30_000) return says(400, { says: "no", elapsedMs: this.elapsed });
       if (number === this.pieces.length) {
-        this.pieces.push({ at, gap: query.gap, ms: route.request().postDataBuffer().length / 32 });
+        this.pieces.push({ at, gap: query.gap, ms: (route.request().postDataBuffer()?.length ?? 0) / 32 });
       }
     }
     if (url.pathname === "/recorder/stop") this.stops.push(query);
@@ -131,17 +138,18 @@ export class Recorder {
     return says(200, { next: this.pieces.length, elapsedMs: this.elapsed });
   }
 
-  /** Lets this much time pass in the page and for Dobby, a second at a time. */
-  async pass(seconds) {
-    for (let second = 0; second < seconds; second++) {
-      this.#time += 1000;
-      await this.page.clock.runFor(1000);
+  /** Lets this much time pass in the page and for Dobby. Long steps are only for a page without a connection: with one,
+   * the two clocks would differ by a step. */
+  async pass(seconds, step = 1) {
+    for (let passed = 0; passed < seconds; passed += step) {
+      this.#madeUp += step * 1000;
+      await this.page.clock.runFor(step * 1000);
     }
   }
 
   /** Only Dobby notices: the computer slept, and the page's clock stood still. */
   sleep(seconds) {
-    this.#time += seconds * 1000;
+    this.#madeUp += seconds * 1000;
   }
 
   async press(id) {
@@ -161,7 +169,8 @@ export class Recorder {
     await this.page.check("#agreed");
     await this.press("test");
     await this.page.locator("#level-test").waitFor();
-    await this.pass(9);
+    // Three seconds of the room, and five of a sentence.
+    await this.until(() => this.page.isEnabled("#start"), "the microphone is tested");
     await this.press("start");
     if ((await this.says("start")) === "Start anyway") await this.press("start");
   }
@@ -171,13 +180,14 @@ export class Recorder {
     await this.page.locator("#during").waitFor();
   }
 
-  /** Waits in real time, while the made-up time goes on, until this is so. */
+  /** Lets time pass until this is so. The answers take real time. */
   async until(isSo, what) {
-    for (let tries = 0; tries < 200; tries++) {
-      if (await isSo()) return;
-      await this.pass(1);
+    const started = Date.now();
+    while (!(await isSo())) {
+      if (Date.now() - started > 40_000) throw new Error(`it never happened: ${what}`);
+      if (this.hasMadeUp.time) await this.pass(1);
+      await new Promise((done) => setTimeout(done, 20));
     }
-    throw new Error(`it never happened: ${what}`);
   }
 
   /** The gaps between the pieces, longer than what the browser rounds. */
@@ -196,3 +206,17 @@ export class Recorder {
     return last ? last.at + last.ms : 0;
   }
 }
+
+export const test = base.extend({
+  /** `made up` or `real`. */
+  time: ["made up", { option: true }],
+  microphone: ["made up", { option: true }],
+  recorder: async ({ page, time, microphone }, use) => {
+    const recorder = new Recorder(page, { time, microphone });
+    await recorder.open();
+    await use(recorder);
+    expect(recorder.errors, "mistakes in the scripts").toEqual([]);
+  },
+});
+
+export { expect };

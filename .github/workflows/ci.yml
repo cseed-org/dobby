@@ -124,19 +124,6 @@ jobs:
       - uses: ./.github/actions/nextest
       - run: cargo nextest run --locked --profile ci -p dobby --test privacy
 
-  browser:
-    # The recorder's scripts, in the runner's own Chrome.
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: tests/browser
-      - run: npm test
-        working-directory: tests/browser
-
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 20

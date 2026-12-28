@@ -34,6 +34,9 @@ clap = { version = "4.6.10", default-features = false, features = ["derive", "he
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
 http-body = "1.0.1"
+# The ones that axum uses already.
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["service", "tokio"] }
 # The container has no time zone files, so the database is compiled in.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
 # 0.28 rewrote its API days ago.

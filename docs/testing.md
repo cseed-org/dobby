@@ -57,6 +57,34 @@ For other settings or services, start `DobbyProcess` yourself with their `settin
 The simulated Discord follows Discord's documentation and twilight's types. It leaves out sharding, voice, compression, and
 rate limits that no test asked for.
 
+## Dobby's page in browsers
+
+`tests/browser` runs the real program with a made-up club, and looks at its page in Chromium, Firefox and WebKit: every page
+and form, what people see when something is wrong, light and dark, a phone's width and a desktop's, alone and in the
+dashboard's frame, by keyboard, and with the accessibility rules of [axe](https://github.com/dequelabs/axe-core). It has its
+own workflow, `browser.yml`, which runs when the page or these tests change. On Linux, with Rust and Node.js 24:
+
+```sh
+cd tests/browser
+npm ci --ignore-scripts
+npx playwright install --with-deps
+npx playwright test                  # or, for example, look.spec.js --project webkit
+```
+
+`club.js` is what a test gets: `open(page, "/settings", { framed: true })` signs in and opens a page, `expectGoodPage(page)`
+checks accessibility and that nothing sticks out at the side, `club.visitor` says who is signed in to the dashboard,
+`club.setTime` moves Dobby's clock, and `club.discordGoes()` makes Discord unreachable. A test fails when the browser
+complains in its console, or when a page asks for an address other than Dobby's and the dashboard's.
+**The recorder** can't record there yet: the program has no speech to text. So `recorder.spec.js` runs its real scripts on a copy
+of its page, `recorder.html`, with made-up time, sound and answers of Dobby. That way, half an hour without a connection takes
+seconds. A test of `crates/dobby/src/web/tests/recorder.rs` fails when the copy is old, and says how to write it again.
+`recorder-microphone.spec.js` uses Chromium's own made-up microphone.
+**For a new page,** add it to `PAGES` in `look.spec.js`, and write a `.spec.js` for what people do on it.
+
+WebKit is Safari's engine, but not Safari: menus, the keyboard on the screen, zooming into fields and the microphone can differ
+on a Mac or an iPhone. A person has to look there. CI runs WebKit on a Mac. On Linux, Playwright's WebKit sends no cookies in a
+frame, so those tests are skipped there.
+
 ## Privacy promises
 
 One test for each promise in [Privacy](privacy.md). They are in `tests/privacy` unless the table says otherwise. When you add
@@ -160,6 +188,7 @@ A person checks these, because no simulation can. Use a private Discord server a
 - [ ] The commands appear in Discord, and one answers in a channel and in a DM.
 - [ ] A person without a role can't see an answer that was private to someone else.
 - [ ] Delete a message that Dobby remembered, then ask about it.
+- [ ] On an iPhone and in Safari on a Mac, open Dobby's page alone and in the dashboard. Change a setting, also after 11 minutes.
 - [ ] Unplug the network for ten minutes, post, edit and delete, and plug it in again.
 - [ ] A post for approval by two officers, with the second on a phone.
 - [ ] A recording from a phone, from the consent question to the notes.
