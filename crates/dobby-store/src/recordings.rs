@@ -111,10 +111,12 @@ pub struct RecordingGap {
     pub why: GapReason,
 }
 
-/// Where a recording ended, and why there is no sound between the last piece and there.
+/// When a recording ended, and why there is no sound between the last piece and `at_ms`.
 #[derive(Clone, Copy, Debug)]
 pub struct RecordingEnd {
-    /// In milliseconds from the start.
+    /// The day in which its text may wait for the notes counts from here.
+    pub ended_at: Timestamp,
+    /// Up to where sound is missing, in milliseconds from the start.
     pub at_ms: u64,
     pub why: GapReason,
 }
@@ -246,7 +248,7 @@ impl Recordings<'_> {
                 let ended = db.execute(
                     "UPDATE recordings SET state = 'writing', ended_at = ?2
                      WHERE id = ?1 AND state = 'recording'",
-                    params![id.get(), to_ms(now)],
+                    params![id.get(), to_ms(end.ended_at)],
                 )?;
                 if ended > 0 {
                     let ended = get(db, id.get())?;

@@ -5,10 +5,8 @@
 //! - Pieces count once and in order. The browser keeps each one until Dobby has confirmed it.
 //! - The club has one recording at a time: a small computer can't turn two into text.
 
-use super::{
-    filing::{self, FileNotes},
-    work::say_state,
-};
+pub use super::filing::FileNotes;
+use super::{filing, work::say_state};
 use crate::{
     App, Feature,
     jobs::{JobHandler, JobSpec, Runner, When},
@@ -343,7 +341,8 @@ impl App {
         }
         let latest = elapsed_ms(&recording, self.now()) + CLOCKS_APART_MS;
         let why = if stop.pieces.is_some() { stop.why } else { GapReason::Lost };
-        let end = RecordingEnd { at_ms: stop.at_ms.min(latest).min(LONGEST_MS), why };
+        let at_ms = stop.at_ms.min(latest).min(LONGEST_MS);
+        let end = RecordingEnd { ended_at: self.now(), at_ms, why };
         self.end_recording(recording.id, Some(recording.officer), end).await?;
         Ok(Answer::Ended)
     }
@@ -381,10 +380,13 @@ impl App {
         })
     }
 
-    /// Nobody said where it ended, so everything after the last piece is missing.
+    /// Nobody said where it ended, so it ended when the browser was last there, however late Dobby notices. The
+    /// meeting may have gone on, so everything after the last piece is missing.
     async fn end_by_itself(&self, recording: &Recording) -> Result<()> {
+        let ended_at = recording.seen_at.min(recording.started_at + LONGEST);
         let at_ms = elapsed_ms(recording, self.now()).min(LONGEST_MS);
-        self.end_recording(recording.id, None, RecordingEnd { at_ms, why: GapReason::Away }).await
+        let end = RecordingEnd { ended_at, at_ms, why: GapReason::Away };
+        self.end_recording(recording.id, None, end).await
     }
 
     /// Asks the dashboard, at most once a minute. Only a clear no ends a recording: a meeting must not be
@@ -701,27 +703,31 @@ impl Feature for Recordings {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let every = |minutes| When::Every(Schedule::Minutes { minutes });
-        let tidy = JobSpec {
-            name: "recordings_tidy",
-            when: every(5),
-            missed: MissedRun::RunOnce,
-            max_attempts: 3,
-            runner: Runner::Everyday,
-            handler: Box::new(Tidy),
-        };
-        let filer = FileNotes::default();
-        let file = |name, when| JobSpec {
-            name,
-            when,
-            missed: MissedRun::RunOnce,
-            // What failed is tried again by the next run.
-            max_attempts: 1,
-            runner: Runner::Model,
-            handler: Box::new(filer.clone()),
-        };
-        vec![tidy, file(filing::JOB, When::OnDemand), file(filing::HOURLY, every(60))]
+        jobs(&FileNotes::default())
     }
+}
+
+/// The jobs of [`Recordings`], with what makes the notes.
+pub fn jobs(filer: &FileNotes) -> Vec<JobSpec> {
+    let every = |minutes| When::Every(Schedule::Minutes { minutes });
+    let tidy = JobSpec {
+        name: "recordings_tidy",
+        when: every(5),
+        missed: MissedRun::RunOnce,
+        max_attempts: 3,
+        runner: Runner::Everyday,
+        handler: Box::new(Tidy),
+    };
+    let file = |name, when| JobSpec {
+        name,
+        when,
+        missed: MissedRun::RunOnce,
+        // What failed is tried again by the next run.
+        max_attempts: 1,
+        runner: Runner::Model,
+        handler: Box::new(filer.clone()),
+    };
+    vec![tidy, file(filing::JOB, When::OnDemand), file(filing::HOURLY, every(60))]
 }
 
 struct Tidy;

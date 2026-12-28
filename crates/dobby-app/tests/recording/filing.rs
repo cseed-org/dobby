@@ -222,6 +222,71 @@ async fn after_a_day_it_gives_up_and_says_so_once() {
 }
 
 #[tokio::test]
+async fn after_giving_up_nothing_that_was_said_is_in_memory_either() {
+    let world = World::heard().await;
+    world.model_answers();
+    world.test.dashboard.edit(|state| state.lose_next_answer = true);
+    world.file().await;
+    world.away(Some(ErrorKind::Unavailable));
+    world.later(23 * 60).await;
+    assert!(world.notes.holds_text().await, "they still wait");
+    world.later(60).await;
+    assert_eq!(world.state().await, Some(RecordingState::GivenUp));
+    assert!(!world.notes.holds_text().await, "although the dashboard is still away");
+    assert!(world.text().await.is_empty() && world.unsent().await.is_none());
+    let dms = world.dms();
+    assert!(matches!(&dms[..], [_, last] if last.contains("couldn't make the notes")), "{dms:?}");
+}
+
+/// Only its answer got lost, and nobody could ask it again within the day.
+#[tokio::test]
+async fn an_officer_whose_draft_has_its_notes_hears_so_also_after_a_day() {
+    let world = World::heard().await;
+    world.model_answers();
+    world.test.dashboard.edit(|state| state.lose_next_answer = true);
+    world.file().await;
+    world.later(24 * 60).await;
+    assert_eq!(world.state().await, Some(RecordingState::GivenUp));
+    let dms = world.dms();
+    assert!(matches!(&dms[..], [_, last] if last.contains("Your draft is ready")), "{dms:?}");
+}
+
+/// Its tab was closed, or Dobby was off: the meeting ended when the page was last there.
+#[tokio::test]
+async fn a_recording_that_ends_by_itself_ended_when_its_page_was_last_there() {
+    for away_minutes in [36, 23 * 60] {
+        let mut world = World::recording().await;
+        world.finished(said(1_000, 2_000, SAID));
+        world.hear(0, 0).await.unwrap();
+        let last_there = world.app.now();
+        world.run_jobs().await;
+        world.restart();
+        world.pass(away_minutes * 60);
+        world.run_jobs().await;
+        assert_eq!(world.state().await, Some(RecordingState::Heard));
+        world.model_answers();
+        world.file().await;
+        let result = world.test.dashboard.edit(|state| note(state).result.clone()).unwrap();
+        assert_eq!(result.ends_at, Some(last_there), "{away_minutes}");
+        let is_silence = |gap: &String| gap.starts_with("The recorder heard nothing from");
+        assert!(result.gaps.iter().any(is_silence), "{:?}", result.gaps);
+    }
+
+    // The day of its text counts from there too.
+    let world = World::recording().await;
+    world.finished(said(1_000, 2_000, SAID));
+    world.hear(0, 0).await.unwrap();
+    world.run_jobs().await;
+    world.away(Some(ErrorKind::Unavailable));
+    world.later(23 * 60).await;
+    assert_eq!(world.state().await, Some(RecordingState::Heard));
+    assert_eq!(world.text().await.len(), 1);
+    world.later(60).await;
+    assert_eq!(world.state().await, Some(RecordingState::GivenUp));
+    assert!(world.text().await.is_empty());
+}
+
+#[tokio::test]
 async fn an_answer_that_can_not_be_used_three_times_is_the_end() {
     let world = World::heard().await;
     for _ in 0..3 {

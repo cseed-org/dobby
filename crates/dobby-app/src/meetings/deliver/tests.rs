@@ -62,6 +62,33 @@ fn an_item_fits_the_contract() {
 }
 
 #[test]
+fn lost_sound_is_named_whatever_else_is_missing() {
+    let at = |minute: i64| Timestamp::UNIX_EPOCH + SignedDuration::from_mins(minute);
+    let clock = |at: Timestamp| at.strftime("%H:%M").to_string();
+    let gap = |from, minutes, why| Gap { from: at(from), until: Some(at(from + minutes)), why };
+    // The later, the longer, and lost sound at the very end.
+    let mut gaps: Vec<_> = (1..=24).map(|n| gap(n * 30, n, Missing::Paused)).collect();
+    gaps.push(gap(780, 1, Missing::Lost));
+    let named = name_gaps(&gaps, clock);
+    assert_eq!(named.len(), 18);
+    assert_eq!(named[0], "Sound was lost from 13:00 to 13:01, so words can be missing.");
+    assert_eq!(named[1], "The recording was paused from 04:30 to 04:39.", "the 9th");
+    assert_eq!(named[16], "The recording was paused from 12:00 to 12:24.");
+    assert_eq!(named[17], "And 8 more, shorter ones.");
+
+    // As many as fit are all named.
+    let named = name_gaps(&gaps[7..], clock);
+    assert_eq!(named.len(), 18);
+    assert!(named[0].starts_with("Sound was lost") && named[17].contains("12:00"), "{named:?}");
+    assert!(name_gaps(&[], clock).is_empty());
+
+    // Lost sound that has no line of its own is not kept quiet.
+    let gaps: Vec<_> = (1..=25).map(|n| gap(n * 30, n, Missing::Lost)).collect();
+    let named = name_gaps(&gaps, clock);
+    assert_eq!(named[17], "And 8 more. In 8 of them, sound was lost too.");
+}
+
+#[test]
 fn keys_are_never_the_same() {
     assert_ne!(key().unwrap(), key().unwrap());
 }

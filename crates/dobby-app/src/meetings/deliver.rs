@@ -16,12 +16,14 @@ use dobby_core::{
     },
 };
 use dobby_store::meetings::UnsentNotes;
-use jiff::Timestamp;
-use std::{collections::VecDeque, mem, ops::Range};
+use jiff::{SignedDuration, Timestamp};
+use std::{cmp::Reverse, collections::VecDeque, mem, ops::Range};
 use tokio::time::Instant;
 
 /// How often in a row they begin anew because what was said changed, before that waits for an hour.
 const MAX_CHANGES: u32 = 3;
+/// So many can be missing in a recording. The other two lines are for what was left out or not proven.
+const MOST_GAPS: usize = MeetingResult::MAX_GAPS - 2;
 
 /// Where the text of a meeting comes from. It is read again right before the notes are sent, because what
 /// was changed or deleted meanwhile must not be in them.
@@ -85,6 +87,11 @@ impl Progress {
     /// The notes are finished and kept, so only sending them is left.
     pub const fn is_written(&self) -> bool {
         self.is_written
+    }
+
+    /// Whether anything that was said is in it.
+    pub(super) fn holds_text(&self) -> bool {
+        !self.transcript.pieces.is_empty() || !self.read.is_empty() || self.sections.is_some()
     }
 
     /// Goes on with what is there now. The first parts in which nobody changed anything aren't read again.
@@ -274,9 +281,43 @@ async fn result(
 ) -> Result<MeetingResult> {
     let zone = app.time_zone().await?;
     let clock = |at: Timestamp| at.to_zoned_datetime(zone.clone()).strftime("%H:%M").to_string();
-    let too_long = gaps.iter().map(|gap| {
+    let left_out: usize = notes.sections.iter().map(|section| section.left_out).sum();
+    let items: Vec<NoteItem> =
+        notes.sections.iter().flat_map(|section| &section.items).filter_map(note_item).collect();
+    let left_out = left_out + items.len().saturating_sub(MeetingResult::MAX_ITEMS);
+    let left_out = (left_out > 0)
+        .then(|| format!("Left out to keep the notes short, the least certain first: {left_out}."));
+    let more = if items.is_empty() { "" } else { " more" };
+    let unproven =
+        (unproven > 0).then(|| format!("{unproven}{more} could not be proven with what was said."));
+    let gaps = name_gaps(gaps, clock).into_iter().chain(left_out).chain(unproven);
+    Ok(MeetingResult {
+        starts_at: draft.starts_at,
+        ends_at: draft.ends_at,
+        attendee_ids: attendees(app, transcript).await,
+        // The one field that is Markdown.
+        summary: notes.summary.map(|text| plain(&bare(&text))).unwrap_or_default(),
+        gaps: gaps.map(|gap| cut(&gap, MeetingResult::MAX_GAP)).collect(),
+        items: items.into_iter().take(MeetingResult::MAX_ITEMS).collect(),
+    })
+}
+
+/// Lost sound first, because nobody at the meeting chose that. If there are too many, the longest ones are named and
+/// the others counted.
+fn name_gaps(gaps: &[Gap], clock: impl Fn(Timestamp) -> String) -> Vec<String> {
+    let is_lost = |gap: &Gap| gap.why == Missing::Lost;
+    let length =
+        |gap: &Gap| gap.until.map_or(SignedDuration::MAX, |until| until.duration_since(gap.from));
+    let mut named = gaps.to_vec();
+    let mut others = Vec::new();
+    if named.len() > MOST_GAPS {
+        named.sort_by_key(|gap| (!is_lost(gap), Reverse(length(gap))));
+        others = named.split_off(MOST_GAPS - 1);
+    }
+    named.sort_by_key(|gap| (!is_lost(gap), gap.from));
+    let lines = named.iter().map(|gap| {
         let from = clock(gap.from);
-        let until = gap.until.map(clock);
+        let until = gap.until.map(&clock);
         let when = match &until {
             Some(until) if *until != from => format!("from {from} to {until}"),
             _ => format!("at about {from}"),
@@ -293,25 +334,13 @@ async fn result(
             ),
         }
     });
-    let left_out: usize = notes.sections.iter().map(|section| section.left_out).sum();
-    let items: Vec<NoteItem> =
-        notes.sections.iter().flat_map(|section| &section.items).filter_map(note_item).collect();
-    let left_out = left_out + items.len().saturating_sub(MeetingResult::MAX_ITEMS);
-    let left_out = (left_out > 0)
-        .then(|| format!("Left out to keep the notes short, the least certain first: {left_out}."));
-    let more = if items.is_empty() { "" } else { " more" };
-    let unproven =
-        (unproven > 0).then(|| format!("{unproven}{more} could not be proven with what was said."));
-    let gaps = too_long.take(MeetingResult::MAX_GAPS - 2).chain(left_out).chain(unproven);
-    Ok(MeetingResult {
-        starts_at: draft.starts_at,
-        ends_at: draft.ends_at,
-        attendee_ids: attendees(app, transcript).await,
-        // The one field that is Markdown.
-        summary: notes.summary.map(|text| plain(&bare(&text))).unwrap_or_default(),
-        gaps: gaps.map(|gap| cut(&gap, MeetingResult::MAX_GAP)).collect(),
-        items: items.into_iter().take(MeetingResult::MAX_ITEMS).collect(),
-    })
+    let lost = others.iter().filter(|gap| is_lost(gap)).count();
+    let rest = match (others.len(), lost) {
+        (0, _) => None,
+        (count, 0) => Some(format!("And {count} more, shorter ones.")),
+        (count, lost) => Some(format!("And {count} more. In {lost} of them, sound was lost too.")),
+    };
+    lines.chain(rest).collect()
 }
 
 /// The officers who said something, as far as anyone can tell. Without them, the notes are still good.

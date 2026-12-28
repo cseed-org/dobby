@@ -4,9 +4,9 @@
 mod filing;
 
 use dobby_app::{
-    App,
-    jobs::{JobRunner, Runner},
-    meetings::recording::{Answer, LONGEST_AWAY, LONGEST_PIECE, Piece, Recordings, Stop},
+    App, Feature,
+    jobs::{JobRunner, JobSpec, Runner},
+    meetings::recording::{self, Answer, FileNotes, LONGEST_AWAY, LONGEST_PIECE, Piece, Stop},
 };
 use dobby_core::{
     ErrorKind, Result, Sensitive,
@@ -36,6 +36,21 @@ struct World {
     test: TestApp,
     /// As after a restart, when it is another one than the test's.
     app: Arc<App>,
+    /// What makes its notes.
+    notes: FileNotes,
+}
+
+/// The same as `Recordings`, but the test can look at what is in memory.
+struct Watched(FileNotes);
+
+impl Feature for Watched {
+    fn name(&self) -> &'static str {
+        "recordings"
+    }
+
+    fn jobs(&self) -> Vec<JobSpec> {
+        recording::jobs(&self.0)
+    }
 }
 
 /// Kim's meeting, or Sam's.
@@ -63,7 +78,8 @@ fn note(state: &mut DashboardState) -> &mut NoteHere {
 
 impl World {
     async fn new() -> Self {
-        let test = TestApp::new(&[Box::new(Recordings)]).await;
+        let notes = FileNotes::default();
+        let test = TestApp::new(&[Box::new(Watched(notes.clone()))]).await;
         let kim =
             Member { user: KIM, display_name: "Kim".into(), roles: [TestApp::OFFICER_ROLE].into() };
         test.discord.edit(|state| state.members.insert(KIM, kim));
@@ -74,7 +90,7 @@ impl World {
                 .into();
         });
         let app = Arc::clone(&test.app);
-        Self { test, app }
+        Self { test, app, notes }
     }
 
     async fn recording() -> Self {
@@ -100,7 +116,9 @@ impl World {
 
     /// Dobby stops and is started again.
     fn restart(&mut self) {
-        let registry = dobby_app::Registry::new(&[Box::new(Recordings)]).unwrap();
+        self.notes = FileNotes::default();
+        let watched = Watched(self.notes.clone());
+        let registry = dobby_app::Registry::new(&[Box::new(watched)]).unwrap();
         self.app = Arc::new(App::new(self.app.services.clone(), registry));
     }
 
@@ -314,7 +332,7 @@ async fn a_restart_of_dobby_costs_only_unfinished_words() {
 
     // It stops again right after the end: the job finishes what is there.
     let id = world.app.recording_of(TOKEN).await.unwrap().unwrap().id;
-    let end = RecordingEnd { at_ms: 0, why: GapReason::Away };
+    let end = RecordingEnd { ended_at: world.app.now(), at_ms: 0, why: GapReason::Away };
     world.app.services.store.recordings().stop(id, None, end, world.app.now()).await.unwrap();
     world.restart();
     // A schedule counts from the first look at it.

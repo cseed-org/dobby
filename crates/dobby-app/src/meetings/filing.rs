@@ -48,6 +48,8 @@ struct Work {
     failures: u32,
     /// When the dashboard last heard that Dobby is at it.
     said_at: Option<Timestamp>,
+    /// Since when Dobby is at it. A recording that ended by itself can have ended long before.
+    since: Option<Timestamp>,
 }
 
 /// What comes next for a recording that isn't done.
@@ -60,6 +62,13 @@ enum Next {
 /// Handles [`JOB`] and [`HOURLY`]; a clone shares what it knows.
 #[derive(Clone, Default)]
 pub struct FileNotes(Arc<Mutex<HashMap<RecordingId, Work>>>);
+
+impl FileNotes {
+    /// Whether anything that was said is in memory between two runs.
+    pub async fn holds_text(&self) -> bool {
+        self.0.lock().await.values().any(|work| work.progress.holds_text())
+    }
+}
 
 /// What was said in a recording. It is read right before the notes are filed too, and then the officer must
 /// still be one.
@@ -105,10 +114,10 @@ async fn is_officer(app: &App, recording: &Recording) -> Result<bool> {
 
 async fn file(app: &App, recording: &Recording, work: &mut Work, started: Instant) -> Result<Next> {
     if recording.state != RecordingState::Heard {
-        return settle(app, recording).await;
+        return settle(app, recording, work).await;
     }
     if app.now() >= give_up_at(recording) {
-        return give_up(app, recording).await;
+        return give_up(app, recording, work).await;
     }
     let failed = match is_officer(app, recording).await {
         Ok(true) => match steps(app, recording, work, started).await {
@@ -121,7 +130,7 @@ async fn file(app: &App, recording: &Recording, work: &mut Work, started: Instan
     };
     // It may have failed because one of these changed meanwhile.
     if app.now() >= give_up_at(recording) {
-        return give_up(app, recording).await;
+        return give_up(app, recording, work).await;
     }
     if matches!(is_officer(app, recording).await, Ok(false)) {
         return refuse(app, recording).await;
@@ -136,7 +145,7 @@ async fn file(app: &App, recording: &Recording, work: &mut Work, started: Instan
     if agent::is_unusable(&failed) || !may_pass {
         work.failures += 1;
         if work.failures >= MAX_FAILURES {
-            return give_up(app, recording).await;
+            return give_up(app, recording, work).await;
         }
     }
     Ok(Next::InAnHour)
@@ -228,25 +237,29 @@ async fn drop_all(app: &App, recording: &Recording) -> Result<Next> {
     Ok(Next::Done)
 }
 
-async fn give_up(app: &App, recording: &Recording) -> Result<Next> {
+async fn give_up(app: &App, recording: &Recording, work: &mut Work) -> Result<Next> {
     tracing::warn!(recording = %recording.id, "giving up on a recording's notes");
     app.services.store.recordings().give_up(recording.id).await?;
-    settle(app, &Recording { state: RecordingState::GivenUp, ..recording.clone() }).await
+    settle(app, &Recording { state: RecordingState::GivenUp, ..recording.clone() }, work).await
 }
 
-/// Tells the officer and the dashboard that there are no notes, each until it is done once.
-async fn settle(app: &App, recording: &Recording) -> Result<Next> {
+/// Tells the dashboard and the officer that there are no notes, each until it is done once.
+async fn settle(app: &App, recording: &Recording, work: &mut Work) -> Result<Next> {
+    // The database has nothing of it any more, and the dashboard may be away for days.
+    work.progress = Progress::default();
     app.services.store.meetings().delete_notes(&recording.meeting).await?;
     let (message, reason) = match recording.state {
         RecordingState::Failed => (NOT_HEARD, FAILED_SOUND),
         _ => (GIVEN_UP, FAILED_NOTES),
     };
-    let recordings = app.services.store.recordings();
-    if recordings.hears_of_failure(recording.id).await? {
-        tell(app, recording.officer, Message::new(message)).await;
-    }
     let (officer, id) = (recording.officer, &recording.meeting);
     let said = say_state(app, officer, id, Stage::Failed, Some(reason)).await;
+    // It can have the notes: then only its answer got lost.
+    let has_notes = matches!(said, Ok(NoteAnswer::Over(NoteEnd::Done)));
+    let recordings = app.services.store.recordings();
+    if recordings.hears_of_failure(recording.id).await? {
+        tell(app, officer, Message::new(if has_notes { READY } else { message })).await;
+    }
     let ended_at = recording.ended_at.unwrap_or(recording.seen_at);
     if let Err(error) = said
         && app.now().duration_since(ended_at) < LONGEST_ABANDONED
@@ -280,8 +293,8 @@ impl JobHandler for FileNotes {
         known.retain(|id, _| waiting.iter().any(|recording| recording.id == *id));
         let (mut next_run, mut failure): (Option<Timestamp>, _) = (None, None);
         for recording in waiting {
-            let ended_at = recording.ended_at.unwrap_or(recording.seen_at);
             let work = known.entry(recording.id).or_default();
+            let since = *work.since.get_or_insert(app.now());
             let left = LONGEST_RUN.saturating_sub(started.elapsed());
             let next = match tokio::time::timeout(left, file(app, &recording, work, started)).await
             {
@@ -294,7 +307,7 @@ impl JobHandler for FileNotes {
                 }
                 Err(_) => {
                     tracing::warn!(recording = %recording.id, "writing a recording's notes took too long");
-                    let is_soon = app.now().duration_since(ended_at) < COLD_START;
+                    let is_soon = app.now().duration_since(since) < COLD_START;
                     if is_soon { Next::InAMinute } else { Next::InAnHour }
                 }
             };
@@ -304,7 +317,7 @@ impl JobHandler for FileNotes {
                     continue;
                 }
                 Next::InAMinute => GO_ON,
-                Next::InAnHour if app.now().duration_since(ended_at) < WAKING => TRY_AGAIN,
+                Next::InAnHour if app.now().duration_since(since) < WAKING => TRY_AGAIN,
                 Next::InAnHour => continue,
             };
             let at = app.now() + wait;

@@ -224,6 +224,8 @@ A recorded meeting:
    - Dobby checks that the draft still waits and that whoever recorded it is still an officer before the first request to the
      model, and asks about the officer again right before it files the notes. If not, everything is deleted. If nobody can tell, it waits.
    - It tries again for a day, and tells the dashboard every hour that it is still at it. Then it gives up, tells the officer in
-     a DM, and tells the dashboard until that knows.
+     a DM, and tells the dashboard until that knows. The day counts from the end of the recording. If nobody pressed Stop, that
+     is when the recorder's page was last there, however late Dobby notices.
+   - The draft names at most 18 gaps: lost sound first, then the longest ones. If there are more, the last line counts the others.
    - A meeting can't be recorded again while its notes are being made: they would replace those of the first recording.
 5. The transcript is deleted as soon as the dashboard has the notes, and the officer hears in a DM that the draft is ready.
