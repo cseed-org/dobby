@@ -12,7 +12,5 @@ sudo prlimit --core=unlimited:unlimited --memlock=unlimited:unlimited --pid $$
 sh -c 'kill -ABRT $$' || true
 [ "$(find "$dumps" -type f | wc -l)" = 1 ] || { echo "::error::this computer writes no dumps"; exit 1; }
 
-# Without `--test` it builds the examples too, which this suite starts.
-cargo test --locked -p dobby-transcribe --features speech --no-run
 cargo test --locked -p dobby-transcribe --features speech --test process
 [ "$(find "$dumps" -type f | wc -l)" = 1 ] || { ls "$dumps"; echo "::error::it left a dump"; exit 1; }

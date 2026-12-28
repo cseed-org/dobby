@@ -41,7 +41,7 @@ when a simulated setting is on.
 ### Speech to text
 
 `dobby-transcribe` has the speech libraries only with its feature `speech`. Everything else is tested with a made-up model,
-`crates/dobby-transcribe/examples/pretend.rs`. For the real one you need Linux, a C++ compiler, 1.5 GB of free memory and about
+`crates/dobby-transcribe/src/bin/pretend.rs`. For the real one you need Linux, a C++ compiler, 1.5 GB of free memory and about
 1.2 GB of disk:
 
 ```sh

@@ -1,4 +1,4 @@
-//! The program with a made-up model, for tests without the speech libraries. Everything that isn't
+//! The program with a made-up model, for tests without the speech libraries. It is not in the image. Everything that isn't
 //! silence is speech, half a second of silence ends it, and its text says how loud it was. Some loudnesses
 //! make it misbehave.
 

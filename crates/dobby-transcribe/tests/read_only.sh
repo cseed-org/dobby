@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Runs the tests with the real model in the image's base, as the image's user, with no place to write to
-# and no network. Needs the model in $DOBBY_SPEECH_MODEL.
+# Runs the tests with the real model where nothing can be written and there is no network. What works there
+# leaves nothing on a disk. Needs systemd, the built tests, and the model in $DOBBY_SPEECH_MODEL.
 set -euo pipefail
 
-base=$(sed -n 's/^FROM \(gcr.io[^ ]*\).*/\1/p' Dockerfile)
-folder=$(mktemp -d)
 test=$(cargo test --locked -p dobby-transcribe --features speech --test speech --no-run --message-format json |
     jq -r 'select(.target.name == "speech" and .executable != null).executable')
-cp "$test" "$folder/speech"
-cp target/debug/dobby-transcribe "$folder/"
-chmod -R a+rX "$folder"
 
-docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges \
-    --user 10001:10001 --ulimit memlock=-1:-1 --ulimit core=-1:-1 \
-    -v "$folder:/test:ro" -v "$DOBBY_SPEECH_MODEL:/model:ro" -e DOBBY_SPEECH_MODEL=/model \
-    "$base" /test/speech --test-threads 1 --skip without_locked_memory
+shut_in() {
+    sudo systemd-run --quiet --wait --pipe --collect --uid "$(id -u)" --setenv "DOBBY_SPEECH_MODEL=$DOBBY_SPEECH_MODEL" \
+        -p ProtectSystem=strict -p PrivateNetwork=yes -p CapabilityBoundingSet= -p NoNewPrivileges=yes \
+        -p LimitMEMLOCK=infinity -p LimitCORE=infinity "$@"
+}
+
+# Without this, the rest would prove nothing.
+for folder in /tmp /var/tmp "$PWD" "$HOME"; do
+    if shut_in touch "$folder/dobby-was-here" 2>/dev/null; then
+        echo "::error::$folder can be written to"
+        exit 1
+    fi
+done
+
+shut_in "$test" --test-threads 1 --skip without_locked_memory

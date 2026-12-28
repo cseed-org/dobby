@@ -1,4 +1,4 @@
-//! Dobby's client and the process together, with a made-up model: see `examples/pretend.rs`.
+//! Dobby's client and the process together, with a made-up model: see `src/bin/pretend.rs`.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -9,22 +9,12 @@ use dobby_core::{
     transcription::{Passage, Segment},
 };
 use dobby_testkit::contract;
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::PathBuf, time::Duration};
 
 const SECOND: usize = 16_000;
 
 fn pretend() -> PathBuf {
-    // Cargo puts the examples in a folder beside the program.
-    let program =
-        Path::new(env!("CARGO_BIN_EXE_dobby-transcribe")).with_file_name("examples/pretend");
-    assert!(
-        program.is_file(),
-        "`cargo test` builds the examples, and `--test process` alone doesn't"
-    );
-    program
+    env!("CARGO_BIN_EXE_pretend").into()
 }
 
 fn limits() -> Limits {
