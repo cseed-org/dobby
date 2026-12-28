@@ -36,6 +36,7 @@ struct Idle {
 /// with `settings`, which is added to its `dobby.toml`.
 pub struct DobbyProcess {
     program: PathBuf,
+    address: SocketAddr,
     folder: tempfile::TempDir,
     environment: Vec<(&'static str, PathBuf)>,
     running: Option<Child>,
@@ -53,10 +54,20 @@ impl DobbyProcess {
             path("clock"),
         );
         fs::write(folder.path().join("dobby.toml"), text).unwrap();
-        let mut process =
-            Self { program: program.into(), folder, environment: Vec::new(), running: None };
+        let mut process = Self {
+            program: program.into(),
+            address,
+            folder,
+            environment: Vec::new(),
+            running: None,
+        };
         process.set_time("2026-12-26T12:00:00Z");
         process
+    }
+
+    /// Where its page and health checks listen.
+    pub const fn address(&self) -> SocketAddr {
+        self.address
     }
 
     pub fn folder(&self) -> &Path {
