@@ -1,11 +1,16 @@
 use super::*;
 use crate::{config::TUNNEL_TOKEN, setup::live::tests::model_answers};
+use dobby_app::agent::{Provider, Thinking};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, path},
 };
 
+mod model;
+
+/// For a server of the club's own.
+const OWN_KEY: &str = Provider::Compatible.key_variable();
 const ALL_PERMISSIONS: &str = "326417583104";
 
 /// An empty installation, with every service simulated by one server.
@@ -92,6 +97,7 @@ async fn a_first_run_asks_for_everything_and_never_repeats_a_secret() {
     let lines = [
         "synthetic-discord",
         "y",
+        "1",
         &uri,
         "synthetic-model",
         &uri,
@@ -120,7 +126,7 @@ async fn a_first_run_asks_for_everything_and_never_repeats_a_secret() {
     assert_eq!(config.discord.api_url.as_deref(), Some(&*uri), "other settings stay");
     for (name, value) in [
         (DISCORD_TOKEN, "synthetic-discord"),
-        (MODEL_API_KEY, "synthetic-model"),
+        (OWN_KEY, "synthetic-model"),
         (DASHBOARD_TOKEN, "synthetic-dashboard"),
         (DASHBOARD_ACCESS_ID, "synthetic-id"),
         (DASHBOARD_ACCESS_SECRET, "synthetic-access"),
@@ -142,7 +148,7 @@ async fn it_goes_on_where_it_stopped() {
     assert!(club.config().discord.guild_id.is_some(), "what worked is saved");
 
     let uri = club.services.uri();
-    let lines = [&*uri, "synthetic-model", &uri, "n", "synthetic-dashboard", "", "", "", ""];
+    let lines = ["1", &*uri, "synthetic-model", &uri, "n", "synthetic-dashboard", "", "", "", ""];
     let (ended, said) = club.setup(None, &lines).await;
     ended.unwrap();
     assert_eq!(said.matches("Already set").count(), 2, "{said}");
@@ -334,12 +340,12 @@ async fn a_wrong_model_key_is_not_called_a_wrong_address() {
     club.first("/v1/models", 401, json!({})).await;
     let uri = club.services.uri();
     // An address can be corrected before its key is given.
-    let lines = ["https://typo.example.org", "", &*uri, "synthetic-wrong", "synthetic-model"];
+    let lines = ["1", "https://typo.example.org", "", &*uri, "synthetic-wrong", "synthetic-model"];
     let (ended, said) = club.setup(Some(Step::Model), &lines).await;
     ended.unwrap();
     assert!(said.contains("doesn't accept the key"), "{said}");
     assert!(!said.contains("no OpenAI-compatible model"), "{said}");
-    assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("synthetic-model"));
+    assert_eq!(club.secret(OWN_KEY).as_deref(), Some("synthetic-model"));
 }
 
 #[tokio::test]
@@ -381,11 +387,11 @@ async fn a_model_without_tools_is_named_and_can_be_kept() {
         .mount(&club.services)
         .await;
     let uri = club.services.uri();
-    let lines = [&*uri, "synthetic-first", "n", &uri, "synthetic-model", "y"];
+    let lines = ["1", &*uri, "synthetic-first", "n", &uri, "synthetic-model", "y"];
     let (ended, said) = club.setup(Some(Step::Model), &lines).await;
     ended.unwrap();
     assert!(said.contains("--enable-auto-tool-choice"), "{said}");
-    assert_eq!(club.secret(MODEL_API_KEY).as_deref(), Some("synthetic-model"));
+    assert_eq!(club.secret(OWN_KEY).as_deref(), Some("synthetic-model"));
 }
 
 #[tokio::test]
@@ -421,8 +427,8 @@ async fn it_finds_out_how_to_ask_a_model_that_thinks_or_refuses_the_switch() {
             .mount(&club.services)
             .await;
         let uri = club.services.uri();
-        let lines = [&*uri, "synthetic-model", "y"];
-        let lines = if is_fine { &lines[..2] } else { &lines[..] };
+        let lines = ["1", &*uri, "synthetic-model", "y"];
+        let lines = if is_fine { &lines[..3] } else { &lines[..] };
         let (ended, said) = club.setup(Some(Step::Model), lines).await;
         ended.unwrap();
         assert_eq!(!said.contains("Save it anyway"), is_fine, "{said}");

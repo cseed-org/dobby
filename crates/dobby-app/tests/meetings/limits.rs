@@ -93,7 +93,14 @@ async fn a_slow_model_is_asked_in_more_than_one_run_and_never_twice_for_the_same
 }
 
 #[tokio::test]
-async fn a_model_that_never_answers_is_asked_again_later() {
+async fn a_model_that_does_not_answer_in_time_is_asked_again() {
+    // Soon after the meeting it may be starting, and must not fall asleep again.
+    for (since, again) in [(0, 1), (20, 5)] {
+        hangs_once(since, again).await;
+    }
+}
+
+async fn hangs_once(since: i64, again: i64) {
     let test = world().await;
     held(&test, None, &[("Sam", LAWN)]).await;
     end(&test).await;
@@ -102,9 +109,15 @@ async fn a_model_that_never_answers_is_asked_again_later() {
         if asked.fetch_add(1, Ordering::Relaxed) == 0 { HANGS } else { Duration::ZERO }
     });
     found(&test, &[]);
-    write_after(&app, &test, 0).await;
+    write_after(&app, &test, since).await;
     assert!(requests(&test).is_empty() && is_waiting(&test).await);
-    write_after(&app, &test, 5).await;
+    if again > 1 {
+        write_after(&app, &test, again - 1).await;
+        assert!(requests(&test).is_empty());
+        write_after(&app, &test, 1).await;
+    } else {
+        write_after(&app, &test, again).await;
+    }
     assert!(!is_waiting(&test).await);
 }
 

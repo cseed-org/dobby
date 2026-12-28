@@ -5,6 +5,7 @@ mod access;
 mod limits;
 mod notes;
 mod proof;
+mod providers;
 mod recorded;
 mod unsent;
 

@@ -14,7 +14,7 @@ Dobby runs as one container. You download a ready-made image, for a Raspberry Pi
 | --- | --- |
 | A Raspberry Pi 5 with 64-bit Raspberry Pi OS, or another 64-bit Linux machine | It must stay on and have internet access |
 | A Discord account that has **Manage Server** in the club's server | `setup` explains how to make the bot's account, and prints the link that adds it to the server |
-| The address and key of a model endpoint | The club's language model runs on [Modal](https://modal.com), a hosting service; ask a maintainer. Any other OpenAI-compatible endpoint works too |
+| A language model: the address and key of an endpoint, or an API key | The club's model runs on [Modal](https://modal.com), a hosting service; ask a maintainer. Any other OpenAI-compatible endpoint works too. Or make an API key at [OpenAI](https://platform.openai.com/settings/organization/api-keys) or [Anthropic](https://platform.claude.com), and add credit there. [Privacy](privacy.md#what-the-models-provider-keeps) compares what they keep |
 | The address of the [officer dashboard](https://github.com/cseed-org/officer-dashboard) and a token for Dobby | A dashboard admin creates the token, with all three `dobby` permissions and no end date: see [who should do it](#who-creates-the-dashboard-token). If the dashboard is behind Cloudflare Access, also ask for the client ID and secret of its service token |
 | Optional: a [Composio](https://composio.dev) key and a Luma key | Only for the [connections](configuration.md#connections) that use them. You can add them later |
 
@@ -123,7 +123,7 @@ If Dobby was already running before `setup`, the last command changes nothing: r
 | --- | --- |
 | Discord bot | The bot's token. It shows where to click to get one, and waits until **Message Content Intent** is on |
 | Discord server | Which of the bot's servers is Dobby's. If it isn't in the right one yet, `setup` prints the link that adds it |
-| Language model | Its address and key, and which model if there are several. It tries [what Dobby needs from it](configuration.md#the-model). A model that is asleep can take a few minutes to answer |
+| Language model | Who runs it, the key, and which model if there are several. Only an endpoint of your own needs an address. It tries [what Dobby needs from it](configuration.md#the-model). A model that is asleep can take a few minutes to answer |
 | Officer dashboard | Its address and Dobby's token, and the service token if it is behind Cloudflare Access |
 | Dobby's page | Its HTTPS address, or `tunnel` to [run a Cloudflare Tunnel beside Dobby](#give-dobbys-page-an-address). Press Enter to do this later |
 | Composio, Luma | Their keys. Press Enter if you don't use them. Later, `setup composio` or `setup luma` can change or remove one |

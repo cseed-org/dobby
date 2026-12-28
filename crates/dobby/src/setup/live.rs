@@ -1,25 +1,30 @@
 //! Tries each connection for real, for `setup` and `doctor`. What it says never holds a value: neither
 //! a secret nor an address.
 
+mod model;
+
 use crate::{config::Config, web::sign_in::Checker};
 use axum::http::Method;
 use dobby_app::{
-    agent::{self, ModelCheck, ModelClient, Thinking},
+    agent::{ModelClient, Waking},
     clock::SystemClock,
-    http::{Http, is_this_machine, private_address},
+    http::{Http, Reply, is_this_machine, private_address},
 };
 use dobby_core::{
-    Error, ErrorKind, ExposeSecret, Result, SecretString,
+    ErrorKind, ExposeSecret, Result, SecretString,
     clock::Clock,
     ids::{ChannelId, GuildId, RoleId},
 };
 use jiff::{SignedDuration, Timestamp};
+use reqwest::RequestBuilder;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
 use url::Url;
+
+pub use model::{Endpoint, Models, name, no_model};
 
 const NEW_TOKEN: &str = "Ask a dashboard admin whether the token was revoked, and for a new one.";
 const FULL_TOKEN: &str =
@@ -114,6 +119,7 @@ pub struct Officers {
 pub struct Live {
     http: Http,
     model: Http,
+    waking: Waking,
     discord: String,
     composio: String,
     luma: String,
@@ -146,6 +152,7 @@ impl Live {
         Ok(Self {
             http: Http::new(TIME_LIMIT)?,
             model: Http::following_results(ModelClient::TIME_LIMIT)?,
+            waking: Waking::new(Waking::AGAIN, ModelClient::TIME_LIMIT),
             discord: or(&config.discord.api_url, "https://discord.com"),
             composio: or(&config.connectors.composio_url, "https://backend.composio.dev"),
             luma: or(&config.connectors.luma_url, "https://public-api.luma.com"),
@@ -248,86 +255,6 @@ impl Live {
             )),
             status => Err(failing("Discord", status)),
         }
-    }
-
-    /// The names of the models at this address.
-    pub async fn models(&self, address: &str, key: &SecretString) -> Checked<Vec<String>> {
-        let key = format!("Bearer {}", key.expose_secret());
-        let url = format!("{address}/models");
-        let answer = get(&self.model, MODEL, &url, &[("Authorization", &key)]).await?;
-        match answer.status {
-            200 => {
-                let models = answer.list("data").ok_or_else(no_model)?;
-                Ok(models.iter().map(|model| readable(&model["id"])).collect())
-            }
-            401 | 403 => Err(refused("The model endpoint doesn't accept the key", NEW_KEY)),
-            404 | 405 => Err(no_model()),
-            status => Err(failing(MODEL, status)),
-        }
-    }
-
-    /// Whether the model does all that Dobby asks of it, tried with Dobby's own client.
-    pub async fn try_model(
-        &self,
-        address: &str,
-        key: &SecretString,
-        name: &str,
-        thinking: Thinking,
-    ) -> Checked<()> {
-        let client =
-            ModelClient::new(address, name, key.clone(), thinking, ModelClient::TIME_LIMIT)
-                .map_err(|_| no_model())?;
-        let lacks = match agent::try_model(&client).await.map_err(|error| no_answer(&error))? {
-            ModelCheck::Ready => None,
-            ModelCheck::Refused if thinking == Thinking::Off => return Err(refuses_the_switch()),
-            ModelCheck::Refused => {
-                return Err(unsure(
-                    "The model server refuses even a plain question",
-                    "Ask whoever runs it to look at the server's log.",
-                ));
-            }
-            ModelCheck::NoTools => Some(unsure(
-                "The model answers, but can't use tools",
-                "Ask whoever runs it to turn on automatic tool choice (vLLM: \
-                     --enable-auto-tool-choice and --tool-call-parser): \
-                     docs/configuration.md#the-model",
-            )),
-            ModelCheck::NoJson => Some(unsure(
-                "The model answers, but not in the form that Dobby asks for",
-                "Ask whoever runs it for a server that supports response_format with a JSON \
-                     schema.",
-            )),
-            ModelCheck::CutOff if thinking == Thinking::On => {
-                return Err(unsure(
-                    "The model thinks for so long that its answer is cut off",
-                    "Ask whoever runs it to turn thinking off, or use another model.",
-                ));
-            }
-            ModelCheck::CutOff => return Err(thinks()),
-        };
-        // First what a setting cures: the rest is for whoever runs the model.
-        match (client.thinks_unasked().await, lacks) {
-            (Ok(true), _) => Err(thinks()),
-            (_, Some(lacks)) => Err(lacks),
-            (Ok(false), None) => Ok(()),
-            (Err(error), None) => Err(no_answer(&error)),
-        }
-    }
-
-    /// The way to ask that gets furthest with this model, and what is still wrong with it then.
-    pub async fn fit_model(
-        &self,
-        address: &str,
-        key: &SecretString,
-        name: &str,
-    ) -> (Thinking, Checked<()>) {
-        let first = self.try_model(address, key, name, Thinking::Off).await;
-        let other = match &first {
-            Err(problem) if *problem == refuses_the_switch() => Thinking::Never,
-            Err(problem) if *problem == thinks() => Thinking::On,
-            _ => return (Thinking::Off, first),
-        };
-        (other, self.try_model(address, key, name, other).await)
     }
 
     /// Tries Dobby's token with each of its three permissions. Changes nothing.
@@ -524,6 +451,17 @@ async fn ask(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Checked<Answer> {
+    let request = private_request(http, service, method, url, headers)?;
+    answer(service, Http::reply(CHECKING, request, MAX_BYTES).await)
+}
+
+fn private_request(
+    http: &Http,
+    service: &str,
+    method: Method,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Checked<RequestBuilder> {
     // Whoever typed the address into dobby.toml gets the same answer as from `dobby run`.
     if private_address(CHECKING, url).is_err() {
         return Err(refused(
@@ -535,7 +473,11 @@ async fn ask(
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    let answer = Http::reply(CHECKING, request, MAX_BYTES).await.map_err(|error| {
+    Ok(request)
+}
+
+fn answer(service: &str, reply: dobby_core::Result<Reply>) -> Checked<Answer> {
+    let answer = reply.map_err(|error| {
         if service == MODEL && error.kind() == ErrorKind::Timeout {
             return asleep();
         }
@@ -553,35 +495,6 @@ async fn ask(
         date: answer.date,
         body: serde_json::from_slice(&answer.body).ok(),
     })
-}
-
-fn no_answer(error: &Error) -> Problem {
-    match error.kind() {
-        ErrorKind::Timeout => asleep(),
-        ErrorKind::RateLimited => failing(MODEL, 429),
-        ErrorKind::NotConfigured => unsure(
-            "The model endpoint lists its models, but refuses the chosen one or the key",
-            "Ask whoever runs the endpoint, and run setup model again.",
-        ),
-        _ => unsure(
-            "The model is listed, but gives no answer",
-            "Try again in a few minutes. If it stays, ask whoever runs it.",
-        ),
-    }
-}
-
-fn refuses_the_switch() -> Problem {
-    unsure(
-        "The model server refuses even a plain question. It may not know the switch for thinking",
-        "Run setup model: it sets model.thinking = never in dobby.toml if that cures it.",
-    )
-}
-
-fn thinks() -> Problem {
-    unsure(
-        "The model thinks before it answers, although dobby.toml says that it doesn't",
-        "Run setup model: it sets model.thinking = on in dobby.toml if that cures it.",
-    )
 }
 
 fn asleep() -> Problem {
@@ -606,13 +519,6 @@ fn strange(service: &str) -> Problem {
     unsure(
         format!("{service} gives an answer Dobby can't read"),
         "Check the address, and that both it and Dobby are up to date.",
-    )
-}
-
-pub fn no_model() -> Problem {
-    refused(
-        "There is no OpenAI-compatible model at that address",
-        "Check the address. It usually ends in /v1.",
     )
 }
 

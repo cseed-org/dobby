@@ -1,4 +1,5 @@
 use super::*;
+use dobby_app::agent::{Provider, Thinking};
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -34,6 +35,42 @@ pub fn model_answers(request: &wiremock::Request, lacks: &str) -> ResponseTempla
         None => json!({"content": "ready"}),
     };
     ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": message}]}))
+}
+
+/// The same as OpenAI and Anthropic say it. Without "effort", the model takes none.
+pub fn hosted_answers(request: &wiremock::Request, lacks: &str) -> ResponseTemplate {
+    let body: Value = request.body_json().unwrap();
+    let is_openai = request.url.path().ends_with("/responses");
+    if lacks.contains("effort") && body.to_string().contains("\"effort\"") {
+        return ResponseTemplate::new(400).set_body_json(json!({"error": {"type": "invalid"}}));
+    }
+    let has_tools = body.get("tools").is_some();
+    let has_form = body["text"].get("format").or(body["output_config"].get("format")).is_some();
+    let text = if has_form && !lacks.contains("form") { "{\"ready\": true}" } else { "ready" };
+    let calls = has_tools && !lacks.contains("tools");
+    let (part, ended) = match (is_openai, calls) {
+        (true, true) => (
+            json!({"type": "function_call", "call_id": "1", "name": "check", "arguments": "{}"}),
+            "completed",
+        ),
+        (true, false) => (
+            json!({"type": "message", "content": [{"type": "output_text", "text": text}]}),
+            "completed",
+        ),
+        (false, true) => {
+            (json!({"type": "tool_use", "id": "1", "name": "check", "input": {}}), "tool_use")
+        }
+        (false, false) => (json!({"type": "text", "text": text}), "end_turn"),
+    };
+    ResponseTemplate::new(200).set_body_json(if is_openai {
+        json!({"status": ended, "output": [part]})
+    } else {
+        json!({"stop_reason": ended, "content": [part]})
+    })
+}
+
+fn own<'a>(address: &'a str, key: &'a SecretString) -> Endpoint<'a> {
+    Endpoint { provider: Provider::Compatible, address, key }
 }
 
 fn secret() -> SecretString {
@@ -84,10 +121,104 @@ async fn models_are_listed_and_a_wrong_address_or_key_is_refused() {
     let body = json!({"data": [{"id": "small"}, {"id": "large"}]});
     let (mock, live) = server("/v1/models", 200, body).await;
     let address = format!("{}/v1", mock.uri());
-    assert_eq!(live.models(&address, &secret()).await.unwrap(), ["small", "large"]);
-    assert!(live.models(&mock.uri(), &secret()).await.unwrap_err().what.contains("no OpenAI"));
+    let key = secret();
+    assert_eq!(live.models(own(&address, &key)).await.unwrap().all, ["small", "large"]);
+    let problem = live.models(own(&mock.uri(), &key)).await.unwrap_err();
+    assert!(problem.what.contains("no OpenAI"));
     let (mock, live) = server("/models", 401, json!({})).await;
-    assert!(live.models(&mock.uri(), &secret()).await.unwrap_err().what.contains("key"));
+    assert!(live.models(own(&mock.uri(), &key)).await.unwrap_err().what.contains("key"));
+}
+
+#[tokio::test]
+async fn a_provider_with_many_models_offers_the_few_that_suit() {
+    let key = secret();
+    let openai = |id: &str| json!({"id": id, "object": "model", "shutdown_date": null});
+    let mut leaving = openai("gpt-3-sol");
+    leaving["shutdown_date"] = json!("2027-01-01");
+    let models = json!({"data": [
+        openai("gpt-9-image"), openai("gpt-9-astra"), openai("gpt-9-astra-pro"),
+        openai("gpt-9-astra-2026-11-02"), openai("text-embedding-9"), leaving, openai("gpt-8-sol"),
+        openai("gpt-7-sol"),
+    ]});
+    let (mock, live) = server("/v1/models", 200, models).await;
+    let address = format!("{}/v1", mock.uri());
+    let found = live.models(Endpoint { provider: Provider::OpenAi, address: &address, key: &key });
+    let found = found.await.unwrap();
+    assert_eq!(found.offered, ["gpt-8-sol", "gpt-9-astra", "gpt-7-sol"]);
+    assert_eq!(found.all.len(), 8);
+
+    let anthropic = |id: &str, line: &str, stage: &str, has_form: bool| {
+        json!({"id": id, "line": line, "lifecycle": stage,
+            "capabilities": {"structured_outputs": {"supported": has_form}}})
+    };
+    let models = json!({"data": [
+        anthropic("large-9", "opus", "active", true),
+        anthropic("middle-9", "sonnet", "active", false),
+        anthropic("middle-8", "sonnet", "active", true),
+        anthropic("middle-7", "sonnet", "deprecated", true),
+    ]});
+    let (mock, live) = server("/v1/models", 200, models).await;
+    let address = format!("{}/v1", mock.uri());
+    let endpoint = Endpoint { provider: Provider::Anthropic, address: &address, key: &key };
+    assert_eq!(live.models(endpoint).await.unwrap().offered, ["middle-8", "large-9"]);
+    let asked = &mock.received_requests().await.unwrap()[0];
+    assert_eq!(asked.headers["x-api-key"], "synthetic-secret");
+    assert!(asked.headers.get("authorization").is_none());
+
+    for provider in [Provider::OpenAi, Provider::Anthropic] {
+        let (mock, live) = server("/models", 401, json!({})).await;
+        let endpoint = Endpoint { provider, address: &mock.uri(), key: &key };
+        let problem = live.models(endpoint).await.unwrap_err();
+        assert!(problem.refused && problem.fix.contains("Make a key at https://"), "{problem:?}");
+    }
+}
+
+/// As a Server or an Endpoint on Modal, which has no queue.
+#[tokio::test]
+async fn a_server_that_is_asleep_is_asked_until_it_is_awake() {
+    let key = SecretString::from("wk-synthetic.ws-synthetic");
+    let limit = Duration::from_secs(60);
+    for (times, again, wakes) in [(12, Duration::from_millis(5), true), (99, limit, false)] {
+        let (mock, mut live) = server("/v1/models", 200, json!({"data": [{"id": "own"}]})).await;
+        live.waking = Waking::new(again, limit);
+        let asleep = Mock::given(path("/v1/models")).respond_with(ResponseTemplate::new(503));
+        asleep.up_to_n_times(times).with_priority(1).mount(&mock).await;
+        let address = format!("{}/v1", mock.uri());
+        let found = live.models(own(&address, &key)).await;
+        let asked = mock.received_requests().await.unwrap();
+        if wakes {
+            assert_eq!((found.unwrap().all, asked.len()), (vec!["own".to_owned()], 13));
+        } else {
+            assert_eq!((found.unwrap_err(), asked.len()), (super::asleep(), 1));
+        }
+        assert_eq!(asked[0].headers["authorization"], "Bearer wk-synthetic.ws-synthetic");
+    }
+}
+
+#[tokio::test]
+async fn what_a_provider_says_is_told_in_plain_words() {
+    let key = secret();
+    let error = |code: &str| json!({"error": {"code": code, "message": "synthetic-secret"}});
+    for (status, body, says) in [
+        (401, error("invalid_api_key"), "doesn't accept the key"),
+        (429, error("credit_balance_exhausted"), "no credit left"),
+        (429, error("project_spend_limit_exceeded"), "spending limit"),
+        (429, error("rate_limit_exceeded"), "slow down"),
+        (503, error("server_is_overloaded"), "too much to do"),
+        (404, error("model_not_found"), "the chosen model"),
+        (500, error("server_error"), "gives no answer"),
+        (400, error("other"), "refuses even a plain question"),
+    ] {
+        let mock = MockServer::start().await;
+        let answer = ResponseTemplate::new(status).set_body_json(body);
+        let answer = answer.insert_header("retry-after", "3600");
+        Mock::given(path("/responses")).respond_with(answer).mount(&mock).await;
+        let live = Live::new(&Config::default()).unwrap();
+        let endpoint = Endpoint { provider: Provider::OpenAi, address: &mock.uri(), key: &key };
+        let problem = live.try_model(endpoint, "m", Thinking::Never).await.unwrap_err();
+        assert!(problem.what.contains(says), "{status}: {problem:?}");
+        assert!(!format!("{problem:?}").contains("synthetic"));
+    }
 }
 
 #[tokio::test]
@@ -216,8 +347,8 @@ async fn a_model_that_lacks_something_is_told_what() {
             .mount(&mock)
             .await;
         let live = Live::new(&Config::default()).unwrap();
-        let found =
-            live.try_model(&format!("{}/v1", mock.uri()), &secret(), "small", Thinking::Off).await;
+        let (address, key) = (format!("{}/v1", mock.uri()), secret());
+        let found = live.try_model(own(&address, &key), "small", Thinking::Off).await;
         match says {
             None => found.unwrap(),
             Some(says) => assert!(found.unwrap_err().fix.contains(says)),
@@ -228,14 +359,15 @@ async fn a_model_that_lacks_something_is_told_what() {
         (200, "gives no answer"),
         (400, "plain question"),
         (401, "or the key"),
-        (503, "gives no answer"),
+        (500, "gives no answer"),
     ] {
         let mock = MockServer::start().await;
         let refusal = json!({"choices": [], "error": {"message": "synthetic-secret"}});
         let answer = ResponseTemplate::new(status).set_body_json(refusal);
         Mock::given(method("POST")).respond_with(answer).mount(&mock).await;
         let live = Live::new(&Config::default()).unwrap();
-        let problem = live.try_model(&mock.uri(), &secret(), "small", Thinking::Off).await;
+        let (address, key) = (mock.uri(), secret());
+        let problem = live.try_model(own(&address, &key), "small", Thinking::Off).await;
         let problem = problem.unwrap_err();
         assert!(problem.what.contains(says) && !problem.refused, "{problem:?}");
         assert!(!problem.what.contains("synthetic"));

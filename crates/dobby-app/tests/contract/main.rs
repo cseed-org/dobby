@@ -7,4 +7,5 @@ mod dashboard;
 mod discord;
 mod http;
 mod model;
+mod providers;
 mod transcriber;

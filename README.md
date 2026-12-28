@@ -60,7 +60,7 @@ sh install.sh
 <!-- x-release-please-end -->
 
 The script asks before it changes the machine. It installs Docker if needed, gets Dobby, runs `setup` and starts it. `setup` asks
-for the Discord token, the server, the model endpoint and the dashboard token, checks each
+for the Discord token, the server, the language model and the dashboard token, checks each
 value as you enter it and prints the link that invites Dobby to your server. It also takes the optional keys for other
 services, now or later. Everything else is set on Dobby's page in the officer dashboard, which
 Dobby needs. **[Install](docs/install.md)** lists what to have ready.
