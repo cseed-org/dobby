@@ -24,14 +24,18 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use dobby_app::{App, app::ACCESS_POLICY};
+use dobby_app::{
+    App,
+    app::ACCESS_POLICY,
+    dashboard::status::{Known, Refusal},
+};
 use dobby_core::{
     Error, ErrorKind, Result,
     ids::{GuildId, UserId},
 };
 use dobby_store::{NewSession, Session};
 use forms::Fields;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use maud::Markup;
 use sign_in::{ADMIN_LIFE, Checker, SESSION_LIFE, Token};
 use std::{
@@ -381,7 +385,12 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         // Only admins can do something about it.
         let is_admin = visitor.session.admin_until.is_some();
         let shortage = if is_admin { (site.space)().shortage() } else { None };
-        let policy = site.app.services.store.settings().get(&ACCESS_POLICY).await?;
+        let settings = site.app.services.store.settings();
+        let known =
+            if is_admin { Known::read(&site.app.services.store).await? } else { Known::default() };
+        let feed_works = site.app.checks.feed_works();
+        let key_trouble = key_trouble(&known, feed_works, site.app.now(), &zone);
+        let policy = settings.get(&ACCESS_POLICY).await?;
         let roles = discord.ok().map(settings::names_of);
         let nobody_may =
             is_admin && settings::nobody_may(&policy.unwrap_or_default(), roles.as_ref());
@@ -389,6 +398,7 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
             &visitor,
             nobody_may,
             shortage.as_deref(),
+            key_trouble.as_deref(),
             roles.is_some(),
             &health?,
             &zone,
@@ -396,6 +406,59 @@ async fn home(State(site): Shared, headers: HeaderMap) -> Response {
         Ok(page(StatusCode::OK, shown))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
+}
+
+/// What an admin has to do about Dobby's key for the dashboard.
+fn key_trouble(
+    known: &Known,
+    feed_works: Option<bool>,
+    now: Timestamp,
+    zone: &TimeZone,
+) -> Option<String> {
+    const NEW_KEY: &str = "ask a dashboard admin for a new one, run ./dobby setup dashboard on Dobby's \
+                           machine and restart Dobby.";
+    let end = known.ends_soon(now);
+    let day = end.map(|end| end.to_zoned_datetime(zone.clone()).strftime("%b %-d, %Y").to_string());
+    let Some(refusal) = known.refusal else {
+        let day = day?;
+        return Some(format!(
+            "Dobby's key for the officer dashboard ends on {day}. Before that, {NEW_KEY}"
+        ));
+    };
+    let trouble = match (refusal, feed_works) {
+        (Refusal::Dashboard, _) => format!(
+            "The officer dashboard no longer accepts Dobby's key. It has ended or was revoked, or whoever \
+             made it left or may not make one any more. Until there is a new one, nothing that needs the dashboard \
+             works. Then Dobby goes on where it stopped. To fix it, {NEW_KEY}"
+        ),
+        (Refusal::NotOnlyDobbys, _) => {
+            "Dobby's key for the officer dashboard also has permissions that aren't Dobby's. So the dashboard \
+             can't show whether Dobby runs, and Dobby can't get the club's time zone from it. The rest isn't \
+             affected by this. To fix it, ask a dashboard admin for a key with only the three dobby \
+             permissions, run ./dobby setup dashboard on Dobby's machine and restart Dobby."
+                .into()
+        }
+        (Refusal::CloudflareAccess, Some(true)) => {
+            "Cloudflare Access doesn't let Dobby tell the officer dashboard that it runs, so the dashboard may \
+             show it as offline. To fix it, let Dobby's service token through to /api/bot in Cloudflare too."
+                .into()
+        }
+        (Refusal::CloudflareAccess, None) => {
+            "Cloudflare Access doesn't let Dobby tell the officer dashboard that it runs, and stops perhaps \
+             more than this. To fix it, check Dobby's service token in Cloudflare, and that it is let through \
+             to /api/bot too."
+                .into()
+        }
+        (Refusal::CloudflareAccess, Some(false)) => {
+            "Cloudflare Access doesn't let Dobby through to the officer dashboard, so nothing that needs \
+             the dashboard works. Check Dobby's service token in Cloudflare. If you make a new one, run \
+             ./dobby setup dashboard on Dobby's machine and restart Dobby."
+                .into()
+        }
+    };
+    let ends = if end.is_some_and(|end| end <= now) { "ended" } else { "ends" };
+    let day = day.map(|day| format!(" Dobby's key {ends} on {day}.")).unwrap_or_default();
+    Some(trouble + &day)
 }
 
 /// The meetings lane puts the recorder here. Its scripts need a `script-src` in [`protect`].

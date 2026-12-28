@@ -5,23 +5,38 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
 
+/// What the audit log says about a change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Log {
+    Nothing,
+    /// That it changed, and who did it.
+    Change,
+    Values,
+}
+
 /// A setting's name and type. Declare each once, as a constant, next to the feature that owns it.
 pub struct Setting<T> {
     pub key: &'static str,
     value: PhantomData<fn() -> T>,
-    is_logged: bool,
+    log: Log,
 }
 
 impl<T> Setting<T> {
     pub const fn new(key: &'static str) -> Self {
-        Self { key, value: PhantomData, is_logged: false }
+        Self { key, value: PhantomData, log: Log::Change }
     }
 
     /// The audit log then keeps its old and new values, and admins see them. Never for a setting that
     /// can hold a secret or what people wrote.
     #[must_use]
     pub const fn logged(self) -> Self {
-        Self { is_logged: true, ..self }
+        Self { log: Log::Values, ..self }
+    }
+
+    /// For what Dobby notes for itself. Nobody chose it, so the audit log leaves it out.
+    #[must_use]
+    pub const fn by_dobby(self) -> Self {
+        Self { log: Log::Nothing, ..self }
     }
 }
 
@@ -29,19 +44,19 @@ impl<T> Setting<T> {
 pub struct SettingChange {
     key: &'static str,
     value: Option<String>,
-    is_logged: bool,
+    log: Log,
 }
 
 impl SettingChange {
     pub fn set<T: Serialize>(setting: &Setting<T>, value: &T) -> Result<Self> {
         let value = serde_json::to_string(value)
             .map_err(|error| Error::internal("saving a setting").caused_by(error))?;
-        Ok(Self { key: setting.key, value: Some(value), is_logged: setting.is_logged })
+        Ok(Self { key: setting.key, value: Some(value), log: setting.log })
     }
 
     /// Back to what holds when nobody chose anything.
     pub const fn clear<T>(setting: &Setting<T>) -> Self {
-        Self { key: setting.key, value: None, is_logged: setting.is_logged }
+        Self { key: setting.key, value: None, log: setting.log }
     }
 }
 
@@ -87,7 +102,7 @@ impl Settings<'_> {
     ) -> Result<()> {
         self.0
             .write("saving a setting", move |db| {
-                for SettingChange { key, value, is_logged } in changes {
+                for SettingChange { key, value, log } in changes {
                     let before: Option<String> = db
                         .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
                             row.get(0)
@@ -104,8 +119,8 @@ impl Settings<'_> {
                         )?,
                         None => db.execute("DELETE FROM settings WHERE key = ?1", [key])?,
                     };
-                    if changed > 0 {
-                        let values = if is_logged {
+                    if changed > 0 && log != Log::Nothing {
+                        let values = if log == Log::Values {
                             (before.as_deref(), value.as_deref())
                         } else {
                             (None, None)
@@ -143,6 +158,15 @@ mod tests {
         const WRONG: Setting<u32> = Setting::new("time_zone");
         let error = store.settings().get(&WRONG).await.unwrap_err();
         assert!(!error.to_string().contains("Los_Angeles"));
+    }
+
+    #[tokio::test]
+    async fn what_dobby_notes_for_itself_is_not_in_the_log() {
+        const NOTE: Setting<u8> = Setting::new("note").by_dobby();
+        let (store, _folder) = store();
+        store.settings().set(&NOTE, &1, None, at(5)).await.unwrap();
+        assert_eq!(store.settings().get(&NOTE).await.unwrap(), Some(1));
+        assert!(store.audit().latest(10).await.unwrap().is_empty());
     }
 
     #[tokio::test]

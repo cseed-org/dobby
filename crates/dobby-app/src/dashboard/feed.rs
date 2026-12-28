@@ -12,7 +12,7 @@ use crate::{
 use async_trait::async_trait;
 use dobby_core::{
     ErrorKind, Result,
-    ports::dashboard::ChangeKind,
+    ports::dashboard::{ChangeKind, Changes},
     schedule::{MissedRun, Schedule},
 };
 use dobby_store::ClaimedJob;
@@ -66,7 +66,7 @@ async fn follow(app: &App) -> Result<()> {
     let notices = app.services.store.notices();
     let mut cursor = notices.get(CURSOR, CURSOR).await?.map(|notice| notice.value);
     for _ in 0..MAX_PAGES {
-        let changes = app.services.dashboard.changes(cursor.as_deref()).await?;
+        let changes = read(app, cursor.as_deref()).await?;
         let has = |kinds: &[ChangeKind]| changes.items.iter().any(|it| kinds.contains(&it.kind));
         if changes.reset || has(&[ChangeKind::Officer, ChangeKind::Team]) {
             onboarding::welcome(app).await?;
@@ -89,10 +89,16 @@ async fn follow(app: &App) -> Result<()> {
     Ok(())
 }
 
+async fn read(app: &App, cursor: Option<&str>) -> Result<Changes> {
+    let changes = app.services.dashboard.changes(cursor).await;
+    app.checks.feed(changes.is_ok());
+    changes
+}
+
 /// Notes how everything is now and tells nobody.
 async fn start_afresh(app: &App) -> Result<()> {
     // The cursor first: what changes while the rest is read comes after it.
-    let start = app.services.dashboard.changes(None).await?;
+    let start = read(app, None).await?;
     onboarding::welcome(app).await?;
     for kind in [ChangeKind::PurchaseRequest, ChangeKind::DesignRequest] {
         requests::follow(app, kind, Look::InSilence).await?;
