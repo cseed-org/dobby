@@ -103,6 +103,18 @@ use_speech() {
   done
 }
 
+# Docker starts nothing that may use more processors than there are, also when the machine got smaller since.
+# Only for the numbers that use_speech writes.
+fit_cpus() {
+  written=$(sed -n 's/^DOBBY_CPUS=\([1-9]\)\.0$/\1/p' .env 2>/dev/null | tail -n 1)
+  if [ -z "$written" ] || [ "$written" -gt "$MOST_CPUS" ]; then return 0; fi
+  cpus=$(docker_ info --format '{{.NCPU}}') || return 0
+  if [ "$cpus" -gt 0 ] && [ "$written" -gt "$cpus" ]; then
+    drop "DOBBY_CPUS=$written.0"
+    add "DOBBY_CPUS=$cpus.0"
+  fi
+}
+
 setup() {
   ended=0
   program setup "$@" || ended=$?
@@ -155,6 +167,7 @@ pull() {
 
 # Compose would download a missing image by itself, and look at nothing.
 ready() {
+  fit_cpus
   image=$(image_of HEAD dobby) && [ -n "$image" ] || exit 1
   case $image in "$IMAGE":*) ;; *) return 0 ;; esac
   can_read_the_files

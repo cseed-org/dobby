@@ -34,7 +34,7 @@ speech model, and `./dobby doctor speech` says whether they are enough for a rec
 | `DOBBY_MEMORY`: the most memory | 512 MB | 2560 MB |
 | `DOBBY_MEMLOCK`: how much of it may be kept off the disk, in bytes | 8 MB | All (`-1`) |
 | `DOBBY_CPUS`: the most processors | 1 | 3, or as many as there are |
-| `DOBBY_CPU_SHARES`: Dobby's share when the machine is busy. 1024 is usual | 1024 | 256 |
+| `DOBBY_CPU_SHARES`: Dobby's share when the machine is busy. 0 is the usual one | 0 | 256, which is less |
 
 ## Backups
 

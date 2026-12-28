@@ -22,7 +22,8 @@ services:
     # watches its own memory: above 2 GB, or when the machine runs short, it ends itself.
     mem_limit: ${DOBBY_MEMORY:-512m}
     cpus: ${DOBBY_CPUS:-1.0}
-    cpu_shares: ${DOBBY_CPU_SHARES:-1024}
+    # 0 is the usual share, like every other container.
+    cpu_shares: ${DOBBY_CPU_SHARES:-0}
     # Dobby stops within 20 seconds.
     stop_grace_period: 30s
     tmpfs:
