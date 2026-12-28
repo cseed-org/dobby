@@ -7,6 +7,11 @@ import { DOBBY } from "./club.js";
 
 const START = Date.parse("2026-12-26T12:00:00Z");
 export const THREE_HOURS = 3 * 3_600_000;
+/** How long Dobby waits for a browser that doesn't answer. */
+const LONGEST_AWAY = (() => {
+  const source = readFileSync(join(import.meta.dirname, "../../crates/dobby-app/src/meetings/recording.rs"), "utf8");
+  return Number(source.match(/LONGEST_AWAY: SignedDuration = SignedDuration::from_mins\((\d+)\)/)[1]) * 60_000;
+})();
 const web = (name) => readFileSync(join(import.meta.dirname, "../../crates/dobby/src/web", name), "utf8");
 const FILES = {
   "/recorder": ["text/html; charset=utf-8", readFileSync(join(import.meta.dirname, "recorder.html"), "utf8")],
@@ -78,12 +83,23 @@ export class Recorder {
   isOffline = false;
   /** The answer to every request about the recording, if not the usual one: status and content. */
   answer = null;
+  /** Dobby takes this many pieces, but its answers break off. Playwright can't break one off, but half an answer
+   * takes the same way through the script. */
+  cutOff = 0;
+  /** The speech to text fails. */
+  isDeaf = false;
+  /** Dobby takes nothing more. */
+  hasEnded = false;
+  /** How many times the page sent a piece, also if Dobby didn't take it. */
+  sent = 0;
   /** In milliseconds. */
   startTakes = 0;
   /** How much of the recording was over when the page began, for one that goes on. */
   before = 0;
   #madeUp = 0;
   #began = 0;
+  /** When the page was there last. */
+  #seen = 0;
 
   /** Each is `made up` or `real`. */
   constructor(page, { time = "made up", microphone = "made up" }) {
@@ -120,22 +136,40 @@ export class Recorder {
     if (url.pathname === "/recorder/start") {
       const ready = this.#time + this.startTakes;
       while (this.#time < ready) await new Promise((done) => setTimeout(done, 5));
-      this.#began = this.#time;
+      this.#began = this.#seen = this.#time;
       const elapsedMs = this.elapsed;
-      return says(200, { isNew: true, key: "key", next: 0, elapsedMs, longestMs: THREE_HOURS }).catch(() => {});
+      return says(200, { isNew: true, key: "key", next: 0, elapsedMs, longestMs: THREE_HOURS, awayMs: LONGEST_AWAY }).catch(() => {});
     }
+    const isPiece = url.pathname.startsWith("/recorder/pieces/");
+    if (isPiece) this.sent++;
     if (this.answer) return says(...this.answer);
+    if (url.pathname === "/recorder/progress") return says(200, { state: "heard", heardMs: 0, gaps: [] });
+    const isTooLate = this.#time - this.#seen >= LONGEST_AWAY || this.elapsed >= THREE_HOURS + LONGEST_AWAY;
+    if (this.hasEnded || isTooLate) {
+      this.hasEnded = true;
+      return says(200, { ended: true });
+    }
     const query = Object.fromEntries(url.searchParams);
-    if (url.pathname.startsWith("/recorder/pieces/")) {
+    if (isPiece) {
       const number = Number(url.pathname.split("/").at(-1));
       const at = Number(query.at);
       if (at > this.elapsed + 30_000) return says(400, { says: "no", elapsedMs: this.elapsed });
+      if (this.isDeaf) return says(200, { next: this.pieces.length, notHeard: true, elapsedMs: this.elapsed });
       if (number === this.pieces.length) {
+        this.#seen = this.#time;
         this.pieces.push({ at, gap: query.gap, ms: (route.request().postDataBuffer()?.length ?? 0) / 32 });
       }
+      if (this.cutOff > 0) {
+        this.cutOff--;
+        return route.fulfill({ status: 200, contentType: "application/json", body: '{"ne' });
+      }
     }
-    if (url.pathname === "/recorder/stop") this.stops.push(query);
-    if (url.pathname === "/recorder/progress") return says(200, { state: "heard", heardMs: 0, gaps: [] });
+    if (url.pathname === "/recorder/still-there") this.#seen = this.#time;
+    if (url.pathname === "/recorder/stop" && !(Number(query.pieces) > this.pieces.length)) {
+      this.stops.push(query);
+      this.hasEnded = true;
+      return says(200, { ended: true });
+    }
     return says(200, { next: this.pieces.length, elapsedMs: this.elapsed });
   }
 

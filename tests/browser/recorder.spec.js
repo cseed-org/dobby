@@ -44,6 +44,110 @@ test("sound that doesn't fit any more is a gap, and the page says so", async ({ 
   expectNear(from, 30 * MINUTE * 1000, 6000);
 });
 
+test("sound from before a pause that didn't fit is lost, not paused", async ({ recorder }) => {
+  test.slow();
+  await recorder.record();
+  recorder.isOffline = true;
+  await recorder.pass(31 * MINUTE, 5);
+  await recorder.press("pause");
+  await recorder.pass(30);
+  recorder.isOffline = false;
+  await recorder.until(async () => !(await recorder.isShown("connection")), "the connection is back");
+  await recorder.press("pause");
+  await recorder.until(() => recorder.gaps().length > 0, "the sound after the pause arrives");
+  expect(recorder.gaps()[0].gap).toBe("lost");
+});
+
+test("the page says until when Dobby waits, and then what is lost", async ({ recorder }) => {
+  test.slow();
+  await recorder.record();
+  await recorder.pass(10);
+  recorder.isOffline = true;
+  await recorder.pass(20 * MINUTE, 5);
+  // It began about a minute after the hour, in whatever time zone.
+  expect(await recorder.says("connection")).toMatch(/Dobby waits for them until \d{1,2}:3[6-8]/);
+  await recorder.press("stop");
+  await recorder.until(async () => /until \d{1,2}:3[6-8]/.test(await recorder.says("sending")), "it says so after the end too");
+  await recorder.pass(16 * MINUTE, 5);
+  const lost = /The (19|20) minutes of sound that waited here are lost/;
+  await recorder.until(async () => lost.test(await recorder.says("sending")), "it says what is lost");
+  expect(recorder.hasEnded, "only the page knows it so far").toBe(false);
+  recorder.isOffline = false;
+  await recorder.until(() => recorder.isShown("why"), "Dobby says that it ended");
+  expect(await recorder.says("why")).toMatch(/The last (19|20) minutes of sound had not arrived and are lost/);
+  expect(recorder.end).toBeLessThan(16_000);
+});
+
+test("a meeting that goes on without Dobby hears that it has to take notes", async ({ recorder }) => {
+  test.slow();
+  await recorder.record();
+  recorder.isOffline = true;
+  await recorder.pass(36 * MINUTE, 5);
+  const says = /ended this recording\. The 30 minutes of sound that waited here are lost\. Take notes by hand/;
+  await recorder.until(async () => says.test(await recorder.says("connection")), "it says so");
+});
+
+test("an answer that breaks off costs nothing", async ({ recorder }) => {
+  test.slow();
+  await recorder.record();
+  await recorder.pass(10);
+  recorder.isOffline = true;
+  await recorder.pass(8 * MINUTE, 5);
+  recorder.cutOff = 1;
+  recorder.isOffline = false;
+  await recorder.until(async () => !(await recorder.isShown("connection")), "the connection is back");
+  expect(recorder.cutOff).toBe(0);
+  const { pieces, at } = await stop(recorder);
+  expect(recorder.gaps()).toEqual([]);
+  expect(Number(pieces)).toBe(recorder.pieces.length);
+  expect(recorder.end).toBeGreaterThan(8 * MINUTE * 1000);
+  expectNear(Number(at), recorder.end);
+});
+
+test("when Dobby lacks pieces, the rest still arrives, after a gap", async ({ recorder }) => {
+  await recorder.record();
+  await recorder.pass(30);
+  await recorder.until(() => recorder.pieces.length >= 5, "sound arrives");
+  recorder.pieces.splice(1);
+  const before = recorder.sent;
+  await recorder.until(() => recorder.pieces.length >= 5, "sound arrives again");
+  expect(recorder.sent - before).toBeLessThan(8);
+  const { pieces } = await stop(recorder);
+  expect(Number(pieces)).toBe(recorder.pieces.length);
+  expect(recorder.gaps().map(({ gap }) => gap)).toEqual(["lost"]);
+});
+
+for (const [what, answer] of [
+  ["without a number", [200, {}]],
+  ["with a number that never changes", [200, { next: 0 }]],
+  ["403, but not from Dobby", [403, {}]],
+  ["410, but not from Dobby", [410, {}]],
+]) {
+  test(`an answer ${what} ends nothing, and the page waits before it asks again`, async ({ recorder }) => {
+    await recorder.record();
+    await recorder.pass(12);
+    const before = recorder.sent;
+    recorder.answer = answer;
+    await recorder.pass(MINUTE);
+    expect(recorder.sent - before).toBeLessThan(15);
+    expect(await recorder.isShown("during")).toBe(true);
+    recorder.answer = null;
+    await recorder.until(() => recorder.end > 70_000, "all sound arrives");
+    expect(recorder.gaps()).toEqual([]);
+  });
+}
+
+test("people hear that the sound doesn't become text", async ({ recorder }) => {
+  await recorder.record();
+  await recorder.pass(10);
+  recorder.isDeaf = true;
+  const saysSo = async () => (await recorder.says("connection")).includes("Take notes by hand");
+  await recorder.until(saysSo, "the page says so");
+  expect(await recorder.says("connection")).not.toContain("No connection");
+  recorder.isDeaf = false;
+  await recorder.until(async () => !(await saysSo()), "it works again");
+});
+
 test("ending without the rest says where the recording ended", async ({ recorder }) => {
   await recorder.record();
   await recorder.pass(10);
@@ -101,6 +205,16 @@ test("a start may take as long as Dobby allows", async ({ recorder }) => {
   await recorder.until(() => recorder.isShown("during"), "it records");
   await recorder.until(() => recorder.pieces.length > 0, "sound arrives");
   expect(recorder.pieces[0].at).toBeLessThan(2000);
+});
+
+test("a start that takes too long can be pressed again", async ({ recorder }) => {
+  recorder.startTakes = 100_000;
+  await recorder.start();
+  await recorder.until(async () => /Press the button again/.test(await recorder.says("start-problem")), "the page gives up");
+  await recorder.pass(10);
+  recorder.startTakes = 0;
+  await recorder.press("start");
+  await recorder.until(() => recorder.pieces.length > 0, "sound arrives");
 });
 
 test("setting the computer's clock changes nothing", async ({ recorder }) => {

@@ -77,6 +77,9 @@ fn misfits(schema: &Value, arguments: &Value) -> Vec<String> {
 }
 
 fn fits(field: &Value, value: &Value) -> bool {
+    if let Some(either) = field["anyOf"].as_array() {
+        return either.iter().any(|field| fits(field, value));
+    }
     let is = |kind: &Value| match kind.as_str().unwrap() {
         "null" => value.is_null(),
         "string" => value.is_string(),

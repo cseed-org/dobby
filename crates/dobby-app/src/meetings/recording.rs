@@ -89,6 +89,15 @@ struct Live {
     text: Vec<Segment>,
     gaps: Vec<RecordingGap>,
     failures: u8,
+    /// Since the last failure, no sound has become text.
+    is_deaf: bool,
+}
+
+/// What became of a piece.
+enum Pushed {
+    Taken,
+    /// The speech to text failed: the browser should send it again.
+    Failed,
 }
 
 /// Five seconds of sound: 16 kHz, mono, signed 16-bit.
@@ -105,6 +114,8 @@ pub struct Piece {
 pub enum Answer {
     /// All pieces before this one have arrived.
     Next(u32),
+    /// The same, but the speech to text fails: sound is lost until it works again.
+    NotHeard(u32),
     /// Nothing more is taken.
     Ended,
     /// The dashboard doesn't wait for its notes any more: nothing of it is kept.
@@ -213,7 +224,7 @@ impl App {
             return Ok(Answer::Ended);
         };
         if piece.number != recording.next_piece {
-            return Ok(Answer::Next(recording.next_piece));
+            return Ok(next(live.as_ref(), recording.next_piece));
         }
         let wrong = || Error::new(ErrorKind::InvalidInput, context);
         if piece.samples.is_empty() || piece.samples.len() > LONGEST_PIECE {
@@ -234,7 +245,11 @@ impl App {
             if at_ms > recording.heard_ms + SMALLEST_GAP_MS {
                 heard.gap(recording.heard_ms, at_ms, piece.gap);
             }
-            heard.push(self, at_ms, &piece.samples).await?;
+            if let Pushed::Failed = heard.push(self, at_ms, &piece.samples).await {
+                // The browser is there, whatever happens to its sound.
+                recordings.seen(recording.id, self.now()).await?;
+                return Ok(Answer::NotHeard(piece.number));
+            }
         }
         let progress = Progress {
             piece: piece.number,
@@ -249,7 +264,7 @@ impl App {
         }
         heard.text.clear();
         heard.gaps.clear();
-        Ok(Answer::Next(piece.number + 1))
+        Ok(next(Some(heard), piece.number + 1))
     }
 
     /// The browser is still there, for example during a pause.
@@ -454,6 +469,7 @@ impl Live {
             text: Vec::new(),
             gaps: Vec::new(),
             failures: 0,
+            is_deaf: false,
         }
     }
 
@@ -479,22 +495,23 @@ impl Live {
         Ok(())
     }
 
-    async fn push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Result<()> {
+    async fn push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Pushed {
         match self.try_push(app, at_ms, samples).await {
             Ok(text) => {
                 self.hear(text);
-                self.failures = 0;
+                (self.failures, self.is_deaf) = (0, false);
             }
             Err(error) => {
+                tracing::warn!(%error, "a piece of a recording could not become text");
+                self.is_deaf = true;
                 if self.session.take().is_some() {
                     // This piece is sent again.
                     self.lose_until(self.time(self.samples).min(at_ms));
                 }
                 self.failures += 1;
                 if self.failures < TRIES {
-                    return Err(error);
+                    return Pushed::Failed;
                 }
-                tracing::warn!(%error, "a piece of a recording could not become text");
                 let end_ms = at_ms + to_ms(samples.len() as u64);
                 self.gap(at_ms, end_ms, GapReason::Lost);
                 self.done_ms = end_ms;
@@ -502,7 +519,7 @@ impl Live {
             }
         }
         self.pushed += 1;
-        Ok(())
+        Pushed::Taken
     }
 
     async fn try_push(&mut self, app: &App, at_ms: u64, samples: &[i16]) -> Result<Vec<Segment>> {
@@ -535,6 +552,14 @@ impl Live {
             self.done_ms = self.done_ms.max(end_ms);
             self.text.push(Segment { start_ms, end_ms, text: said.text });
         }
+    }
+}
+
+fn next(live: Option<&Live>, piece: u32) -> Answer {
+    if live.is_some_and(|live| live.is_deaf) {
+        Answer::NotHeard(piece)
+    } else {
+        Answer::Next(piece)
     }
 }
 

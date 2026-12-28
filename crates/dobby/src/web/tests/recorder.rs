@@ -18,7 +18,10 @@ struct Recorder {
 impl Recorder {
     /// Signed in, with a meeting to record.
     async fn new() -> Self {
-        let mut browser = Browser::new().await;
+        Self::of(Browser::new().await).await
+    }
+
+    async fn of(mut browser: Browser) -> Self {
         browser.sign_in(false).await;
         let user = TestApp::OFFICER;
         browser.test.meeting_notes.edit(|state| {
@@ -34,6 +37,11 @@ impl Recorder {
         let begun = recorder.start("m1", "yes").await;
         assert_eq!(begun.0, StatusCode::OK, "{}", begun.1);
         assert_eq!(begun.1["isNew"], true);
+        assert_eq!(
+            begun.1["awayMs"],
+            json!(35 * 60_000),
+            "until when the page says it is waited for"
+        );
         recorder
     }
 
@@ -378,12 +386,51 @@ async fn the_page_hears_how_long_it_records_and_whether_all_is_deleted() {
 }
 
 #[tokio::test]
+async fn the_page_hears_that_the_speech_to_text_fails() {
+    let recorder = Recorder::started().await;
+    recorder.browser.test.transcriber.fail_next(ErrorKind::Internal);
+    let (status, failed) = recorder.piece(0).await;
+    assert_eq!(
+        (status, &failed["next"], &failed["notHeard"]),
+        (StatusCode::OK, &json!(0), &json!(true))
+    );
+    let heard = recorder.piece(0).await.1;
+    assert_eq!((&heard["next"], heard.get("notHeard")), (&json!(1), None));
+}
+
+#[tokio::test]
 async fn people_agree_to_where_the_text_really_goes() {
-    let mut recorder = Recorder::new().await;
-    let page = recorder.browser.get(PAGE).await.text;
-    for says in ["at Modal, a hosted service", "a day after the end of the recording"] {
-        assert!(page.contains(says), "{says}: {page}");
+    let modal = "to the club's language model, which runs at Modal, a hosted service.";
+    for (settings, says) in [
+        ("base_url = 'https://club--model.modal.run/v1'", modal),
+        ("base_url = 'https://club.us-west.modal.direct/v1'", modal),
+        (
+            "base_url = 'https://model.example.org/v1'",
+            "to the club's language model at model.example.org.",
+        ),
+        // Nobody at Modal has this one.
+        (
+            "base_url = 'https://modal.run.example.org/v1'",
+            "to the club's language model at modal.run.example.org.",
+        ),
+        ("base_url = 'http://127.0.0.1:8000/v1'", "to the club's language model."),
+        ("", "to the club's language model."),
+        ("provider = 'openai'", "to a language model of OpenAI, a hosted service."),
+        ("provider = 'anthropic'", "to a language model of Anthropic, a hosted service."),
+    ] {
+        let config: Config = toml::from_str(&format!("[model]\n{settings}")).unwrap();
+        let change = |site: &mut Site| site.model = crate::web::recorder::model(&config.model);
+        let browser = Browser::with(Some(GuildId::new(9)), change).await;
+        let page = Recorder::of(browser).await.browser.get(PAGE).await.text;
+        assert!(
+            page.contains(&format!("For the notes, the text goes {says}")),
+            "{settings}: {page}"
+        );
+        assert!(page.contains("a day after the end of the recording"));
     }
+    // From the settings that Dobby started with, which are Modal's in these tests.
+    let page = Recorder::new().await.browser.get(PAGE).await.text;
+    assert!(page.contains(modal), "{page}");
 }
 
 /// `tests/browser` runs the scripts on a copy of the page. To write it again after a change:

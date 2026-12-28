@@ -88,6 +88,7 @@ impl Browser {
         config.site.url = Some(format!("{ORIGIN}/"));
         config.dashboard.url = Some(DASHBOARD.into());
         config.dashboard.sign_in_key = Some(dashboard.public_key());
+        config.model.base_url = Some("https://club--model.modal.run/v1".into());
         let mut site = Site::new(&config, Arc::clone(&test.app)).unwrap().unwrap();
         change(&mut site);
         let site = Arc::new(site);

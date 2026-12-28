@@ -8,14 +8,17 @@ use super::{
     Shared, Site, ask_to_sign_in, cookie, failed, forms::Fields, page, pages, posted,
     sign_in::Token,
 };
+use crate::config::ModelConfig;
 use axum::{
     body::{Body, to_bytes},
     extract::{Path, RawQuery, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use dobby_app::meetings::recording::{
-    Answer, LONGEST, LONGEST_AWAY, LONGEST_PIECE, Piece, Stop, elapsed_ms,
+use dobby_app::{
+    agent::Provider,
+    http::is_this_machine,
+    meetings::recording::{Answer, LONGEST, LONGEST_AWAY, LONGEST_PIECE, Piece, Stop, elapsed_ms},
 };
 use dobby_core::{Error, ErrorKind, Result, ids::UserId, ports::meeting_notes::NotedMeeting};
 use dobby_store::recordings::{Begun, GapReason, NewRecording, Recording, RecordingState};
@@ -70,6 +73,25 @@ fn address(meeting: Option<&str>) -> String {
     meeting.map_or_else(|| PLACE.into(), |id| format!("{PLACE}?meeting={id}"))
 }
 
+/// Whom the words go to for the notes: everyone in the room agrees to that.
+pub fn model(config: &ModelConfig) -> String {
+    let own = "the club's language model";
+    match config.provider {
+        Provider::OpenAi => "a language model of OpenAI, a hosted service".into(),
+        Provider::Anthropic => "a language model of Anthropic, a hosted service".into(),
+        Provider::Compatible => {
+            let url = config.base_url.as_deref().and_then(|url| url::Url::parse(url).ok());
+            match url.as_ref().and_then(url::Url::host_str) {
+                Some(host) if host.ends_with(".modal.run") || host.ends_with(".modal.direct") => {
+                    format!("{own}, which runs at Modal, a hosted service")
+                }
+                Some(host) if !is_this_machine(host) => format!("{own} at {host}"),
+                _ => own.into(),
+            }
+        }
+    }
+}
+
 /// Such an address again, for someone who comes back from the dashboard.
 pub fn way_back(path: &str) -> Option<String> {
     let (place, query) = path.split_once('?').unwrap_or((path, ""));
@@ -110,7 +132,8 @@ pub async fn show(State(site): Shared, RawQuery(query): RawQuery, headers: Heade
                 && open.meeting == meeting
                 && open.state == RecordingState::Recording
         });
-        let shown = pages::recorder(&visitor.session.form_key, &meeting, draft, url, goes_on);
+        let form_key = &visitor.session.form_key;
+        let shown = pages::recorder(form_key, &meeting, draft, url, &site.model, goes_on);
         Ok(page(StatusCode::OK, shown))
     };
     shown.await.unwrap_or_else(|error| failed(&error))
@@ -174,6 +197,7 @@ async fn begin(site: &Site, headers: &HeaderMap, body: Body) -> Result<Response>
         "next": recording.next_piece,
         "elapsedMs": elapsed_ms(&recording, site.app.now()),
         "longestMs": LONGEST.as_secs() * 1000,
+        "awayMs": LONGEST_AWAY.as_secs() * 1000,
     }));
     let life = LONGEST.as_secs() + 3600;
     let cookie = format!("{RECORDING}={}; {RECORDING_COOKIE}; Max-Age={life}", token.expose());
@@ -239,6 +263,9 @@ fn answer(site: &Site, recording: &Recording, answer: &Answer) -> Response {
     let elapsed = elapsed_ms(recording, site.app.now());
     match answer {
         Answer::Next(next) => json(&json!({ "next": next, "elapsedMs": elapsed })),
+        Answer::NotHeard(next) => {
+            json(&json!({ "next": next, "elapsedMs": elapsed, "notHeard": true }))
+        }
         Answer::Ended => json(&json!({ "ended": true })),
         Answer::Dropped => json(&json!({ "ended": true, "dropped": true })),
     }

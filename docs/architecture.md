@@ -9,7 +9,7 @@ flowchart LR
     B <--> S[(SQLite)]
     B -->|audio, on the machine| T[dobby-transcribe]
     T -->|text| B
-    B -->|redacted text| M[Model endpoint]
+    B -->|redacted text| M["Model: Modal, OpenAI or Anthropic"]
     B <--> O[Officer dashboard]
     B <--> C[Composio, Luma]
 ```
@@ -183,7 +183,11 @@ A recorded meeting:
      sign of the browser, or when the dashboard says that they may not record it. Dobby asks that every minute while the page
      is there, otherwise every five; no answer doesn't end it.
    - The page keeps half an hour of sound without a connection. Dobby waits longer than that, and sound from before the end of
-     the three hours still counts when it arrives after them.
+     the three hours still counts when it arrives after them. The page says until when Dobby waits, and afterwards how much is
+     lost.
+   - Only a whole answer counts as one. If Dobby expects another piece than the page has, the page counts on from there, after a
+     gap. A refusal ends the tab's recording only if Dobby itself says why.
+   - While the speech to text fails, Dobby says so with each piece, and the page tells people to take notes by hand.
    - A start ends what it began even if the browser hangs up. The recording begins when the speech to text is ready.
    - The page measures time by a clock that nobody can set, and corrects it by Dobby's answers.
    - Being signed in lasts an hour, a recording longer. So a recording has its own cookie and key, which are good only for its

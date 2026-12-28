@@ -36,6 +36,8 @@ use std::{
 
 /// Then Dobby says that it is still thinking: the model may be starting.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// This much later it says if the model is known to be starting.
+const MORE_PATIENCE: Duration = Duration::from_secs(20);
 /// For a whole answer, which can take several requests to a model that starts from cold.
 const PATIENCE_IN_ALL: Duration = Duration::from_secs(10 * 60);
 const REMEMBERED: SignedDuration = SignedDuration::from_mins(30);
@@ -48,7 +50,9 @@ const MAX_ANSWER_TOKENS: u32 = 500;
 const MAX_ANSWER_CHARS: usize = 4000;
 
 const GREETING: &str = "Hello! Dobby is at your service. Ask away, or try /help.";
-const THINKING: &str = "Dobby is waking up his thinking-magic. This can take a few minutes…";
+const THINKING: &str = "Dobby is still thinking. This can take a few minutes…";
+const WAKING: &str = "Dobby's thinking-magic was asleep and is waking up. That can take up to ten \
+    minutes. The answer comes here by itself.";
 const STILL_BUSY: &str = "One moment, if you please! Dobby is still working on your last question.";
 const SEVERAL: &str = "That is more than one thing at once. Please ask Dobby for them one by one.";
 const CUT_OFF: &str = "… (Dobby ran out of breath there.)";
@@ -226,12 +230,16 @@ impl Conversation for Talk {
         let result = match tokio::time::timeout(PATIENCE, &mut work).await {
             Ok(result) => result,
             Err(_) => {
-                let thinking = Message::new(THINKING);
-                let sent = app.answer_in(caller.channel, caller.thread, &thinking).await;
-                if let Err(error) = sent {
-                    tracing::warn!(%error, "could not say that the answer takes longer");
+                say_meanwhile(app, caller, THINKING).await;
+                match tokio::time::timeout(MORE_PATIENCE, &mut work).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        if app.services.model.is_waking() {
+                            say_meanwhile(app, caller, WAKING).await;
+                        }
+                        work.await
+                    }
                 }
-                work.await
             }
         };
         let (reply, exchanges) = result?;
@@ -239,6 +247,14 @@ impl Conversation for Talk {
             self.remember(exchange);
         }
         Ok(Some(reply))
+    }
+}
+
+/// For someone who waits. The answer comes anyway.
+async fn say_meanwhile(app: &App, caller: Caller, text: &'static str) {
+    let sent = app.answer_in(caller.channel, caller.thread, &Message::new(text)).await;
+    if let Err(error) = sent {
+        tracing::warn!(%error, "could not say that the answer takes longer");
     }
 }
 

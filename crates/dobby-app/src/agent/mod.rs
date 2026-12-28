@@ -17,7 +17,7 @@ use dobby_core::{
 };
 
 pub use check::{ModelCheck, try_model};
-pub use client::{ModelClient, Thinking};
+pub use client::{ModelClient, Provider, Thinking, Trouble, Waking};
 pub use extract::{Extraction, extract, extract_once, is_cut_off, is_unusable};
 pub(crate) use limits::{Commands, Questions};
 pub use redactor::PatternRedactor;
@@ -45,8 +45,9 @@ async fn ask(app: &App, request: &ModelRequest) -> Result<ModelReply> {
 }
 
 fn in_voice(error: Error) -> Error {
-    // Something an admin has to fix keeps its own text.
-    if error.kind().may_pass() { error.told(ASLEEP) } else { error }
+    // Something an admin has to fix keeps its own text, and so does what the client knows better.
+    let is_vague = error.user_text() == error.kind().user_text();
+    if error.kind().may_pass() && is_vague { error.told(ASLEEP) } else { error }
 }
 
 /// The model answered with something Dobby can't use.

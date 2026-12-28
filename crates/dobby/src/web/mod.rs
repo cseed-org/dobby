@@ -64,6 +64,8 @@ pub struct Site {
     checker: Checker,
     /// The club's server.
     guild: Option<GuildId>,
+    /// Whom the words of a recording go to, for people to agree.
+    model: String,
     /// How much space is left for Dobby's data.
     space: Box<dyn Fn() -> Space + Send + Sync>,
     requests: Semaphore,
@@ -112,6 +114,7 @@ impl Site {
                 key: Checker::parse_key(key).ok_or(wrong("reading dashboard.sign_in_key"))?,
             },
             guild: config.discord.guild_id,
+            model: recorder::model(&config.model),
             space: {
                 let folder = config.data_dir.clone();
                 Box::new(move || Space::in_folder(&folder))

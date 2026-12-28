@@ -4,7 +4,7 @@
 mod connectors;
 mod dashboard;
 mod meeting_notes;
-mod model;
+pub mod model;
 mod redactor;
 mod transcriber;
 

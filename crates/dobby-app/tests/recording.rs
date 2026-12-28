@@ -299,10 +299,11 @@ async fn a_piece_that_breaks_the_speech_to_text_is_left_out() {
     world.hear(0, 0).await.unwrap();
     for _ in 0..2 {
         world.test.transcriber.fail_next(ErrorKind::Internal);
-        assert!(world.hear(1, 5_000).await.is_err());
+        assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::NotHeard(1), "send it again");
     }
     world.test.transcriber.fail_next(ErrorKind::Internal);
-    assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::Next(2));
+    assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::NotHeard(2), "it is lost");
+    assert_eq!(world.hear(1, 5_000).await.unwrap(), Answer::NotHeard(2), "also when asked again");
     world.finished(said(0, 900, "It goes on."));
     assert_eq!(world.hear(2, 10_000).await.unwrap(), Answer::Next(3));
     assert_eq!(world.text().await, [(10_000, "It goes on.".into())]);
@@ -455,7 +456,7 @@ async fn speech_to_text_that_hangs_blocks_nobody() {
     world.app.begin_recording(new(KIM, 1)).await.unwrap();
     for call in ["push", "heard"] {
         world.test.transcriber.edit(|state| state.hangs = Some(call));
-        assert_eq!(world.hear(0, 0).await.unwrap_err().kind(), ErrorKind::Timeout, "{call}");
+        assert_eq!(world.hear(0, 0).await.unwrap(), Answer::NotHeard(0), "{call}");
     }
     world.test.transcriber.edit(|state| state.hangs = Some("finish"));
     assert_eq!(world.hear(0, 0).await.unwrap(), Answer::Next(1));
@@ -464,7 +465,7 @@ async fn speech_to_text_that_hangs_blocks_nobody() {
 }
 
 #[tokio::test]
-async fn old_text_is_deleted_although_the_dashboard_fails() {
+async fn old_text_is_deleted_before_the_job_waits_for_an_open_recording() {
     let world = World::recording().await;
     world.finished(said(0, 900, "Old."));
     world.hear(0, 0).await.unwrap();
@@ -472,12 +473,26 @@ async fn old_text_is_deleted_although_the_dashboard_fails() {
     assert_eq!(world.state().await, Some(RecordingState::Heard));
     world.run_jobs().await;
     world.pass(24 * 3600);
-    // Another one is open, which nobody looks after.
+    // The job has to end the next one, and can't while the speech to text has a piece of it.
     world.app.begin_recording(new(TestApp::OFFICER, 2)).await.unwrap();
-    world.test.transcriber.edit(|state| state.hangs = Some("finish"));
+    let hold = Arc::new(Barrier::new(2));
+    world.test.transcriber.edit(|state| state.hold_next_push = Some(hold.clone()));
+    let app = Arc::clone(&world.app);
+    let taking = tokio::spawn(async move { app.take_piece([2; 32], piece(0, 0)).await });
+    hold.wait().await;
     world.pass(35 * 60);
-    world.run_jobs().await;
-    assert_eq!(world.app.recording_of(TOKEN).await.unwrap(), None);
+    let deleted = async {
+        while world.app.recording_of(TOKEN).await.unwrap().is_some() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!taking.is_finished());
+        hold.wait().await;
+    };
+    let both = async { tokio::join!(world.run_jobs(), deleted) };
+    // Less than what a piece may take.
+    let done = tokio::time::timeout(Duration::from_secs(10), both).await;
+    assert!(done.is_ok(), "the text is still there");
+    taking.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -488,8 +503,8 @@ async fn a_crash_loses_everything_since_the_last_words_and_says_so() {
         world.hear(number, u64::from(number) * 5_000).await.unwrap();
     }
     world.test.transcriber.fail_next(ErrorKind::Internal);
-    assert!(world.hear(6, 30_000).await.is_err());
-    world.hear(6, 30_000).await.unwrap();
+    assert_eq!(world.hear(6, 30_000).await.unwrap(), Answer::NotHeard(6));
+    assert_eq!(world.hear(6, 30_000).await.unwrap(), Answer::Next(7));
     assert_eq!(world.gaps().await, [gap(0, 30_000, GapReason::Lost)]);
 
     // Two gaps that could not be stored yet, and an end that fails: none of them is forgotten.

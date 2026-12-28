@@ -14,6 +14,7 @@ pub mod fakes;
 pub mod model;
 mod process;
 pub mod purchase;
+pub mod schemas;
 mod server;
 mod simulation;
 

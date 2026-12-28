@@ -41,6 +41,8 @@ let key = "";
 let began = 0;
 let longest = 0;
 const now = () => performance.now();
+/** Dobby waits this long for a browser that doesn't answer, then it ends the recording. */
+let longestAway = 0;
 
 /** The piece that is being filled. */
 let parts = [];
@@ -54,8 +56,11 @@ let gap = "away";
 let waiting = [];
 let nextNumber = 0;
 let sending = false;
-let lastAnswer = 0;
+/** When this page last asked something that Dobby answered, by both clocks of this computer. */
+let lastAnswer = { page: 0, wall: 0 };
 let trouble = false;
+/** Dobby gets the sound, but can't turn it into text. */
+let notHeard = false;
 let wake = () => {};
 
 function say(element, text) {
@@ -321,7 +326,7 @@ let lostSound = false;
 // ---------- Sending ----------
 
 async function ask(method, path, body, longestWait = 40000) {
-  const sent = now();
+  const sent = { page: now(), wall: Date.now() };
   const answer = await fetch(path, {
     method,
     body,
@@ -329,10 +334,24 @@ async function ask(method, path, body, longestWait = 40000) {
     signal: AbortSignal.timeout(longestWait),
   });
   const said = await answer.json().catch(() => ({}));
-  if (answer.ok) lastAnswer = now();
+  if (answer.ok && Number.isInteger(said.next)) lastAnswer = sent;
   // Dobby looked at its clock somewhere between the two.
-  if (said.elapsedMs !== undefined) began = Math.min(Math.max(began, sent - said.elapsedMs), now() - said.elapsedMs);
+  if (said.elapsedMs !== undefined) began = Math.min(Math.max(began, sent.page - said.elapsedMs), now() - said.elapsedMs);
   return { status: answer.status, ...said };
+}
+
+/** Only Dobby itself says why. Something in between, such as Cloudflare, can refuse a request too, for a while. */
+const isRefused = (answer) => (answer.status === 410 || answer.status === 403) && Boolean(answer.says);
+
+/** Dobby takes only this number next. What it lacks before that is gone. */
+function countFrom(next) {
+  const [first] = waiting;
+  if (next === first.number) return;
+  first.gap = "lost";
+  waiting.forEach((piece, index) => {
+    piece.number = next + index;
+  });
+  nextNumber = next + waiting.length;
 }
 
 async function send() {
@@ -348,20 +367,27 @@ async function send() {
     } catch {
       answer = { status: 0 };
     }
-    if (answer.ended || answer.status === 410 || answer.status === 403) {
+    // "End without the rest" was pressed meanwhile.
+    if (state === "over") break;
+    if (answer.ended || isRefused(answer)) {
       over(answer);
       break;
     }
-    if (answer.status === 200) {
-      waiting = waiting.filter((piece) => piece.number >= answer.next);
+    // Without a number the answer was cut off: whether Dobby has the piece, it says the next time.
+    const isAnswer = answer.status === 200 && Number.isInteger(answer.next);
+    const isTaken = isAnswer && answer.next === first.number + 1;
+    if (isAnswer) notHeard = Boolean(answer.notHeard) && (notHeard || isTaken || tries > 0);
+    if (isTaken) {
+      waiting.shift();
       tries = 0;
       trouble = false;
     } else {
       tries++;
-      trouble = tries > 1;
+      trouble = !isAnswer && tries > 1;
+      if (isAnswer) countFrom(answer.next);
       // A piece from the future is one from a wrong clock.
       if (answer.elapsedMs !== undefined) first.at = Math.min(first.at, Math.round(answer.elapsedMs));
-      if (answer.status === 400 && tries >= 3) {
+      if (answer.status === 400 && answer.says && tries >= 3) {
         // Dobby will never take it. The rest moves up.
         waiting.shift();
         for (const piece of waiting) piece.number--;
@@ -379,20 +405,44 @@ async function send() {
   sending = false;
 }
 
-function showWaiting() {
-  const seconds = waiting.length * 5;
-  let text = "";
-  if (trouble) {
-    const time = seconds < 120 ? `${seconds} seconds` : `${Math.floor(seconds / 60)} minutes`;
-    text = `No connection to Dobby. The last ${time} wait on this device. Keep this tab open: they are sent when the connection is back.`;
+/**
+ * How long Dobby still waits for this page, in milliseconds. While a computer sleeps, the page's clock can stand
+ * still; the other one can be set. The one that went further counts.
+ */
+function stillWaits() {
+  const away = Math.max(now() - lastAnswer.page, Date.now() - lastAnswer.wall);
+  return Math.min(longestAway - away, began + longest + longestAway - now());
+}
+
+function inWords(pieces) {
+  const seconds = pieces * 5;
+  return seconds < 120 ? `${seconds} seconds` : `${Math.floor(seconds / 60)} minutes`;
+}
+
+/** What people have to know about sound that isn't text yet. */
+function aboutWaiting() {
+  if (!trouble) {
+    return notHeard ? "Dobby can't turn the sound into text now, and some of it is lost. Take notes by hand until this message is gone." : "";
+  }
+  const left = stillWaits();
+  const time = new Date(Date.now() + left).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (left <= 0) {
+    const byHand = state === "stopping" ? "" : " Take notes by hand from now on.";
+    return `No connection to Dobby. It waited until ${time} and then ended this recording. The ${inWords(waiting.length)} of sound that waited here are lost.${byHand}`;
   }
   if (lostSound && waiting.length >= MOST_WAITING) {
-    text = "No connection to Dobby for half an hour. New sound is lost until it is back. The sound before that waits here.";
+    return `No connection to Dobby for half an hour. New sound is lost until it is back. The sound before that waits here, and Dobby waits for it until ${time}.`;
   }
+  return `No connection to Dobby. The last ${inWords(waiting.length)} wait on this device. Keep this tab open: they are sent when the connection is back. Dobby waits for them until ${time}.`;
+}
+
+function showWaiting() {
+  const text = aboutWaiting();
   say(id("connection"), text);
   if (state === "stopping") {
-    say(id("sending"), waiting.length > 0 ? `Sending the last ${seconds} seconds of sound.` : "Everything has arrived.");
-    id("give-up").hidden = !trouble;
+    const rest = waiting.length > 0 ? `Sending the last ${inWords(waiting.length)} of sound.` : "Everything has arrived.";
+    say(id("sending"), text || rest);
+    id("give-up").hidden = !text;
   }
 }
 
@@ -420,10 +470,12 @@ async function start() {
   try {
     const form = new URLSearchParams({ key: page.key, meeting: page.meeting, agreed: "yes" });
     answer = await ask("POST", "/recorder/start", form, START_WAIT_MS);
-  } catch {
-    answer = { status: 0 };
+  } catch (error) {
+    // Dobby can still be getting ready, also after an earlier start that failed. A lost connection is a TypeError.
+    const says = error.name === "TypeError" ? undefined : "Dobby needs longer than usual to get ready. Press the button again.";
+    answer = { status: 0, says };
   }
-  if (answer.status !== 200) {
+  if (answer.status !== 200 || !Number.isInteger(answer.next)) {
     say(id("start-problem"), answer.says || "Dobby doesn't answer. Check the connection, then try again.");
     return mayStart();
   }
@@ -432,6 +484,7 @@ async function start() {
   nextNumber = answer.next;
   began = now() - answer.elapsedMs;
   longest = answer.longestMs;
+  longestAway = answer.awayMs;
   quiet.since = now();
   state = "recording";
   show("during");
@@ -466,7 +519,7 @@ function tick() {
   say(id("time-left"), minutes <= 10 ? `Three hours are the longest. The recording ends in ${minutes === 1 ? "a minute" : `${minutes} minutes`}.` : "");
   if (left <= 0) return stop();
   hearAgain();
-  if (now() - Math.max(lastAnswer, asked) > 45000) stillThere();
+  if (now() - Math.max(lastAnswer.page, asked) > 45000) stillThere();
 }
 
 /** During a pause Dobby would think that nobody is there. */
@@ -476,7 +529,7 @@ async function stillThere() {
   if (sending) return;
   try {
     const answer = await ask("POST", "/recorder/still-there");
-    if (answer.ended || answer.status === 410) over(answer);
+    if (answer.ended || isRefused(answer)) over(answer);
   } catch {
     // The next one may arrive.
   }
@@ -487,7 +540,8 @@ function pause() {
     finishPiece();
     state = "paused";
     soundEnd = null;
-    gap = "paused";
+    // What didn't fit before the pause is no pause.
+    if (gap !== "lost") gap = "paused";
   } else {
     state = "recording";
     quiet.since = now();
@@ -522,14 +576,16 @@ async function stop() {
     send();
     await wait(300);
   }
-  if (state === "stopping") await end(`?${ending}&pieces=${nextNumber}`);
+  if (state === "stopping") await end(true);
 }
 
-async function end(query) {
+async function end(hasAll) {
   for (let tries = 0; ; tries++) {
     try {
-      const answer = await ask("POST", `/recorder/stop${query}`);
-      if (answer.status === 200 || answer.status === 410) break;
+      const answer = await ask("POST", `/recorder/stop?${ending}${hasAll ? `&pieces=${nextNumber}` : ""}`);
+      if (answer.ended || isRefused(answer)) break;
+      // Dobby lacks some, and nothing waits here any more.
+      if (Number.isInteger(answer.next)) hasAll = false;
     } catch {
       // Again. Without it, Dobby ends the recording by itself after a while.
     }
@@ -543,13 +599,13 @@ async function end(query) {
 function over(answer) {
   if (state === "over") return;
   const wasStopping = state === "stopping";
-  const hadMore = waiting.length > 0;
+  const lost = waiting.length > 0 ? ` The last ${inWords(waiting.length)} of sound had not arrived and are lost.` : "";
   state = "over";
   waiting = [];
   letGo();
   show("after");
   if (answer.ended && !answer.dropped) {
-    if (!wasStopping || hadMore) say(id("why"), "Dobby ended this recording. What had arrived is kept. The reason may be that this tab had no connection for more than half an hour, or that you may not record any more.");
+    if (!wasStopping || lost) say(id("why"), `Dobby ended this recording. What had arrived is kept.${lost} The reason may be that this tab had no connection for more than half an hour, or that you may not record any more.`);
     return follow();
   }
   id("after-title").textContent = "This tab doesn't record any more";
@@ -569,7 +625,7 @@ async function follow() {
     } catch {
       // Again.
     }
-    if (answer.status === 410) {
+    if (isRefused(answer)) {
       return say(id("sending"), answer.says);
     }
     if (answer.gaps) showGaps(answer.gaps);
@@ -618,7 +674,7 @@ if (navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) {
     state = "over";
     waiting = [];
     wake();
-    end(`?${ending}`);
+    end(false);
   });
   addEventListener("online", () => wake());
   document.addEventListener("visibilitychange", () => {
