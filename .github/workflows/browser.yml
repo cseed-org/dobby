@@ -1,13 +1,16 @@
 name: Page in browsers
 
 # Dobby's page in Chromium, Firefox and WebKit: tests/browser. A workflow of its own, so that it runs only when
-# the page or its tests change. For that reason, it must not be a required check.
+# the page, what it runs on or its tests change. For that reason, it must not be a required check.
 on:
   workflow_dispatch:
   pull_request:
     paths: &page
       - crates/dobby/src/web/**
+      - crates/dobby/src/run.rs
       - crates/dobby/src/server.rs
+      - crates/dobby-testkit/**
+      - Cargo.lock
       - tests/browser/**
       - .github/workflows/browser.yml
   push:

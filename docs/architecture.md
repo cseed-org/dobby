@@ -133,7 +133,8 @@ Base64url is always the alphabet of RFC 4648, section 5, without `=` at the end.
   phone: someone who chose the other theme in the dashboard sees Dobby's page in the computer's colors there.
 - If the frame has a `sandbox` attribute, it needs `allow-forms`, `allow-same-origin`, `allow-scripts`, `allow-popups` and
   `allow-popups-to-escape-sandbox`. Without the first two, nobody can sign in or save, and without the last two, the
-  recorder doesn't open. The tests in browsers use a frame with exactly these.
+  recorder doesn't open. Dobby's page has no scripts, so `allow-scripts` isn't for the page: the tests in browsers look at it
+  with scripts of their own, and only a frame with all five is tested.
 
 **Limits:** Dobby reads forms only from people who are signed in, up to 64 KB and for up to 10 seconds, and answers at most 64
 requests at once. It keeps at most 64 KB of a request's headers, and closes a connection whose headers don't end within 100

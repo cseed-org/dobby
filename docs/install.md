@@ -196,13 +196,13 @@ anyone on the internet sees: a page that asks them to sign in.
 
    ```sh
    gateway=$(docker network inspect officer-dashboard_tunnel --format '{{(index .IPAM.Config 0).Gateway}}') &&
-     [ -n "$gateway" ] &&
+     case "$gateway" in *:*) false ;; *.*.*.*) ;; *) false ;; esac &&
      printf 'services:\n  dobby:\n    ports:\n      - "%s:8080:8080"\n' "$gateway" >compose.override.yaml &&
      cat compose.override.yaml
    ```
 
-   The last line shows the address, such as `10.250.89.1:8080:8080`. If it shows nothing, that network has no address for this
-   machine, and this way doesn't work there. If it says that there is no such network, `docker network ls` lists the names there
+   The last line shows the address, such as `10.250.89.1:8080:8080`. If it shows no address, that network has no IPv4
+   address for this machine, and this way doesn't work there. If it says that there is no such network, `docker network ls` lists the names there
    are. If another program uses port 8080, change the first `8080` in the file to a free number, such as `8081`, and use that
    number in the next step too.
 2. In [Cloudflare's dashboard](https://dash.cloudflare.com), open **Networking > Tunnels** and the dashboard's tunnel. On its
