@@ -111,8 +111,8 @@ async fn a_new_description_alone_promises_no_email() {
     let card = ask(&world, "change_meeting", moved).await.unwrap();
     assert!(card.contains(all) && !card.contains(quiet), "{card}");
 
-    // Emails that were off and are turned on are news, but not for those who got one before.
-    let known = "Guests who know this already get no email.";
+    // Emails that were off and are turned on are news, unless everyone was told all of it before.
+    let known = "If guests were already emailed about exactly this, nobody gets one.";
     let world = with(Some(three()), false).await;
     let turned_on = json!({"meeting": "Planning", "email_guests": true});
     let mut described = turned_on.clone();
@@ -125,6 +125,20 @@ async fn a_new_description_alone_promises_no_email() {
     moved["location"] = "Attic".into();
     let card = ask(&world, "change_meeting", moved).await.unwrap();
     assert!(card.contains(all) && !card.contains(known), "{card}");
+}
+
+/// The list is new to everyone then, also to those who got an email before.
+#[tokio::test]
+async fn emails_turned_on_after_a_new_guest_promise_nobody_that_they_get_none() {
+    let world = with(Some(three()), false).await;
+    ask(&world, "change_meeting", add(&["maya"], Some(false))).await.unwrap();
+    assert!(world.approve().await.contains("changed the meeting"));
+    let turned_on = json!({"meeting": "Planning", "email_guests": true});
+    let card = ask(&world, "change_meeting", turned_on).await.unwrap();
+    let expected = "Emails: This emails all 4 guests, 2 of them outside the club. For some it can \
+                    be the first invitation. If guests were already emailed about exactly this, \
+                    nobody gets one.";
+    assert!(card.contains(expected), "{card}");
 }
 
 #[tokio::test]

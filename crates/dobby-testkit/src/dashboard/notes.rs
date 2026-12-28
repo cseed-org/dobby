@@ -1,7 +1,7 @@
 //! The simulated dashboard's meeting notes: the drafts, and what Dobby files in them.
 
 use super::{
-    World,
+    Record, World,
     dates::{need_readable, time},
     routes::{Answer, Call, Refusal, invalid, need_one_of, need_text, no_route, over, wrong},
 };
@@ -91,12 +91,13 @@ impl World {
         if note["status"] == "draft" { Ok(note) } else { Err(over("not_draft")) }
     }
 
-    /// Those who were there before, and the officers in `sent`, each once. Unknown ones are left out.
+    /// Those who were there before, and the active officers in `sent`, each once.
     fn with_attendees(&self, before: &Value, sent: &Value) -> Value {
         let mut all = before.as_array().cloned().unwrap_or_default();
         for id in list(sent, "attendeeIds") {
-            let officer = self.record(id.as_str().unwrap_or_default());
-            let Some(officer) = officer.filter(|record| record.kind == "officer") else { continue };
+            let officer = self.all("officer").find(|officer| officer.fields["id"] == *id);
+            let is_active = |officer: &&Record| officer.fields["active"] == true;
+            let Some(officer) = officer.filter(is_active) else { continue };
             if all.iter().all(|known| known["id"] != *id) {
                 all.push(json!({"id": id, "name": officer.text("name")}));
             }
@@ -186,8 +187,8 @@ fn state(call: &Call<'_>) -> Answer {
 fn result(call: &Call<'_>) -> Answer {
     let allowed = ["startsAt", "endsAt", "attendeeIds", "summary", "gaps", "items"];
     let sent = call.fields(&allowed)?;
-    if !is_text(&sent["summary"], MAX_SUMMARY) {
-        return Err(wrong("no summary, or one that is too long"));
+    if !is_text(&sent["summary"], MAX_SUMMARY) || !sent["items"].is_array() {
+        return Err(wrong("no items, no summary, or one that is too long"));
     }
     need_list(&sent, "attendeeIds", MeetingResult::MAX_ATTENDEES, Value::is_string)?;
     let is_gap = |gap: &Value| is_text(gap, MeetingResult::MAX_GAP);

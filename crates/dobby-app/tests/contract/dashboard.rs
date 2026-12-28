@@ -131,6 +131,8 @@ async fn the_client_hears_why_a_draft_is_over() {
     let dashboard = SimulatedDashboard::start();
     dashboard.put_behind_access();
     let officer = dashboard.officer(OFFICER, "Sam");
+    let gone = dashboard.officer(UserId::new(100_000_000_000_000_003), "Ada");
+    dashboard.edit(&gone, &json!({"active": false}));
     let id = dashboard.meeting_draft(&officer, "Synthetic");
     let client = client::connect(dashboard.url());
     let NoteAnswer::Now(note) = client.meeting_note(OFFICER, &id).await.unwrap() else {
@@ -143,7 +145,7 @@ async fn the_client_hears_why_a_draft_is_over() {
     let result = |summary: &str| MeetingResult {
         starts_at: None,
         ends_at: None,
-        attendee_ids: vec![],
+        attendee_ids: vec![officer.clone(), gone.clone()],
         summary: summary.into(),
         gaps: vec![],
         items: vec![],
@@ -152,7 +154,10 @@ async fn the_client_hears_why_a_draft_is_over() {
     assert!(matches!(first, NoteAnswer::Now(_)), "the first result is always taken");
     let second = client.file_meeting_result(by("synthetic-2"), &id, &result("two")).await.unwrap();
     assert_eq!(second, NoteAnswer::Over(NoteEnd::Edited));
-    assert_eq!(dashboard.record(&id).unwrap()["result"]["summary"], "one");
+    let saved = dashboard.record(&id).unwrap();
+    assert_eq!(saved["result"]["summary"], "one");
+    let there = json!([{"id": officer, "name": "Sam"}]);
+    assert_eq!(saved["attendees"], there, "nobody who has left");
 
     dashboard.edit(&id, &json!({"status": "shared"}));
     let third = client.file_meeting_result(by("synthetic-3"), &id, &result("two")).await.unwrap();

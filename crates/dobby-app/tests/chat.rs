@@ -768,10 +768,13 @@ async fn only_a_question_for_the_model_starts_a_thread() {
 #[tokio::test]
 async fn an_address_told_in_chat_leads_to_the_command_and_not_to_the_model() {
     let chat = Chat::new(calendar::features()).await;
-    let told = "my email is sam@example.org";
+    let told = "my email is sam@example.org, create a meeting tomorrow at 5";
     for message in [mention(1, told), dm(2, told)] {
+        let is_dm = message.guild.is_none();
         let [(_, answer)] = &chat.hear(message).await[..] else { panic!("one answer") };
         assert!(answer.contains("/email") && !answer.contains("sam@"), "{answer}");
+        assert!(answer.contains("something else too, please send that again"), "{answer}");
+        assert_eq!(answer.contains("Others can read your message"), !is_dm, "{answer}");
     }
     assert!(chat.model_saw().is_empty() && chat.thread().is_none());
 }

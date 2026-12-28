@@ -250,11 +250,12 @@ impl Mail {
         text
     }
 
-    /// When emails are only turned on: whoever got one about the meeting as it is gets no other.
+    /// When emails are only turned on. The dashboard compares the whole meeting, guest list
+    /// included, with what it last emailed, and then emails everyone or nobody.
     pub(super) fn turned_on(&self) -> String {
         let mut text = self.with(true);
         if !matches!(self.reach, Some(Reach { all: 0, .. })) {
-            text.push_str(" Guests who know this already get no email.");
+            text.push_str(" If guests were already emailed about exactly this, nobody gets one.");
         }
         text
     }
