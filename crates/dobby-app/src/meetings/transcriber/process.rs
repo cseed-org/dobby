@@ -8,7 +8,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::mpsc,
-    time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout},
+    time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout, timeout_at},
 };
 use zeroize::Zeroizing;
 
@@ -17,12 +17,16 @@ const MAX_LINE: usize = 64 * 1024;
 
 /// A process that waits for a broken disk ends only when the disk answers.
 const LAST_MOMENT: Duration = Duration::from_secs(5);
+/// For reading what a process still said when it takes no more audio.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 pub enum Ended {
     Done,
     Broke,
     /// When all of the recording was taken from Dobby, so there is nothing for another process.
     BrokeAtTheEnd,
+    /// The computer has no memory for it.
+    Full,
 }
 
 /// One run of the program. Dropping it ends the program.
@@ -119,8 +123,7 @@ impl Process {
                 }
                 written = write_some(&mut self.input, &mut writing), if writing.is_some() => {
                     if !written {
-                        // It may have said why it ended, but its audio is lost anyway.
-                        return broke;
+                        return self.last_words(*taken, is_over, text).await.unwrap_or(broke);
                     }
                 }
                 _ = still_here.tick(), if writing.is_none() && !is_over => {
@@ -129,19 +132,9 @@ impl Process {
                 said = events(&mut self.output, &mut self.line) => {
                     last_sign = Instant::now();
                     let Some(events) = said else { return broke };
-                    for event in events {
-                        match event {
-                            Event::Done if is_over => {
-                                lock(text).done = *taken / SAMPLES_IN_MS;
-                                return Ended::Done;
-                            }
-                            Event::Segment(_) | Event::Progress { .. } => {
-                                if let Some(ms) = self.note(event, *taken, text) {
-                                    looked_at_ms = ms;
-                                }
-                            }
-                            _ => return broke,
-                        }
+                    match self.note(events, *taken, is_over, text) {
+                        Ok(ms) => looked_at_ms = ms.unwrap_or(looked_at_ms),
+                        Err(ended) => return ended,
                     }
                 }
                 () = sleep_until(last_sign + limits.silent), if has_work => return broke,
@@ -149,27 +142,68 @@ impl Process {
         }
     }
 
-    /// Keeps what it wrote. Returns how far it looked at the audio, if it said so.
-    fn note(&self, event: Event, taken: u64, text: &Mutex<Text>) -> Option<u64> {
+    /// Keeps what it said. Returns how far it looked at the audio, if it said so.
+    fn note(
+        &self,
+        events: Vec<Event>,
+        taken: u64,
+        is_over: bool,
+        text: &Mutex<Text>,
+    ) -> Result<Option<u64>, Ended> {
+        let broke = || if is_over { Ended::BrokeAtTheEnd } else { Ended::Broke };
         let first = self.first / SAMPLES_IN_MS;
         let mut text = lock(text);
         // It can't know anything about later, nor change its mind about earlier.
-        let (done, taken) = (text.done, taken / SAMPLES_IN_MS);
+        let taken = taken / SAMPLES_IN_MS;
         let place = |ms: u64| first.saturating_add(ms).min(taken);
-        match event {
-            Event::Segment(mut segment) => {
-                segment.start_ms = place(segment.start_ms).max(done);
-                segment.end_ms = place(segment.end_ms).max(segment.start_ms);
-                text.done = segment.start_ms;
-                text.passages.push(Passage::Speech(segment));
-                None
+        let mut looked_at = None;
+        for event in events {
+            let done = text.done;
+            let passage = match event {
+                Event::Segment(mut segment) => {
+                    segment.start_ms = place(segment.start_ms).max(done);
+                    segment.end_ms = place(segment.end_ms).max(segment.start_ms);
+                    Passage::Speech(segment)
+                }
+                Event::Lost { start_ms, end_ms } => {
+                    tracing::warn!("a piece of speech could not become text");
+                    let start_ms = place(start_ms).max(done);
+                    Passage::Gap { start_ms, end_ms: place(end_ms).max(start_ms) }
+                }
+                Event::Progress { done_ms, heard_ms } => {
+                    text.done = place(done_ms).max(done);
+                    looked_at = Some(heard_ms);
+                    continue;
+                }
+                Event::Done if is_over => {
+                    text.done = taken;
+                    return Err(Ended::Done);
+                }
+                Event::Failed { reason } => {
+                    tracing::warn!(?reason, "speech to text gave up");
+                    let is_full = reason == FailureReason::MemoryFull;
+                    return Err(if is_full { Ended::Full } else { broke() });
+                }
+                Event::Done | Event::Ready => return Err(broke()),
+            };
+            if !text.add(passage) {
+                return Err(broke());
             }
-            Event::Progress { done_ms, heard_ms } => {
-                text.done = place(done_ms).max(done);
-                Some(heard_ms)
-            }
-            _ => None,
         }
+        Ok(looked_at)
+    }
+
+    /// It takes no more audio, and may have said why, or finished some text before.
+    async fn last_words(&mut self, taken: u64, is_over: bool, text: &Mutex<Text>) -> Option<Ended> {
+        let until = Instant::now() + LAST_WORDS;
+        while let Ok(Some(events)) =
+            timeout_at(until, events(&mut self.output, &mut self.line)).await
+        {
+            if let Err(ended) = self.note(events, taken, is_over, text) {
+                return Some(ended);
+            }
+        }
+        None
     }
 
     /// Ends it at once, and waits a moment until its memory is free again.

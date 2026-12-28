@@ -45,6 +45,9 @@ const LONGEST_WAIT: SignedDuration = SignedDuration::from_hours(24);
 /// The model's endpoint may need ten minutes to wake up, so the first tries are close together.
 const WAKING: SignedDuration = SignedDuration::from_hours(1);
 const TRY_AGAIN: SignedDuration = SignedDuration::from_mins(5);
+/// So soon after a meeting, a run that took too long goes on after a minute: with nobody asking, the endpoint
+/// would go back to sleep before the next try.
+const COLD_START: SignedDuration = SignedDuration::from_mins(20);
 const GO_ON: SignedDuration = SignedDuration::from_mins(1);
 /// How often the notes of one meeting may fail on their own before Dobby gives up.
 const MAX_FAILURES: u32 = 3;
@@ -468,7 +471,8 @@ where
             }
             Err(_) => {
                 tracing::warn!(meeting = %id, "writing a meeting's notes took too long");
-                Next::InAnHour
+                let is_soon = now().duration_since(ended_at) < COLD_START;
+                if is_soon { Next::InAMinute } else { Next::InAnHour }
             }
         };
         let now = now();

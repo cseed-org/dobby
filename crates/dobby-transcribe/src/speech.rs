@@ -80,10 +80,11 @@ impl Engine for Parakeet {
         is_speech || self.grace > 0
     }
 
-    fn write(&mut self, samples: &[f32]) -> String {
+    fn write(&mut self, samples: &[f32]) -> Option<String> {
         let stream = self.writer.create_stream();
         stream.accept_waveform(RATE, samples);
         self.writer.decode(&stream);
-        stream.get_result().map(|result| result.text).unwrap_or_default()
+        // There is none when the library's own answer can't be read.
+        stream.get_result().map(|result| result.text)
     }
 }

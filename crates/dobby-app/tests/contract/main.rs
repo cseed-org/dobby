@@ -6,5 +6,7 @@ mod connectors;
 mod dashboard;
 mod discord;
 mod http;
+mod meeting_notes;
 mod model;
+mod providers;
 mod transcriber;

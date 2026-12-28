@@ -45,6 +45,20 @@ How it fits together is in [Architecture](architecture.md).
 
 **Reopen when** the evals show that it misses answers.
 
+## One model provider, chosen by an admin
+
+**Chosen:** the club's own model on Modal stays the default. OpenAI and Anthropic can be chosen in `setup` with an API key.
+
+- Modal can be set to keep nothing. The other two keep requests for up to 30 days, but need no endpoint of one's own.
+- One is active at a time, and Dobby never falls back to another: that would send the club's text to a company nobody chose.
+- Each has a key file of its own. With one file for all, a change of the settings would send the key of one to another.
+- Each is asked through its own API: OpenAI through Responses, because its newest models take no tools in chat completions, and Anthropic
+  through Messages, because it calls its imitation of OpenAI's API no solution for production.
+- The newest Claude models can't be forced to call a tool. They are told to, and an answer in plain text counts as none.
+- No list of models is in the code, because it would be out of date within months. `setup` asks the provider for its list.
+
+**Reopen when** (proposed) a provider changes what it keeps, or the club wants one model for summaries and another for chat.
+
 ## Three model lanes
 
 **Chosen:** a router with a selector, an extractor and a chat lane, instead of one loop with every tool.
@@ -116,6 +130,18 @@ form. No separate transcription server.
 - Silero alone doesn't end a stretch while people talk on, and hardly ever in a crowd, so Dobby's own code makes the cuts.
 
 **Reopen when** (proposed) a much better model runs at this speed on a Raspberry Pi.
+
+## The recorder's page sends plain samples
+
+**Chosen:** the page makes 16 kHz mono 16-bit samples itself and sends them as they are.
+
+- Dobby doesn't have to read audio files from a browser, which are untrusted and differ between browsers. So it needs no
+  decoder, and no separate process for one.
+- Each piece stands alone. A gap, a repeat or a restart costs only that piece.
+- It takes about 256 kbit/s, eight times as much as compressed sound: 115 MB an hour. Without a connection, the page keeps
+  half an hour in its memory.
+
+**Reopen when** officers record over connections that are too slow for it.
 
 ## The organizer announces the recording
 

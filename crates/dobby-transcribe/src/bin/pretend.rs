@@ -47,7 +47,7 @@ mod pretend {
             self.speech > 0
         }
 
-        fn write(&mut self, samples: &[f32]) -> String {
+        fn write(&mut self, samples: &[f32]) -> Option<String> {
             let loudest = samples.iter().copied().fold(0.0, f32::max);
             match (loudest * 32768.0) as i32 {
                 666 => panic!("a secret word"),
@@ -55,12 +55,13 @@ mod pretend {
                 668 => loop {
                     sleep(Duration::from_secs(60));
                 },
-                669 => " . ".into(),
+                669 => Some(" . ".into()),
+                670 => None,
                 loudness => {
                     // What a library might do.
                     println!("a secret word");
                     eprintln!("a secret word");
-                    format!(" loud {loudness} ")
+                    Some(format!(" loud {loudness} "))
                 }
             }
         }

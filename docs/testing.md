@@ -75,6 +75,10 @@ npx playwright test                  # or, for example, look.spec.js --project w
 checks accessibility and that nothing sticks out at the side, `club.visitor` says who is signed in to the dashboard,
 `club.setTime` moves Dobby's clock, and `club.discordGoes()` makes Discord unreachable. A test fails when the browser
 complains in its console, or when a page asks for an address other than Dobby's and the dashboard's.
+**The recorder** can't record there yet: the program has no speech to text. So `recorder.spec.js` runs its real scripts on a copy
+of its page, `recorder.html`, with made-up time, sound and answers of Dobby. That way, half an hour without a connection takes
+seconds. A test of `crates/dobby/src/web/tests/recorder.rs` fails when the copy is old, and says how to write it again.
+`recorder-microphone.spec.js` uses Chromium's own made-up microphone, and the audio script from the real program.
 **For a new page,** add it to `PAGES` in `look.spec.js`, and write a `.spec.js` for what people do on it.
 
 WebKit is Safari's engine, but not Safari: menus, the keyboard on the screen, zooming into fields and the microphone can differ
@@ -146,11 +150,14 @@ Not promises to people, but still missing before 1.0:
 ## Try the real model
 
 In CI a script plays the model, so the evals show nothing about the real one. These two do. Run them by hand: they use the
-club's endpoint, which costs money. The cases hold only made-up people, and the tools only note what they were asked, so
+model that the settings name, which costs money. The cases hold only made-up people, and the tools only note what they were asked, so
 nothing real can happen.
 
-They read `[model]` in a `dobby.toml`, and the key from the file that `MODEL_API_KEY_FILE` names, or else from
-`secrets/model-api-key` in its data folder, as Dobby does. Without `EVAL_CONFIG` they read `/data/dobby.toml`.
+They read `[model]` in a `dobby.toml`, and the key from the file that `MODEL_API_KEY_FILE`, `OPENAI_API_KEY_FILE` or
+`ANTHROPIC_API_KEY_FILE` names, whichever belongs to the provider, or else from `secrets` in its data folder, as Dobby does. Without `EVAL_CONFIG` they read `/data/dobby.toml`.
+
+To compare the providers, keep a `dobby.toml` and a key file for each, and run the cases with one after the other. For OpenAI and
+Anthropic, `[model]` needs only `provider` and `name`. `every_case` asks a few hundred questions, so look at the price first.
 
 ```sh
 export EVAL_CONFIG=/path/to/dobby.toml MODEL_API_KEY_FILE=/path/to/model-api-key
@@ -190,4 +197,4 @@ A person checks these, because no simulation can. Use a private Discord server a
 - [ ] A recording from a phone, from the consent question to the notes.
 - [ ] Turn the Pi off in the middle of a reminder and of a recording.
 - [ ] Revoke the dashboard token. Dobby says what is wrong.
-- [ ] [The evals on the club's own model](#try-the-real-model).
+- [ ] [The evals on the club's own model](#try-the-real-model), and on one of OpenAI's and of Anthropic's.

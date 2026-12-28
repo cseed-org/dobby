@@ -5,8 +5,8 @@ pub trait Engine {
     /// stopped.
     fn is_speech(&mut self, window: &[f32]) -> bool;
 
-    /// The words in at most 30 seconds. Empty if there are none.
-    fn write(&mut self, samples: &[f32]) -> String;
+    /// The words in at most 30 seconds. Empty if there are none, and `None` if nobody can tell.
+    fn write(&mut self, samples: &[f32]) -> Option<String>;
 }
 
 /// What Silero looks at in one go: 32 ms.

@@ -16,8 +16,9 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 - It deletes its copy of messages after 90 days, and backups never hold messages. Summaries, decisions and tasks stay.
 - It answers you only from channels you can see at that moment. If you ask in a channel, everyone there can read the
   answer, so it uses only what all of them can see.
-- Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. Dobby never writes it to
-  disk or sends it to the model. **The transcript's text does go to the model.**
+- Meeting audio goes from the recorder's browser to Dobby over HTTPS and is turned into text there. If Dobby's page has its
+  address through a Cloudflare Tunnel, the audio passes through Cloudflare on the way. Dobby never writes it to disk or sends
+  it to the model. **The transcript's text does go to the model.**
 - What you delete in Discord is hidden in Dobby at once, then removed from its summaries and search. An older backup
   never holds the message, but can hold a summary that used it.
 
@@ -44,12 +45,13 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | What people write in a meeting that `/meeting start` notes | In memory only, until the notes are made, or 24 hours if that fails. Dobby reads it in Discord when the meeting has ended |
 | How often the model was asked for meeting notes | Only the day and the number, until the first request of a later day |
 | That such a meeting was held | Who started it, where and when, the event or project it is about, and the IDs of Dobby's two messages around it. Until removed. While Dobby works on the notes, also the ID of their draft on the dashboard, whether not every officer can read the channel, and which of Dobby's DMs about the notes were sent |
-| Meeting audio | In memory only, until the notes are made |
-| Meeting transcript | Until the notes are made, or 24 hours if that fails |
+| Meeting audio | In memory only, until it is text. What Dobby hasn't received yet is in the memory of the recorder's browser tab, never in the browser's storage |
+| Meeting transcript, with the times when nothing was recorded | Until the notes are made, or at most 24 hours after the end of the recording if that fails. If the meeting is deleted or shared in the dashboard while the recording goes on, Dobby deletes it within about a minute, or five when the recorder's tab is closed or has no connection. After the end, it stays for those 24 hours at most. Never in a backup |
+| Who recorded a meeting | Their Discord ID, the dashboard's ID of the meeting, the times, and a fingerprint (hash) of the cookie that may send its sound. As long as the transcript. Never in a backup |
 | Finished meeting notes that the officer dashboard doesn't have yet | Until it has them, at most 24 hours after the meeting ended. Then Dobby deletes them, also if that failed. If Dobby is off at that time, when it runs again. Never in a backup |
 | Meeting notes | On the officer dashboard. Dobby keeps nothing of them |
 | What Dobby said in a chat | In memory only, for its next answers. Used for 30 minutes, and gone after a restart. Your own messages are read from Discord again, so deleted ones are left out |
-| Log of actions | Who did what and when, never the content. For something that waited for approval: who asked, approved or rejected, and its kind, such as "Shared a file in Drive", without the file's name or who got it. **This stays**, also after the content is deleted. For a change on Dobby's page also the old and the new value: a channel, the roles' access, the digest's day and time, or the time zone |
+| Log of actions | Who did what and when, never the content. For something that waited for approval: who asked, approved or rejected, and its kind, such as "Shared a file in Drive", without the file's name or who got it. **This stays**, also after the content is deleted. For a change on Dobby's page also the old and the new value: a channel, the roles' access, the digest's day and time, or the time zone. For a recording: who confirmed that everyone agreed, when, and the dashboard's ID of the meeting, without its title |
 | Whether calls to Notion, Drive, Instagram, LinkedIn and Luma worked | Counts per hour and service, for at most two days |
 | Who is signed in to Dobby's page | Their Discord ID, until when they count as an admin, a fingerprint (hash) of their cookie, a random key for the page's forms, and the ID of the sign-in code. It counts for one hour, and is deleted when they sign out or at the next sign-in after that. Never in a backup |
 | Backups | Summaries, decisions, tasks, settings, planned jobs, the log of actions, and actions that wait or ended in the 30 days before, **with their exact content**, such as a post's text or an event's guests. Also which meetings were noted, but no text of a meeting and no notes, the counts of calls to connected services and of requests for summaries and notes, and the Instagram DM relay's IDs and times. No messages and no search index of them. Dobby keeps the last five and deletes older ones when it makes a new one. Copies that an admin put elsewhere stay until someone deletes them |
@@ -66,7 +68,8 @@ your message. Discord archives it after a day without messages. In a DM, Dobby a
 
 ## What is sent to the model
 
-Dobby uses a language model on the club's Modal endpoint. Modal is a hosted service, so this text leaves the machine:
+Dobby uses a language model from one provider, which an admin chose in `setup`: the club's own endpoint on Modal, which is the default,
+or OpenAI or Anthropic. Dobby never changes to another by itself. All of them are outside services, so this text leaves the machine:
 
 - your question or request, and the messages, summaries and decisions needed to answer it, with their dates and the
   authors' names;
@@ -97,7 +100,23 @@ several officers, Dobby asks you with their names, and the model doesn't get tho
 No part of a receipt is sent to the model, and neither are your answers to the questions of `/request`: code reads them. What
 you wrote before the questions began, such as "I need to buy pizza", was an ordinary message to Dobby.
 
-**To fill in** (before release): what Modal and the model server log or keep.
+### What the model's provider keeps
+
+As their own pages said in December 2026. Dobby can't check any of it.
+
+| Provider | Keeps requests and answers | Trains on them |
+| --- | --- | --- |
+| Modal, as a Server or an Endpoint | [Not at all](https://modal.com/docs/guide/security): it only passes them on | The model is the club's own, so nobody does |
+| Modal, as a Web Function | [Up to 7 days](https://modal.com/docs/guide/security) | As above |
+| OpenAI | [Up to 30 days](https://developers.openai.com/api/docs/guides/your-data), in logs against abuse; longer if a law or a case of abuse demands it. Dobby asks it not to store answers for later use (`store: false`) | Not unless the account's owner allows it |
+| Anthropic | [Up to 30 days](https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data). What it flags as against its rules: up to 2 years, and the scores of its safety checks up to 7. Longer if a law demands it | [Not without permission](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention) |
+| Any other server | Ask whoever runs it | Ask whoever runs it |
+
+Modal also keeps what a program there writes to its log: a day, or 30 days on the Team plan. The model server must not write requests
+into it. Anthropic keeps the form that Dobby asks answers in for up to a day. That form is the same for every club and holds nothing
+that anyone wrote.
+
+**To fill in** (before release): whether the club's endpoint on Modal is a Server or a Web Function, and what its model server logs.
 
 ## Other services
 

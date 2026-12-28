@@ -2,7 +2,7 @@
 //! setting or line, never a value.
 
 use dobby_app::{
-    agent::Thinking,
+    agent::{Provider, Thinking},
     clock::{FileClock, SystemClock},
 };
 use dobby_core::{SecretString, clock::Clock, ids::GuildId};
@@ -18,7 +18,6 @@ use std::{
 pub const DEFAULT_FILE: &str = "/data/dobby.toml";
 
 pub const DISCORD_TOKEN: &str = "DISCORD_TOKEN_FILE";
-pub const MODEL_API_KEY: &str = "MODEL_API_KEY_FILE";
 pub const DASHBOARD_TOKEN: &str = "DASHBOARD_TOKEN_FILE";
 /// The dashboard is behind Cloudflare Access: these two go into the headers `CF-Access-Client-Id` and
 /// `CF-Access-Client-Secret`. Without them, send neither.
@@ -31,9 +30,11 @@ pub const TUNNEL_TOKEN: &str = "TUNNEL_TOKEN_FILE";
 
 /// The variables that name a secret's file, what the secret is, and the file's name in the data
 /// folder's `secrets` when the variable is not set.
-pub const SECRET_FILES: [(&str, &str, &str); 8] = [
+pub const SECRET_FILES: [(&str, &str, &str); 10] = [
     (DISCORD_TOKEN, "Discord bot token", "discord-token"),
-    (MODEL_API_KEY, "model key", "model-api-key"),
+    model_key(Provider::Compatible, "model key"),
+    model_key(Provider::OpenAi, "OpenAI key"),
+    model_key(Provider::Anthropic, "Anthropic key"),
     (DASHBOARD_TOKEN, "dashboard token", "dashboard-token"),
     (DASHBOARD_ACCESS_ID, "Cloudflare Access client ID", "dashboard-access-client-id"),
     (DASHBOARD_ACCESS_SECRET, "Cloudflare Access client secret", "dashboard-access-client-secret"),
@@ -41,6 +42,13 @@ pub const SECRET_FILES: [(&str, &str, &str); 8] = [
     (LUMA_API_KEY, "Luma key", "luma-api-key"),
     (TUNNEL_TOKEN, "tunnel's token", "tunnel-token"),
 ];
+
+const fn model_key(
+    provider: Provider,
+    what: &'static str,
+) -> (&'static str, &'static str, &'static str) {
+    (provider.key_variable(), what, provider.key_file())
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -75,8 +83,13 @@ pub struct DiscordConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelConfig {
-    /// Of the OpenAI-compatible API, for example `https://model.example.org/v1`.
+    /// `compatible`, `openai` or `anthropic`.
+    pub provider: Provider,
+    /// Of the OpenAI-compatible API, for example `https://model.example.org/v1`. The other providers
+    /// have an address that can't be changed here.
     pub base_url: Option<String>,
+    /// In place of OpenAI's or Anthropic's own address, for tests.
+    pub api_url: Option<String>,
     pub name: Option<String>,
     /// `off`, `on` or `never`, see `docs/configuration.md`.
     pub thinking: Thinking,
@@ -119,6 +132,16 @@ pub struct SimulationConfig {
     pub panic: Option<String>,
 }
 
+impl ModelConfig {
+    /// Where the questions go. Only an OpenAI-compatible server can lack one.
+    pub fn address(&self) -> Option<&str> {
+        match self.provider.address() {
+            Some(own) => Some(self.api_url.as_deref().unwrap_or(own)),
+            None => self.base_url.as_deref(),
+        }
+    }
+}
+
 /// By variable name.
 #[derive(Debug, Default)]
 pub struct Secrets(BTreeMap<&'static str, SecretString>);
@@ -146,7 +169,7 @@ impl Config {
         let mut config = Self::settings(file)?;
         // First, so that a change during the reading counts as one.
         config.changed = config.last_changes(file.unwrap_or(Path::new(DEFAULT_FILE)));
-        config.secrets = Secrets::read(|name| config.secret_file(name))?;
+        config.secrets = Secrets::read(config.model.provider, |name| config.secret_file(name))?;
         Ok(config)
     }
 
@@ -195,6 +218,7 @@ impl Config {
             (self.simulation.panic.is_some(), "a bug is simulated"),
             (self.discord.api_url.is_some(), "Discord's API is at another address"),
             (self.discord.gateway_url.is_some(), "Discord's gateway is at another address"),
+            (self.model.api_url.is_some(), "the model's provider is at another address"),
             (self.connectors.composio_url.is_some(), "Composio is at another address"),
             (self.connectors.luma_url.is_some(), "Luma is at another address"),
             (self.site.tunnel_url.is_some(), "the tunnel is at another address"),
@@ -222,21 +246,40 @@ impl Config {
 }
 
 impl Secrets {
-    /// A file that does not exist yet leaves its secret unset.
-    fn read(file: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, ConfigError> {
+    /// A file that does not exist yet leaves its secret unset. So does a broken one with the key of a
+    /// model provider other than `provider`: Dobby doesn't need it.
+    fn read(
+        provider: Provider,
+        file: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Result<Self, ConfigError> {
+        let is_unused = |name: &str| {
+            [Provider::Compatible, Provider::OpenAi, Provider::Anthropic]
+                .into_iter()
+                .any(|other| other != provider && other.key_variable() == name)
+        };
         let mut secrets = BTreeMap::new();
         for (name, ..) in SECRET_FILES {
             let Some(path) = file(name) else { continue };
-            match std::fs::read_to_string(path) {
-                Ok(text) if text.trim().is_empty() => return Err(ConfigError::EmptySecret(name)),
+            let problem = match std::fs::read_to_string(path) {
+                Ok(text) if text.trim().is_empty() => ConfigError::EmptySecret(name),
                 Ok(text) => {
                     secrets.insert(name, SecretString::from(text.trim()));
+                    continue;
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(ConfigError::UnreadableSecret(name)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => ConfigError::UnreadableSecret(name),
+            };
+            if !is_unused(name) {
+                return Err(problem);
             }
+            tracing::warn!(%problem, "ignored the key of a model provider that isn't used");
         }
         Ok(Self(secrets))
+    }
+
+    /// The key for this provider, and never one for another.
+    pub fn model_key(&self, provider: Provider) -> Option<&SecretString> {
+        self.get(provider.key_variable())
     }
 
     /// The secret from the file that `name` points to, one of [`SECRET_FILES`]. Expose it only where
@@ -290,6 +333,23 @@ mod tests {
     }
 
     #[test]
+    fn only_a_compatible_server_has_an_address_of_its_own() {
+        let model = |text: &str| Config::parse(&format!("[model]\n{text}")).unwrap().model;
+        let own = "base_url = 'https://model.example.org/v1'";
+        // As every file from before there was a choice.
+        assert_eq!(model(own).provider, Provider::Compatible);
+        assert_eq!(model(own).address(), Some("https://model.example.org/v1"));
+        assert_eq!(model("").address(), None);
+        for provider in [Provider::OpenAi, Provider::Anthropic] {
+            let model = model(&format!("provider = '{}'\n{own}", provider.setting()));
+            assert_eq!((model.provider, model.address()), (provider, provider.address()));
+        }
+        assert!(Config::parse("[model]\nprovider = 'other'").is_err());
+        let moved = Config::parse("[model]\napi_url = 'http://127.0.0.1:1'").unwrap();
+        assert_eq!(moved.simulated().len(), 1);
+    }
+
+    #[test]
     fn a_secret_without_a_variable_is_looked_for_in_the_data_folder() {
         let folder = tempfile::tempdir().unwrap();
         let config = Config { data_dir: folder.path().to_owned(), ..Config::default() };
@@ -300,7 +360,7 @@ mod tests {
             std::fs::write(path, name).unwrap();
         }
         assert_eq!(config.secret_file("OTHER_FILE"), None);
-        let secrets = Secrets::read(|name| config.secret_file(name)).unwrap();
+        let secrets = Secrets::read(Provider::Compatible, |name| config.secret_file(name)).unwrap();
         for (name, ..) in SECRET_FILES {
             assert_eq!(secrets.get(name).unwrap().expose_secret(), name);
         }
@@ -328,15 +388,38 @@ mod tests {
             "LUMA_API_KEY_FILE" => Some(folder.path().join("not-there")),
             _ => None,
         };
-        let secrets = Secrets::read(variable).unwrap();
+        let secrets = Secrets::read(Provider::Compatible, variable).unwrap();
         assert_eq!(secrets.get("DISCORD_TOKEN_FILE").unwrap().expose_secret(), "synthetic-token");
         assert!(!secrets.is_set("LUMA_API_KEY_FILE") && !secrets.is_set("MODEL_API_KEY_FILE"));
         assert!(!format!("{secrets:?}").contains("synthetic"));
 
         std::fs::write(&file, " \n").unwrap();
         assert_eq!(
-            Secrets::read(variable).unwrap_err(),
+            Secrets::read(Provider::Compatible, variable).unwrap_err(),
             ConfigError::EmptySecret("DISCORD_TOKEN_FILE")
         );
+    }
+
+    #[test]
+    fn a_broken_key_of_a_provider_that_is_not_used_stops_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let empty = folder.path().join("empty");
+        std::fs::write(&empty, "\n").unwrap();
+        for provider in [Provider::Compatible, Provider::OpenAi, Provider::Anthropic] {
+            let name = provider.key_variable();
+            for (path, problem) in [
+                (empty.clone(), ConfigError::EmptySecret(name)),
+                // A folder can't be read as a file.
+                (folder.path().to_owned(), ConfigError::UnreadableSecret(name)),
+            ] {
+                let file = |asked: &str| (asked == name).then(|| path.clone());
+                for used in [Provider::Compatible, Provider::OpenAi, Provider::Anthropic] {
+                    match Secrets::read(used, file) {
+                        Ok(secrets) => assert!(used != provider && !secrets.is_set(name)),
+                        Err(error) => assert_eq!((used, &error), (provider, &problem)),
+                    }
+                }
+            }
+        }
     }
 }

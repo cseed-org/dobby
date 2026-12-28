@@ -1,5 +1,6 @@
 use crate::fakes::{
-    FakeClock, FakeConnectors, FakeDashboard, FakeDiscord, FakeModel, FakeRedactor, FakeTranscriber,
+    FakeClock, FakeConnectors, FakeDashboard, FakeDiscord, FakeMeetingNotes, FakeModel,
+    FakeRedactor, FakeTranscriber,
 };
 use dobby_app::{App, Caller, Feature, Registry, Services, app::ACCESS_POLICY};
 use dobby_core::{
@@ -22,6 +23,7 @@ pub struct TestApp {
     pub dashboard: Arc<FakeDashboard>,
     pub connectors: Arc<FakeConnectors>,
     pub transcriber: FakeTranscriber,
+    pub meeting_notes: Arc<FakeMeetingNotes>,
     _folder: tempfile::TempDir,
 }
 
@@ -52,6 +54,7 @@ impl TestApp {
             (Arc::new(FakeModel::default()), Arc::new(FakeDashboard::default()));
         let connectors = Arc::new(FakeConnectors::default());
         let transcriber = FakeTranscriber::default();
+        let meeting_notes = Arc::new(FakeMeetingNotes::default());
         let services = Services {
             store,
             clock: clock.clone(),
@@ -61,9 +64,20 @@ impl TestApp {
             dashboard: dashboard.clone(),
             connectors: connectors.clone(),
             transcriber: Arc::new(transcriber.clone()),
+            meeting_notes: meeting_notes.clone(),
         };
         let app = Arc::new(App::new(services, Registry::new(features).unwrap()));
-        Self { app, clock, discord, model, dashboard, connectors, transcriber, _folder: folder }
+        Self {
+            app,
+            clock,
+            discord,
+            model,
+            dashboard,
+            connectors,
+            transcriber,
+            meeting_notes,
+            _folder: folder,
+        }
     }
 
     /// Lets the officer read the test channel. As nobody else is known to, it is then for officers only.

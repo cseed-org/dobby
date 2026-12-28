@@ -277,7 +277,7 @@ jobs:
           docker compose up -d --wait --wait-timeout 60
           docker compose exec -T dobby /usr/local/bin/dobby health live
           # The speech libraries are in the image and start there: the program gets as far as its model.
-          said=$(echo '{"version":2,"model":"/nowhere"}' | docker run --rm -i --read-only --network none \
+          said=$(echo '{"version":3,"model":"/nowhere"}' | docker run --rm -i --read-only --network none \
             --cap-drop ALL --ulimit memlock=-1:-1 --entrypoint /usr/local/bin/dobby-transcribe "$DOBBY_IMAGE") || true
           echo "$said"
           [[ "$said" == *model_missing* ]]
