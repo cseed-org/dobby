@@ -342,7 +342,10 @@ impl App {
         let latest = elapsed_ms(&recording, self.now()) + CLOCKS_APART_MS;
         let why = if stop.pieces.is_some() { stop.why } else { GapReason::Lost };
         let at_ms = stop.at_ms.min(latest).min(LONGEST_MS);
-        let end = RecordingEnd { ended_at: self.now(), at_ms, why };
+        // Not when Dobby hears of it: the page may have tried for hours to say so.
+        let length = i64::try_from(at_ms.max(recording.heard_ms)).unwrap_or(i64::MAX);
+        let ended_at = recording.started_at + SignedDuration::from_millis(length).min(LONGEST);
+        let end = RecordingEnd { ended_at: ended_at.min(self.now()), at_ms, why };
         self.end_recording(recording.id, Some(recording.officer), end).await?;
         Ok(Answer::Ended)
     }

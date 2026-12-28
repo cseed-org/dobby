@@ -302,10 +302,10 @@ async fn result(
     })
 }
 
-/// Lost sound first, because nobody at the meeting chose that. If there are too many, the longest ones are named and
-/// the others counted.
+/// First where something was said that isn't in the notes, because nobody at the meeting chose that. If there are too
+/// many, the longest ones are named and the others counted.
 fn name_gaps(gaps: &[Gap], clock: impl Fn(Timestamp) -> String) -> Vec<String> {
-    let is_lost = |gap: &Gap| gap.why == Missing::Lost;
+    let is_lost = |gap: &Gap| matches!(gap.why, Missing::Lost | Missing::TooMuch);
     let length =
         |gap: &Gap| gap.until.map_or(SignedDuration::MAX, |until| until.duration_since(gap.from));
     let mut named = gaps.to_vec();
@@ -338,7 +338,9 @@ fn name_gaps(gaps: &[Gap], clock: impl Fn(Timestamp) -> String) -> Vec<String> {
     let rest = match (others.len(), lost) {
         (0, _) => None,
         (count, 0) => Some(format!("And {count} more, shorter ones.")),
-        (count, lost) => Some(format!("And {count} more. In {lost} of them, sound was lost too.")),
+        (count, lost) => {
+            Some(format!("And {count} more. In {lost} of them, words can be missing too."))
+        }
     };
     lines.chain(rest).collect()
 }

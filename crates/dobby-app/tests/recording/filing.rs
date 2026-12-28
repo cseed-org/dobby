@@ -286,6 +286,29 @@ async fn a_recording_that_ends_by_itself_ended_when_its_page_was_last_there() {
     assert!(world.text().await.is_empty());
 }
 
+/// Dobby was off when the officer pressed Stop, and the page tried until it was back.
+#[tokio::test]
+async fn a_stop_that_comes_late_says_when_the_recording_ended() {
+    let world = World::recording().await;
+    let started = world.app.now();
+    world.finished(said(1_000, 2_000, SAID));
+    world.hear(0, 0).await.unwrap();
+    world.run_jobs().await;
+    world.pass(20 * 3600);
+    world.stop(Some(1), 30 * 60_000).await.unwrap();
+    assert_eq!(world.state().await, Some(RecordingState::Heard));
+    let ended_at = world.app.recording_of(TOKEN).await.unwrap().unwrap().ended_at;
+    assert_eq!(ended_at, Some(started + SignedDuration::from_mins(30)));
+    // Its day is over four hours later, not a day later.
+    world.pass(3 * 3600);
+    world.run_jobs().await;
+    assert_eq!(world.text().await.len(), 1);
+    world.pass(2 * 3600);
+    world.run_jobs().await;
+    assert_eq!(world.state().await, Some(RecordingState::GivenUp));
+    assert!(world.text().await.is_empty());
+}
+
 #[tokio::test]
 async fn an_answer_that_can_not_be_used_three_times_is_the_end() {
     let world = World::heard().await;

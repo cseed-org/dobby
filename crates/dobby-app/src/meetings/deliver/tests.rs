@@ -76,6 +76,11 @@ fn lost_sound_is_named_whatever_else_is_missing() {
     assert_eq!(named[16], "The recording was paused from 12:00 to 12:24.");
     assert_eq!(named[17], "And 8 more, shorter ones.");
 
+    // The same for what was too much for the model.
+    gaps[24].why = Missing::TooMuch;
+    assert!(name_gaps(&gaps, clock)[0].contains("from 13:00 to 13:01 is not in the notes"));
+    gaps[24].why = Missing::Lost;
+
     // As many as fit are all named.
     let named = name_gaps(&gaps[7..], clock);
     assert_eq!(named.len(), 18);
@@ -85,7 +90,7 @@ fn lost_sound_is_named_whatever_else_is_missing() {
     // Lost sound that has no line of its own is not kept quiet.
     let gaps: Vec<_> = (1..=25).map(|n| gap(n * 30, n, Missing::Lost)).collect();
     let named = name_gaps(&gaps, clock);
-    assert_eq!(named[17], "And 8 more. In 8 of them, sound was lost too.");
+    assert_eq!(named[17], "And 8 more. In 8 of them, words can be missing too.");
 }
 
 #[test]
