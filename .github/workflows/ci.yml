@@ -305,9 +305,26 @@ jobs:
           if docker compose run --rm -T dobby restore - < dobby-backup.sqlite3; then echo "::error::restored under a running Dobby"; exit 1; fi
           ./dobby restore - < dobby-backup.sqlite3
           docker compose up -d --wait --wait-timeout 60
-      # The real one: about 480 MB from GitHub.
+      # Its archive has 480 MB, so it comes from the cache. A test compares the checksum in this script with Dobby's.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: archive
+        with:
+          path: archive
+          key: speech-archive-${{ hashFiles('scripts/speech.sh') }}
+      - if: github.event_name == 'push' && steps.archive.outputs.cache-hit != 'true'
+        run: scripts/speech.sh --archive archive
+      - if: github.event_name == 'push' && steps.archive.outputs.cache-hit != 'true' && matrix.arch == 'amd64'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: archive
+          key: speech-archive-${{ hashFiles('scripts/speech.sh') }}
       - name: Get the speech model, start it as Dobby does, and remove it
         run: |
+          # As if the download had broken off right at its end. Without it, Dobby gets all of it from GitHub.
+          if [ -d archive ]; then
+            docker run --rm --volume dobby_data:/data --volume "$PWD/archive:/archive:ro" debian:trixie-slim sh -c \
+              'mkdir -p /data/speech && cp /archive/* /data/speech/parakeet-v2.part && chown -R 10001:10001 /data/speech'
+          fi
           echo y | ./dobby setup speech
           ./dobby restart
           docker compose up -d --wait --wait-timeout 60
