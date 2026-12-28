@@ -128,6 +128,12 @@ async fn a_damaged_model_is_not_tried() {
 }
 
 #[test]
+fn a_system_without_landlock_is_a_warning() {
+    assert!(matches!(files(true), Finding::Good(_)));
+    assert!(matches!(files(false), Finding::Warning(said) if said.contains("no Landlock")));
+}
+
+#[test]
 fn it_reads_what_the_system_says() {
     let folder = tempfile::tempdir().unwrap();
     let write = |name: &str, text: &str| fs::write(folder.path().join(name), text).unwrap();

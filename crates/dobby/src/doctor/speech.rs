@@ -56,7 +56,12 @@ pub async fn look(config: &Config, is_asked: bool) -> Vec<Finding> {
     match wiring::transcriber::process(config) {
         Ok(process) => {
             let machine = Machine::look();
-            examine(&config.data_dir, &Model::parakeet(), &machine, &process, is_asked).await
+            let model = Model::parakeet();
+            let mut findings =
+                examine(&config.data_dir, &model, &machine, &process, is_asked).await;
+            // Only a process that started can tell.
+            findings.extend(process.has_landlock().map(files));
+            findings
         }
         Err(error) => vec![Finding::Broken(error.user_text().into())],
     }
@@ -69,7 +74,7 @@ async fn examine(
     transcriber: &dyn Transcriber,
     is_asked: bool,
 ) -> Vec<Finding> {
-    let files = match model.look(data_dir, is_asked) {
+    let state = match model.look(data_dir, is_asked) {
         Found::Nothing => {
             return vec![Finding::Unused("no speech model, so nobody can record in person")];
         }
@@ -95,7 +100,7 @@ async fn examine(
         ),
     };
     let mut findings =
-        vec![files, lock(machine.may_lock), memory(machine.free), container(machine.limit)];
+        vec![state, lock(machine.may_lock), memory(machine.free), container(machine.limit)];
     // Without these it could not work, or would take the memory of something else.
     let is_ready = machine.free.is_some_and(|free| free >= NEEDED)
         && !findings.iter().any(|finding| matches!(finding, Finding::Broken(_)));
@@ -184,6 +189,18 @@ fn container(limit: Option<u64>) -> Finding {
              makes sure that a recording leaves enough for everything else. Nothing has to be done: {GUIDE}"
         )),
     }
+}
+
+fn files(has_landlock: bool) -> Finding {
+    if has_landlock {
+        return Finding::Good("while it loads, the speech program can read only its model".into());
+    }
+    Finding::Warning(
+        "this system has no Landlock, which would keep the speech program to its model while it loads. It \
+         still has no network and changes no file, and before it gets any sound it can't open files. Nothing \
+         has to be done"
+            .into(),
+    )
 }
 
 #[cfg(unix)]

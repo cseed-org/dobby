@@ -272,7 +272,9 @@ new version comes with a better one, the old one works on until you run `./dobby
 `./dobby` writes what a recording needs of the machine to the file `.env` in Dobby's folder, and takes it out again with the
 model: `DOBBY_MEMORY`, `DOBBY_CPUS`, `DOBBY_CPU_SHARES` and `DOBBY_MEMLOCK`. A number that you choose there yourself stays.
 Raspberry Pi OS ignores a container's memory limit. There, the speech program watches its own memory: above 2 GB, or when the
-machine runs short, it ends, and the notes have a gap at that place. `doctor` warns about this, and nothing has to be done.
+machine runs short, it ends, and the notes have a gap at that place. `doctor` warns about this. It also says
+that this system has no Landlock, which would keep the speech program to its model while it loads. Nothing has to be done
+about either.
 
 **Try it** with `./dobby doctor speech`. It reads the whole model and compares the checksums, looks whether this machine has
 enough memory and can keep a recording off the disk, starts the speech program and lets it hear a second of made-up sound. The

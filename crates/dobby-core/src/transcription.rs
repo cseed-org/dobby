@@ -47,7 +47,11 @@ impl Start {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// The model is loaded; audio may follow.
-    Ready,
+    Ready {
+        /// Whether this kernel could keep the process to the files of the model while it loaded.
+        #[serde(default)]
+        has_landlock: bool,
+    },
     Segment(Segment),
     /// Something was said, and could not become text.
     Lost {
