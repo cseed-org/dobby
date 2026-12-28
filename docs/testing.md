@@ -62,7 +62,8 @@ rate limits that no test asked for.
 `tests/browser` runs the real program with a made-up club, and looks at its page in Chromium, Firefox and WebKit: every page
 and form, what people see when something is wrong, light and dark, a phone's width and a desktop's, alone and in the
 dashboard's frame, by keyboard, and with the accessibility rules of [axe](https://github.com/dequelabs/axe-core). It has its
-own workflow, `browser.yml`, which runs when the page, what it runs on or these tests change. On Linux, with Rust and Node.js 24:
+own workflow, `browser.yml`, which runs when the page, what it runs on or these tests change. On Linux, with Rust and Node.js
+24:
 
 ```sh
 cd tests/browser
