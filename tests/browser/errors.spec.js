@@ -1,5 +1,5 @@
 // What people see when something is wrong.
-import { DOBBY, expect, expectGoodPage, open, skipWithoutFrames, test } from "./club.js";
+import { DOBBY, expect, expectGoodPage, expectOnlyStatus, open, skipWithoutFrames, test } from "./club.js";
 
 for (const framed of [false, true]) {
   test.describe(framed ? "in the frame" : "alone", () => {
@@ -22,7 +22,7 @@ for (const framed of [false, true]) {
         club.visitor = "admin";
         await where.getByRole("link", { name: "Sign in again" }).click();
         await expect(where.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-        expect(complaints.splice(0).filter((one) => !/403/.test(one))).toEqual([]);
+        expectOnlyStatus(complaints, 403);
       });
     }
   });
@@ -37,7 +37,7 @@ test("an officer sees no settings", async ({ page, club, complaints }) => {
   await open(page, "/settings");
   await expect(page.getByText("Only dashboard admins can see and change Dobby's settings.")).toBeVisible();
   await expectGoodPage(page);
-  complaints.splice(0);
+  expectOnlyStatus(complaints, 403);
 });
 
 test("Discord doesn't answer", async ({ page, club, complaints }) => {
@@ -52,7 +52,7 @@ test("Discord doesn't answer", async ({ page, club, complaints }) => {
     if (path !== "/audit") await expect(page.getByText(/Discord doesn't answer/).first()).toBeVisible();
     await expectGoodPage(page);
   }
-  expect(complaints.splice(0).filter((one) => !/503/.test(one))).toEqual([]);
+  expectOnlyStatus(complaints, 503);
 });
 
 test("a session that ended while someone typed", async ({ page, complaints }) => {
@@ -63,7 +63,7 @@ test("a session that ended while someone typed", async ({ page, complaints }) =>
   await expectGoodPage(page);
   await page.getByRole("link", { name: "Sign in again" }).click();
   await expect(page.locator("#time-zone")).toBeInViewport();
-  complaints.splice(0);
+  expectOnlyStatus(complaints, 401);
 });
 
 test("an address that doesn't exist", async ({ page, complaints }) => {
@@ -71,7 +71,7 @@ test("an address that doesn't exist", async ({ page, complaints }) => {
   await page.goto(`${DOBBY}/setings`);
   await expect(page.getByRole("link", { name: "Back to Dobby's page" })).toBeVisible();
   await expectGoodPage(page);
-  complaints.splice(0);
+  expectOnlyStatus(complaints, 404);
 });
 
 test("the recorder opens in a tab of its own and never in a frame", async ({ page, complaints }) => {
@@ -83,8 +83,8 @@ test("the recorder opens in a tab of its own and never in a frame", async ({ pag
   await expectGoodPage(recorder);
 
   // Each browser shows something else instead, but all say why.
-  complaints.splice(0);
+  expect(complaints).toEqual([]);
   await page.goto("https://officers.club.test/dobby?page=/recorder", { waitUntil: "commit" });
   await expect.poll(() => complaints.some((one) => /frame-ancestors/.test(one))).toBe(true);
-  complaints.splice(0);
+  expect(complaints.splice(0).filter((one) => !/frame-ancestors/.test(one))).toEqual([]);
 });

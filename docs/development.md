@@ -51,6 +51,9 @@ sudo prlimit --memlock=unlimited:unlimited --pid $$
 cargo test -p dobby-transcribe --features speech --test speech
 ```
 
+One of these tests needs `strace`. It prints what the real model asks the system for after loading: the list of what is allowed then
+is `ALLOWED` in `crates/dobby-transcribe/src/wall.rs`. If an update needs more, the test names it.
+
 To update sherpa-onnx, change its version and checksums in `Cargo.toml`, `Dockerfile` and `scripts/speech.sh`. Its
 `cmake/onnxruntime-linux-aarch64-static.cmake` says which ONNX Runtime it has: the `Dockerfile` gets the notices of that version,
 and `docs/third-party-licenses.txt` names it.
