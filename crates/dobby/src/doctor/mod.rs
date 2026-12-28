@@ -13,7 +13,9 @@ use crate::{
     lock::{self, InUse},
     setup::live::{Access, Live, Outsiders, Problem},
 };
-use dobby_app::{app::ACCESS_POLICY, features::confirmations::APPROVALS_CHANNEL};
+use dobby_app::{
+    app::ACCESS_POLICY, dashboard::status::KNOWN, features::confirmations::APPROVALS_CHANNEL,
+};
 use dobby_core::{Result, SecretString};
 use dobby_store::Store;
 use std::{path::Path, time::Duration};
@@ -415,7 +417,15 @@ async fn dashboard(config: &Config, live: &Live) -> Finding {
             )
         }
         Ok(Some(key)) if config.dashboard.sign_in_key.as_ref() == Some(&key) => {
-            Finding::Good("accepts Dobby and can open its page".into())
+            match key_end(config) {
+                Some(end) => warning(
+                    &format!(
+                        "Dobby's key ends on {end}, as the dashboard said when Dobby last ran"
+                    ),
+                    "ask a dashboard admin for a new one, run setup, choose Officer dashboard and restart Dobby",
+                ),
+                None => Finding::Good("accepts Dobby and can open its page".into()),
+            }
         }
         Ok(Some(_)) => broken(
             "it signs officers in with another key than the one Dobby knows",
@@ -424,6 +434,14 @@ async fn dashboard(config: &Config, live: &Live) -> Finding {
         Ok(None) => warning("it accepts Dobby, but can't open Dobby's page", update),
         Err(problem) => from_problem(&problem),
     }
+}
+
+/// The day on which the key ends, if that is soon.
+fn key_end(config: &Config) -> Option<String> {
+    let file = config.database();
+    let known = if file.exists() { Store::setting_in(&file, &KNOWN).ok()? } else { None };
+    let end = known?.ends_soon(config.clock().ok()?.now())?;
+    Some(end.strftime("%b %-d, %Y").to_string())
 }
 
 async fn tunnel(config: &Config, live: &Live) -> Finding {

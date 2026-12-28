@@ -166,6 +166,21 @@ async fn each_fault_is_named_with_its_fix() {
     assert!(line.starts_with("WARNING") && line.contains("no active officer"), "{line}");
 }
 
+#[tokio::test]
+async fn a_key_that_ends_soon_is_named() {
+    let (_folder, _services, config) = healthy().await;
+    let store = Store::open(&config.database()).unwrap();
+    let now = config.clock().unwrap().now();
+    for (days, is_soon) in [(29, true), (31, false)] {
+        let key_ends = Some(now + jiff::SignedDuration::from_hours(days * 24));
+        let known = dobby_app::dashboard::status::Known { key_ends, ..Default::default() };
+        store.settings().set(&KNOWN, &known, None, now).await.unwrap();
+        let line = look(Check::Dashboard, &config).await.line(Check::Dashboard);
+        assert_eq!(line.contains("Dobby's key ends on"), is_soon, "{line}");
+        assert_eq!(line.starts_with("WARNING"), is_soon, "{line}");
+    }
+}
+
 /// This address reaches the simulated services, but isn't one that only this machine can use.
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -266,10 +281,13 @@ async fn the_tunnel_and_the_page_are_told_apart() {
 
 #[tokio::test]
 async fn a_wrong_clock_is_named_with_how_wrong_it_is() {
+    let exact = crate::clock::wrong(jiff::SignedDuration::from_secs(45)).unwrap();
+    assert!(exact.contains("45 seconds fast"), "{exact}");
     for (seconds, says) in [
         (0, None),
         (-25, None),
-        (45, Some("45 seconds fast")),
+        // Discord's answer has whole seconds only, so it can also be 46.
+        (45, Some(" seconds fast")),
         (-630, Some("10 minutes slow")),
         (7500, Some("2 hours fast")),
         (3 * 86_400 + 60, Some("3 days fast")),

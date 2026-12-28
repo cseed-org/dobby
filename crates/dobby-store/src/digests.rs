@@ -2,7 +2,7 @@
 
 use crate::{RESTORED_AT, Store, from_ms, to_ms};
 use dobby_core::Result;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{OptionalExtension, params};
 
 /// How the last digest ended, for Dobby's page.
@@ -81,6 +81,29 @@ impl Digests<'_> {
             .await
     }
 
+    /// Whether another one was due less than `apart` before or after this, and was posted. A move to
+    /// another time zone can leave two for one week, and either can come first.
+    pub async fn is_near_another(
+        self,
+        occurrence: Timestamp,
+        apart: SignedDuration,
+    ) -> Result<bool> {
+        self.0
+            .read("looking for a digest close by", move |db| {
+                db.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM digests
+                         WHERE occurrence > ?2 AND occurrence < ?3 AND occurrence <> ?1)",
+                    params![
+                        to_ms(occurrence),
+                        to_ms(occurrence - apart),
+                        to_ms(occurrence + apart)
+                    ],
+                    |row| row.get(0),
+                )
+            })
+            .await
+    }
+
     /// When the last one before this was due.
     pub async fn previous(self, occurrence: Timestamp) -> Result<Option<Timestamp>> {
         self.0
@@ -99,6 +122,7 @@ impl Digests<'_> {
 #[cfg(test)]
 mod tests {
     use crate::testing::{at, store};
+    use jiff::SignedDuration;
 
     #[tokio::test]
     async fn a_digest_is_claimed_once() {
@@ -110,5 +134,17 @@ mod tests {
         assert_eq!(digests.previous(at(20)).await.unwrap(), Some(at(10)));
         digests.release(at(10)).await.unwrap();
         assert!(digests.claim(at(10), at(13)).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn one_close_by_is_found_on_either_side_but_not_itself() {
+        let (store, _folder) = store();
+        let digests = store.digests();
+        digests.claim(at(100), at(100)).await.unwrap();
+        let apart = at(110).duration_since(at(100));
+        assert_eq!(apart, SignedDuration::from_secs(10));
+        for (due, is_near) in [(90, false), (91, true), (100, false), (109, true), (110, false)] {
+            assert_eq!(digests.is_near_another(at(due), apart).await.unwrap(), is_near, "{due}");
+        }
     }
 }

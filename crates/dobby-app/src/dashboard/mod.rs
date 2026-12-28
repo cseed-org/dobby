@@ -1,10 +1,14 @@
-//! The officer dashboard's client, the cache and limits in front of it, and following its changes.
+//! The officer dashboard's client, the cache and limits in front of it, following its changes, and
+//! telling it how Dobby is.
 
+mod checks;
 mod client;
 mod feed;
 mod limits;
 mod shared;
+pub mod status;
 
+pub use checks::Checks;
 pub use client::{Access, Client, Connection};
 pub use shared::Shared;
 

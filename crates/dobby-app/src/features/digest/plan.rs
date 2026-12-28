@@ -7,7 +7,7 @@ use dobby_core::{
     schedule::{Schedule, Weekday},
 };
 use dobby_store::{Setting, SettingChange, Store};
-use jiff::{civil::Time, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, civil::Time, tz::TimeZone};
 
 // Only DigestPlan changes these two, so that they always fit together.
 const DIGEST_CHANNEL: Setting<ChannelId> = Setting::new("digest_channel").logged();
@@ -54,6 +54,24 @@ impl DigestPlan {
         ])
     }
 
+    /// When this week's digest was due in the new time zone, if the move jumps over it: its time is
+    /// still to come in the old one, and has passed in the new one.
+    pub(super) async fn jumped_over(
+        store: &Store,
+        zone: &str,
+        now: Timestamp,
+    ) -> Result<Option<Timestamp>> {
+        let Some(old) = store.settings().get(&DIGEST_SCHEDULE).await? else { return Ok(None) };
+        let Schedule::Week { day, time, .. } = old else { return Ok(None) };
+        let new = Schedule::Week { zone: zone.to_owned(), day, time };
+        let next = new.next_after(now)?;
+        // Otherwise the two are at most about a day apart.
+        if next.duration_since(old.next_after(now)?) < super::AT_LEAST_BETWEEN {
+            return Ok(None);
+        }
+        new.next_after(next - SignedDuration::from_hours(8 * 24)).map(Some)
+    }
+
     /// Moves the club to another time zone, and the digest with it: 9:00 stays 9:00.
     pub async fn changes_for_zone(store: &Store, zone: &str) -> Result<Vec<SettingChange>> {
         let mut changes = Self::changes(Self::read(store).await?, zone)?;
@@ -65,7 +83,7 @@ impl DigestPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::{Timestamp, civil::time};
+    use jiff::civil::time;
 
     #[tokio::test]
     async fn the_digest_is_set_whole_and_moves_with_the_clubs_time_zone() {

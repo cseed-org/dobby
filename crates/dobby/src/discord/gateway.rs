@@ -20,8 +20,8 @@ use tokio::{
     task::JoinSet,
 };
 use twilight_gateway::{
-    CloseFrame, ConfigBuilder, Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _,
-    error::ReceiveMessageErrorType,
+    CloseFrame, ConfigBuilder, Event, EventTypeFlags, Intents, Shard, ShardId, ShardState,
+    StreamExt as _, error::ReceiveMessageErrorType,
 };
 use twilight_model::{
     channel::Message,
@@ -67,7 +67,9 @@ pub async fn run(connection: Arc<Connection>, app: Arc<App>, mut stop: watch::Re
     while !*stop.borrow() {
         // In a task of its own, so that a panic ends only this connection.
         let once = connect(Arc::clone(&connection), Arc::clone(&app), stop.clone());
-        let pause = match tokio::spawn(once).await {
+        let ended = tokio::spawn(once).await;
+        app.checks.discord(false);
+        let pause = match ended {
             Ok(Ended::Stopped) => return,
             Ok(Ended::Refused) => AFTER_REFUSAL,
             Err(_) => {
@@ -123,6 +125,7 @@ async fn connect(
                 break Ended::Stopped;
             }
         };
+        app.checks.discord(shard.state() == ShardState::Active);
         let event = match event {
             Some(Ok(event)) => event,
             Some(Err(error)) => {
