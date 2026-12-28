@@ -519,3 +519,22 @@ async fn a_deleted_meeting_is_noticed_while_its_tab_is_closed() {
     world.run_jobs().await;
     assert_eq!(world.state().await, None);
 }
+
+#[tokio::test]
+async fn no_sound_stays_in_memory_when_its_recording_is_deleted_meanwhile() {
+    let world = World::recording().await;
+    let open = || world.test.transcriber.edit(|state| state.open);
+    world.hear(0, 0).await.unwrap();
+    assert_eq!(open(), 1);
+    let hold = Arc::new(Barrier::new(2));
+    world.test.transcriber.edit(|state| state.hold_next_push = Some(hold.clone()));
+    world.pass(5);
+    let app = Arc::clone(&world.app);
+    let taking = tokio::spawn(async move { app.take_piece(TOKEN, piece(1, 5_000)).await });
+    hold.wait().await;
+    let id = world.app.recording_of(TOKEN).await.unwrap().unwrap().id;
+    world.app.services.store.recordings().discard(id, world.app.now()).await.unwrap();
+    hold.wait().await;
+    assert_eq!(taking.await.unwrap().unwrap(), Answer::Ended);
+    assert_eq!(open(), 0);
+}

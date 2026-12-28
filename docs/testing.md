@@ -78,7 +78,7 @@ complains in its console, or when a page asks for an address other than Dobby's 
 **The recorder** can't record there yet: the program has no speech to text. So `recorder.spec.js` runs its real scripts on a copy
 of its page, `recorder.html`, with made-up time, sound and answers of Dobby. That way, half an hour without a connection takes
 seconds. A test of `crates/dobby/src/web/tests/recorder.rs` fails when the copy is old, and says how to write it again.
-`recorder-microphone.spec.js` uses Chromium's own made-up microphone.
+`recorder-microphone.spec.js` uses Chromium's own made-up microphone, and the audio script from the real program.
 **For a new page,** add it to `PAGES` in `look.spec.js`, and write a `.spec.js` for what people do on it.
 
 WebKit is Safari's engine, but not Safari: menus, the keyboard on the screen, zooming into fields and the microphone can differ

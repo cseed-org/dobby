@@ -68,7 +68,7 @@ function madeUpMicrophone() {
   };
 }
 
-class Recorder {
+export class Recorder {
   /** Pieces that Dobby took: `{ at, gap, ms }`, in milliseconds. */
   pieces = [];
   /** What the page said at the end. */
@@ -85,7 +85,8 @@ class Recorder {
   #madeUp = 0;
   #began = 0;
 
-  constructor(page, { time, microphone }) {
+  /** Each is `made up` or `real`. */
+  constructor(page, { time = "made up", microphone = "made up" }) {
     this.page = page;
     this.hasMadeUp = { time: time === "made up", microphone: microphone === "made up" };
   }
@@ -210,9 +211,8 @@ class Recorder {
 export const test = base.extend({
   /** `made up` or `real`. */
   time: ["made up", { option: true }],
-  microphone: ["made up", { option: true }],
-  recorder: async ({ page, time, microphone }, use) => {
-    const recorder = new Recorder(page, { time, microphone });
+  recorder: async ({ page, time }, use) => {
+    const recorder = new Recorder(page, { time });
     await recorder.open();
     await use(recorder);
     expect(recorder.errors, "mistakes in the scripts").toEqual([]);

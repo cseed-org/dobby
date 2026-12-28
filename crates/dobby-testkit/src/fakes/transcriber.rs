@@ -24,6 +24,10 @@ pub struct TranscriberState {
     pub hold_next_finish: Option<Arc<Barrier>>,
     /// The same for the next start.
     pub hold_next_start: Option<Arc<Barrier>>,
+    /// The same for the next audio.
+    pub hold_next_push: Option<Arc<Barrier>>,
+    /// Sessions that nobody finished or dropped: they still hold their audio.
+    pub open: usize,
     /// The call that never answers: `start`, `push`, `heard` or `finish`.
     pub hangs: Option<&'static str>,
 }
@@ -47,6 +51,7 @@ impl Transcriber for FakeTranscriber {
         }
         self.0.call(|state| {
             state.starts += 1;
+            state.open += 1;
             Ok(Box::new(FakeSession(self.clone())) as Box<dyn TranscriptionSession>)
         })
     }
@@ -54,10 +59,21 @@ impl Transcriber for FakeTranscriber {
 
 struct FakeSession(FakeTranscriber);
 
+impl Drop for FakeSession {
+    fn drop(&mut self) {
+        self.0.edit(|state| state.open -= 1);
+    }
+}
+
 #[async_trait]
 impl TranscriptionSession for FakeSession {
     async fn push(&mut self, samples: &[i16]) -> Result<()> {
         self.0.may_hang("push").await;
+        let hold = self.0.edit(|state| state.hold_next_push.take());
+        if let Some(hold) = hold {
+            hold.wait().await;
+            hold.wait().await;
+        }
         self.0.0.call(|state| {
             state.samples_heard += samples.len();
             Ok(())
