@@ -56,7 +56,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_is_recorded_when_memory_can_end_up_on_a_disk() {
-        let start = async |look| {
+        let start = async |look: fn() -> Swap| {
             let transcriber = FakeTranscriber::default();
             OffTheDisk { transcriber, look }.start().await.map(|_| ())
         };

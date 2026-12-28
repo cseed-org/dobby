@@ -128,7 +128,7 @@ async fn hear(transcriber: &dyn Transcriber) -> Result<Duration> {
     let mut session = transcriber.start().await?;
     let loading = started.elapsed();
     let hum: Vec<i16> =
-        (0..SAMPLE_RATE).map(|at| if at / 20 % 2 == 0 { 3000 } else { -3000 }).collect();
+        (0..SAMPLE_RATE).map(|at| if (at / 20).is_multiple_of(2) { 3000 } else { -3000 }).collect();
     session.push(&hum).await?;
     // Whatever it takes the sound for, nobody sees it.
     let passages = session.finish().await?;
