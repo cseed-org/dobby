@@ -25,6 +25,7 @@ const FILES: &[(&str, &str)] = &[
     ("0015_meeting_requests.sql", include_str!("../migrations/0015_meeting_requests.sql")),
     ("0016_meeting_drafts.sql", include_str!("../migrations/0016_meeting_drafts.sql")),
     ("0017_recordings.sql", include_str!("../migrations/0017_recordings.sql")),
+    ("0018_recording_notes.sql", include_str!("../migrations/0018_recording_notes.sql")),
 ];
 
 fn all() -> Migrations<'static> {
@@ -120,6 +121,33 @@ mod tests {
         let left: i64 = db.query_row("SELECT count(*) FROM b", [], |row| row.get(0)).unwrap();
         assert_eq!(left, 1);
         assert!(db.execute("INSERT INTO b VALUES (2)", []).is_err(), "references count again");
+    }
+
+    #[test]
+    fn recordings_keep_their_text_and_never_get_an_old_number_again() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let before = FILES[..17].iter().map(|(_, sql)| M::up(sql)).collect();
+        apply_all(&mut db, &Migrations::new(before)).unwrap();
+        let add = |db: &Connection, token: &str| {
+            let new = "INSERT INTO recordings (meeting, officer_id, token_hash, form_key, state, started_at, seen_at)
+                 VALUES ('m', 1, CAST(?1 AS BLOB), 'key', 'heard', 0, 0)";
+            db.execute(new, [token]).unwrap();
+            db.last_insert_rowid()
+        };
+        let kept = add(&db, "a");
+        let text = "INSERT INTO recording_text (recording_id, start_ms, end_ms, text) VALUES (?1, 0, 1, 'hello')";
+        db.execute(text, [kept]).unwrap();
+        let forgotten = add(&db, "b");
+        db.execute("DELETE FROM recordings WHERE id = ?1", [forgotten]).unwrap();
+
+        apply(&mut db).unwrap();
+        let count = |table: &str| -> i64 {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!((count("recordings"), count("recording_text")), (1, 1));
+        assert!(add(&db, "c") > forgotten);
+        db.execute("DELETE FROM recordings WHERE id = ?1", [kept]).unwrap();
+        assert_eq!(count("recording_text"), 0, "its text goes with it");
     }
 
     fn database() -> Connection {

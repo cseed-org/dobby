@@ -13,7 +13,7 @@ use dobby_core::{
     ids::{ChannelId, GuildId, RoleId, UserId},
     output::Message,
     ports::{
-        Connectors, Dashboard, Discord, MeetingNotes, Model, Transcriber,
+        Connectors, Dashboard, Discord, Model, Transcriber,
         discord::{Destination, MessageRef},
     },
     redaction::Redactor,
@@ -45,7 +45,6 @@ pub struct Services {
     pub dashboard: Arc<dyn Dashboard>,
     pub connectors: Arc<dyn Connectors>,
     pub transcriber: Arc<dyn Transcriber>,
-    pub meeting_notes: Arc<dyn MeetingNotes>,
 }
 
 /// What every handler gets. A clone is the same app, for work that goes on in a task of its own.

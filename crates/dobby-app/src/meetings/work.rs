@@ -43,27 +43,27 @@ pub const HOURLY: &str = "meeting_notes_hourly";
 /// Then Dobby gives up.
 const LONGEST_WAIT: SignedDuration = SignedDuration::from_hours(24);
 /// The model's endpoint may need ten minutes to wake up, so the first tries are close together.
-const WAKING: SignedDuration = SignedDuration::from_hours(1);
-const TRY_AGAIN: SignedDuration = SignedDuration::from_mins(5);
+pub(super) const WAKING: SignedDuration = SignedDuration::from_hours(1);
+pub(super) const TRY_AGAIN: SignedDuration = SignedDuration::from_mins(5);
 /// So soon after a meeting, a run that took too long goes on after a minute: with nobody asking, the endpoint
 /// would go back to sleep before the next try.
-const COLD_START: SignedDuration = SignedDuration::from_mins(20);
-const GO_ON: SignedDuration = SignedDuration::from_mins(1);
+pub(super) const COLD_START: SignedDuration = SignedDuration::from_mins(20);
+pub(super) const GO_ON: SignedDuration = SignedDuration::from_mins(1);
 /// How often the notes of one meeting may fail on their own before Dobby gives up.
-const MAX_FAILURES: u32 = 3;
+pub(super) const MAX_FAILURES: u32 = 3;
 /// A run stops itself after this long. At five minutes its runner would.
-const LONGEST_RUN: Duration = Duration::from_secs(270);
+pub(super) const LONGEST_RUN: Duration = Duration::from_secs(270);
 /// No other request begins after this long, so that the last one has time.
-const LAST_START: Duration = Duration::from_secs(2 * 60);
+pub(super) const LAST_START: Duration = Duration::from_secs(2 * 60);
 
 /// Of a draft's title.
 const MAX_TITLE_CHARS: usize = 200;
 
-const READY: &str = "**Your draft is ready.** Only you see it. Check the notes of your meeting, then share them on the \
+pub(super) const READY: &str = "**Your draft is ready.** Only you see it. Check the notes of your meeting, then share them on the \
                      officer dashboard.";
-const NOTHING: &str = "**Your draft is ready, but it is empty.** Dobby found nothing to note in your meeting: nothing was \
+pub(super) const NOTHING: &str = "**Your draft is ready, but it is empty.** Dobby found nothing to note in your meeting: nothing was \
                        decided, changed or taken on.";
-const WAITS: &str = "Dobby can't put the notes of your meeting on the officer dashboard yet, and tries again for a day.";
+pub(super) const WAITS: &str = "Dobby can't put the notes of your meeting on the officer dashboard yet, and tries again for a day.";
 const GIVEN_UP: &str = "Dobby couldn't make the notes of your meeting. The messages are still in the channel where it was.";
 /// For the channel, without who or why.
 const NO_NOTES: &str = "There are no notes of the meeting that was held here.";
@@ -74,9 +74,9 @@ const FAILED: &str = "Dobby couldn't write the notes.";
 const CHANNEL_GONE: &str = "The channel was deleted before Dobby had written the notes.";
 /// How often the dashboard hears that Dobby is still at it. Otherwise it shows the draft as failed after 28
 /// hours.
-const SAY_AGAIN: SignedDuration = SignedDuration::from_hours(1);
+pub(super) const SAY_AGAIN: SignedDuration = SignedDuration::from_hours(1);
 /// Then the dashboard has said so by itself.
-const LONGEST_ABANDONED: SignedDuration = SignedDuration::from_hours(72);
+pub(super) const LONGEST_ABANDONED: SignedDuration = SignedDuration::from_hours(72);
 
 /// Handles [`JOB`] and [`HOURLY`]; a clone shares what it knows.
 #[derive(Clone, Default)]
@@ -250,7 +250,7 @@ async fn steps(
     }
 }
 
-async fn say_state(
+pub(super) async fn say_state(
     app: &App,
     officer: UserId,
     draft: &str,
@@ -411,13 +411,13 @@ async fn say_abandoned(app: &App) -> Result<()> {
 }
 
 /// Someone who takes no DMs still finds the draft on the dashboard.
-async fn tell(app: &App, person: UserId, message: Message) {
+pub(super) async fn tell(app: &App, person: UserId, message: Message) {
     if let Err(error) = app.services.discord.send(Destination::Person(person), &message).await {
         tracing::warn!(%error, "an officer wasn't told about the notes of a meeting");
     }
 }
 
-fn with_link(message: Message, url: &str) -> Message {
+pub(super) fn with_link(message: Message, url: &str) -> Message {
     let host = Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned));
     match LinkPolicy::new(host).link("Open the draft", url) {
         Ok(link) => message.link(link),

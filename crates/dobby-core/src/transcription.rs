@@ -27,8 +27,9 @@ pub const MODEL_FILES: [&str; 6] = [
     "encoder.int8.weights",
     "silero_vad.onnx",
 ];
-/// The text is late when it lacks more than this much of what was heard.
-const LATE_MS: u64 = 3 * 60 * 1000;
+/// The text is late when it lacks more than this much of what was heard. At worst it lacks 65 seconds while all is
+/// well: 30 of a piece of speech, 30 that a Raspberry Pi writes it down, and 5 that arrive together.
+const LATE_MS: u64 = 70 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {
@@ -110,7 +111,8 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Whether the text is minutes late. Nothing is lost then, it only takes longer.
+    /// Whether the text is later than it is when all is well: the process hangs, or can't keep up. Nothing is lost
+    /// yet.
     pub fn is_behind(&self) -> bool {
         self.heard_ms.saturating_sub(self.done_ms) > LATE_MS
     }
@@ -195,8 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn the_text_is_behind_when_it_lacks_minutes() {
+    fn the_text_is_behind_when_it_lacks_more_than_a_minute() {
         let at = |done_ms, heard_ms| Progress { done_ms, heard_ms, ..Progress::default() };
+        assert!(!at(0, 65_000).is_behind(), "a long piece on a slow computer");
         assert!(!at(0, LATE_MS).is_behind());
         assert!(at(0, LATE_MS + 1).is_behind());
         assert!(!at(5, 0).is_behind());

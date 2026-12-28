@@ -11,7 +11,7 @@ pub fn form(page: &str, what: &str) -> (String, String) {
     (hidden(form, "key"), hidden(form, "was"))
 }
 
-fn unfinished() -> Body {
+pub fn unfinished() -> Body {
     Body::from_stream(stream::pending::<std::result::Result<Vec<u8>, std::io::Error>>())
 }
 

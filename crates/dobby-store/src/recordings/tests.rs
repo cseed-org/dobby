@@ -15,8 +15,8 @@ fn said(start_ms: u64, text: &str) -> Segment {
 }
 
 /// Where the last piece ended, unless that was earlier.
-fn end(at_ms: u64) -> RecordingEnd {
-    RecordingEnd { at_ms, why: GapReason::Away }
+fn end(ended_at: i64, at_ms: u64) -> RecordingEnd {
+    RecordingEnd { ended_at: at(ended_at), at_ms, why: GapReason::Away }
 }
 
 async fn begin(store: &Store, new: NewRecording, now: i64) -> Recording {
@@ -41,8 +41,13 @@ async fn the_club_has_one_at_a_time_and_its_officer_can_go_on() {
     assert_eq!(store.recordings().of([3; 32]).await.unwrap(), Some(again));
 
     // Until the last word is text, nobody else starts either.
-    assert!(store.recordings().stop(first.id, Some(first.officer), end(0), at(10)).await.unwrap());
-    assert!(!store.recordings().stop(first.id, None, end(0), at(11)).await.unwrap(), "only once");
+    assert!(
+        store.recordings().stop(first.id, Some(first.officer), end(10, 0), at(10)).await.unwrap()
+    );
+    assert!(
+        !store.recordings().stop(first.id, None, end(11, 0), at(11)).await.unwrap(),
+        "only once"
+    );
     let busy = store.recordings().begin(new(1, "m1", 4), at(11)).await.unwrap();
     assert!(matches!(busy, Begun::Busy(_)), "{busy:?}");
     store.recordings().finish(first.id, vec![], vec![]).await.unwrap();
@@ -79,7 +84,7 @@ async fn pieces_count_once_in_order_and_only_while_it_is_open() {
     let open = store.recordings().open().await.unwrap().unwrap();
     assert_eq!((open.next_piece, open.heard_ms, open.seen_at), (2, 10_000, at(5)));
 
-    store.recordings().stop(id, None, end(0), at(6)).await.unwrap();
+    store.recordings().stop(id, None, end(6, 0), at(6)).await.unwrap();
     assert!(!took(piece(2, "Late.")).await.unwrap(), "ended");
     let state = store.recordings().finish(id, vec![said(12_000, "Bye.")], vec![]).await.unwrap();
     assert_eq!(state, RecordingState::Heard);
@@ -115,8 +120,8 @@ async fn silence_is_no_failure_but_lost_sound_without_a_word_is() {
     for (token, gaps, expected) in
         [(1, vec![], RecordingState::Heard), (2, vec![lost], RecordingState::Failed)]
     {
-        let id = begin(&store, new(1, "m1", token), 0).await.id;
-        store.recordings().stop(id, None, end(0), at(1)).await.unwrap();
+        let id = begin(&store, new(1, &format!("m{token}"), token), 0).await.id;
+        store.recordings().stop(id, None, end(1, 0), at(1)).await.unwrap();
         assert_eq!(store.recordings().finish(id, vec![], gaps).await.unwrap(), expected);
     }
 }
@@ -142,27 +147,92 @@ async fn nothing_of_a_deleted_one_is_left_in_the_files() {
     store.recordings().discard(id, at(6)).await.unwrap();
     assert!(!on_disk());
 
-    let id = record(2).await;
-    assert_eq!(store.recordings().forget_before(at(999)).await.unwrap(), 0, "it goes on");
-    store.recordings().stop(id, None, end(0), at(10)).await.unwrap();
-    store.recordings().finish(id, vec![], vec![]).await.unwrap();
-    assert_eq!(store.recordings().forget_before(at(9)).await.unwrap(), 0);
-    assert_eq!(store.recordings().forget_before(at(10)).await.unwrap(), 1);
-    assert!(!on_disk());
+    // Its notes are made, or time is up.
+    for (token, is_noted) in [(2, true), (3, false)] {
+        let id = record(token).await;
+        assert_eq!(store.recordings().give_up_before(at(999)).await.unwrap(), 0, "it goes on");
+        store.recordings().stop(id, None, end(10, 0), at(10)).await.unwrap();
+        store.recordings().finish(id, vec![], vec![]).await.unwrap();
+        assert_eq!(store.recordings().give_up_before(at(9)).await.unwrap(), 0);
+        assert!(on_disk());
+        if is_noted {
+            store.recordings().noted(id).await.unwrap();
+        } else {
+            assert_eq!(store.recordings().give_up_before(at(10)).await.unwrap(), 1);
+        }
+        assert!(!on_disk());
+        let state = store.recordings().of([token; 32]).await.unwrap().unwrap().state;
+        let expected = if is_noted { RecordingState::Noted } else { RecordingState::GivenUp };
+        assert_eq!(state, expected);
+        store.recordings().forget_before(at(10)).await.unwrap();
+        assert_eq!(store.recordings().of([token; 32]).await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn text_that_waits_for_its_notes_is_never_just_forgotten() {
+    let (store, _folder) = store();
+    let id = begin(&store, new(1, "m1", 1), 0).await.id;
+    store.recordings().stop(id, None, end(1, 0), at(1)).await.unwrap();
+    store.recordings().finish(id, vec![said(0, "Hello.")], vec![]).await.unwrap();
+    store.recordings().forget_before(at(999)).await.unwrap();
+    let waiting = store.recordings().unsettled().await.unwrap();
+    assert_eq!(waiting.iter().map(|it| it.id).collect::<Vec<_>>(), [id]);
+    // Another recording of the same meeting would replace its notes.
+    let busy = store.recordings().begin(new(1, "m1", 2), at(2)).await.unwrap();
+    assert!(matches!(busy, Begun::Busy(_)), "{busy:?}");
+}
+
+#[tokio::test]
+async fn a_failure_is_told_once_and_not_during_the_next_try() {
+    let (store, _folder) = store();
+    let fail = async |token| {
+        let id = begin(&store, new(1, "m1", token), 0).await.id;
+        store.recordings().stop(id, None, end(1, 0), at(1)).await.unwrap();
+        store.recordings().finish(id, vec![], vec![]).await.unwrap();
+        store.recordings().give_up(id).await.unwrap();
+        id
+    };
+    let id = fail(1).await;
+    assert_eq!(store.recordings().unsettled().await.unwrap().len(), 1);
+    for is_first in [true, false] {
+        assert_eq!(store.recordings().hears_of_failure(id).await.unwrap(), is_first);
+        assert_eq!(store.recordings().hears_of_wait(id).await.unwrap(), is_first);
+    }
+    store.recordings().settle(id).await.unwrap();
+    assert!(store.recordings().unsettled().await.unwrap().is_empty());
+
+    fail(2).await;
+    begin(&store, new(1, "m1", 3), 2).await;
+    assert!(store.recordings().unsettled().await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn what_is_missing_at_the_end_is_a_gap() {
     let (store, _folder) = store();
     for (token, end_ms, missing) in [(1, 5_900, 0), (2, 65_000, 1)] {
-        let id = begin(&store, new(1, "m1", token), 0).await.id;
+        let id = begin(&store, new(1, &format!("m{token}"), token), 0).await.id;
         let piece = Progress { heard_ms: 5_000, ..Progress::default() };
         store.recordings().took(id, piece, at(5)).await.unwrap();
-        store.recordings().stop(id, None, end(end_ms), at(70)).await.unwrap();
+        store.recordings().stop(id, None, end(70, end_ms), at(70)).await.unwrap();
         store.recordings().finish(id, vec![], vec![]).await.unwrap();
         let gap = RecordingGap { from_ms: 5_000, to_ms: end_ms, why: GapReason::Away };
         assert_eq!(store.recordings().gaps(id).await.unwrap(), vec![gap; missing]);
     }
+}
+
+#[tokio::test]
+async fn the_day_counts_from_the_end_and_not_from_when_dobby_noticed() {
+    let (store, _folder) = store();
+    let id = begin(&store, new(1, "m1", 1), 0).await.id;
+    store.recordings().stop(id, None, end(5, 0), at(80)).await.unwrap();
+    store.recordings().finish(id, vec![said(0, "Hello.")], vec![]).await.unwrap();
+    let [waiting] = &store.recordings().unsettled().await.unwrap()[..] else { panic!("one") };
+    assert_eq!(waiting.ended_at, Some(at(5)));
+    assert_eq!(store.recordings().give_up_before(at(4)).await.unwrap(), 0);
+    assert_eq!(store.recordings().give_up_before(at(5)).await.unwrap(), 1);
+    let log = store.audit().latest(1).await.unwrap();
+    assert_eq!((&*log[0].action, log[0].at), ("recording.stop", at(80)));
 }
 
 #[tokio::test]
