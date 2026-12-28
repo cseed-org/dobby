@@ -41,6 +41,7 @@
     "crates/dobby-app/src/meetings/mod.rs": 95,
     "crates/dobby-app/src/meetings/notes.rs": 95,
     "crates/dobby-app/src/meetings/proof.rs": 95,
+    "crates/dobby-app/src/meetings/recording.rs": 95,
     "crates/dobby-app/src/meetings/transcript.rs": 95,
     "crates/dobby-app/src/meetings/work.rs": 95,
     "crates/dobby-app/src/memory/ask.rs": 95,
@@ -68,6 +69,7 @@
     "crates/dobby-store/src/messages.rs": 95,
     "crates/dobby-store/src/messages/find.rs": 95,
     "crates/dobby-store/src/messages/removal.rs": 95,
+    "crates/dobby-store/src/recordings.rs": 95,
     "crates/dobby-store/src/restore.rs": 95,
     "crates/dobby-store/src/tasks.rs": 95,
     "crates/dobby-store/src/tasks/reminders.rs": 95,
@@ -78,6 +80,7 @@
     "crates/dobby-store/src/sign_in.rs": 95,
     "crates/dobby/src/web/audit.rs": 95,
     "crates/dobby/src/web/mod.rs": 95,
+    "crates/dobby/src/web/recorder.rs": 95,
     "crates/dobby/src/web/settings.rs": 95,
     "crates/dobby/src/web/sign_in.rs": 95
   }

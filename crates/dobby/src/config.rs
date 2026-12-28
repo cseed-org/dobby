@@ -169,7 +169,7 @@ impl Config {
         let mut config = Self::settings(file)?;
         // First, so that a change during the reading counts as one.
         config.changed = config.last_changes(file.unwrap_or(Path::new(DEFAULT_FILE)));
-        config.secrets = Secrets::read(|name| config.secret_file(name))?;
+        config.secrets = Secrets::read(config.model.provider, |name| config.secret_file(name))?;
         Ok(config)
     }
 
@@ -246,19 +246,33 @@ impl Config {
 }
 
 impl Secrets {
-    /// A file that does not exist yet leaves its secret unset.
-    fn read(file: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, ConfigError> {
+    /// A file that does not exist yet leaves its secret unset. So does a broken one with the key of a
+    /// model provider other than `provider`: Dobby doesn't need it.
+    fn read(
+        provider: Provider,
+        file: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Result<Self, ConfigError> {
+        let is_unused = |name: &str| {
+            [Provider::Compatible, Provider::OpenAi, Provider::Anthropic]
+                .into_iter()
+                .any(|other| other != provider && other.key_variable() == name)
+        };
         let mut secrets = BTreeMap::new();
         for (name, ..) in SECRET_FILES {
             let Some(path) = file(name) else { continue };
-            match std::fs::read_to_string(path) {
-                Ok(text) if text.trim().is_empty() => return Err(ConfigError::EmptySecret(name)),
+            let problem = match std::fs::read_to_string(path) {
+                Ok(text) if text.trim().is_empty() => ConfigError::EmptySecret(name),
                 Ok(text) => {
                     secrets.insert(name, SecretString::from(text.trim()));
+                    continue;
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(ConfigError::UnreadableSecret(name)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => ConfigError::UnreadableSecret(name),
+            };
+            if !is_unused(name) {
+                return Err(problem);
             }
+            tracing::warn!(%problem, "ignored the key of a model provider that isn't used");
         }
         Ok(Self(secrets))
     }
@@ -346,7 +360,7 @@ mod tests {
             std::fs::write(path, name).unwrap();
         }
         assert_eq!(config.secret_file("OTHER_FILE"), None);
-        let secrets = Secrets::read(|name| config.secret_file(name)).unwrap();
+        let secrets = Secrets::read(Provider::Compatible, |name| config.secret_file(name)).unwrap();
         for (name, ..) in SECRET_FILES {
             assert_eq!(secrets.get(name).unwrap().expose_secret(), name);
         }
@@ -374,15 +388,38 @@ mod tests {
             "LUMA_API_KEY_FILE" => Some(folder.path().join("not-there")),
             _ => None,
         };
-        let secrets = Secrets::read(variable).unwrap();
+        let secrets = Secrets::read(Provider::Compatible, variable).unwrap();
         assert_eq!(secrets.get("DISCORD_TOKEN_FILE").unwrap().expose_secret(), "synthetic-token");
         assert!(!secrets.is_set("LUMA_API_KEY_FILE") && !secrets.is_set("MODEL_API_KEY_FILE"));
         assert!(!format!("{secrets:?}").contains("synthetic"));
 
         std::fs::write(&file, " \n").unwrap();
         assert_eq!(
-            Secrets::read(variable).unwrap_err(),
+            Secrets::read(Provider::Compatible, variable).unwrap_err(),
             ConfigError::EmptySecret("DISCORD_TOKEN_FILE")
         );
+    }
+
+    #[test]
+    fn a_broken_key_of_a_provider_that_is_not_used_stops_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let empty = folder.path().join("empty");
+        std::fs::write(&empty, "\n").unwrap();
+        for provider in [Provider::Compatible, Provider::OpenAi, Provider::Anthropic] {
+            let name = provider.key_variable();
+            for (path, problem) in [
+                (empty.clone(), ConfigError::EmptySecret(name)),
+                // A folder can't be read as a file.
+                (folder.path().to_owned(), ConfigError::UnreadableSecret(name)),
+            ] {
+                let file = |asked: &str| (asked == name).then(|| path.clone());
+                for used in [Provider::Compatible, Provider::OpenAi, Provider::Anthropic] {
+                    match Secrets::read(used, file) {
+                        Ok(secrets) => assert!(used != provider && !secrets.is_set(name)),
+                        Err(error) => assert_eq!((used, &error), (provider, &problem)),
+                    }
+                }
+            }
+        }
     }
 }

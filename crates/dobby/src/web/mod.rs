@@ -1,4 +1,5 @@
-//! Dobby's page. Rendered here, without JavaScript, and shown in a frame on the officer dashboard.
+//! Dobby's page. Rendered here and shown in a frame on the officer dashboard, without JavaScript apart
+//! from the recorder.
 //!
 //! - Officers see how the connections are. Only dashboard admins see and change settings.
 //! - It never shows a secret and never asks for one: `dobby setup` does that.
@@ -10,6 +11,7 @@ mod forms;
 mod log;
 mod names;
 mod pages;
+mod recorder;
 mod settings;
 pub mod sign_in;
 mod welcome;
@@ -22,7 +24,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post, put},
 };
 use dobby_app::{
     App,
@@ -66,9 +68,12 @@ pub struct Site {
     checker: Checker,
     /// The club's server.
     guild: Option<GuildId>,
+    /// Whom the words of a recording go to, for people to agree.
+    model: String,
     /// How much space is left for Dobby's data.
     space: Box<dyn Fn() -> Space + Send + Sync>,
     requests: Semaphore,
+    recent: recorder::Recent,
     /// How long a browser may take to send a form.
     wait_for_form: Duration,
     /// How long the audit log waits for names from Discord.
@@ -113,11 +118,13 @@ impl Site {
                 key: Checker::parse_key(key).ok_or(wrong("reading dashboard.sign_in_key"))?,
             },
             guild: config.discord.guild_id,
+            model: recorder::model(&config.model),
             space: {
                 let folder = config.data_dir.clone();
                 Box::new(move || Space::in_folder(&folder))
             },
             requests: Semaphore::new(REQUESTS_AT_ONCE),
+            recent: recorder::Recent::default(),
             wait_for_form: Duration::from_secs(10),
             wait_for_names: Duration::from_secs(5),
             saving: Mutex::new(()),
@@ -169,7 +176,14 @@ fn pages_of(site: Arc<Site>) -> Router {
         .route("/settings", get(settings::show))
         .route("/settings/{what}", get(to("/settings")).post(settings::save))
         .route("/audit", get(audit::show))
-        .route("/recorder", get(recorder))
+        .route(recorder::PLACE, get(recorder::show))
+        .route("/recorder/start", post(recorder::start))
+        .route("/recorder/pieces/{number}", put(recorder::take_piece))
+        .route("/recorder/still-there", post(recorder::still_there))
+        .route("/recorder/stop", post(recorder::stop))
+        .route("/recorder/progress", post(recorder::progress))
+        .route("/recorder.js", get(recorder::script))
+        .route("/recorder-microphone.js", get(recorder::microphone))
         .route("/sign-in", get(signed_in))
         .route("/sign-out", get(to("/")).post(sign_out))
         .route("/style.css", get(style))
@@ -183,12 +197,18 @@ fn pages_of(site: Arc<Site>) -> Router {
 
 /// Holds for every answer, also for errors.
 async fn protect(State(site): Shared, request: Request, next: Next) -> Response {
-    // The meetings lane opens the recorder as a page of its own.
-    let is_recorder = request.uri().path().starts_with("/recorder");
+    // It needs the microphone, which a framed page doesn't get, and scripts: exactly these two.
+    let is_recorder = request.uri().path() == recorder::PLACE;
     let (frame, microphone) =
         if is_recorder { ("'none'", "(self)") } else { (site.dashboard.as_str(), "()") };
+    let own = &site.checker.origin;
+    let scripts = if is_recorder {
+        format!("script-src {own}/recorder.js {own}/recorder-microphone.js; connect-src 'self'; ")
+    } else {
+        String::new()
+    };
     let policy = format!(
-        "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; \
+        "default-src 'none'; {scripts}style-src 'self'; form-action 'self'; base-uri 'none'; \
          frame-ancestors {frame}"
     );
     let permissions = format!("camera=(), geolocation=(), microphone={microphone}");
@@ -248,10 +268,11 @@ fn failed(error: &Error) -> Response {
 
 /// Where someone can be sent after signing in. Never another site's address.
 fn way_back(path: &str) -> String {
-    audit::way_back(path).unwrap_or_else(|| {
-        let known = ["/settings", "/recorder"].into_iter().find(|known| *known == path);
-        known.unwrap_or("/").into()
-    })
+    let known = || (path == "/settings").then(|| path.to_owned());
+    audit::way_back(path)
+        .or_else(|| recorder::way_back(path))
+        .or_else(known)
+        .unwrap_or_else(|| "/".into())
 }
 
 /// Sends someone without a session to the dashboard.
@@ -331,9 +352,11 @@ async fn sign_out(State(site): Shared, headers: HeaderMap, body: Body) -> Respon
                     StatusCode::OK,
                     pages::sign_in_problem("You are signed out of Dobby.", "/"),
                 );
-                if let Ok(gone) = HeaderValue::from_str(&format!("{SESSION}=; {COOKIE}; Max-Age=0"))
-                {
-                    response.headers_mut().append(header::SET_COOKIE, gone);
+                let session = format!("{SESSION}=; {COOKIE}; Max-Age=0");
+                for gone in [session, recorder::forget_cookie()] {
+                    if let Ok(gone) = HeaderValue::from_str(&gone) {
+                        response.headers_mut().append(header::SET_COOKIE, gone);
+                    }
                 }
                 Ok(response)
             }
@@ -459,17 +482,6 @@ fn key_trouble(
     let ends = if end.is_some_and(|end| end <= now) { "ended" } else { "ends" };
     let day = day.map(|day| format!(" Dobby's key {ends} on {day}.")).unwrap_or_default();
     Some(trouble + &day)
-}
-
-/// The meetings lane puts the recorder here. Its scripts need a `script-src` in [`protect`].
-async fn recorder(State(site): Shared, headers: HeaderMap) -> Response {
-    match site.visitor(&headers).await {
-        Ok(Some(_)) => {
-            page(StatusCode::OK, pages::message("Recorder", "Recording meetings isn't built yet."))
-        }
-        Ok(None) => ask_to_sign_in(&site, "/recorder").unwrap_or_else(|error| failed(&error)),
-        Err(error) => failed(&error),
-    }
 }
 
 async fn style() -> Response {
