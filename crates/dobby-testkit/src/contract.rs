@@ -91,8 +91,14 @@ pub async fn model(port: &dyn Model) {
     };
     let reply = port.complete(&request).await.unwrap();
     assert_eq!((reply.text.as_str(), reply.cut_off), ("pong", false));
-    assert!(port.ready().is_ok());
-    let tool = ToolDefinition { name: "lookup", description: "Looks up", parameters: json!({}) };
+    assert!(port.ready().is_ok() && !port.is_waking());
+    let parameters = json!({
+        "type": "object",
+        "properties": {"id": {"type": "integer"}},
+        "required": ["id"],
+        "additionalProperties": false,
+    });
+    let tool = ToolDefinition { name: "lookup", description: "Looks up", parameters };
     let with_tools = ModelRequest { output: OutputFormat::Tools(vec![tool]), ..request.clone() };
     let reply = port.complete(&with_tools).await.unwrap();
     assert_eq!(reply.tool_calls.len(), 1);

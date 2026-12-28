@@ -9,7 +9,7 @@ flowchart LR
     B <--> S[(SQLite)]
     B -->|audio, on the machine| T[dobby-transcribe]
     T -->|text| B
-    B -->|redacted text| M[Model endpoint]
+    B -->|redacted text| M["Model: Modal, OpenAI or Anthropic"]
     B <--> O[Officer dashboard]
     B <--> C[Composio, Luma]
 ```

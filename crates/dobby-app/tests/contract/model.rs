@@ -1,4 +1,4 @@
-use dobby_app::agent::{ModelClient, Thinking};
+use dobby_app::agent::{ModelClient, Provider, Thinking};
 use dobby_core::{
     ErrorKind,
     ports::model::{Model, ModelMessage, ModelReply, ModelRequest, ModelToolCall, OutputFormat},
@@ -38,7 +38,8 @@ fn client(server: &MockServer) -> ModelClient {
 
 fn client_that(thinking: Thinking, server: &MockServer) -> ModelClient {
     let (url, limit) = (server.uri() + "/v1/", Duration::from_secs(2));
-    ModelClient::new(&url, "synthetic-model", KEY.into(), thinking, limit).unwrap()
+    let provider = Provider::Compatible;
+    ModelClient::new(provider, &url, "synthetic-model", KEY.into(), thinking, limit).unwrap()
 }
 
 fn answer(message: &Value, finish_reason: &str) -> ResponseTemplate {

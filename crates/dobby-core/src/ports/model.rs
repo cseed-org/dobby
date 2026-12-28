@@ -13,6 +13,12 @@ pub trait Model: Send + Sync {
         Ok(())
     }
 
+    /// Whether a question waits because the model is still starting, as far as anyone can tell. For
+    /// telling the person who waits.
+    fn is_waking(&self) -> bool {
+        false
+    }
+
     /// One completion. The endpoint sleeps when idle, so the first call can take minutes; callers
     /// show something useful meanwhile. `ErrorKind::Unavailable` means the model can't be used now.
     async fn complete(&self, request: &ModelRequest) -> Result<ModelReply>;

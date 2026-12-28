@@ -130,8 +130,10 @@ fn create_definition() -> ToolDefinition {
                     "description": "Whether guests get an invitation by email. Yes if null."
                 },
                 "calendar": {
-                    "type": ["string", "null"],
-                    "enum": ["internal", "external", null],
+                    "anyOf": [
+                        {"type": "string", "enum": ["internal", "external"]},
+                        {"type": "null"}
+                    ],
                     "description": "Internal if null."
                 }
             },

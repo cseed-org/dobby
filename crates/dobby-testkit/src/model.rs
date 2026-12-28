@@ -61,7 +61,8 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Script> {
 }
 
 /// Answers with what [`answer_next`](Self::answer_next) queued; then by the first rule of
-/// [`answer_when`](Self::answer_when) that fits; then with a 503, as when it does not wake up.
+/// [`answer_when`](Self::answer_when) that fits; then with a 500, as when it is broken. A 503 means that it is asleep, and the program
+/// asks again.
 pub struct SimulatedModel {
     script: Shared,
     address: String,
@@ -149,7 +150,7 @@ async fn respond(
                 let next = script.next.pop_front();
                 let rule =
                     script.rules.iter().find(|rule| contains(&request["messages"], &rule.text));
-                next.or_else(|| rule.map(|rule| rule.answer.clone())).or(Some(Answer::Status(503)))
+                next.or_else(|| rule.map(|rule| rule.answer.clone())).or(Some(Answer::Status(500)))
             }
             Err(problem) => {
                 script.unexpected.push(problem.into());
