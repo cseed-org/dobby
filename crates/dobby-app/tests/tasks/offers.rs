@@ -1,20 +1,17 @@
-//! `/task`, offering a task and answering, and what the meetings lane uses.
+//! `/task`, offering a task and answering.
 
 use crate::world::{ADA, GUEST, ROBIN, SAM, World, message, person, refusal, text};
-use dobby_app::{
-    app::ACCESS_POLICY,
-    features::tasks::{MeetingTasks, NotedTask, Outcome, propose_from_notes},
-};
+use dobby_app::app::ACCESS_POLICY;
 use dobby_core::{
     ErrorKind,
     access::AccessPolicy,
-    ids::{ChannelId, MessageId, RoleId, TaskId, UserId},
+    ids::{MessageId, RoleId, TaskId, UserId},
     ports::{
         dashboard::{Event, EventStatus, Officer},
-        discord::{ChannelPlace, DiscordEvent, MessageRef},
+        discord::{ChannelPlace, DiscordEvent},
     },
 };
-use dobby_store::{Fingerprint, Store, meetings::NewMeeting};
+use dobby_store::{Fingerprint, Store, tasks::NewTask};
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
@@ -513,80 +510,31 @@ async fn an_event_is_taken_by_its_title_or_asked_about() {
 }
 
 #[tokio::test]
-async fn notes_become_offers_once_and_an_unclear_owner_is_asked_about() {
+async fn a_deleted_message_takes_the_open_offer_that_came_from_it() {
     let world = World::new().await;
-    let meetings = world.app.services.store.meetings();
-    let now = world.app.now();
-    let weekly = NewMeeting {
-        organizer: SAM,
-        place: None,
-        title: "Weekly".into(),
-        target: None,
-        started_at: now,
-        ends_at: now,
-    };
-    let meeting = meetings.open(weekly).await.unwrap().unwrap();
-    let noted = |title: &str, owner| NotedTask {
-        title: title.into(),
-        owner,
-        due: Some("2026-12-30".parse().unwrap()),
-        event: None,
-        sources: vec![(MessageId::new(11), Fingerprint::of(&TestApp::posted(11, "")))],
-    };
-    let found = || MeetingTasks {
-        meeting,
-        organizer: SAM,
-        place: Some(ChannelPlace { id: TestApp::CHANNEL, parent: None }),
-        remembered_since: None,
-        tasks: vec![
-            noted("Book the room", Some(ROBIN)),
-            noted("Order pizza", None),
-            noted("See https://evil.example", Some(ROBIN)),
-            noted("Print posters", Some(GUEST)),
-            NotedTask { due: Some("2026-12-01".parse().unwrap()), ..noted("Late", Some(ROBIN)) },
-            NotedTask { due: None, ..noted("Write the recap", Some(SAM)) },
-        ],
-    };
-    // A thread has to come with its parent, and messages with their channel.
-    let thread = |parent| Some(ChannelPlace { id: ChannelId::new(70), parent });
-    for place in [thread(None), thread(Some(ChannelId::new(71))), None] {
-        let unknown = propose_from_notes(&world.app, MeetingTasks { place, ..found() }).await;
-        assert_eq!(unknown.unwrap_err().kind(), ErrorKind::InvalidInput);
+    let (tasks, now) = (world.app.services.store.tasks(), world.app.now());
+    let today = "2026-12-26".parse().unwrap();
+    let mut keys = Vec::new();
+    for title in ["Book the room", "Write the recap"] {
+        let task = NewTask {
+            title: title.into(),
+            by: SAM,
+            owner: ROBIN,
+            due: None,
+            event: None,
+            place: Some(ChannelPlace { id: TestApp::CHANNEL, parent: None }),
+            meeting: None,
+            sources: vec![(MessageId::new(11), Fingerprint::of(&TestApp::posted(11, "")))],
+            remembered_since: None,
+        };
+        keys.push(tasks.add(task, today, now).await.unwrap().unwrap());
     }
-    // Turned off while the notes were being made.
-    let forgotten = MeetingTasks { remembered_since: Some(world.app.now()), ..found() };
-    let outcomes = propose_from_notes(&world.app, forgotten).await.unwrap();
-    assert!(matches!(outcomes[0], Outcome::Refused(why) if why.contains("doesn't remember")));
-    world.test.discord.fail_next(ErrorKind::Unavailable);
-    assert!(propose_from_notes(&world.app, found()).await.is_err());
-    let outcomes = propose_from_notes(&world.app, found()).await.unwrap();
-    assert!(matches!(outcomes[0], Outcome::Offered(_)));
-    assert_eq!(outcomes[1], Outcome::NeedsOwner);
-    for refused in &outcomes[2..5] {
-        assert!(matches!(refused, Outcome::Refused(_)), "{refused:?}");
-    }
-    assert!(matches!(outcomes[5], Outcome::Offered(_)), "also the organizer has to accept");
-    world.set("2026-12-26T18:01:00Z");
-    let again = propose_from_notes(&world.app, found()).await.unwrap();
-    assert_eq!((again[0], again[5]), (Outcome::AlreadyOffered, Outcome::AlreadyOffered));
-    world.work().await;
-    let [dm] = world.dms(ROBIN).try_into().unwrap();
-    assert!(dm.text().contains("(proposed by Sam <@1> after a meeting)"), "{}", dm.text());
-    let own = world.dms(SAM).remove(0);
-    assert!(own.text().contains("#2 **Write the recap**, no due date"), "{}", own.text());
-
-    // A deleted source takes the open offer with it.
-    let at = MessageRef { channel: TestApp::CHANNEL, message: MessageId::new(11) };
-    let mut preview = TestApp::posted(11, "Robin books the room");
-    world.app.receive(DiscordEvent::Edited(preview.clone())).await;
+    tasks.answer(keys[1], ROBIN, true, today, now).await.unwrap();
+    // Discord adds a preview, which is no change of the text.
+    world.app.receive(DiscordEvent::Edited(TestApp::posted(11, "Robin books the room"))).await;
     assert!(world.task(ROBIN, "list", &[]).await.text().contains("Book the room"));
-    message(world.press(SAM, &own, "Accept #2").await);
-    preview.edited_at = Some(world.app.now());
-    world.app.receive(DiscordEvent::Edited(preview)).await;
-    let deleted = DiscordEvent::Deleted { channel: at.channel, messages: vec![at.message] };
-    world.app.receive(deleted).await;
-    world.app.receive(DiscordEvent::ChannelDeleted { channel: at.channel }).await;
-    assert!(!world.task(ROBIN, "list", &[]).await.text().contains("Book the room"));
-    assert!(world.task(SAM, "list", &[]).await.text().contains("Write the recap"));
-    assert_eq!(refusal(world.press(ROBIN, &dm, "Accept #1").await), "That task is gone.");
+    let messages = vec![MessageId::new(11)];
+    world.app.receive(DiscordEvent::Deleted { channel: TestApp::CHANNEL, messages }).await;
+    let list = world.task(ROBIN, "list", &[]).await.text();
+    assert!(!list.contains("Book the room") && list.contains("Write the recap"), "{list}");
 }

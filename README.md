@@ -32,7 +32,7 @@ questions about them, keeps track of tasks and events, and turns meetings into s
 | --- | --- |
 | Catch me up | `/catchup` sends you a private summary of a channel, with links to the messages |
 | Ask the server | Ask in plain words; answers come only from channels you can see, with links |
-| Tasks | `/task`, or a task from meeting notes; it counts once its owner accepts |
+| Tasks | `/task`, for yourself or another officer; it counts once its owner accepts |
 | Reminders | One DM a day about your own tasks, with Done, Snooze and Reassign |
 | Meeting notes | `/meeting start`, or record in the browser; notes of about 120 words per event, filed in the dashboard |
 | Weekly digest | One post a week, in a channel and at a time you choose |

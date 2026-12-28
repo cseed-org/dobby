@@ -3,107 +3,16 @@
 use super::{ACCESS, offers, rules, text, today};
 use crate::App;
 use dobby_core::{
-    Error, ErrorKind, Result, Sensitive,
-    ids::{MeetingId, MessageId, TaskId, UserId},
+    Error, ErrorKind, Result,
+    ids::UserId,
     output::Message,
     ports::{
         dashboard::{EventQuery, EventStatus, Reader},
         discord::ChannelPlace,
     },
 };
-use dobby_store::{
-    Fingerprint,
-    tasks::{NewTask, TaskEvent, TaskKey},
-};
-use jiff::{Timestamp, ToSpan, civil::Date};
-
-/// The tasks found in the notes of one meeting.
-#[derive(Clone, Debug)]
-pub struct MeetingTasks {
-    pub meeting: MeetingId,
-    /// They propose the tasks, and the people asked see that.
-    pub organizer: UserId,
-    /// The meeting's channel, for a thread with its parent. `None` if it was recorded in person: its
-    /// tasks are never in the digest.
-    pub place: Option<ChannelPlace>,
-    /// If Dobby remembers that channel: since when, read before the messages were. Its tasks are
-    /// refused if it was turned off meanwhile.
-    pub remembered_since: Option<Timestamp>,
-    pub tasks: Vec<NotedTask>,
-}
-
-#[derive(Clone, Debug)]
-pub struct NotedTask {
-    pub title: Sensitive,
-    /// `None` unless it is certain, see [`match_name`](super::match_name).
-    pub owner: Option<UserId>,
-    /// `None` unless someone said it.
-    pub due: Option<Date>,
-    pub event: Option<TaskEvent>,
-    /// The messages it came from, each with its [`Fingerprint`] when it was read. Empty for a recorded
-    /// meeting.
-    pub sources: Vec<(MessageId, Fingerprint)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Offered(TaskId),
-    /// By an earlier call for the same meeting.
-    AlreadyOffered,
-    /// Nothing was stored. Ask the organizer who it is for.
-    NeedsOwner,
-    /// Nothing was stored. Tell the organizer why.
-    Refused(&'static str),
-}
-
-/// Offers each task to its owner, for whom it counts only once they accept. The outcomes are in the
-/// order of the tasks. After an error, call it again with the same tasks: none is offered twice.
-pub async fn propose_from_notes(app: &App, found: MeetingTasks) -> Result<Vec<Outcome>> {
-    let has_sources = found.tasks.iter().any(|task| !task.sources.is_empty());
-    let is_whole = match found.place {
-        Some(place) => is_whole(app, place).await?,
-        None => !has_sources,
-    };
-    if !is_whole {
-        // Otherwise the sources could not be found when their channel is deleted or forgotten.
-        return Err(Error::new(ErrorKind::InvalidInput, "proposing tasks: where are they from?"));
-    }
-    let today = today(app).await?;
-    let mut outcomes = Vec::with_capacity(found.tasks.len());
-    for noted in found.tasks {
-        let Some(owner) = noted.owner else {
-            outcomes.push(Outcome::NeedsOwner);
-            continue;
-        };
-        let checked = rules::title(noted.title.expose()).and_then(|title| {
-            noted.due.map_or(Ok(()), |due| rules::check_due(due, today)).map(|()| title)
-        });
-        let added = match checked {
-            Ok(title) => {
-                let task = NewTask {
-                    title,
-                    by: found.organizer,
-                    owner,
-                    due: noted.due,
-                    event: noted.event,
-                    place: found.place,
-                    meeting: Some(found.meeting),
-                    sources: noted.sources,
-                    remembered_since: found.remembered_since,
-                };
-                add(app, task).await
-            }
-            Err(error) => Err(error),
-        };
-        outcomes.push(match added {
-            Ok(Some(key)) => Outcome::Offered(key.id),
-            Ok(None) => Outcome::AlreadyOffered,
-            Err(error) if !error.kind().may_pass() => Outcome::Refused(error.user_text()),
-            Err(error) => return Err(error),
-        });
-    }
-    Ok(outcomes)
-}
+use dobby_store::tasks::{NewTask, TaskEvent, TaskKey};
+use jiff::{ToSpan, civil::Date};
 
 /// Whether the place is a channel of the server, or a thread that names one.
 pub(super) async fn is_whole(app: &App, place: ChannelPlace) -> Result<bool> {
@@ -113,21 +22,19 @@ pub(super) async fn is_whole(app: &App, place: ChannelPlace) -> Result<bool> {
 }
 
 /// Adds the task, and plans the DM if it is for someone else.
-pub(super) async fn add(app: &App, mut task: NewTask) -> Result<Option<TaskKey>> {
+pub(super) async fn add(app: &App, mut task: NewTask) -> Result<()> {
     if let Some(event) = &mut task.event {
         event.title = rules::event_title(event.title.expose())?;
     }
     let (by, owner) = (task.by, task.owner);
-    if by != owner || task.meeting.is_some() {
+    if by != owner {
         check_recipient(app, owner).await?;
     }
-    let offered = by != owner || task.meeting.is_some();
-    let key = app.services.store.tasks().add(task, today(app).await?, app.now()).await?;
-    // Also for a known one: the call that added it may have ended before this.
-    if offered {
+    app.services.store.tasks().add(task, today(app).await?, app.now()).await?;
+    if by != owner {
         offers::plan(app, owner).await?;
     }
-    Ok(key)
+    Ok(())
 }
 
 pub(super) async fn hand_over(
