@@ -158,6 +158,17 @@ fn only_meetings_file_without_an_approval() {
     }
 }
 
+/// Nobody can try the workflow of a release before a release. The one for test images shows that it works.
+#[test]
+fn a_test_image_is_built_and_signed_as_a_release_is() {
+    let steps = |name: &str| {
+        let text = std::fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
+        let text = text.replace("\r\n", "\n");
+        text.split_once("\n  build:\n").unwrap().1.to_owned()
+    };
+    assert_eq!(steps("test-image.yml"), steps("release-image.yml"));
+}
+
 /// What the coverage job leaves out; the test below compares it with the workflow.
 const NOT_MEASURED: &str = r"dobby-testkit|/tests/|/tests\.rs$|/testing\.rs$";
 

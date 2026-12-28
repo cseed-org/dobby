@@ -328,6 +328,14 @@ says "Dobby is still $VERSION"
 [ "$(git -C /home/robin/dobby describe --tags)" = "v$VERSION" ] || fail "the files are from the new version"
 refused 'dobby/dobby update 0.0.1'
 says "is older"
+# A test version stays what it is.
+robin 'cd dobby && git -c user.name=Test -c user.email=test@example.org commit --quiet --allow-empty -m test && git tag test-1'
+for to in '' 99.0.0; do
+  refused "dobby/dobby update $to"
+  says "isn't at a release"
+done
+[ "$(git -C /home/robin/dobby describe --tags)" = test-1 ] || fail "the test version changed"
+robin "cd dobby && git checkout --quiet v$VERSION"
 git -C /home/robin/dobby remote set-url origin /srv/nowhere.git
 refused 'dobby/dobby update'
 says "GitHub can't be reached"

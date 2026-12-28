@@ -199,7 +199,8 @@ start_new() {
 
 update() {
   can_read_the_files
-  before=$(git describe --tags --exact-match 2>/dev/null) ||
+  # Only releases: a test version never goes to another one by itself.
+  before=$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null) ||
     fail "this folder isn't at a release: update it with git."
   [ -z "$(git status --porcelain --untracked-files=no)" ] ||
     fail "files in this folder were changed. Look at them with git diff, and undo it with git checkout ."
