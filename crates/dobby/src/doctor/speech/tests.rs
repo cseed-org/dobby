@@ -101,8 +101,7 @@ async fn a_test_that_fails_is_named_and_what_it_heard_is_not() {
     );
 
     // It ended before the sound was text.
-    let gap = Passage::Gap { start_ms: 0, end_ms: 1000 };
-    transcriber.edit(|state| state.passages = vec![gap]);
+    transcriber.edit(|state| state.lost = Some((0, 1000)));
     let found = examine(folder.path(), &model, &GOOD, &transcriber, false).await;
     assert!(
         matches!(fault(&found), Finding::Broken(said) if said.contains("made-up sound failed"))
@@ -110,7 +109,7 @@ async fn a_test_that_fails_is_named_and_what_it_heard_is_not() {
 
     let segment =
         dobby_core::transcription::Segment { start_ms: 0, end_ms: 1000, text: "synthetic".into() };
-    transcriber.edit(|state| state.passages = vec![Passage::Speech(segment)]);
+    transcriber.edit(|state| state.segments = vec![segment]);
     let found = examine(folder.path(), &model, &GOOD, &transcriber, false).await;
     assert!(found.iter().all(|finding| matches!(finding, Finding::Good(_))), "{found:?}");
     assert!(!format!("{found:?}").contains("synthetic"));

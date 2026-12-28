@@ -26,6 +26,16 @@ In the container, everything is in the `data` volume, at `/data`:
 | `backups/` | Backups made without naming a file |
 | `speech/` | Optional: the [speech model](install.md#record-meetings-in-person). It is in no backup, and `./dobby setup speech` gets it again |
 
+How much of the machine Dobby may use is in the file `.env` in Dobby's folder. `./dobby` writes these four only while there is a
+speech model, and `./dobby doctor speech` says whether they are enough for a recording. A number of your own stays:
+
+| Setting | Without a speech model | With one |
+| --- | --- | --- |
+| `DOBBY_MEMORY`: the most memory | 512 MB | 2560 MB |
+| `DOBBY_MEMLOCK`: how much of it may be kept off the disk, in bytes | 8 MB | All (`-1`) |
+| `DOBBY_CPUS`: the most processors | 1 | 3, or as many as there are |
+| `DOBBY_CPU_SHARES`: Dobby's share when the machine is busy. 1024 is usual | 1024 | 256 |
+
 ## Backups
 
 `./dobby backup` copies the database while Dobby runs, to a new file in `/data/backups`. Dobby keeps the

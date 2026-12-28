@@ -112,7 +112,8 @@ The rule doesn't cover:
 - Raspberry Pi OS moves idle memory to disk by default, and that includes such a folder.
 - The speech libraries make copies of the audio that Dobby can't find, so the process locks all of its memory. It overwrites
   its own copies when they are done, and the system clears the rest when the process ends, after each recording.
-- `doctor` fails when swap is on a disk.
+- Dobby's own process holds the audio for a moment too, and isn't locked. So with swap on a disk Dobby doesn't record, and
+  `doctor` fails.
 
 ## Speech to text: Parakeet through sherpa-onnx, inside Dobby
 

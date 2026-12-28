@@ -334,6 +334,21 @@ jobs:
           said=$(echo "$start" | docker compose run --rm -T --entrypoint /usr/local/bin/dobby-transcribe dobby) || true
           echo "$said"
           [[ "$said" == *'"ready"'* ]]
+          # Most of GitHub's computers have swap on a disk, where Dobby must refuse to record.
+          swaps=$(swapon --show=NAME --noheadings --raw)
+          if ./dobby doctor speech > doctor.txt; then
+            echo "NOT TESTED: this computer has no swap on a disk"
+          else
+            cat doctor.txt
+            grep -q "^BROKEN  *speech .*doesn't record. Fix: docs/install.md#swap" doctor.txt
+            sudo swapoff -a
+            ./dobby doctor speech > doctor.txt || { cat doctor.txt; exit 1; }
+            # The installation below looks at it too.
+            for swap in $swaps; do sudo swapon "$swap"; done
+          fi
+          cat doctor.txt
+          grep -q '^ok  *speech .*each file right' doctor.txt
+          grep -q '^ok  *speech .*heard a made-up sound and ended' doctor.txt
           echo y | ./dobby setup speech
           ./dobby restart
           docker compose up -d --wait --wait-timeout 60

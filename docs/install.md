@@ -272,7 +272,12 @@ new version comes with a better one, the old one works on until you run `./dobby
 `./dobby` writes what a recording needs of the machine to the file `.env` in Dobby's folder, and takes it out again with the
 model: `DOBBY_MEMORY`, `DOBBY_CPUS`, `DOBBY_CPU_SHARES` and `DOBBY_MEMLOCK`. A number that you choose there yourself stays.
 Raspberry Pi OS ignores a container's memory limit. There, the speech program watches its own memory: above 2 GB, or when the
-machine runs short, it ends, and the notes have a gap at that place.
+machine runs short, it ends, and the notes have a gap at that place. `doctor` warns about this, and nothing has to be done.
+
+**Try it** with `./dobby doctor speech`. It reads the whole model and compares the checksums, looks whether this machine has
+enough memory and can keep a recording off the disk, starts the speech program and lets it hear a second of made-up sound. The
+plain `./dobby doctor` does the same without the checksums. While a meeting is being recorded there may not be enough memory for
+the test; then `doctor` says so and leaves it out.
 
 The model is [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA, licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project
@@ -327,7 +332,7 @@ limits, and dashboard admins see it on the status page of Dobby's page. Free som
 ### Swap
 
 When memory runs short, Linux can move parts of it to disk, which is called swap. A recording must never end up there, so
-`doctor` fails if swap is on a disk, even if you don't record. Raspberry Pi OS uses the disk by default.
+Dobby doesn't record while swap is on a disk, or when it can't tell. `doctor` fails then, even if you don't record. Raspberry Pi OS uses the disk by default.
 
 **A new Raspberry Pi OS** has the `rpi-swap` package. Step 4 of [Prepare the machine](#prepare-the-machine) keeps swap in
 compressed memory only. This also removes the old swap file. The setting is from the package's
