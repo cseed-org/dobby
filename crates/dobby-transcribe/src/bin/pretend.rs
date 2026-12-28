@@ -15,7 +15,10 @@ fn main() {}
 mod pretend {
     use dobby_core::transcription::FailureReason;
     use dobby_transcribe::Engine;
-    use rustix::process::{getppid, test_kill_process};
+    use rustix::{
+        fs::{CWD, Mode, OFlags, ResolveFlags, openat2},
+        process::{Pid, Resource, Rlimit, getppid, getrlimit, prlimit, test_kill_process},
+    };
     use std::{
         fs::{self, File},
         io::{self, ErrorKind},
@@ -36,37 +39,57 @@ mod pretend {
     pub struct Pretend {
         /// Counts down after the last sound.
         speech: usize,
-        /// Whether it could read [`FILE`] while it loaded.
-        could_read: bool,
-        could_write: bool,
+        /// What was possible while it loaded.
+        before: String,
         /// A thread from before the end of loading, as the library has some. It answers with [`attempts`].
         ask: Sender<()>,
         answer: Receiver<String>,
+        dobby: Dobby,
     }
 
     impl Pretend {
         fn new() -> Self {
+            let dobby = Dobby::find();
             let (ask, asked) = channel();
             let (tell, answer) = channel();
-            spawn(move || while asked.recv().is_ok() && tell.send(attempts()).is_ok() {});
-            let could_read = File::open(FILE).is_ok();
-            let could_write = File::options().write(true).open("/dev/null").is_ok();
-            Self { speech: 0, could_read, could_write, ask, answer }
+            spawn(move || while asked.recv().is_ok() && tell.send(attempts(dobby)).is_ok() {});
+            Self { speech: 0, before: attempts(dobby), ask, answer, dobby }
+        }
+    }
+
+    /// Looked up at the start, because later the process may not ask for it.
+    #[derive(Clone, Copy)]
+    struct Dobby {
+        id: Option<Pid>,
+        /// A limit that it has anyway.
+        limit: Rlimit,
+    }
+
+    impl Dobby {
+        fn find() -> Self {
+            Self { id: getppid(), limit: getrlimit(Resource::Core) }
         }
     }
 
     /// What code that took over this process could try. Names what was not refused.
-    fn attempts() -> String {
-        let dobby =
-            getppid().map_or(Ok(()), |dobby| test_kill_process(dobby).map_err(io::Error::from));
+    fn attempts(dobby: Dobby) -> String {
+        // Nothing has this name, but that is another error.
+        const NOWHERE: &str = "/nowhere/at-all";
+        let signal = dobby.id.map_or(Ok(()), test_kill_process);
+        let limits =
+            dobby.id.map_or(Ok(()), |id| prlimit(Some(id), Resource::Core, dobby.limit).map(drop));
+        let openat2 = openat2(CWD, FILE, OFlags::RDONLY, Mode::empty(), ResolveFlags::empty());
         let tried = [
-            ("file", File::open(FILE).map(drop)),
-            // There is nothing, but that is another error.
-            ("delete", fs::remove_file("/nowhere/at-all")),
+            ("read", File::open(FILE).map(drop)),
+            ("openat2", openat2.map(drop).map_err(io::Error::from)),
+            ("write", File::options().write(true).open("/dev/null").map(drop)),
+            ("delete", fs::remove_file(NOWHERE)),
+            ("rename", fs::rename(NOWHERE, "/nowhere/else")),
             ("network", UdpSocket::bind("127.0.0.1:0").map(drop)),
             ("socket", UnixStream::pair().map(drop)),
             ("program", Command::new("/bin/true").status().map(drop)),
-            ("signal", dobby),
+            ("signal", signal.map_err(io::Error::from)),
+            ("limits", limits.map_err(io::Error::from)),
         ];
         let is_refused = |done: &io::Result<()>| {
             done.as_ref().is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
@@ -81,6 +104,7 @@ mod pretend {
             "missing" => Err(FailureReason::ModelMissing),
             "unbuilt" => Err(FailureReason::NotBuilt),
             "unlocked" => Err(FailureReason::MemoryNotLocked),
+            "open" => Err(FailureReason::NotClosedOff),
             "full" => Err(FailureReason::MemoryFull),
             "broken" => Err(FailureReason::Internal),
             "hangs" => loop {
@@ -109,10 +133,13 @@ mod pretend {
                 670 => None,
                 671 => {
                     let _ = self.ask.send(());
-                    Some(format!("{}, {}", attempts(), self.answer.recv().unwrap_or_default()))
+                    Some(format!(
+                        "{}, {}",
+                        attempts(self.dobby),
+                        self.answer.recv().unwrap_or_default()
+                    ))
                 }
-                672 => Some(format!("read {}", self.could_read)),
-                673 => Some(format!("wrote {}", self.could_write)),
+                672 => Some(self.before.clone()),
                 loudness => {
                     // What a library might do.
                     println!("a secret word");
@@ -126,6 +153,7 @@ mod pretend {
     /// Otherwise it would prove nothing that they fail.
     #[test]
     fn without_a_wall_all_of_it_works() {
-        assert_eq!(attempts(), "file delete network socket program signal");
+        let all = "read openat2 write delete rename network socket program signal limits";
+        assert_eq!(attempts(Dobby::find()), all);
     }
 }

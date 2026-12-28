@@ -22,5 +22,5 @@ for folder in /tmp /var/tmp "$PWD" "$HOME"; do
     fi
 done
 
-# Two of them write a file themselves.
-shut_in "$test" --test-threads 1 --skip without_locked_memory --skip may_not_read
+# Three of them write a file themselves.
+shut_in "$test" --test-threads 1 --skip without_locked_memory --skip may_not_read --skip nothing_that_it_is_refused
