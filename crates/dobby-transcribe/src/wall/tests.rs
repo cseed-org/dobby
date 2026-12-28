@@ -105,6 +105,11 @@ fn while_it_listens_only_the_short_list_works() {
     }
     let working = (0..470).filter(|call| run(&program, *call, &[OWN]) == YES).count();
     assert_eq!(working, ALLOWED.len() + 2);
+    let command = |command: i32| run(&program, libc::SYS_fcntl, &[3, command.unsigned_abs()]);
+    assert_eq!(command(libc::F_GETFD), YES);
+    for other in [libc::F_DUPFD, libc::F_SETFD, libc::F_GETFL, libc::F_SETFL] {
+        assert_eq!(command(other), NO, "command {other}");
+    }
     // Another way to ask for the same on some amd64 kernels.
     #[cfg(target_arch = "x86_64")]
     for call in (0..600).map(|call| call | 0x4000_0000) {
