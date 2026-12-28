@@ -185,7 +185,7 @@ async fn it_says_why_it_cannot_start() {
         ("missing", ErrorKind::NotConfigured, "speech model isn't installed"),
         ("unlocked", ErrorKind::NotConfigured, "keep the audio off the disk"),
         ("full", ErrorKind::Unavailable, "short of memory"),
-        ("unbuilt", Error::not_built("").kind(), "can't record a meeting"),
+        ("unbuilt", Error::not_built("").kind(), ""),
         ("broken", ErrorKind::Internal, ""),
     ] {
         let error = refusal(with(model, limits())).await;

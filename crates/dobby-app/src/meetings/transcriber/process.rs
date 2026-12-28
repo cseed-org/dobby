@@ -252,8 +252,7 @@ async fn write_some(input: &mut ChildStdin, writing: &mut Option<(Audio, usize)>
 
 fn refusal(reason: FailureReason) -> Error {
     match reason {
-        FailureReason::NotBuilt => Error::not_built(CONTEXT)
-            .told("This Dobby can't turn speech into text, so it can't record a meeting."),
+        FailureReason::NotBuilt => Error::not_built(CONTEXT),
         FailureReason::ModelMissing => Error::new(ErrorKind::NotConfigured, CONTEXT)
             .told("Dobby can't record yet: its speech model isn't installed. Ask an admin."),
         FailureReason::MemoryNotLocked => Error::new(ErrorKind::NotConfigured, CONTEXT).told(
