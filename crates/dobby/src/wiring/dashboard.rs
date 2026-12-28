@@ -12,7 +12,10 @@ pub fn connect(config: &Config) -> Result<Arc<dyn Dashboard>> {
     let secret = |name| config.secrets.get(name).cloned();
     let access = access(secret(DASHBOARD_ACCESS_ID), secret(DASHBOARD_ACCESS_SECRET))?;
     let connection = match (config.dashboard.url.clone(), secret(DASHBOARD_TOKEN)) {
-        (Some(url), Some(token)) => Some(Connection { url, token, access }),
+        (Some(url), Some(token)) => {
+            let version = env!("CARGO_PKG_VERSION").into();
+            Some(Connection { url, token, access, version })
+        }
         (None, None) => None,
         _ => {
             tracing::error!("the dashboard's address or token is missing");

@@ -1,6 +1,7 @@
 use crate::{
     Registry,
     agent::{Commands, Questions},
+    dashboard::Checks,
     events::Turn,
     jobs::{Answer, Answering},
     meetings::recording::Recorder,
@@ -29,7 +30,7 @@ use tokio_util::task::TaskTracker;
 pub const ACCESS_POLICY: Setting<AccessPolicy> = Setting::new("access_policy").logged();
 
 /// The club's time zone, for due dates, quiet hours and everything else that is local. Read it with
-/// [`App::time_zone`]. Change it only with `DigestPlan::changes_for_zone`, which moves the digest too.
+/// [`App::time_zone`]. The dashboard gives it, or an admin on Dobby's page. Change it only with `DigestPlan::changes_for_zone`, which moves the digest too.
 pub const TIME_ZONE: Setting<String> = Setting::new("time_zone").logged();
 pub const DEFAULT_TIME_ZONE: &str = "America/Los_Angeles";
 
@@ -66,6 +67,8 @@ pub struct App {
     pub(crate) commands: Arc<Commands>,
     /// The recording that is under way.
     pub(crate) recorder: Arc<Recorder>,
+    /// Whether Dobby's parts work.
+    pub checks: Arc<Checks>,
 }
 
 /// What others see in the channel, whatever the DM says.
@@ -106,6 +109,7 @@ impl App {
             questions: Arc::default(),
             commands: Arc::default(),
             recorder: Arc::default(),
+            checks: Arc::default(),
         }
     }
 

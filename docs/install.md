@@ -164,7 +164,8 @@ Threads** or **Send Messages in Threads**, it answers in the channel.
 Choose an admin who
 
 - **stays in the club:** the token stops working as soon as they leave or lose the right to make it. Dobby then gets nothing
-  from the dashboard any more.
+  from the dashboard any more. Its status page and `./dobby doctor` say so, and also when a token ends within 30 days. With
+  a new token, run `./dobby setup dashboard` and restart Dobby. It goes on where it stopped.
 - **doesn't usually approve purchases, and isn't the club's only owner:** whoever created the token can't approve or settle
   purchases that are made through Dobby.
 

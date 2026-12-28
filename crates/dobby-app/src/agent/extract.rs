@@ -110,7 +110,7 @@ async fn once<T: DeserializeOwned>(
     scope: &RedactionScope,
     shown_to: Audience,
 ) -> Result<T> {
-    let reply = app.services.model.complete(request).await?;
+    let reply = super::complete(app, request).await?;
     if reply.cut_off {
         let tokens = i64::from(reply.tokens.output);
         return Err(Error::new(ErrorKind::Unavailable, CUT_OFF).code(tokens));

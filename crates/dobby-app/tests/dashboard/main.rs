@@ -7,6 +7,7 @@ mod countdown;
 mod onboarding;
 mod requests;
 mod restore;
+mod status;
 
 use dobby_app::{
     Feature,

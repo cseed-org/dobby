@@ -273,11 +273,12 @@ async fn the_end_waits_for_every_piece_and_says_what_is_missing() {
 #[tokio::test]
 async fn a_failure_asks_the_page_to_try_again() {
     let recorder = Recorder::started().await;
-    recorder.browser.test.transcriber.fail_next(ErrorKind::Internal);
+    recorder.browser.test.app.services.store.fail_writes(1);
     let (status, says) = recorder.piece(0).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(says["says"].is_string());
-    assert_eq!(recorder.piece(0).await.0, StatusCode::OK);
+    let (status, taken) = recorder.piece(0).await;
+    assert_eq!((status, &taken["next"]), (StatusCode::OK, &json!(1)));
 }
 
 #[tokio::test]
