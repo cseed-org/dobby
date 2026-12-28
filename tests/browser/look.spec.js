@@ -1,7 +1,7 @@
 // Every page, in light and dark, on a phone and a desktop, alone and in the dashboard's frame.
 import { DOBBY, expect, expectGoodPage, open, test } from "./club.js";
 
-const PAGES = [["/", "Status"], ["/settings", "Settings"], ["/audit", "Audit log"]];
+const PAGES = [["/", "Status"], ["/settings", "Settings"], ["/audit", "Audit log"], ["/recorder", "Recorder"]];
 
 for (const colorScheme of ["light", "dark"]) {
   for (const [size, viewport] of [["phone", { width: 360, height: 740 }], ["desktop", { width: 1280, height: 800 }]]) {
@@ -11,6 +11,8 @@ for (const colorScheme of ["light", "dark"]) {
 
         test("every page", async ({ page }, info) => {
           for (const [path, title] of PAGES) {
+            // It never opens in a frame: errors.spec.js.
+            if (framed && path === "/recorder") continue;
             const where = await open(page, path, { framed });
             await expect(where.getByRole("heading", { level: 1, name: title })).toBeVisible();
             await expectGoodPage(page, where);

@@ -4,12 +4,14 @@
 mod connectors;
 mod dashboard;
 mod discord;
+mod meeting_notes;
 mod model;
 mod transcriber;
 
 pub use connectors::{ConnectorsState, FakeConnectors};
 pub use dashboard::{DashboardState, FakeDashboard, NoteHere};
 pub use discord::{DiscordState, FakeDiscord, SentMessage};
+pub use meeting_notes::{FakeMeetingNotes, MeetingNotesState};
 pub use model::{FakeModel, ModelState};
 pub use transcriber::{FakeTranscriber, TranscriberState};
 
