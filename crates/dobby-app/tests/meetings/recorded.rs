@@ -195,10 +195,10 @@ async fn the_notes_say_what_a_recording_misses_and_why() {
         filed(&test),
         [
             "",
-            "The recording was paused from 04:01 to 04:02.",
-            "The recorder heard nothing from 04:03 to 04:13.",
             "Sound was lost from 04:14 to 04:16, so words can be missing.",
             "Sound was lost at about 04:20, so words can be missing.",
+            "The recording was paused from 04:01 to 04:02.",
+            "The recorder heard nothing from 04:03 to 04:13.",
         ]
     );
 }
