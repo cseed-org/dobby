@@ -41,7 +41,7 @@ questions about them, keeps track of tasks and events, and turns meetings into s
 | Onboarding | One DM with a checklist and links for each new officer |
 | Calendar | `/events` shows meetings, events and programs of a day or period; changes after you confirm, with guests by first name, and who gets an email before anything is sent; `/email` shows and changes the address for your own invitations |
 | Notion, Drive and Luma | Find and use the club's pages, files and events. A second officer approves sharing a file outside the officers, and the trash |
-| Instagram and LinkedIn | Posts, once you confirm and a second officer approves; an Instagram DM relay, off by default |
+| Instagram and LinkedIn | Posts, once you confirm and a second officer approves; an Instagram DM relay, off by default, that posts new messages to the club in a channel an admin chooses |
 
 Dobby asks before it posts in public or changes a date, venue, owner or money. Nobody can use it to send DMs to other people.
 [Privacy](docs/privacy.md) says what it reads, what it keeps and for how long.

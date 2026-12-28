@@ -36,10 +36,12 @@ const TIME_LIMIT: Duration = Duration::from_secs(20);
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What Dobby does in a server, and nothing more.
-const PERMISSIONS: [(u64, &str); 6] = [
+const PERMISSIONS: [(u64, &str); 7] = [
     (1 << 10, "View Channels"),
     (1 << 11, "Send Messages"),
     (1 << 38, "Send Messages in Threads"),
+    // For the picture on the card of a post.
+    (1 << 15, "Attach Files"),
     (1 << 16, "Read Message History"),
     (1 << 35, "Create Public Threads"),
     (1 << 34, "Manage Threads"),

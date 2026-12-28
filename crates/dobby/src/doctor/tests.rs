@@ -34,7 +34,7 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
         ("/api/v10/applications/@me", json!({"id": "42", "name": "Dobby", "flags": 1 << 19})),
         (
             "/api/v10/users/@me/guilds",
-            json!([{"id": "9", "name": "Club", "permissions": "326417583104"}]),
+            json!([{"id": "9", "name": "Club", "permissions": "326417615872"}]),
         ),
         ("/v1/models", json!({"data": [{"id": "small"}]})),
         (

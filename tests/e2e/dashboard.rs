@@ -108,10 +108,8 @@ fn a_purchase_that_a_crash_interrupted_is_sent_once_and_the_person_told() {
     club.end();
 }
 
-#[test]
-fn a_design_request_is_sent_and_its_news_come_once() {
-    let (dashboard, mut club, [sam, _]) = purchase::club(env!("CARGO_BIN_EXE_dobby"));
-    let gala = dashboard.event("Gala", &json!({"startsAt": "2027-01-20T02:00:00Z"}));
+/// Asks for a poster for the first event. Returns the card in Sam's DMs.
+fn design_card(club: &mut Simulation, sam: UserId) -> Seen {
     let (channel, dm) = (club.discord.channel("general"), club.discord.dm(sam));
     let asked = club.discord.command(sam, channel, "request", &json!({"kind": "design"}));
     assert_eq!(club.discord.answer(asked).private_to, Some(sam));
@@ -128,7 +126,42 @@ fn a_design_request_is_sent_and_its_news_come_once() {
         assert!(asked.contains(question), "{asked}");
         club.say(sam, dm, answer);
     }
+    club.discord.wait_for_message(dm, "Shall I?")
+}
+
+#[test]
+fn a_request_that_was_edited_in_the_form_goes_out_as_the_new_card_says() {
+    let (dashboard, mut club, [sam, _]) = purchase::club(env!("CARGO_BIN_EXE_dobby"));
+    dashboard.event("Gala", &json!({"startsAt": "2027-01-20T02:00:00Z"}));
+    let old = design_card(&mut club, sam);
+    let dm = club.discord.dm(sam);
+
+    let pressed = club.discord.press(sam, old.at.message, "Edit");
+    let fields = json!({"title": "Walrus poster", "formats": "11x17", "brief": "Small letters"});
+    let sent = club.discord.fill_in(pressed, &fields);
+    let closed = club.discord.answer(sent);
+    assert!(closed.text.contains("The new card is below."), "{closed:?}");
+    assert!(closed.at == old.at && closed.buttons.is_empty(), "{closed:?}");
+    club.discord.wait_for_message(dm, "Title: Walrus poster");
     let card = club.discord.wait_for_message(dm, "Shall I?");
+    assert_ne!(card.at, old.at);
+    assert_eq!(dashboard.designs(), [""; 0], "an edit approves nothing");
+
+    club.discord.press(sam, card.at.message, "Approve");
+    club.discord.wait_for_message(dm, "The designers have your request!");
+    let [design] = dashboard.designs().try_into().unwrap();
+    let saved = dashboard.record(&design).unwrap();
+    assert_eq!((&saved["title"], &saved["brief"]), (&fields["title"], &fields["brief"]));
+    assert_eq!(dashboard.unexpected(), [""; 0]);
+    club.end();
+}
+
+#[test]
+fn a_design_request_is_sent_and_its_news_come_once() {
+    let (dashboard, mut club, [sam, _]) = purchase::club(env!("CARGO_BIN_EXE_dobby"));
+    let gala = dashboard.event("Gala", &json!({"startsAt": "2027-01-20T02:00:00Z"}));
+    let dm = club.discord.dm(sam);
+    let card = design_card(&mut club, sam);
     assert_eq!(dashboard.designs(), [""; 0], "not before Sam said yes");
     club.discord.press(sam, card.at.message, "Approve");
     club.discord.wait_for_message(dm, "The designers have your request!");

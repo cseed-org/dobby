@@ -76,7 +76,7 @@ npx playwright test                  # or, for example, look.spec.js --project w
 checks accessibility and that nothing sticks out at the side, `club.visitor` says who is signed in to the dashboard,
 `club.setTime` moves Dobby's clock, and `club.discordGoes()` makes Discord unreachable. A test fails when the browser
 complains in its console, or when a page asks for an address other than Dobby's and the dashboard's.
-**The recorder** can't record there yet: the program has no speech to text. So `recorder.spec.js` runs its real scripts on a copy
+**The recorder** can't record there: the program that these tests build has no speech to text. So `recorder.spec.js` runs its real scripts on a copy
 of its page, `recorder.html`, with made-up time, sound and answers of Dobby. That way, half an hour without a connection takes
 seconds. A test of `crates/dobby/src/web/tests/recorder.rs` fails when the copy is old, and says how to write it again.
 `recorder-microphone.spec.js` uses Chromium's own made-up microphone, and the audio script from the real program.
@@ -118,9 +118,9 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | The model gets a person's own exchanges with Dobby, and nobody else's messages | `conversations.rs` |
 | Finance and member contact records never reach the model | `dashboard.rs` for purchases. Dobby has no feature that looks up contacts: add a test with the first one |
 | Dobby sends no DM by itself from 21:00 to 9:00, and offers a task only once | `tasks.rs` in `tests/e2e` |
-| DMs are only about the person's own reminders, requests and onboarding | `tasks.rs`, `dashboard.rs`, and `dashboard.rs` in `tests/e2e` |
+| DMs that Dobby starts are only about the person's own tasks and those offered to them, their requests, approvals and meetings, and onboarding | `tasks.rs`, `dashboard.rs`, and `dashboard.rs` in `tests/e2e`. In `crates/dobby-app/tests`: `tasks/offers.rs`, `confirmations/main.rs`, `meetings/notes.rs`, `recording/filing.rs` |
 | The digest uses only channels that all its readers can see | `tasks.rs`, `weekly.rs` in `tests/e2e`, `tasks/digest.rs` in `crates/dobby-app/tests` |
-| No audio or transcript is left after success, failure or a crash | For the audio in the speech process: the CI job `speech`, with `read_only.sh` and `no_dump.sh` in `crates/dobby-transcribe/tests`. The rest waits for meetings |
+| No audio or transcript is left after success, failure or a crash | For the audio in the speech process: the CI job `speech`, with `read_only.sh` and `no_dump.sh` in `crates/dobby-transcribe/tests`. For the rest: `crashes.rs`, `recordings.rs` in `tests/e2e`, and `recording/main.rs` and `recording/filing.rs` in `crates/dobby-app/tests` |
 | What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `remembered.rs`, `memory.rs` for answers |
 | Instagram DMs never go to the model or into memory | `instagram_dms/main.rs` in `crates/dobby-app/tests` |
 | A meeting is noted only after its channel was told, and ends by itself | `meetings/main.rs` in `crates/dobby-app/tests` |
@@ -128,12 +128,12 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Nothing of a meeting or its notes stays in Dobby after filing, failure or a deleted draft, and none of it is ever in a backup or a channel | `meetings/unsent.rs` in `crates/dobby-app/tests`, `meetings/tests.rs` in `crates/dobby-store` |
 | Notes go to nobody who is no officer any more or can't read the place | `meetings/access.rs` in `crates/dobby-app/tests` |
 | A meeting that reads a channel that is not remembered keeps none of it | `meetings/notes.rs` in `crates/dobby-app/tests` |
-| What is kept for a time is gone after it | In `crates/dobby-app/tests`: `memory.rs`, `chat.rs`, `confirmations/main.rs`, `tasks/offers.rs`, `dashboard/requests.rs` for an open request, `instagram_dms/main.rs` for the relay's IDs, `connector_health.rs` for the counts of calls. `actions/tests.rs` in `crates/dobby-store`, `web/tests.rs` in `crates/dobby` for a sign-in, `installation.rs` in `tests/e2e` for the last five backups. Waits for transcripts |
+| What is kept for a time is gone after it | In `crates/dobby-app/tests`: `memory.rs`, `chat.rs`, `confirmations/main.rs`, `tasks/offers.rs`, `dashboard/requests.rs` for an open request, `instagram_dms/main.rs` for the relay's IDs, `connector_health.rs` for the counts of calls. `actions/tests.rs` in `crates/dobby-store`, `web/tests.rs` in `crates/dobby` for a sign-in, `installation.rs` in `tests/e2e` for the last five backups. `recording/main.rs` in `crates/dobby-app/tests` for transcripts |
 | The log of actions never holds content | `log_of_actions.rs` in `crates/dobby-app/tests`, `architecture.rs` in `crates/dobby/tests` for which settings keep their values there |
 | Drafts and approval cards are only where officers read | `drafts.rs`, `confirmations/main.rs` and `confirmations/readers.rs` in `crates/dobby-app/tests` |
 | Why a private answer or a change of your own failed is told in a DM | `chat.rs` in `crates/dobby-app/tests` |
 | Whoever asked for a public post hears who rejected it | `confirmations/rejected.rs` in `crates/dobby-app/tests` |
-| Text in a message, document or Instagram DM is no instruction to Dobby | `untrusted_text.rs` for writes, `recall/main.rs`, `documents.rs` and `instagram_dms/main.rs` in `crates/dobby-app/tests`, `tests/evals` for a model that obeys. Waits for transcripts |
+| Text in a message, document or Instagram DM is no instruction to Dobby | `untrusted_text.rs` for writes, `recall/main.rs`, `documents.rs` and `instagram_dms/main.rs` in `crates/dobby-app/tests`, `tests/evals` for a model that obeys, with transcripts in `meetings.rs` |
 | A link opens only what the club's account may open, and Dobby takes only the ID from it | `document_links.rs` in `crates/dobby-app/tests`, `connectors/documents/links/tests.rs` in `crates/dobby-app` |
 | What you can't see gets the same reply as what doesn't exist | `memory.rs` |
 | Turning a channel off removes all that came from it at once | `channels/tests.rs` in `crates/dobby-store` |
@@ -147,13 +147,8 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | A chat thread's name has no words of the question | `chat.rs` in `crates/dobby-app/tests` |
 | The dashboard's answers are used again for 30 seconds at most | `dashboard/shared/tests.rs` in `crates/dobby-app` |
 
-Not promises to people, but still missing before 1.0:
-
-| What | Waits for |
-| --- | --- |
-| Dobby's page in a real browser: sign-in, settings, who sees what | The page |
-| A form in the real program | A tool that opens one |
-| Long random runs every night | Written (`nightly.yml`). GitHub starts it once it is on `main` |
+Not a promise to people, but still missing before 1.0: the long random runs every night. They are written (`nightly.yml`), and
+GitHub starts them once they are on `main`.
 
 ## Try the real model
 
@@ -204,5 +199,6 @@ A person checks these, because no simulation can. Use a private Discord server a
 - [ ] A post for approval by two officers, with the second on a phone.
 - [ ] A recording from a phone, from the consent question to the notes.
 - [ ] Turn the Pi off in the middle of a reminder and of a recording.
+- [ ] With test accounts, use each connected service once: Notion, Drive, Docs, Instagram with a picture, LinkedIn and Luma.
 - [ ] Revoke the dashboard token. Dobby says what is wrong.
 - [ ] [The evals on the club's own model](#try-the-real-model), and on one of OpenAI's and of Anthropic's.

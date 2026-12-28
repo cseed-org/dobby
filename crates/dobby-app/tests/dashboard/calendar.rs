@@ -71,6 +71,17 @@ pub async fn with(meetings: Vec<Meeting>) -> World {
 }
 
 #[tokio::test]
+async fn help_says_that_meetings_are_made_in_chat() {
+    let world = World::new().await;
+    let help = |level| {
+        let entries = world.test.app.registry.help(level);
+        let in_chat = entries.filter(|entry| entry.usage == "@Dobby, or a DM");
+        in_chat.filter(|entry| entry.description.contains("meeting")).count()
+    };
+    assert_eq!((help(AccessLevel::Officer), help(AccessLevel::Member)), (1, 0));
+}
+
+#[tokio::test]
 async fn a_meeting_is_created_as_the_card_says() {
     let world = World::new().await;
     world.test.dashboard.edit(|state| {

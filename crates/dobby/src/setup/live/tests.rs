@@ -98,7 +98,7 @@ async fn a_bot_is_known_by_its_token_and_its_intents() {
 #[tokio::test]
 async fn a_server_tells_what_dobby_lacks_there() {
     let body = json!([
-        {"id": "9", "name": "Club", "permissions": "326417583104"},
+        {"id": "9", "name": "Club", "permissions": "326417615872"},
         {"id": "10", "name": "Other", "permissions": "1024"},
     ]);
     let (_server, live) = server("/api/v10/users/@me/guilds", 200, body).await;
@@ -317,10 +317,11 @@ fn the_invite_asks_for_exactly_what_is_checked() {
     let link = Url::parse(&invite(42)).unwrap();
     let (_, asked) = link.query_pairs().find(|(name, _)| name == "permissions").unwrap();
     let asked: u64 = asked.parse().unwrap();
-    assert_eq!(asked, 326_417_583_104);
+    assert_eq!(asked, 326_417_615_872);
     assert!(missing(asked).is_empty());
     assert_eq!(asked & ADMINISTRATOR, 0);
     assert_eq!(missing(asked & !(1 << 11)), ["Send Messages"]);
+    assert_eq!(missing(asked & !(1 << 15)), ["Attach Files"], "cards of posts have pictures");
     assert_eq!(missing(0).len(), PERMISSIONS.len());
     assert!(missing(ADMINISTRATOR).is_empty());
 }
