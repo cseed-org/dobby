@@ -1,5 +1,5 @@
 // Every form, saved and refused.
-import { DOBBY, expect, expectGoodPage, open, test } from "./club.js";
+import { DOBBY, expect, expectGoodPage, expectOnlyStatus, open, test } from "./club.js";
 
 const box = (where, name) => where.locator(`#${name}`);
 
@@ -137,7 +137,7 @@ test("two tabs don't overwrite each other", async ({ page, complaints }) => {
   await expect(box(other, "welcome").getByRole("status")).toContainText("Someone changed this in the meantime");
   await expect(box(other, "welcome").getByLabel(/^What to do first/)).toHaveValue("Theirs");
   await expectGoodPage(other);
-  complaints.splice(0);
+  expectOnlyStatus(complaints, 409);
 });
 
 for (const framed of [false, true]) {

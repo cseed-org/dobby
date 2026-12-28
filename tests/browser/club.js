@@ -205,6 +205,12 @@ export const test = base.extend({
   },
 });
 
+/** Takes out what browsers say about an answer with this status, and nothing else. */
+export function expectOnlyStatus(complaints, status) {
+  const others = complaints.splice(0).filter((one) => !one.includes(`status of ${status}`));
+  expect(others, "other complaints of the browser").toEqual([]);
+}
+
 /** What browsers ask for by themselves. */
 const OF_THE_BROWSER = /mozilla|firefox|google|gstatic/;
 
