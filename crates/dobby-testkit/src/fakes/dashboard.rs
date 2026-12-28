@@ -1,3 +1,5 @@
+mod calendar;
+
 use super::{Shared, fake};
 use crate::dashboard::club_zone;
 use async_trait::async_trait;
@@ -5,13 +7,12 @@ use dobby_core::{
     Error, ErrorKind, Result, Sensitive,
     ids::UserId,
     ports::dashboard::{
-        Approved, BotAnswer, BotStatus, Changes, Dashboard, Design, DesignNeeds, DesignStage,
-        DesignState, Event, EventChange, EventQuery, EventStatus, EventTime, Field, Filing,
-        Meeting, MeetingChange, MeetingKind, MeetingNote, MeetingResult, Moment, NewDesign,
-        NewMeeting, NewMeetingNote, NewPurchase, NoteAnswer, NoteDraft, NoteEnd, NoteItem,
-        NoteKind, NoteState, NoteStatus, Officer, Program, Project, ProjectChange, Purchase,
-        PurchaseNeeds, PurchaseStatus, Reader, Receipt, Recording, Ref, RequestOptions, Revision,
-        Rsvps, Told,
+        Approved, BotAnswer, BotStatus, CalendarEmail, Changes, Dashboard, Design, DesignNeeds,
+        DesignStage, DesignState, Event, EventChange, EventQuery, EventStatus, EventTime, Field,
+        Filing, Meeting, MeetingChange, MeetingNote, MeetingResult, NewDesign, NewMeeting,
+        NewMeetingNote, NewPurchase, NoteAnswer, NoteDraft, NoteEnd, NoteItem, NoteKind, NoteState,
+        NoteStatus, Officer, Program, Project, ProjectChange, Purchase, PurchaseNeeds,
+        PurchaseStatus, Reader, Receipt, Recording, Ref, RequestOptions, Revision, Rsvps, Told,
     },
 };
 use jiff::{SignedDuration, civil::Date};
@@ -34,6 +35,8 @@ pub struct DashboardState {
     pub told: Option<Told>,
     /// Email addresses, in lower case, and the ID of the officer whose each is.
     pub addresses: BTreeMap<String, String>,
+    /// The ID of each officer who chose another address for their invitations, and that address.
+    pub calendar_emails: BTreeMap<String, String>,
     /// In the order `events` gives them.
     pub events: Vec<Event>,
     pub programs: Vec<Program>,
@@ -559,37 +562,7 @@ impl Dashboard for FakeDashboard {
     }
 
     async fn create_meeting(&self, by: Approved<'_>, new: &NewMeeting) -> Result<Meeting> {
-        self.0.call(|state| {
-            let what = what("new meeting", "", new);
-            let id = if let Some(id) = state.repeated(&by, &what)? {
-                id
-            } else {
-                let id = state.next_id("meeting");
-                let meeting = Meeting {
-                    id: id.clone(),
-                    calendar_key: new.calendar_key.clone(),
-                    title: new.title.as_str().into(),
-                    starts_at: new.starts_at,
-                    ends_at: new.ends_at,
-                    all_day: matches!(new.starts_at, Some(Moment::On(_))),
-                    tentative_from: new.tentative_from,
-                    tentative_to: new.tentative_to,
-                    location: new.location.clone().unwrap_or_default().into(),
-                    kind: MeetingKind::Meeting,
-                    done: false,
-                    source_kind: "manual".into(),
-                    source_id: None,
-                    send_invites: new.send_invites,
-                    editable: true,
-                    updated_at: state.next(),
-                };
-                state.meetings.push(meeting);
-                state.save(&by, what, &id);
-                id
-            };
-            let meeting = state.meetings.iter().find(|meeting| meeting.id == id).cloned();
-            meeting.ok_or(refuse(ErrorKind::NotFound))
-        })
+        self.0.call(|state| state.create_meeting(&by, new))
     }
 
     async fn change_meeting(
@@ -599,36 +572,7 @@ impl Dashboard for FakeDashboard {
         seen: &Revision,
         change: &MeetingChange,
     ) -> Result<Meeting> {
-        self.0.call(|state| {
-            let what = what("meeting", id, &(seen, change));
-            if state.repeated(&by, &what)?.is_none() {
-                let next = state.next();
-                let is_it = |meeting: &Meeting| meeting.id == id;
-                let meeting =
-                    found(&mut state.meetings, is_it, seen, |meeting| &meeting.updated_at)?;
-                if !meeting.editable {
-                    return Err(refuse(ErrorKind::NotAllowed));
-                }
-                if meeting.send_invites && change.send_invites.is_none() {
-                    return Err(refuse(ErrorKind::InvalidInput));
-                }
-                if let Some(title) = &change.title {
-                    meeting.title = title.as_str().into();
-                }
-                if let Some(location) = &change.location {
-                    meeting.location = location.as_str().into();
-                }
-                apply(&change.starts_at, &mut meeting.starts_at);
-                apply(&change.ends_at, &mut meeting.ends_at);
-                apply(&change.tentative_from, &mut meeting.tentative_from);
-                apply(&change.tentative_to, &mut meeting.tentative_to);
-                meeting.send_invites = change.send_invites.unwrap_or(false);
-                meeting.updated_at = next;
-                state.save(&by, what, id);
-            }
-            let meeting = state.meetings.iter().find(|meeting| meeting.id == id).cloned();
-            meeting.ok_or(refuse(ErrorKind::NotFound))
-        })
+        self.0.call(|state| state.change_meeting(&by, id, seen, change))
     }
 
     async fn delete_meeting(&self, by: Approved<'_>, id: &str, seen: &Revision) -> Result<()> {
@@ -646,6 +590,21 @@ impl Dashboard for FakeDashboard {
             }
             Ok(())
         })
+    }
+
+    async fn calendar_email(&self, officer: UserId) -> Result<CalendarEmail> {
+        self.0.call(|state| {
+            state.read("calendar email", Reader::Officer(officer))?;
+            Ok(state.calendar_email(officer))
+        })
+    }
+
+    async fn set_calendar_email(
+        &self,
+        by: Approved<'_>,
+        address: Option<&Sensitive>,
+    ) -> Result<CalendarEmail> {
+        self.0.call(|state| state.set_calendar_email(&by, address))
     }
 
     async fn request_options(&self, officer: UserId) -> Result<RequestOptions> {

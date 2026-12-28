@@ -39,8 +39,8 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | A purchase or design request that you are filling in: your answers, and the funds, cost accounts and events you can choose from | Until you send or cancel it, or a day after your last answer. Never in a backup |
 | A receipt | Never on the machine. Dobby keeps the file's name and size and where it is in your DM, and reads it from Discord when you add it and when you approve the request |
 | Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the statuses Dobby told you about, and for requests your Discord ID. No text. Until removed |
-| The email your calendar invitations go to | In the officer dashboard only. Dobby can't read or change it yet |
-| An action that waits for approval, with its exact content, such as a post's text, an event's guests, or the address that gets a file | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
+| The email your calendar invitations go to | In the officer dashboard. Dobby reads and changes only your own, and only when you use `/email`. It answers you alone, and a change waits for approval like any other action |
+| An action that waits for approval, with its exact content, such as a post's text, an event's guests, the address that gets a file, or your new address for invitations | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits to be passed on, how often that failed, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | What people write in a meeting that `/meeting start` notes | In memory only, until the notes are made, or 24 hours if that fails. Dobby reads it in Discord when the meeting has ended |
 | How often the model was asked for meeting notes | Only the day and the number, until the first request of a later day |
@@ -95,7 +95,8 @@ with a rare ending and without a `/`, and anything split over two lines.
 dashboard. Code writes those answers. Amounts and other details that people write or say themselves **are** sent.
 
 What is on the club calendar isn't sent either: code writes that answer too, for the asker alone. When a guest's name fits
-several officers, Dobby asks you with their names, and the model doesn't get those.
+several officers, Dobby asks you with their names, and the model doesn't get those. It also doesn't get who is invited to
+a meeting, or how many. For guests invited by an email address, the dashboard tells Dobby only their number.
 
 No part of a receipt is sent to the model, and neither are your answers to the questions of `/request`: code reads them. What
 you wrote before the questions began, such as "I need to buy pizza", was an ordinary message to Dobby.
@@ -257,7 +258,7 @@ stay.
 
 1. **Your messages:** delete them in Discord. Dobby follows, as above.
 2. **Reminders:** press **Stop these DMs** in the DM, or use `/task reminders`. Delete a task with `/task remove`.
-3. **Your calendar email:** change it on the officer dashboard, under Settings → Calendar.
+3. **Your calendar email:** use `/email`, or change it on the officer dashboard, under Settings → Calendar.
 4. **Anything else**, such as a summary or meeting notes about you, or a task after you left: ask a CSEED officer. Don't use a public GitHub
    issue.
 

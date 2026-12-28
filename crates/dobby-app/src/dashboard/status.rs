@@ -30,6 +30,8 @@ const MAX_WORDS: usize = 100;
 
 /// The dashboard's word for `POST officers/check`.
 pub const OFFICERS_CHECK: &str = "officers-check";
+/// Its word for the guests of a meeting. `calendar-email` came with them and has no word of its own.
+pub const MEETING_GUESTS: &str = "meeting-guests";
 
 /// What the dashboard said last. It stays over a restart, and while the dashboard is away.
 pub const KNOWN: Setting<Known> = Setting::new("dashboard_known").by_dobby();

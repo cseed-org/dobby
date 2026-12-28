@@ -101,7 +101,8 @@ impl SimulatedDashboard {
             token: Some(Self::TOKEN.into()),
             statuses: Vec::new(),
             says: Some(json!({
-                "apiVersion": 1, "features": ["launchpad-roles", "dobby", "officers-check"],
+                "apiVersion": 1,
+                "features": ["launchpad-roles", "dobby", "officers-check", "meeting-guests"],
                 "clubTimezone": "America/Los_Angeles", "now": "2026-12-26T12:00:00.000Z",
                 "key": {"expiresAt": null},
             })),

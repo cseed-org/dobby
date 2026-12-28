@@ -14,7 +14,7 @@ use dobby_core::{
     ids::UserId,
     output::{Message, Visibility},
     ports::{
-        dashboard::{Meeting, MeetingKind, Moment, Officer, Revision},
+        dashboard::{Guests, Meeting, MeetingKind, Moment, Officer, Ref, Revision},
         model::ToolDefinition,
     },
 };
@@ -28,8 +28,7 @@ use std::{
 /// What the Python version could do and Dobby can't yet. Never add one: build it, or leave the case out
 /// with a reason. A case names its gap, and has to fail until the gap is closed. Then take the gap
 /// out here and in the case. Dobby 1.0 may have none, which a test holds.
-pub const GAPS: &[(&str, &str)] =
-    &[("change_guests", "Add someone to a meeting that exists, or take them off")];
+pub const GAPS: &[(&str, &str)] = &[];
 
 pub type Calls = Arc<Mutex<Vec<Noted>>>;
 
@@ -183,7 +182,8 @@ impl WriteTool for StandIn<dyn WriteTool> {
     }
 }
 
-/// Officers and meetings that the cases talk about. "Sam" is two people.
+/// Officers and meetings that the cases talk about. "Sam" is two people. Raj and two people from outside
+/// the club are invited to each meeting.
 pub fn fill(dashboard: &FakeDashboard) {
     let officer = |id: &str, discord, name: &str| Officer {
         name: name.to_owned().into(),
@@ -204,6 +204,11 @@ pub fn fill(dashboard: &FakeDashboard) {
         source_kind: "manual".into(),
         source_id: None,
         send_invites: true,
+        guests: Some(Guests {
+            officers: vec![Ref { id: "o3".into(), name: "Raj Patel".into() }],
+            emails: 2,
+            ..Guests::default()
+        }),
         editable: true,
         updated_at: Revision::new("2026-12-01T00:00:00.000Z"),
     };
@@ -275,7 +280,9 @@ fn cases_name_only_tools_that_dobby_has() {
 #[test]
 fn dobby_1_0_has_no_gaps() {
     let is_early = env!("CARGO_PKG_VERSION").starts_with("0.");
-    assert!(is_early || GAPS.is_empty(), "build these before the release: {GAPS:?}");
+    let open: Vec<_> = crate::case::all().into_iter().filter_map(|case| case.gap).collect();
+    let open: Vec<_> = open.iter().map(|gap| &gap.name).collect();
+    assert!(is_early || open.is_empty(), "build these before the release: {open:?}");
 }
 
 #[test]

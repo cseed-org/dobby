@@ -15,9 +15,9 @@ pub use notes::{
     NoteItem, NoteItemKind, NoteKind, NoteState, NoteStatus, Recording,
 };
 pub use records::{
-    ChangeKind, Changed, Changes, Design, DesignNeeds, DesignStage, DesignState, Event,
-    EventStatus, Meeting, MeetingKind, Moment, Officer, Program, ProgramException, Project,
-    Purchase, PurchaseNeeds, PurchaseStatus, Ref, RequestOptions, Revision, Rsvps,
+    CalendarEmail, ChangeKind, Changed, Changes, Design, DesignNeeds, DesignStage, DesignState,
+    Event, EventStatus, Guests, Meeting, MeetingKind, Moment, Officer, Program, ProgramException,
+    Project, Purchase, PurchaseNeeds, PurchaseStatus, Ref, RequestOptions, Revision, Rsvps,
 };
 pub use status::{BotAnswer, BotStatus, Check, KeyInfo, Told};
 
@@ -125,6 +125,17 @@ pub trait Dashboard: Send + Sync {
     ) -> Result<Meeting>;
 
     async fn delete_meeting(&self, by: Approved<'_>, id: &str, seen: &Revision) -> Result<()>;
+
+    /// Where the officer's own meeting invitations go.
+    async fn calendar_email(&self, officer: UserId) -> Result<CalendarEmail>;
+
+    /// Sends the officer's own invitations to this address from now on, or with `None` to the one of
+    /// their account. `ErrorKind::Conflict` if it is another officer's.
+    async fn set_calendar_email(
+        &self,
+        by: Approved<'_>,
+        address: Option<&Sensitive>,
+    ) -> Result<CalendarEmail>;
 
     /// What a purchase request can choose from.
     async fn request_options(&self, officer: UserId) -> Result<RequestOptions>;

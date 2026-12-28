@@ -370,6 +370,7 @@ impl World {
         let scope = match path[0] {
             "purchase-requests" | "design-requests" | "request-options" => requests,
             "officers" => read,
+            "calendar-email" => change,
             _ if method == Method::GET => read,
             _ => change,
         };
@@ -446,6 +447,7 @@ impl World {
             ["programs"] => json!({"programs": self.list("program")}),
             ["projects"] => json!({"projects": self.list("project")}),
             ["calendar"] => self.calendar(call)?,
+            ["calendar-email"] => self.calendar_email(owner()?),
             ["request-options"] => {
                 owner()?;
                 json!({"expenseAccounts": [{"id": "account-1", "name": "Synthetic events"}],
@@ -494,13 +496,15 @@ impl World {
                 json!({"meeting": self.one("meeting", &id)?})
             }
             ("PATCH", ["meetings", id]) => {
-                let (sent, seen) = call.change(MEETING_FIELDS)?;
+                let guests = ["addInvitees", "removeInvitees"];
+                let (sent, seen) = call.change(&[MEETING_FIELDS, &guests].concat())?;
                 let id = self.once(call, &officer, |world| {
                     world.may_change_meeting(id, &seen)?;
                     let emails = world.record(id).unwrap().fields["sendInvites"] == true;
                     if emails && !sent["sendInvites"].is_boolean() {
                         return Err(wrong("the guests get emails, so sendInvites must be sent"));
                     }
+                    let sent = world.with_guests(id, sent)?;
                     let sent = with_meeting_dates(&world.record(id).unwrap().fields, sent)?;
                     world.change(id, &sent);
                     Ok((*id).to_owned())
@@ -517,6 +521,7 @@ impl World {
                 })?;
                 json!({"ok": true})
             }
+            ("PUT", ["calendar-email"]) => self.set_calendar_email(call, &officer)?,
             (_, ["purchase-requests", ..]) => self.write_purchase(method, call, &officer)?,
             ("POST", ["design-requests"]) => {
                 let mut sent = call.fields(DESIGN_FIELDS)?;
@@ -535,6 +540,79 @@ impl World {
             }
             _ => return Err(no_route()),
         })
+    }
+
+    /// The meeting's whole list of guests, in place of who is added and taken off.
+    fn with_guests(&self, meeting: &str, mut sent: Value) -> Answer {
+        let fields = sent.as_object_mut().unwrap();
+        let mut given = |name: &str| match fields.remove(name) {
+            None => Ok(vec![]),
+            Some(Value::Array(guests)) if !guests.is_empty() => Ok(guests),
+            Some(_) => Err(wrong(format!("{name} is no list with someone in it"))),
+        };
+        let (added, removed) = (given("addInvitees")?, given("removeInvitees")?);
+        if added.is_empty() && removed.is_empty() {
+            return Ok(sent);
+        }
+        let known = &self.record(meeting).unwrap().fields["invitees"];
+        let mut invitees = known.as_array().cloned().unwrap_or_default();
+        let invitee = |guest: &Value| json!({"kind": guest["kind"], "ref": guest["id"]});
+        for guest in &removed {
+            let at = invitees.iter().position(|known| *known == invitee(guest));
+            invitees.remove(at.ok_or_else(invalid)?);
+        }
+        for guest in &added {
+            let is_there = match guest["kind"].as_str() {
+                Some("user") => {
+                    let officer = self.record(guest["id"].as_str().unwrap_or_default());
+                    officer.is_some_and(|officer| officer.fields["active"] == true)
+                }
+                Some("subteam") => self.team(&guest["id"]).is_some(),
+                _ => return Err(wrong("Dobby invites only officers and teams")),
+            };
+            if !is_there || removed.contains(guest) {
+                return Err(invalid());
+            }
+            if !invitees.contains(&invitee(guest)) {
+                invitees.push(invitee(guest));
+            }
+        }
+        sent["invitees"] = invitees.into();
+        Ok(sent)
+    }
+
+    /// Where an officer's own invitations go.
+    fn calendar_email(&self, officer: &str) -> Value {
+        let fields = &self.record(officer).unwrap().fields;
+        let (account, chosen) = (&fields["email"], &fields["calendarEmail"]);
+        let used = if chosen.is_null() { account } else { chosen };
+        json!({"accountEmail": account, "calendarEmail": chosen, "effectiveEmail": used})
+    }
+
+    fn set_calendar_email(&mut self, call: &Call<'_>, officer: &str) -> Answer {
+        let sent = call.fields(&["calendarEmail"])?;
+        let email = match sent.get("calendarEmail") {
+            Some(Value::Null) => None,
+            Some(Value::String(email)) => Some(email.trim().to_lowercase()),
+            _ => return Err(wrong("calendarEmail is neither an address nor null")),
+        };
+        if email.as_ref().is_some_and(|email| !email.contains('@')) {
+            return Err(invalid());
+        }
+        self.once(call, officer, |world| {
+            let is_theirs = |it: &super::Record| {
+                let known = [it.text("email"), it.text("calendarEmail")];
+                it.id() != officer && email.as_deref().is_some_and(|email| known.contains(&email))
+            };
+            if world.all("officer").any(is_theirs) {
+                return Err(conflict());
+            }
+            let account = world.record(officer).unwrap().text("email").to_owned();
+            let chosen = email.filter(|email| *email != account);
+            world.change(officer, &json!({"calendarEmail": chosen}));
+            Ok(officer.to_owned())
+        })?;
+        Ok(self.calendar_email(officer))
     }
 
     fn write_purchase(&mut self, method: &Method, call: &Call<'_>, officer: &str) -> Answer {

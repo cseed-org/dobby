@@ -8,7 +8,7 @@ use dobby_core::{
     ids::UserId,
     ports::dashboard::{
         Dashboard, Filing, MeetingResult, NewMeetingNote, NoteAnswer, NoteEnd, NoteState,
-        NoteStatus, Recording, Ref, RequestOptions,
+        NoteStatus, Officer, Recording, Ref, RequestOptions,
     },
 };
 use dobby_testkit::{
@@ -27,7 +27,8 @@ fn fake() -> FakeDashboard {
     let fake = FakeDashboard::default();
     let choice = |id: &str| vec![Ref { id: id.into(), name: "Synthetic".into() }];
     fake.edit(|state| {
-        state.officers.push(FakeDashboard::officer("u1", OFFICER));
+        let officer = FakeDashboard::officer("u1", OFFICER);
+        state.officers.push(Officer { teams: choice("t1"), ..officer });
         state.addresses.insert(EMAIL.into(), "u1".into());
         let mut event = FakeDashboard::event("e1", "Synthetic mixer");
         event.location = Some("Hall".into());
@@ -57,6 +58,7 @@ fn on_the_fake() -> OnDashboard {
 #[tokio::test]
 async fn the_fake_keeps_the_contract() {
     contract::dashboard(&fake(), &on_the_fake()).await;
+    contract::guests(&fake(), &on_the_fake()).await;
     contract::meeting_notes(&fake(), &on_the_fake()).await;
 }
 
@@ -118,6 +120,8 @@ async fn the_client_and_the_simulated_dashboard_keep_the_contract() {
         team: "team-1".into(),
     };
     contract::dashboard(&client::connect(dashboard.url()), &there).await;
+    // Another client, because each allows a person only so many reads a minute.
+    contract::guests(&client::connect(dashboard.url()), &there).await;
 }
 
 /// Above all: what was just written is never hidden by an older answer.
@@ -126,5 +130,6 @@ async fn the_cache_keeps_the_contract() {
     let clock = FakeClock::at("2026-12-26T12:00:00Z".parse().unwrap());
     let shared = Shared::new(Arc::new(fake()), Arc::new(clock));
     contract::dashboard(&shared, &on_the_fake()).await;
+    contract::guests(&shared, &on_the_fake()).await;
     contract::meeting_notes(&shared, &on_the_fake()).await;
 }

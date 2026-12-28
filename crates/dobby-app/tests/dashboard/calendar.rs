@@ -8,7 +8,7 @@ use dobby_core::{
     ids::{ChannelId, UserId},
     output::Message,
     ports::{
-        dashboard::{Meeting, MeetingKind, Moment, Officer, Ref, Revision},
+        dashboard::{Guests, Meeting, MeetingKind, Moment, Officer, Ref, Revision},
         discord::{Destination, DiscordEvent, MessageRef, PostedMessage},
         model::{ModelMessage, ModelReply, ModelToolCall},
     },
@@ -18,7 +18,7 @@ use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-fn caller() -> Caller {
+pub fn caller() -> Caller {
     Caller {
         user: OFFICER,
         level: AccessLevel::Officer,
@@ -30,7 +30,7 @@ fn caller() -> Caller {
 }
 
 /// Asks for a change. The card is the last message with buttons; an error is its text for people.
-async fn ask(world: &World, tool: &str, arguments: Value) -> Result<String, String> {
+pub async fn ask(world: &World, tool: &str, arguments: Value) -> Result<String, String> {
     let before = world.sent().len();
     match world.test.app.ask_approval(tool, caller(), arguments, vec![]).await {
         Ok(_) => Ok(world.sent()[before..].iter().map(|sent| sent.message.text()).collect()),
@@ -38,7 +38,7 @@ async fn ask(world: &World, tool: &str, arguments: Value) -> Result<String, Stri
     }
 }
 
-/// On 12 January at 18:00 for the club.
+/// On 12 January at 18:00 for the club. The officer of the tests is its only guest.
 pub fn meeting(id: &str, title: &str) -> Meeting {
     Meeting {
         id: id.into(),
@@ -55,12 +55,16 @@ pub fn meeting(id: &str, title: &str) -> Meeting {
         source_kind: "manual".into(),
         source_id: None,
         send_invites: true,
+        guests: Some(Guests {
+            officers: vec![Ref { id: "u1".into(), name: "Sam".into() }],
+            ..Guests::default()
+        }),
         editable: true,
         updated_at: Revision::new("2026-12-01T00:00:00.000Z"),
     }
 }
 
-async fn with(meetings: Vec<Meeting>) -> World {
+pub async fn with(meetings: Vec<Meeting>) -> World {
     let world = World::new().await;
     world.test.dashboard.edit(|state| state.meetings = meetings);
     world
@@ -139,7 +143,7 @@ async fn a_change_shows_old_and_new_and_keeps_the_length() {
     let expected = "Meeting: Planning\nWhen: Tue, Jan 12, 2027, 6:00 PM to 6:30 PM (UTC-08:00)\n\
                     New title: Big planning\n\
                     New time: Wed, Jan 13, 2027, 10:00 AM to 10:30 AM (UTC-08:00)\n\
-                    Location now: Hall\nNew location: Room 9\nGuests get an email: yes";
+                    Location now: Hall\nNew location: Room 9\nEmails: This emails the one guest.";
     assert!(card.contains(expected), "{card}");
     assert!(world.approve().await.contains("changed the meeting"));
     let changed = world.test.dashboard.edit(|state| state.meetings[0].clone());
@@ -218,12 +222,6 @@ async fn null_is_the_same_as_not_said() {
 }
 
 #[tokio::test]
-async fn email_says_where_to_change_it() {
-    let world = World::new().await;
-    assert!(world.command("email", None).await.contains("Settings → Calendar"));
-}
-
-#[tokio::test]
 async fn an_event_with_the_same_title_is_not_meant() {
     let event = |id| Meeting {
         source_kind: "event".into(),
@@ -252,7 +250,7 @@ async fn the_card_says_that_a_description_will_be_removed() {
 }
 
 /// Two officers called Sam, one called Maya, and one who left.
-async fn club() -> World {
+pub async fn club() -> World {
     let world = World::new().await;
     world.test.dashboard.edit(|state| {
         let officer = |id: &str, discord, name: &str| Officer {

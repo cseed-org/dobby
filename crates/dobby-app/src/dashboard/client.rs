@@ -9,10 +9,11 @@ use dobby_core::{
     clock::Clock,
     ids::UserId,
     ports::dashboard::{
-        Approved, BotAnswer, BotStatus, Changes, Dashboard, Design, Event, EventChange, EventQuery,
-        Filing, Meeting, MeetingChange, MeetingNote, MeetingResult, Moment, NewDesign, NewMeeting,
-        NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteState, Officer, Program, Project,
-        ProjectChange, Purchase, Reader, Receipt, RequestOptions, Revision, Told,
+        Approved, BotAnswer, BotStatus, CalendarEmail, Changes, Dashboard, Design, Event,
+        EventChange, EventQuery, Filing, Meeting, MeetingChange, MeetingNote, MeetingResult,
+        Moment, NewDesign, NewMeeting, NewMeetingNote, NewPurchase, NoteAnswer, NoteEnd, NoteState,
+        Officer, Program, Project, ProjectChange, Purchase, Reader, Receipt, RequestOptions,
+        Revision, Told,
     },
 };
 use jiff::civil::Date;
@@ -669,6 +670,21 @@ impl Dashboard for Client {
         let mut call = Call::write("deleting a meeting", Method::DELETE, &path, by, Body::None);
         call.query = vec![("expectedUpdatedAt", seen.as_str().to_owned())];
         self.write::<Done>(call).await.map(drop)
+    }
+
+    async fn calendar_email(&self, officer: UserId) -> Result<CalendarEmail> {
+        let reader = Reader::Officer(officer);
+        self.get(Call::read("reading a calendar address", &["calendar-email"], reader)).await
+    }
+
+    async fn set_calendar_email(
+        &self,
+        by: Approved<'_>,
+        address: Option<&Sensitive>,
+    ) -> Result<CalendarEmail> {
+        let context = "changing a calendar address";
+        let body = Body::Json(json!({"calendarEmail": address.map(Sensitive::expose)}));
+        self.write(Call::write(context, Method::PUT, &["calendar-email"], by, body)).await
     }
 
     async fn request_options(&self, officer: UserId) -> Result<RequestOptions> {
