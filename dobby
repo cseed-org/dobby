@@ -5,6 +5,10 @@ set -eu
 
 IMAGE=ghcr.io/cseed-org/dobby
 PROFILE=COMPOSE_PROFILES=tunnel
+# What recording needs of the machine: see compose.yaml. A number that someone chose in .env stays.
+RECORDING="DOBBY_MEMLOCK=-1 DOBBY_MEMORY=2560m DOBBY_CPU_SHARES=256"
+# Two for the speech and one for Dobby itself.
+MOST_CPUS=3
 
 help() {
   cat <<'TEXT'
@@ -50,25 +54,64 @@ agree() {
   case $answer in [Yy] | [Yy][Ee][Ss]) ;; *) return 1 ;; esac
 }
 
+# A line of .env, which Compose reads.
+add() {
+  # A file that someone wrote may end in the middle of a line.
+  if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then echo >>.env; fi
+  echo "$1" >>.env
+}
+drop() {
+  others=$(grep -vxF -- "$1" .env || true)
+  printf '%s' "${others:+$others
+}" >.env
+}
+
 # Compose starts the tunnel only with its profile, which .env keeps. Only the program knows whether it has a
 # token: 3 is no, and anything else is no answer.
 use_tunnel() {
   result=0
   said=$(compose run --rm -T dobby has-tunnel </dev/null 2>&1) || result=$?
   if [ "$result" -eq 0 ]; then
-    if ! grep -qsx "$PROFILE" .env; then
-      # A file that someone wrote may end in the middle of a line.
-      if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then echo >>.env; fi
-      echo "$PROFILE" >>.env
-    fi
+    grep -qsx "$PROFILE" .env || add "$PROFILE"
   elif [ "$result" -eq 3 ] && grep -qsx "$PROFILE" .env; then
     compose rm --stop --force tunnel
-    others=$(grep -vx "$PROFILE" .env || true)
-    printf '%s' "${others:+$others
-}" >.env
+    drop "$PROFILE"
   elif [ "$result" -ne 3 ]; then
     say "$said"
     say "Dobby doesn't say whether it has a tunnel, so nothing about that was changed."
+  fi
+}
+
+# The same for a speech model, without which Dobby gets no more of the machine than it needs.
+use_speech() {
+  result=0
+  said=$(compose run --rm -T dobby has-speech </dev/null 2>&1) || result=$?
+  if [ "$result" -ne 0 ] && [ "$result" -ne 3 ]; then
+    say "$said"
+    say "Dobby doesn't say whether it has a speech model, so nothing about that was changed."
+    return
+  fi
+  # Docker starts nothing that may use more processors than there are.
+  cpus=$(docker_ info --format '{{.NCPU}}')
+  if [ "$cpus" -gt "$MOST_CPUS" ]; then cpus=$MOST_CPUS; fi
+  for line in $RECORDING "DOBBY_CPUS=$cpus.0"; do
+    if [ "$result" -eq 0 ]; then
+      grep -qs "^${line%%=*}=" .env || add "$line"
+    elif grep -qsxF -- "$line" .env; then
+      drop "$line"
+    fi
+  done
+}
+
+# Docker starts nothing that may use more processors than there are, also when the machine got smaller since.
+# Only for the numbers that use_speech writes.
+fit_cpus() {
+  written=$(sed -n 's/^DOBBY_CPUS=\([1-9]\)\.0$/\1/p' .env 2>/dev/null | tail -n 1)
+  if [ -z "$written" ] || [ "$written" -gt "$MOST_CPUS" ]; then return 0; fi
+  cpus=$(docker_ info --format '{{.NCPU}}') || return 0
+  if [ "$cpus" -gt 0 ] && [ "$written" -gt "$cpus" ]; then
+    drop "DOBBY_CPUS=$written.0"
+    add "DOBBY_CPUS=$cpus.0"
   fi
 }
 
@@ -77,6 +120,7 @@ setup() {
   program setup "$@" || ended=$?
   # Also when it stopped in the middle: what worked is saved.
   use_tunnel
+  use_speech
   return "$ended"
 }
 
@@ -123,6 +167,7 @@ pull() {
 
 # Compose would download a missing image by itself, and look at nothing.
 ready() {
+  fit_cpus
   image=$(image_of HEAD dobby) && [ -n "$image" ] || exit 1
   case $image in "$IMAGE":*) ;; *) return 0 ;; esac
   can_read_the_files
@@ -133,6 +178,7 @@ start() {
   ready
   # Also here: a setup that lost its terminal saved the token, and nothing more.
   use_tunnel
+  use_speech
   compose up -d "$@"
 }
 

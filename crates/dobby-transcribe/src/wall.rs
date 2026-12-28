@@ -6,7 +6,7 @@
 //! it does without permission.
 
 use landlock::{
-    ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetError,
+    ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetError, RulesetStatus,
     path_beneath_rules,
 };
 use libc::c_long;
@@ -39,6 +39,8 @@ const NEVER: &[c_long] = &[
     libc::SYS_pidfd_getfd,
     libc::SYS_pidfd_send_signal,
     libc::SYS_tkill,
+    libc::SYS_setpriority,
+    libc::SYS_ioprio_set,
     libc::SYS_unshare,
     libc::SYS_setns,
     libc::SYS_mount,
@@ -83,6 +85,8 @@ const NEVER: &[c_long] = &[
 /// none of these.
 #[cfg(target_arch = "x86_64")]
 const NEVER_OLD: &[c_long] = &[
+    libc::SYS_fork,
+    libc::SYS_vfork,
     libc::SYS_creat,
     libc::SYS_unlink,
     libc::SYS_rename,
@@ -104,6 +108,15 @@ const NEVER_OLD: &[c_long] = &[];
 /// Signals. The process ends itself with one, so it may send them to itself.
 const SIGNALS: &[c_long] =
     &[libc::SYS_kill, libc::SYS_tgkill, libc::SYS_rt_sigqueueinfo, libc::SYS_rt_tgsigqueueinfo];
+
+/// Change something about the process whose number they get. 0 is the one that asks.
+const ABOUT_A_PROCESS: &[c_long] = &[
+    libc::SYS_prlimit64,
+    libc::SYS_sched_setaffinity,
+    libc::SYS_sched_setattr,
+    libc::SYS_sched_setparam,
+    libc::SYS_sched_setscheduler,
+];
 
 /// Let the kernel send a signal to another process when something happens to a file.
 /// The crate has no names for the last two, F_SETSIG and F_SETOWN_EX.
@@ -153,11 +166,13 @@ const ALLOWED: &[c_long] = &[
 type Calls = BTreeMap<c_long, Vec<SeccompRule>>;
 
 /// Before the libraries are used, and before there is another thread: later ones inherit it. From now on,
-/// files are only read, and where the kernel has Landlock, only those of the model.
-pub fn close_off(model: &str) -> Option<()> {
+/// files are only read, and where the kernel has Landlock, only those of the model. Returns whether it has.
+pub fn close_off(model: &str) -> Option<bool> {
     // Without it, reading files ends with `close`.
-    let _ = keep_to(model);
-    apply_filter(&while_loading(own_id())?).ok()
+    let has_landlock = keep_to(model).unwrap_or(false);
+    apply_filter(&without_clone3()?).ok()?;
+    apply_filter(&while_loading(own_id())?).ok()?;
+    Some(has_landlock)
 }
 
 /// Once the model is loaded and every thread is there, and before there is any sound. For all threads.
@@ -175,9 +190,14 @@ fn while_loading(own: u32) -> Option<BpfProgram> {
     for call in SIGNALS {
         refused.insert(*call, vec![when(&[(0, SeccompCmpOp::Ne, own)])?]);
     }
-    // The limits of another process could end it. 0 is this one.
-    let is_other = when(&[(0, SeccompCmpOp::Ne, 0), (0, SeccompCmpOp::Ne, own)])?;
-    refused.insert(libc::SYS_prlimit64, vec![is_other]);
+    for call in ABOUT_A_PROCESS {
+        let is_other = when(&[(0, SeccompCmpOp::Ne, 0), (0, SeccompCmpOp::Ne, own)])?;
+        refused.insert(*call, vec![is_other]);
+    }
+    // Threads, but no other process: the second step would not hold for that.
+    let thread = libc::CLONE_THREAD.unsigned_abs();
+    let is_process = when(&[(0, SeccompCmpOp::MaskedEq(thread.into()), 0)])?;
+    refused.insert(libc::SYS_clone, vec![is_process]);
     let signals = SIGNALS_FOR_FILES
         .iter()
         .map(|command| when(&[(1, SeccompCmpOp::Eq, command.unsigned_abs())]))
@@ -199,6 +219,13 @@ fn while_loading(own: u32) -> Option<BpfProgram> {
     program(refused, SeccompAction::Allow, refusal())
 }
 
+/// The newer way to start threads and processes keeps what it is asked for out of sight. Told that the kernel
+/// doesn't have it, the C library takes `clone`.
+fn without_clone3() -> Option<BpfProgram> {
+    let missing = SeccompAction::Errno(libc::ENOSYS.unsigned_abs());
+    program(Calls::from([(libc::SYS_clone3, Vec::new())]), SeccompAction::Allow, missing)
+}
+
 fn while_listening(own: u32) -> Option<BpfProgram> {
     let mut allowed: Calls = ALLOWED.iter().map(|call| (*call, Vec::new())).collect();
     for call in [libc::SYS_kill, libc::SYS_tgkill] {
@@ -210,16 +237,17 @@ fn while_listening(own: u32) -> Option<BpfProgram> {
     program(allowed, refusal(), SeccompAction::Allow)
 }
 
-fn keep_to(model: &str) -> Result<(), RulesetError> {
+/// Whether the kernel does any of it. The oldest version that has it can already limit what is read.
+fn keep_to(model: &str) -> Result<bool, RulesetError> {
     // Older kernels do as much of it as they can.
     let abi = ABI::V3;
     let folders = READABLE.into_iter().chain([model]);
-    Ruleset::default()
+    let done = Ruleset::default()
         .handle_access(AccessFs::from_all(abi))?
         .create()?
         .add_rules(path_beneath_rules(folders, AccessFs::from_read(abi)))?
         .restrict_self()?;
-    Ok(())
+    Ok(done.ruleset != RulesetStatus::NotEnforced)
 }
 
 /// All of them have to hold: the number of an argument, and what it has to be.

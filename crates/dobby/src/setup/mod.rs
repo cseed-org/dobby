@@ -6,13 +6,16 @@ mod files;
 pub mod live;
 mod model;
 mod page;
+mod speech;
 
 use crate::{
     config::{
         COMPOSIO_API_KEY, Config, ConfigError, DASHBOARD_ACCESS_ID, DASHBOARD_ACCESS_SECRET,
         DASHBOARD_TOKEN, DISCORD_TOKEN, LUMA_API_KEY,
     },
+    doctor::swap::{self, Swap},
     lock,
+    speech::{self as speech_model, Model},
 };
 use console::Console;
 use dobby_core::{Error, ErrorKind, ExposeSecret, Result, SecretString};
@@ -37,10 +40,12 @@ pub enum Step {
     Page,
     Composio,
     Luma,
+    /// The model that turns recorded speech into text.
+    Speech,
 }
 
 impl Step {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Discord,
         Self::Server,
         Self::Model,
@@ -48,6 +53,7 @@ impl Step {
         Self::Page,
         Self::Composio,
         Self::Luma,
+        Self::Speech,
     ];
 
     const fn title(self) -> &'static str {
@@ -59,6 +65,7 @@ impl Step {
             Self::Page => "Dobby's page",
             Self::Composio => "Composio (optional)",
             Self::Luma => "Luma (optional)",
+            Self::Speech => "Recording meetings (optional)",
         }
     }
 
@@ -76,15 +83,26 @@ impl Step {
             Self::Page => config.site.url.is_some(),
             Self::Composio => secret(COMPOSIO_API_KEY),
             Self::Luma => secret(LUMA_API_KEY),
+            Self::Speech => speech_model::is_installed(&config.data_dir),
         }
     }
 }
 
 /// `only` changes one value. Otherwise it asks for all that is missing.
 pub async fn run(file: &Path, only: Option<Step>, console: &mut Console<'_>) -> Result<()> {
+    run_with(file, only, console, Model::parakeet(), swap::here).await
+}
+
+async fn run_with(
+    file: &Path,
+    only: Option<Step>,
+    console: &mut Console<'_>,
+    model: Model,
+    swap: fn() -> Swap,
+) -> Result<()> {
     let config = open(file, console)?;
     let live = Live::new(&config)?;
-    let mut setup = Setup { file: file.to_owned(), config, live, console };
+    let mut setup = Setup { file: file.to_owned(), config, live, console, model, swap };
     if let Some(step) = only {
         setup.step(step).await?;
         return setup.say_how_to_start();
@@ -98,7 +116,7 @@ pub async fn run(file: &Path, only: Option<Step>, console: &mut Console<'_>) -> 
         if step.is_set(&setup.config) {
             setup.look_again(step).await?;
         } else {
-            setup.step(step).await?;
+            setup.part(step).await?;
         }
     }
     setup.change_more().await?;
@@ -168,6 +186,10 @@ struct Setup<'a, 'b> {
     config: Config,
     live: Live,
     console: &'a mut Console<'b>,
+    /// The speech model that it gets.
+    model: Model,
+    /// Whether memory can end up on this machine's disk.
+    swap: fn() -> Swap,
 }
 
 impl Setup<'_, '_> {
@@ -180,6 +202,15 @@ impl Setup<'_, '_> {
             Step::Page => self.page().await,
             Step::Composio => self.composio().await,
             Step::Luma => self.luma().await,
+            Step::Speech => self.speech().await,
+        }
+    }
+
+    /// One of several parts: without a speech model, the others still count.
+    async fn part(&mut self, step: Step) -> Result<()> {
+        match self.step(step).await {
+            Err(error) if step == Step::Speech => self.console.say(error.user_text()),
+            ended => ended,
         }
     }
 
@@ -189,7 +220,7 @@ impl Setup<'_, '_> {
             self.console.say("\nThat was everything. Is there something you want to change?")?;
             let question = "Type its number, or press Enter to finish";
             match self.console.choose(question, &titles, true)? {
-                Some(index) => self.step(Step::ALL[index]).await?,
+                Some(index) => self.part(Step::ALL[index]).await?,
                 None => return Ok(()),
             }
         }

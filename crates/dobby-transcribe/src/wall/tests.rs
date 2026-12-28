@@ -64,7 +64,14 @@ fn nothing_on_the_list_works_in_either_step() {
         for command in [8, 10, 15] {
             assert_eq!(run(program, libc::SYS_fcntl, &[3, command]), NO, "step {step}");
         }
-        assert_eq!(run(program, libc::SYS_prlimit64, &[1]), NO, "step {step}");
+        for call in ABOUT_A_PROCESS {
+            assert_eq!(run(program, *call, &[1]), NO, "step {step}, call {call}");
+        }
+        // As the C library starts a program.
+        let program_flags = (libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD).unsigned_abs();
+        for flags in [program_flags, libc::SIGCHLD.unsigned_abs()] {
+            assert_eq!(run(program, libc::SYS_clone, &[flags]), NO, "step {step}");
+        }
     }
 }
 
@@ -82,11 +89,17 @@ fn while_it_loads_it_opens_files_only_to_read_and_starts_threads() {
             assert_eq!(open(how | libc::O_CLOEXEC), NO, "{how:#o}");
         }
     }
-    for own in [0, OWN] {
-        assert_eq!(run(&program, libc::SYS_prlimit64, &[own]), YES);
+    for (call, own) in ABOUT_A_PROCESS.iter().flat_map(|call| [(call, 0), (call, OWN)]) {
+        assert_eq!(run(&program, *call, &[own]), YES, "call {call}");
     }
+    let thread = libc::CLONE_VM | libc::CLONE_SIGHAND | libc::CLONE_THREAD;
+    assert_eq!(run(&program, libc::SYS_clone, &[thread.unsigned_abs()]), YES);
+    let without = without_clone3().unwrap();
+    let missing = libc::SECCOMP_RET_ERRNO | libc::ENOSYS.unsigned_abs();
+    assert_eq!(run(&without, libc::SYS_clone3, &[]), missing);
+    assert_eq!(run(&without, libc::SYS_clone, &[]), YES);
     assert_eq!(run(&program, libc::SYS_fcntl, &[3, libc::F_GETFL.unsigned_abs()]), YES);
-    for call in [libc::SYS_clone, libc::SYS_clone3, libc::SYS_mmap, libc::SYS_read] {
+    for call in [libc::SYS_mmap, libc::SYS_read] {
         assert_eq!(run(&program, call, &[]), YES, "call {call}");
     }
 }

@@ -410,7 +410,10 @@ async fn while_it_loads_it_only_reads() {
     if !has_landlock {
         println!("NOT TESTED: this kernel doesn't say that it has Landlock");
     }
-    let mut session = with("", limits()).start().await.unwrap();
+    let transcriber = with("", limits());
+    assert_eq!(transcriber.has_landlock(), None);
+    let mut session = transcriber.start().await.unwrap();
+    assert_eq!(transcriber.has_landlock(), Some(has_landlock));
     session.push(&sound(672, 1)).await.unwrap();
     let possible = if has_landlock { "nothing" } else { "read" };
     check(&session.finish().await.unwrap(), &[said(0, 1, possible)]);

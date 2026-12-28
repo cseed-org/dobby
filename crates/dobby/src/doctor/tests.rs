@@ -66,7 +66,9 @@ async fn healthy() -> (tempfile::TempDir, MockServer, Config) {
 }
 
 async fn look(check: Check, config: &Config) -> Finding {
-    examine(check, config, &Live::new(config).unwrap()).await
+    let mut found = examine(check, config, &Live::new(config).unwrap(), true).await;
+    assert_eq!(found.len(), 1);
+    found.remove(0)
 }
 
 /// All but the settings, which have simulated addresses here, and this computer's own swap.
@@ -108,6 +110,7 @@ async fn an_empty_installation_says_what_to_run() {
     assert_eq!(broken.len(), 3, "{lines:#?}");
     assert!(broken.iter().all(|line| line.contains(NOT_SET_UP)));
     assert!(matches!(look(Check::Luma, &config).await, Finding::Unused(_)));
+    assert!(matches!(look(Check::Speech, &config).await, Finding::Unused(_)));
     assert!(matches!(look(Check::Page, &config).await, Finding::Warning(_)));
 }
 

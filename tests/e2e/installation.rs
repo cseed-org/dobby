@@ -68,9 +68,9 @@ fn doctor_works_when_the_settings_are_broken_and_does_one_check_alone() {
     assert_eq!(said(&one).lines().count(), 1);
     let all = dobby.command(&["doctor"]);
     assert!(!all.status.success(), "nothing is set up yet");
-    assert_eq!(said(&all).lines().count(), 15);
+    assert_eq!(said(&all).lines().count(), 16);
     let list = dobby.command(&["doctor", "--list"]);
-    assert_eq!(said(&list).lines().count(), 15);
+    assert_eq!(said(&list).lines().count(), 16);
 }
 
 #[test]

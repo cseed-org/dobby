@@ -213,7 +213,7 @@ async fn its_memory_stays_off_the_disk() {
     assert!(!session.finish().await.unwrap().is_empty());
 }
 
-/// What it asks the system for once it is closed off, watched with `strace`. The library could go on without
+/// What it asks the system for behind the wall, watched with `strace`. The library could go on without
 /// something that it is refused, and only be slower or wrong now and then.
 #[tokio::test]
 async fn it_needs_nothing_that_it_is_refused() {
@@ -249,20 +249,11 @@ async fn it_needs_nothing_that_it_is_refused() {
     let steps: Vec<_> = (0..lines.len()).filter(|at| call(lines[*at]) == "seccomp").collect();
     let (first, last) = (steps[0], steps[steps.len() - 1]);
     assert!(first < last);
-    let refused = |lines: &[&str]| {
-        count(&lines.iter().copied().filter(|line| line.contains(" EPERM ")).collect::<Vec<_>>())
-    };
-    println!("refused while it loads: {:?}", refused(&lines[first..last]));
     println!("asked for after that: {:?}", count(&lines[last..]));
-    let mut refused = refused(&lines[last..]);
-    for line in lines[last..].iter().filter(|line| line.contains(" EPERM ")) {
-        println!("refused after that: {line}");
-    }
-    // The C library asks once for a setting of the system's memory, and does without.
-    if refused.get("openat") == Some(&1) {
-        refused.remove("openat");
-    }
-    assert!(refused.is_empty(), "{refused:?}");
+    // The C library may ask for this when it gives memory back, and does without.
+    let is_needed = |line: &&str| line.contains(" EPERM ") && !line.contains("overcommit_memory");
+    let refused: Vec<_> = lines[first..].iter().copied().filter(is_needed).collect();
+    assert!(refused.is_empty(), "{refused:#?}");
 }
 
 /// The library would end the process without saying why.

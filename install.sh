@@ -187,7 +187,7 @@ keep_memory_off_the_disk() {
     step "Swap" "never on a disk"
     return
   fi
-  step "Swap" "this machine moves memory to its disk, where a part of a recording could stay"
+  step "Swap" "this machine moves memory to its disk, where a part of a recording could stay, so Dobby doesn't record"
   if is_installed rpi-swap; then
     # Compared, because a power cut can leave it empty.
     if [ "$(cat "$SWAP_FILE" 2>/dev/null)" != "$(swap_settings)" ]; then
