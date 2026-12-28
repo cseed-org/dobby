@@ -45,11 +45,16 @@ pub trait Dashboard: Send + Sync {
     async fn officers(&self) -> Result<Vec<Officer>>;
 
     /// Whether an officer who is active now signs in to the dashboard with each of these email addresses,
-    /// at most 100, in the same order. False also for one that the dashboard doesn't know. No other
-    /// address of an officer may count, such as one for the calendar: people can change those themselves,
-    /// and an address that counts gets files without a second officer's approval. The dashboard gives no
-    /// addresses, so this is the only way to ask.
-    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>>;
+    /// in the same order. False also for one that the dashboard doesn't know. No other address of an
+    /// officer counts, such as one for the calendar: people can change those themselves, and an address
+    /// that counts gets files without a second officer's approval. The dashboard gives no addresses, so
+    /// this is the only way to ask. It is for `officer`, and all of Dobby may ask for 30 addresses a
+    /// minute.
+    async fn are_active_officers(
+        &self,
+        officer: UserId,
+        addresses: &[Sensitive],
+    ) -> Result<Vec<bool>>;
 
     /// The latest start first.
     async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>>;
@@ -88,9 +93,8 @@ pub trait Dashboard: Send + Sync {
     /// The meeting notes with this ID, if this officer started them.
     async fn meeting_note(&self, officer: UserId, id: &str) -> Result<NoteAnswer>;
 
-    /// Makes a draft for the officer. This and the calls for meeting notes below fail with
-    /// `ErrorKind::NotBuilt` if this dashboard has none yet. After any other failure the same key is
-    /// safe to send again.
+    /// Makes a draft for the officer. All calls for meeting notes fail with `ErrorKind::NotBuilt` if
+    /// this dashboard has none yet. After any other failure the same key is safe to send again.
     async fn new_meeting_note(&self, by: Filing<'_>, new: &NewMeetingNote) -> Result<NoteAnswer>;
 
     async fn set_note_state(

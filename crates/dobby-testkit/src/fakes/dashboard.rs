@@ -14,9 +14,11 @@ use dobby_core::{
         Rsvps, Told,
     },
 };
-use jiff::civil::Date;
+use jiff::{SignedDuration, civil::Date};
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+const LONGEST_MEETING: SignedDuration = SignedDuration::from_hours(24);
 
 /// Refuses anyone who is not one of its active officers, as the real one does.
 #[derive(Default)]
@@ -176,11 +178,8 @@ fn found<'a, T>(
 /// As the dashboard checks it.
 fn is_right(result: &MeetingResult) -> bool {
     let fits = |text: &str, most: usize| (1..=most).contains(&text.chars().count());
-    let is_plain =
-        |text: &str| !text.contains(['\n', '*', '_', '`', '[', ']']) && !text.contains("://");
     let item = |item: &NoteItem| {
         fits(&item.text, NoteItem::MAX_TEXT)
-            && is_plain(&item.text)
             && [&item.owner, &item.due]
                 .into_iter()
                 .flatten()
@@ -276,10 +275,15 @@ impl Dashboard for FakeDashboard {
         })
     }
 
-    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>> {
+    async fn are_active_officers(
+        &self,
+        officer: UserId,
+        addresses: &[Sensitive],
+    ) -> Result<Vec<bool>> {
         self.0.call(|state| {
+            state.read("whose addresses", Reader::Officer(officer))?;
             let is_active = |address: &Sensitive| {
-                let id = state.addresses.get(&address.expose().to_lowercase());
+                let id = state.addresses.get(&address.expose().to_ascii_lowercase());
                 id.is_some_and(|id| state.officers.iter().any(|it| it.active && it.id == *id))
             };
             Ok(addresses.iter().map(is_active).collect())
@@ -445,7 +449,9 @@ impl Dashboard for FakeDashboard {
             state.check_notes(by.officer())?;
             let ids = &new.attendee_ids;
             let is_right = (1..=200).contains(&new.title.chars().count())
-                && !new.title.contains('\n')
+                && new.ends_at.is_none_or(|end| {
+                    end >= new.starts_at && end.duration_since(new.starts_at) <= LONGEST_MEETING
+                })
                 && ids.len() <= MeetingResult::MAX_ATTENDEES
                 && matches!(new.recording, Recording::Recording | Recording::Processing);
             if !is_right {
@@ -497,6 +503,9 @@ impl Dashboard for FakeDashboard {
             if state.repeated(&key, &what)?.is_none()
                 && let Some(here) = state.own_note(by.officer(), id)
             {
+                if here.note.draft.is_none() {
+                    return Ok(NoteAnswer::Over(NoteEnd::NotDraft));
+                }
                 if here.note.recording == Some(Recording::Done) {
                     return Ok(NoteAnswer::Over(NoteEnd::Done));
                 }

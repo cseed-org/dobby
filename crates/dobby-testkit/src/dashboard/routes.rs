@@ -385,15 +385,16 @@ impl World {
         }
     }
 
-    /// Not in the dashboard yet: this is what Dobby expects of it.
+    /// Only the address counts that an officer signs in with.
     fn are_active(&self, call: &Call<'_>) -> Answer {
+        call.officer.as_ref().ok_or_else(no_officer)?;
         let sent = call.fields(&["emails"])?;
         let emails = sent["emails"].as_array().ok_or_else(|| wrong("emails is no list"))?;
-        if emails.is_empty() || emails.len() > 100 || !emails.iter().all(Value::is_string) {
+        if emails.is_empty() || emails.len() > 10 || !emails.iter().all(Value::is_string) {
             return Err(wrong("emails has none, too many, or something else"));
         }
         let is_active = |email: &Value| {
-            let email = email.as_str().unwrap_or_default().to_lowercase();
+            let email = email.as_str().unwrap_or_default().to_ascii_lowercase();
             self.all("officer").any(|it| it.fields["active"] == true && it.text("email") == email)
         };
         Ok(json!({"active": emails.iter().map(is_active).collect::<Vec<_>>()}))

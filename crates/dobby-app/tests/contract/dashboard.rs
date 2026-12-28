@@ -7,8 +7,8 @@ use dobby_app::dashboard::Shared;
 use dobby_core::{
     ids::UserId,
     ports::dashboard::{
-        Dashboard, Filing, MeetingResult, NewMeetingNote, NoteAnswer, NoteEnd, NoteStatus,
-        Recording, Ref, RequestOptions,
+        Dashboard, Filing, MeetingResult, NewMeetingNote, NoteAnswer, NoteEnd, NoteState,
+        NoteStatus, Recording, Ref, RequestOptions,
     },
 };
 use dobby_testkit::{
@@ -96,6 +96,9 @@ async fn an_officer_who_goes_on_in_the_draft_ends_it_for_dobby() {
     change(|here| (here.note.status, here.note.draft) = (NoteStatus::Shared, None));
     let shared = fake.file_meeting_result(by("synthetic-4"), &id, &result("two")).await.unwrap();
     assert_eq!(shared, NoteAnswer::Over(NoteEnd::NotDraft));
+    let state = NoteState { recording: Recording::Processing, reason: None };
+    let state = fake.set_note_state(by("synthetic-5"), &id, &state).await.unwrap();
+    assert_eq!(state, NoteAnswer::Over(NoteEnd::NotDraft), "also before it is done");
 }
 
 #[tokio::test]

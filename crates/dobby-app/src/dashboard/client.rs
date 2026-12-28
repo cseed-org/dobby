@@ -34,6 +34,10 @@ const WRITE_TRIES: u32 = 3;
 const PAGE: &str = "100";
 /// Where the dashboard has meeting notes.
 const NOTES: &str = "meeting-notes";
+/// What a dashboard without a route answers, up to 1.4. Since then it says which routes it has.
+const NO_ROUTE: &str = "Endpoint not found";
+/// How many addresses the dashboard takes in one request.
+const CHECKED_AT_ONCE: usize = 10;
 /// A thousand events are more than any question needs.
 const MAX_PAGES: usize = 10;
 /// No try of a write begins later than this after the first one: an approved action has two minutes.
@@ -312,6 +316,8 @@ struct Refusal {
 struct RefusalCode {
     code: String,
     #[serde(default)]
+    message: String,
+    #[serde(default)]
     details: Option<RefusalDetails>,
 }
 
@@ -322,13 +328,15 @@ struct RefusalDetails {
     reason: Option<Value>,
 }
 
-/// What came of a call about meeting notes. The dashboard's own answers name a code; without one, a 404
-/// means that it has no such page.
+/// What came of a call about meeting notes. A 404 can mean that these notes are gone, or that the
+/// dashboard is older than meeting notes. Then Dobby must keep what it has.
 fn read_note(call: &Call<'_>, reply: &Reply) -> Result<NoteAnswer> {
     let refusal = serde_json::from_slice::<Refusal>(&reply.body).ok().map(|refusal| refusal.error);
     match (reply.status, refusal) {
-        (StatusCode::NOT_FOUND, Some(_)) => return Ok(NoteAnswer::Over(NoteEnd::Gone)),
-        (StatusCode::NOT_FOUND, None) => {
+        (StatusCode::NOT_FOUND, Some(refusal)) if refusal.message != NO_ROUTE => {
+            return Ok(NoteAnswer::Over(NoteEnd::Gone));
+        }
+        (StatusCode::NOT_FOUND, _) => {
             return Err(Error::not_built(call.context)
                 .code(404)
                 .told("The dashboard has no meeting notes yet. Ask an admin to update it."));
@@ -498,19 +506,27 @@ impl Dashboard for Client {
         Ok(self.get::<OfficersAnswer>(call).await?.officers)
     }
 
-    async fn are_active_officers(&self, addresses: &[Sensitive]) -> Result<Vec<bool>> {
+    async fn are_active_officers(
+        &self,
+        officer: UserId,
+        addresses: &[Sensitive],
+    ) -> Result<Vec<bool>> {
         let context = "asking whose addresses these are";
-        let mut call = Call::read(context, &["officers", "check"], Reader::Dobby);
-        // Changes nothing. In the body, because an address in a URL ends up in logs.
-        call.method = Method::POST;
-        let addresses: Vec<&str> = addresses.iter().map(Sensitive::expose).collect();
-        call.body = Body::Json(json!({"emails": addresses}));
-        let active = self.get::<ActiveAnswer>(call).await?.active;
-        if active.len() == addresses.len() {
-            Ok(active)
-        } else {
-            Err(Error::new(ErrorKind::Unavailable, context))
+        let mut all = Vec::with_capacity(addresses.len());
+        for some in addresses.chunks(CHECKED_AT_ONCE) {
+            let path = ["officers", "check"];
+            let mut call = Call::read(context, &path, Reader::Officer(officer));
+            // Changes nothing. In the body, because an address in a URL ends up in logs.
+            call.method = Method::POST;
+            let some: Vec<&str> = some.iter().map(Sensitive::expose).collect();
+            call.body = Body::Json(json!({"emails": some}));
+            let active = self.get::<ActiveAnswer>(call).await?.active;
+            if active.len() != some.len() {
+                return Err(Error::new(ErrorKind::Unavailable, context));
+            }
+            all.extend(active);
         }
+        Ok(all)
     }
 
     async fn events(&self, reader: Reader, query: &EventQuery) -> Result<Vec<Event>> {

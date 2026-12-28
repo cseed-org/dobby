@@ -178,7 +178,7 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     let officers = port.officers().await.unwrap();
     assert!(officers.iter().any(|known| known.discord_id == Some(officer) && known.active));
     let asked = ["nobody@example.org", email, &email.to_uppercase()].map(Sensitive::from);
-    assert_eq!(port.are_active_officers(&asked).await.unwrap(), [false, true, true]);
+    assert_eq!(port.are_active_officers(officer, &asked).await.unwrap(), [false, true, true]);
 
     let event = port.event(reader, id).await.unwrap().unwrap();
     assert_eq!(port.event(Reader::Dobby, id).await.unwrap().unwrap(), event);
@@ -243,6 +243,7 @@ pub async fn dashboard(port: &dyn Dashboard, there: &OnDashboard) {
     let refusals = [
         port.event(Reader::Officer(stranger), id).await.unwrap_err(),
         port.purchases(stranger).await.unwrap_err(),
+        port.are_active_officers(stranger, &asked).await.unwrap_err(),
         port.submit_purchase(Approved::new(stranger, "contract-04"), "x").await.unwrap_err(),
     ];
     for refused in refusals {
@@ -277,6 +278,10 @@ pub async fn meeting_notes(port: &dyn Dashboard, there: &OnDashboard) {
     let other = NewMeetingNote { restricted: true, ..new.clone() };
     let reused = port.new_meeting_note(by("contract-n1"), &other).await.unwrap_err();
     assert_eq!(reused.kind(), ErrorKind::Conflict);
+    let backwards =
+        NewMeetingNote { ends_at: Some("2026-12-26T18:00:00Z".parse().unwrap()), ..new.clone() };
+    let refused = port.new_meeting_note(by("contract-n9"), &backwards).await.unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput);
 
     let id = &*made.id;
     assert_eq!(now(port.meeting_note(officer, id).await.unwrap()), made);
@@ -312,9 +317,13 @@ pub async fn meeting_notes(port: &dyn Dashboard, there: &OnDashboard) {
     assert_eq!(filed.recording, Some(Recording::Done));
     let late = port.set_note_state(by("contract-n5"), id, &failed).await.unwrap();
     assert_eq!(late, NoteAnswer::Over(NoteEnd::Done));
-    let linked = NoteItem { text: "See https://example.org".into(), ..item };
-    let wrong = MeetingResult { items: vec![linked], ..result.clone() };
-    let refused = port.file_meeting_result(by("contract-n6"), id, &wrong).await.unwrap_err();
+    let linked = NoteItem { text: "See https://example.org".into(), ..item.clone() };
+    // The dashboard takes the address out by itself.
+    let linked = MeetingResult { items: vec![linked], ..result.clone() };
+    now(port.file_meeting_result(by("contract-n6"), id, &linked).await.unwrap());
+    let endless = NoteItem { text: "a".repeat(NoteItem::MAX_TEXT + 1), ..item };
+    let wrong = MeetingResult { items: vec![endless], ..result.clone() };
+    let refused = port.file_meeting_result(by("contract-n8"), id, &wrong).await.unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::InvalidInput);
     let newer = MeetingResult { summary: "Synthetic".into(), ..result };
     let reused = port.file_meeting_result(by("contract-n4"), id, &newer).await.unwrap_err();
