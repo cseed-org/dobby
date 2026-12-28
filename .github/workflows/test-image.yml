@@ -2,7 +2,7 @@ name: Test image
 
 # Publishes one image that is marked as a test version, for trying a commit on a real machine before a release.
 # It runs only for a tag test-<number> whose commit is on rewrite/rust and passed CI there, and never touches
-# latest or a version. From `build` on it is the same as release-image.yml: a test compares the two.
+# latest or a version. It also keeps the arm64 image as a file for five days. From `build` on it is the same as release-image.yml: a test compares the two.
 on:
   push:
     tags: ['test-*']
@@ -85,6 +85,43 @@ jobs:
           done
           echo '::error::CI on rewrite/rust did not finish in time. Rerun this workflow when it is green.'
           exit 1
+
+  # For a machine that can't get it from GHCR. It stands before `build` because the rest is as for a release.
+  file:
+    needs: [check, publish]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Save the published image for arm64
+        env:
+          NAME: ${{ env.IMAGE }}:${{ needs.check.outputs.version }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+          FILE: dobby-${{ needs.check.outputs.version }}-arm64.tar.gz
+        run: |
+          docker pull "$NAME"
+          docker save "$NAME" | gzip > "$FILE"
+          # What someone gets who loads it.
+          docker image rm "$NAME"
+          docker load --input "$FILE"
+          is=$(docker image inspect "$NAME" --format '{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}')
+          [[ "$is" == "arm64 $COMMIT" ]]
+          sha256sum "$FILE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dobby-${{ needs.check.outputs.version }}-arm64
+          path: dobby-${{ needs.check.outputs.version }}-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 5
+          # It is compressed already.
+          compression-level: 0
 
   build:
     needs: check

@@ -100,7 +100,11 @@ gh attestation verify oci://ghcr.io/cseed-org/dobby:X.Y.Z --repo cseed-org/dobby
 
 ### Test images
 
-To try a commit of `rewrite/rust` on a real machine before a release, give it the next free number:
+To try a commit of `rewrite/rust` on a real machine before a release, give it the next free number. It has to be the last
+commit of a push, because only that one has a CI run of its own.
+
+**Before the first one,** this repository needs **Write** on the package: step 7 of [Set up releases](#set-up-releases). As
+long as the package is private, a machine gets the image only with a login at `ghcr.io`, or as a file, as below.
 
 ```sh
 git tag test-1 <commit>
@@ -110,6 +114,15 @@ git push origin test-1
 `test-image.yml` waits for that commit's CI, then publishes and signs `ghcr.io/cseed-org/dobby:test-1` for amd64 and arm64. It
 never moves `latest` or a version, and never replaces an image. To check one, use the command above with `test-image.yml` and
 `refs/tags/test-1`.
+
+The workflow also keeps the image for arm64 as a file for five days, and shows its SHA-256 in its summary. For a machine that
+can't get it from GHCR, download that file, compare it, and load it on the machine:
+
+```sh
+gh run download <run> --repo cseed-org/dobby --name dobby-test-1-arm64
+sha256sum dobby-test-1-arm64.tar.gz
+docker load --input dobby-test-1-arm64.tar.gz
+```
 
 To run it, get the files of the same commit, because `./dobby` starts no image that was built from others:
 
@@ -121,15 +134,21 @@ echo DOBBY_IMAGE=ghcr.io/cseed-org/dobby:test-1 >> .env
 ./dobby start
 ```
 
+**If the Python version of Dobby is on that machine,** do that only after [moving from
+it](install.md#move-from-the-python-version): both are called `dobby` in Docker Compose. The test below can run beside it.
+
 `sh install.sh` in that folder works too. `./dobby update` refuses there, so a test version never becomes another one by
 itself. To leave it, take the line out of `.env`, and [check out a release](install.md#go-back-a-version).
 
 Whether a machine can record a meeting, and how much that slows down another program on it, is measured by
-`tests/pi/recording.sh`. It removes everything afterwards:
+`tests/pi/recording.sh`. It takes at most 25 minutes, stops when the other program gets slow, and removes everything
+afterwards. Give it the whole address that it should ask for, with the path. It has to answer with 200:
 
 ```sh
-sh tests/pi/recording.sh test-1 http://localhost:3000
+sh tests/pi/recording.sh test-1 http://localhost:8080/health
 ```
+
+It uses an image that is on the machine already, and leaves it there. With `--remove-image` at the end it removes that too.
 
 ### Set up releases
 
