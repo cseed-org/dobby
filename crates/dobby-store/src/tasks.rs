@@ -19,10 +19,6 @@ pub(crate) use removal::forget_channel;
 
 /// How many tasks one person may offer another in 24 hours. Deleting a task doesn't make room.
 pub const MAX_OFFERS_A_DAY: u32 = 5;
-/// A person gets no two DMs with offers closer together than this, whoever the offers are from.
-pub const BETWEEN_OFFER_DMS: SignedDuration = SignedDuration::from_hours(3);
-/// Of one DM, so that each has its buttons. The rest waits for the next one.
-pub const MAX_OFFERS_IN_A_DM: usize = 10;
 
 const DAY: SignedDuration = SignedDuration::from_hours(24);
 /// How long finished and declined tasks are kept.
@@ -98,11 +94,9 @@ pub enum OfferState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
-    id: i64,
     pub from: UserId,
     pub to: UserId,
     pub state: OfferState,
-    pub sent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,8 +136,6 @@ pub struct TaskList {
 pub struct Reachable {
     pub muted: bool,
     pub dms_closed: bool,
-    /// When they last got a DM with offers.
-    pub asked_at: Option<Timestamp>,
 }
 
 impl Reachable {
@@ -411,39 +403,6 @@ impl Tasks<'_> {
             .await
     }
 
-    /// Takes the offers this person has not been sent, at most [`MAX_OFFERS_IN_A_DM`], and marks them
-    /// as sent. So send them now: nobody else gets them. None for someone who doesn't want DMs. After a
-    /// restore, `since` leaves out those from before, which may have been sent.
-    pub async fn claim_offers(
-        self,
-        person: UserId,
-        since: Option<Timestamp>,
-        now: Timestamp,
-    ) -> Result<Vec<Task>> {
-        self.0
-            .write("claiming offered tasks", move |db| {
-                if !reachable(db, person)?.by_dm() {
-                    return Ok(vec![]);
-                }
-                let mut tasks = select(
-                    db,
-                    "o.state = 'waiting' AND o.to_id = ?1 AND o.sent_at IS NULL AND o.created_at > ?2",
-                    [to_db(person.get()), since.map_or(i64::MIN, to_ms)],
-                )?;
-                tasks.truncate(MAX_OFFERS_IN_A_DM);
-                if !tasks.is_empty() {
-                    mark_sent(db, person, &tasks, Some(now))?;
-                }
-                Ok(tasks)
-            })
-            .await
-    }
-
-    /// The DM was certainly not sent.
-    pub async fn release_offers(self, person: UserId, tasks: Vec<Task>) -> Result<()> {
-        self.0.write("releasing offered tasks", move |db| mark_sent(db, person, &tasks, None)).await
-    }
-
     pub async fn reachable(self, person: UserId) -> Result<Reachable> {
         self.0.read("reading who wants DMs", move |db| reachable(db, person)).await
     }
@@ -463,14 +422,14 @@ impl Tasks<'_> {
             .await
     }
 
-    /// Their DMs are closed: nothing more is sent, and the last one didn't arrive.
+    /// Their DMs are closed: nothing more is sent.
     pub async fn dms_closed(self, person: UserId, now: Timestamp) -> Result<()> {
         self.0
             .write("noting closed DMs", move |db| {
                 db.execute(
                     "INSERT INTO task_people (person_id, unreachable_at) VALUES (?1, ?2)
                      ON CONFLICT (person_id) DO UPDATE SET
-                         unreachable_at = excluded.unreachable_at, asked_at = NULL",
+                         unreachable_at = excluded.unreachable_at",
                     params![to_db(person.get()), to_ms(now)],
                 )
                 .map(drop)
@@ -574,26 +533,6 @@ fn was_forgotten(db: &Connection, new: &NewTask) -> rusqlite::Result<bool> {
     Ok(!is_remembered)
 }
 
-/// By offer, not by task: the task may have been offered to someone else since.
-fn mark_sent(
-    db: &Connection,
-    person: UserId,
-    tasks: &[Task],
-    at: Option<Timestamp>,
-) -> rusqlite::Result<()> {
-    let at = at.map(to_ms);
-    let mut mark = db.prepare_cached("UPDATE task_offers SET sent_at = ?2 WHERE id = ?1")?;
-    for offer in tasks.iter().filter_map(|task| task.offer) {
-        mark.execute(params![offer.id, at])?;
-    }
-    db.execute(
-        "INSERT INTO task_people (person_id, asked_at) VALUES (?1, ?2)
-         ON CONFLICT (person_id) DO UPDATE SET asked_at = excluded.asked_at",
-        params![to_db(person.get()), at],
-    )
-    .map(drop)
-}
-
 fn get(db: &Connection, key: TaskKey) -> Result<Task> {
     const CONTEXT: &str = "reading a task";
     let filter = "t.id = ?1 AND t.created_at = ?2";
@@ -617,12 +556,11 @@ fn owned(db: &Connection, key: TaskKey, owner: UserId) -> Result<Task> {
 fn reachable(db: &Connection, person: UserId) -> rusqlite::Result<Reachable> {
     let found = db
         .prepare_cached(
-            "SELECT muted_at IS NOT NULL, unreachable_at IS NOT NULL, asked_at FROM task_people
+            "SELECT muted_at IS NOT NULL, unreachable_at IS NOT NULL FROM task_people
              WHERE person_id = ?1",
         )?
         .query_row([to_db(person.get())], |row| {
-            let asked_at = row.get::<_, Option<i64>>(2)?.map(from_ms).transpose()?;
-            Ok(Reachable { muted: row.get(0)?, dms_closed: row.get(1)?, asked_at })
+            Ok(Reachable { muted: row.get(0)?, dms_closed: row.get(1)? })
         })
         .optional()?;
     Ok(found.unwrap_or_default())
@@ -633,7 +571,7 @@ fn select(db: &Connection, filter: &str, params: impl Params) -> rusqlite::Resul
     let sql = format!(
         "SELECT t.id, t.created_at, t.title, t.created_by, t.owner_id, t.state, t.due_on,
              t.snoozed_until, t.event_title, t.meeting_id IS NOT NULL,
-             o.from_id, o.to_id, o.state, o.sent_at IS NOT NULL, o.id
+             o.from_id, o.to_id, o.state
          FROM readable_tasks AS t LEFT JOIN task_offers AS o
              ON o.id = (SELECT max(id) FROM task_offers WHERE task_id = t.id)
          WHERE {filter} ORDER BY t.due_on IS NULL, t.due_on, t.id"
@@ -654,13 +592,9 @@ fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
     let person = |at: usize| row.get(at).map(|id| UserId::new(from_db(id)));
     let offer = match row.get::<_, Option<String>>(12)? {
         None => None,
-        Some(state) => Some(Offer {
-            id: row.get(14)?,
-            from: person(10)?,
-            to: person(11)?,
-            state: offer_state(&state),
-            sent: row.get(13)?,
-        }),
+        Some(state) => {
+            Some(Offer { from: person(10)?, to: person(11)?, state: offer_state(&state) })
+        }
     };
     let created_at = row.get(1)?;
     from_ms(created_at)?;

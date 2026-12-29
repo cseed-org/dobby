@@ -142,41 +142,16 @@ async fn a_finished_task_can_no_longer_be_taken() {
 }
 
 #[tokio::test]
-async fn an_offer_is_claimed_once_and_not_for_someone_who_wants_no_dms() {
+async fn turning_dms_on_again_forgets_that_they_were_closed() {
     let (store, _folder) = store();
     let tasks = store.tasks();
-    add(&store, new("One", ROBIN)).await;
+    assert!(tasks.reachable(ROBIN).await.unwrap().by_dm());
     tasks.mute(ROBIN, true, at(1)).await.unwrap();
-    assert_eq!(tasks.claim_offers(ROBIN, None, at(1)).await.unwrap(), []);
     tasks.dms_closed(ROBIN, at(1)).await.unwrap();
     let state = tasks.reachable(ROBIN).await.unwrap();
-    assert_eq!(state, Reachable { muted: true, dms_closed: true, asked_at: None });
+    assert_eq!(state, Reachable { muted: true, dms_closed: true });
     tasks.mute(ROBIN, false, at(2)).await.unwrap();
     assert!(tasks.reachable(ROBIN).await.unwrap().by_dm());
-
-    assert_eq!(tasks.claim_offers(ROBIN, Some(at(0)), at(2)).await.unwrap(), [], "restored");
-    let claimed = tasks.claim_offers(ROBIN, None, at(2)).await.unwrap();
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(tasks.claim_offers(ROBIN, None, at(2)).await.unwrap(), []);
-    assert_eq!(tasks.reachable(ROBIN).await.unwrap().asked_at, Some(at(2)));
-    tasks.release_offers(ROBIN, claimed).await.unwrap();
-    assert_eq!(tasks.reachable(ROBIN).await.unwrap().asked_at, None);
-    assert_eq!(tasks.claim_offers(ROBIN, None, at(3)).await.unwrap().len(), 1);
-    tasks.dms_closed(ROBIN, at(3)).await.unwrap();
-    assert_eq!(tasks.reachable(ROBIN).await.unwrap().asked_at, None, "it never arrived");
-}
-
-#[tokio::test]
-async fn releasing_an_offer_leaves_a_newer_one_of_the_same_task_alone() {
-    let (store, _folder) = store();
-    let tasks = store.tasks();
-    let key = add(&store, new("Book the room", SAM)).await;
-    tasks.hand_over(key, SAM, ROBIN, at(1)).await.unwrap();
-    let to_robin = tasks.claim_offers(ROBIN, None, at(1)).await.unwrap();
-    tasks.hand_over(key, SAM, ADA, at(2)).await.unwrap();
-    assert_eq!(tasks.claim_offers(ADA, None, at(2)).await.unwrap().len(), 1);
-    tasks.release_offers(ROBIN, to_robin).await.unwrap();
-    assert_eq!(tasks.claim_offers(ADA, None, at(3)).await.unwrap(), [], "Ada was asked already");
 }
 
 #[tokio::test]

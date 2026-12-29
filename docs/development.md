@@ -68,6 +68,9 @@ To try Dobby in Discord, use your own test server and a separate bot token, neve
 | `pr-title.yml` | Pull requests | Requires a Conventional Commit title |
 | `docs-links.yml` | Pull requests, `main` | Checks relative links and headings in the docs |
 | `codeql.yml` | Pull requests to `main`, `main`, `rewrite/rust`, weekly | Code scanning of the Rust code and the workflows |
+| `browser.yml` | Pull requests, `main` and `rewrite/rust`, when Dobby's page or its tests change | [Dobby's page in browsers](testing.md#dobbys-page-in-browsers) |
+| `speech.yml` | Pull requests that change `tests/speech`, by hand | Tries the speed test for speech to text |
+| `nightly.yml` | Every night, once it is on `main`, and by hand | Long random runs, and more random inputs. A failure opens an issue |
 | `security.yml` | Weekly | New advisories, and secrets on any branch |
 | `release-please.yml` | `main` | Keeps the release pull request up to date and makes the release |
 | `release-image.yml` | A published release | Builds, publishes and signs the image |

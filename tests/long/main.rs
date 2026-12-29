@@ -35,12 +35,12 @@ struct Club {
     officers: [UserId; 2],
     member: UserId,
     channel: ChannelId,
-    /// Titles of the tasks that Dobby said it offers.
-    offered: Vec<String>,
-    /// Those whose DM did not come yet and that nobody accepted, and by when it has to be there.
-    waiting: BTreeMap<String, Timestamp>,
-    /// DMs as they were when they came. Buttons change them later.
-    dms: Vec<String>,
+    /// How many tasks were offered.
+    offered: usize,
+    /// Titles of those that nobody accepted yet, and whom they are offered to.
+    waiting: BTreeMap<String, UserId>,
+    /// How many DMs came.
+    dms: usize,
     known: BTreeSet<MessageId>,
     reminders: BTreeMap<(UserId, Date), usize>,
 }
@@ -55,7 +55,7 @@ impl Club {
         simulation.start();
         simulation.discord.wait_for_command("task");
         let now = Simulation::START.parse().unwrap();
-        let (offered, dms, known) = (vec![], vec![], BTreeSet::new());
+        let (offered, dms, known) = (0, 0, BTreeSet::new());
         let (waiting, reminders) = (BTreeMap::new(), BTreeMap::new());
         Self { simulation, now, officers, member, channel, offered, waiting, dms, known, reminders }
     }
@@ -93,51 +93,42 @@ impl Club {
 
     fn propose(&mut self, random: &mut Random) {
         let from = usize::try_from(random.below(2)).unwrap();
-        let title = format!("Errand {}", self.offered.len() + 1);
+        let title = format!("Errand {}", self.offered + 1);
         let days = i64::try_from(random.below(10)).unwrap() + 3;
         let due = self.local(self.now + SignedDuration::from_hours(24 * days)).0.to_string();
-        let owner = self.officers[1 - from].get().to_string();
-        let task = json!({"new": {"title": title, "due": due, "owner": owner}});
+        let owner = self.officers[1 - from];
+        let task = json!({"new": {"title": title, "due": due, "owner": owner.get().to_string()}});
         let discord = &self.simulation.discord;
         let asked = discord.command(self.officers[from], self.channel, "task", &task);
         // Otherwise it was one too many for a day.
         if discord.answer(asked).text.starts_with("Proposed to") {
-            self.waiting.insert(title.clone(), self.latest());
-            self.offered.push(title);
+            self.waiting.insert(title, owner);
+            self.offered += 1;
         }
     }
 
-    /// When the DM for an offer made now has to be there, whatever Dobby missed: three hours can be
-    /// between two of them, and then it can wait for the end of the quiet hours.
-    fn latest(&self) -> Timestamp {
-        let (day, hour) = self.local(self.now + SignedDuration::from_hours(3));
-        let day = if hour < 9 { day } else { day.tomorrow().unwrap() };
-        day.at(9, 0, 0, 0).in_tz(ZONE).unwrap().timestamp()
-    }
-
-    /// Accepts the newest offer that still waits. The answer to an earlier one lists those too for
-    /// which no DM came yet.
+    /// Someone looks at their list, which has every offer that waits, and accepts one.
     fn accept(&mut self) {
         let discord = &self.simulation.discord;
         for person in self.officers {
-            let mut seen = discord.seen_by(person, discord.dm(person));
-            seen.reverse();
-            let open = seen.iter().enumerate().find_map(|(at, message)| {
-                let mut labels = message.buttons.iter();
-                Some((at, message, labels.find(|label| label.starts_with("Accept"))?))
-            });
-            if let Some((at, message, label)) = open {
-                let (_, number) = label.split_once(' ').unwrap();
-                let task = format!("{number} **");
-                // A long list comes in several messages, with the buttons on the last.
-                let mut parts = seen[at..].iter().map(|part| part.text.split_once(&task));
-                let (_, title) = parts.find_map(|part| part).unwrap();
-                let (title, _) = title.split_once("**").unwrap();
-                self.waiting.remove(title);
-                let pressed = discord.press(person, message.at.message, label);
-                discord.answer(pressed);
-                return;
+            let waiting = self.waiting.values().filter(|owner| **owner == person).count();
+            if waiting == 0 {
+                continue;
             }
+            let asked = discord.command(person, self.channel, "task", &json!({"list": {}}));
+            let (message, label) = discord.wait_for_button(asked, "Accept");
+            let parts = discord.answers(asked);
+            let text: String = parts.iter().map(|part| format!("{}\n", part.text)).collect();
+            let offers = text.lines().filter(|line| line.contains("(proposed by")).count();
+            assert_eq!(offers, waiting.min(10), "{text}");
+            let (_, number) = label.split_once(' ').unwrap();
+            let (_, title) = text.split_once(&format!("{number} **")).unwrap();
+            let (title, _) = title.split_once("**").unwrap();
+            assert_eq!(self.waiting.remove(title), Some(person), "{text}");
+            let pressed = discord.press(person, message, &label);
+            let news = discord.answer(pressed).text;
+            assert!(news.starts_with("You took"), "{news}");
+            return;
         }
     }
 
@@ -149,17 +140,15 @@ impl Club {
 
     /// Lets time pass, and checks every DM that came.
     fn wait(&mut self, time: SignedDuration) {
-        // What the last step set off, such as an offer, still belongs to the time before.
+        // What the last step set off still belongs to the time before.
         self.simulation.set_time(&self.now.to_string());
         self.look();
-        let before = self.dms.len();
+        let before = self.dms;
         self.now += time;
         self.simulation.set_time(&self.now.to_string());
         self.look();
         let (_, hour) = self.local(self.now);
-        assert!((9..21).contains(&hour) || self.dms.len() == before, "a DM came at {hour}:00");
-        let late: Vec<_> = self.waiting.iter().filter(|(_, latest)| **latest <= self.now).collect();
-        assert!(late.is_empty(), "at {} there is still no DM for {late:?}", self.now);
+        assert!((9..21).contains(&hour) || self.dms == before, "a DM came at {hour}:00");
     }
 
     fn look(&mut self) {
@@ -176,19 +165,10 @@ impl Club {
                     *reminders += 1;
                     assert_eq!(*reminders, 1, "one reminder a day");
                 }
-                if message.text.contains("Will you take") {
-                    for title in &self.offered {
-                        let name = format!("**{title}**");
-                        let is_repeat = message.text.contains(&name)
-                            && self
-                                .dms
-                                .iter()
-                                .any(|dm| dm.contains("Will you take") && dm.contains(&name));
-                        assert!(!is_repeat, "{title} was offered in two DMs");
-                    }
+                for words in ["proposed by", "take it over"] {
+                    assert!(!message.text.contains(words), "an offer sends no DM: {message:?}");
                 }
-                self.waiting.retain(|title, _| !message.text.contains(&format!("**{title}**")));
-                self.dms.push(message.text);
+                self.dms += 1;
             }
         }
     }
@@ -198,7 +178,7 @@ impl Club {
         for _ in 0..24 {
             self.wait(SignedDuration::from_hours(2));
         }
-        assert!(!self.offered.is_empty() && !self.reminders.is_empty(), "too short a run");
+        assert!(self.offered > 0 && !self.reminders.is_empty(), "too short a run");
         self.simulation.end();
     }
 }
@@ -233,7 +213,7 @@ fn weeks_with_crashes_lose_nothing_and_repeat_nothing() {
         println!("step {step} at {}: {what}", club.now);
         match what {
             0 | 1 => club.ask(),
-            // Several at once: the later ones have to wait for the next DM.
+            // Several at once.
             2 | 3 => (0..=random.below(3)).for_each(|_| club.propose(&mut random)),
             4 | 5 => club.accept(),
             6 => club.crash(),

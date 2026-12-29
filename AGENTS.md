@@ -34,7 +34,6 @@ Each lane owns its modules. They all exist already, so no lane has to edit a lis
 
 `ports/` is in `dobby-core/src`, `features/` in `dobby-app/src`, `wiring/` in `dobby/src`. Need a change in another lane's file?
 Agree on it with that lane first. Whoever changes a port also changes its fake, its contract check and its `NotBuilt`.
-Until lane T's simulated Discord and lane A's client are there, test with `TestApp`.
 
 These files belong to everyone: `Cargo.toml`, `Cargo.lock`, `dobby-store/src/lib.rs`, `migrations.rs`, `backup.rs`, `tests/coverage.json`, `docs/`.
 On a conflict in `Cargo.lock`, take the base branch's and let `cargo` add yours again.

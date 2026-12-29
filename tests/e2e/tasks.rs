@@ -1,71 +1,68 @@
-//! `/task` from the command to the DM and its buttons.
+//! `/task` from the command to the list and its buttons.
 
 use crate::simulation;
-use dobby_testkit::Simulation;
+use dobby_core::ids::{ChannelId, UserId};
+use dobby_testkit::{Simulation, discord::Seen};
 use serde_json::{Value, json};
 
-fn propose(owner: dobby_core::ids::UserId) -> Value {
-    json!({"new": {"title": "Book the room", "due": "tomorrow", "owner": owner.get().to_string()}})
+fn propose(owner: UserId) -> Value {
+    let owner = owner.get().to_string();
+    json!({"new": {"title": "Book the room", "due": "2027-03-01", "owner": owner}})
 }
 
-fn offers(club: &Simulation, person: dobby_core::ids::UserId) -> usize {
-    let dm = club.discord.dm(person);
-    let seen = club.discord.seen_by(person, dm);
-    seen.iter().filter(|message| message.text.contains("Will you take this task?")).count()
+fn task(club: &Simulation, person: UserId, channel: ChannelId, options: &Value) -> Seen {
+    let answer = club.discord.answer(club.discord.command(person, channel, "task", options));
+    assert_eq!(answer.private_to, Some(person));
+    answer
 }
 
 #[test]
-fn a_proposed_task_is_offered_by_dm_and_accepted_with_its_button() {
+fn an_offered_task_sends_no_dm_and_is_taken_from_the_list() {
     let mut club = simulation();
     let (sam, robin) = (club.officer("Sam"), club.officer("Robin"));
     let channel = club.discord.channel("general");
     club.start();
     club.discord.wait_for_command("task");
 
-    let asked = club.discord.command(sam, channel, "task", &propose(robin));
-    let answer = club.discord.answer(asked);
-    assert!(answer.text.starts_with("Proposed to Robin:"), "{}", answer.text);
-    assert_eq!(answer.private_to, Some(sam));
-    assert!(club.discord.seen_by(robin, channel).is_empty());
+    let told = "Dobby doesn't notify them. It is in their `/task list`, so tell them yourself.";
+    let answer = task(&club, sam, channel, &propose(robin)).text;
+    assert!(answer.starts_with("Proposed to Robin:") && answer.ends_with(told), "{answer}");
+    let own = json!({"new": {"title": "Order pizza", "due": "2027-03-01"}});
+    task(&club, sam, channel, &own);
+    let reassign = json!({"reassign": {"number": 2, "owner": robin.get().to_string()}});
+    let answer = task(&club, sam, channel, &reassign).text;
+    assert!(answer.starts_with("Offered to Robin:") && answer.ends_with(told), "{answer}");
 
-    let offer = club.discord.wait_for_message(club.discord.dm(robin), "Will you take this task?");
-    assert!(offer.text.contains("Book the room") && offer.text.contains("Sam"), "{}", offer.text);
-    assert!(offer.pings.is_empty());
-    let pressed = club.discord.press(robin, offer.at.message, "Accept #1");
-    let news = club.discord.answer(pressed);
+    // In the evening, the next morning, after a crash, and days later.
+    let nothing_came = |club: &Simulation| {
+        let seen = [channel, club.discord.dm(robin)].map(|at| club.discord.seen_by(robin, at));
+        assert!(seen.iter().all(Vec::is_empty), "{seen:?}");
+    };
+    for time in ["2026-12-27T05:30:00Z", "2026-12-27T17:30:00Z"] {
+        club.set_time(time);
+        nothing_came(&club);
+    }
+    club.dobby.kill();
+    club.start();
+    club.set_time("2026-12-30T20:00:00Z");
+    nothing_came(&club);
+
+    let list = task(&club, robin, channel, &json!({"list": {}}));
+    assert!(list.text.contains("**Book the room**, due Mon, Mar 1, 2027 (proposed by Sam"));
+    assert!(list.text.contains("asks you to take it over)"), "{}", list.text);
+    assert!(list.pings.is_empty());
+    let news = club.discord.answer(club.discord.press(robin, list.at.message, "Accept #1"));
     assert!(news.text.starts_with("You took **Book the room**."), "{}", news.text);
-    assert_eq!(news.at.message, offer.at.message, "the DM itself changes");
+    let news = club.discord.answer(club.discord.press(robin, list.at.message, "Decline #2"));
+    assert!(news.text.starts_with("You declined **Order pizza**."), "{}", news.text);
 
-    let list = club.discord.command(sam, channel, "task", &json!({"list": {}}));
-    let list = club.discord.answer(list);
-    assert!(list.text.contains("(Robin took it)"), "{}", list.text);
-    club.end();
-}
-
-#[test]
-fn an_offer_waits_for_the_morning_and_comes_once_also_after_a_crash() {
-    let mut club = simulation();
-    let (sam, robin) = (club.officer("Sam"), club.officer("Robin"));
-    let channel = club.discord.channel("general");
-    club.start();
-    club.discord.wait_for_command("task");
-    // 21:30 for the club.
-    club.set_time("2026-12-27T05:30:00Z");
-    let asked = club.discord.command(sam, channel, "task", &propose(robin));
-    let answer = club.discord.answer(asked);
-    assert!(answer.text.ends_with("Dobby asks them by DM after 9:00."), "{}", answer.text);
-    club.set_time("2026-12-27T16:59:59Z");
-    assert_eq!(offers(&club, robin), 0, "it is quiet until 9:00");
-
-    club.dobby.kill();
-    club.set_time("2026-12-27T17:30:00Z");
-    assert_eq!(offers(&club, robin), 0);
-    club.start();
-    assert_eq!(offers(&club, robin), 1);
-    club.dobby.kill();
-    club.start();
-    club.set_time("2026-12-28T20:00:00Z");
-    assert_eq!(offers(&club, robin), 1, "nobody is asked twice");
+    let list = task(&club, sam, channel, &json!({"list": {}})).text;
+    assert!(list.contains("(Robin took it)") && list.contains("(Robin said no)"), "{list}");
+    club.set_time("2026-12-31T20:00:00Z");
+    for person in [sam, robin] {
+        let dms = club.discord.seen_by(person, club.discord.dm(person));
+        assert!(dms.is_empty(), "nobody gets a DM about the answer either: {dms:?}");
+    }
     club.end();
 }
 
@@ -85,7 +82,7 @@ fn only_officers_can_use_tasks_or_get_them() {
     let refused = club.discord.answer(refused).text;
     assert!(refused.contains("Only officers can have tasks."), "{refused}");
     club.set_time("2026-12-28T20:00:00Z");
-    assert_eq!(offers(&club, robin), 0);
+    assert!(club.discord.seen_by(robin, club.discord.dm(robin)).is_empty());
 
     let list = club.discord.command(sam, channel, "task", &json!({"list": {}}));
     let list = club.discord.answer(list).text;

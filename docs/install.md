@@ -21,7 +21,12 @@ Dobby runs as one container. You download a ready-made image, for a Raspberry Pi
 Dobby's page, where admins choose its settings and officers record meetings, needs an HTTPS address of its own. Without one
 Dobby still answers in Discord, but remembers no channel. [Give the page an address](#give-dobbys-page-an-address) has the steps.
 
-**To fill in** (hardening stage): memory and storage needed.
+**Memory:** Dobby gets at most 512 MB. If officers [record meetings](#record-meetings-in-person), it gets up to 2.5 GB, and uses
+about 1.3 GB while people speak. On a Raspberry Pi 5, Dobby with the speech model loaded took 617 MB before anyone spoke.
+Raspberry Pi OS doesn't enforce these limits.
+
+**Storage:** the image is a download of about 50 MB. The speech model takes 660 MB more, and 1.2 GB while it installs. Keep at
+least 1 GB free besides, because Dobby [warns](#disk-space) below that.
 
 ## The short way
 
@@ -146,8 +151,8 @@ Never enter a key on Dobby's page: it never asks for one.
 > empties the server's list of commands, and both would answer every message. Never run two Dobbys with one token either:
 > they answer everything twice.
 
-The link gives the bot only what it needs: View Channels, Send Messages, Send Messages in Threads, Read Message History,
-Create Public Threads and Manage Threads. Keep the bot out of a channel by removing its **View Channel** permission there.
+The link gives the bot only what it needs: View Channels, Send Messages, Send Messages in Threads, Attach Files,
+Read Message History, Create Public Threads and Manage Threads. Keep the bot out of a channel by removing its **View Channel** permission there.
 
 Then open **Dobby** in the officer dashboard's sidebar. Choose the channels Dobby may remember and where the weekly digest
 goes. Until you choose a channel, Dobby remembers none. [Configuration](configuration.md) covers the rest. In Discord,

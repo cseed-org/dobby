@@ -18,7 +18,7 @@ mod model;
 
 /// For a server of the club's own.
 const OWN_KEY: &str = Provider::Compatible.key_variable();
-const ALL_PERMISSIONS: &str = "326417583104";
+const ALL_PERMISSIONS: &str = "326417615872";
 
 /// An empty installation, with every service simulated by one server.
 struct Club {

@@ -26,6 +26,7 @@ const FILES: &[(&str, &str)] = &[
     ("0016_meeting_drafts.sql", include_str!("../migrations/0016_meeting_drafts.sql")),
     ("0017_recordings.sql", include_str!("../migrations/0017_recordings.sql")),
     ("0018_recording_notes.sql", include_str!("../migrations/0018_recording_notes.sql")),
+    ("0019_no_offer_dms.sql", include_str!("../migrations/0019_no_offer_dms.sql")),
 ];
 
 fn all() -> Migrations<'static> {
@@ -148,6 +149,29 @@ mod tests {
         assert!(add(&db, "c") > forgotten);
         db.execute("DELETE FROM recordings WHERE id = ?1", [kept]).unwrap();
         assert_eq!(count("recording_text"), 0, "its text goes with it");
+    }
+
+    #[test]
+    fn a_dm_about_an_offer_that_an_earlier_version_planned_is_gone_and_the_offer_stays() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let before = FILES[..18].iter().map(|(_, sql)| M::up(sql)).collect();
+        apply_all(&mut db, &Migrations::new(before)).unwrap();
+        db.execute_batch(
+            "INSERT INTO tasks (id, title, created_by, owner_id, state, created_at, updated_at)
+             VALUES (1, 'Book the room', 1, 2, 'offered', 0, 0);
+             INSERT INTO task_offers (task_id, from_id, to_id, created_at) VALUES (1, 1, 2, 0);
+             INSERT INTO task_people (person_id, muted_at, asked_at) VALUES (2, 3, 4);
+             INSERT INTO jobs (name, schedule_key, occurrence, payload, run_at, max_attempts)
+             VALUES ('task_offers', 'task_offers:2', 9, '{\"person\": \"2\"}', 9, 3),
+                 ('reminders', 'reminders', 9, 'null', 9, 3);",
+        )
+        .unwrap();
+        apply(&mut db).unwrap();
+        let read = |sql: &str| -> String { db.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(read("SELECT group_concat(name) FROM jobs"), "reminders");
+        assert_eq!(read("SELECT state FROM task_offers"), "waiting");
+        let person = "SELECT muted_at || ' ' || (asked_at IS NULL) FROM task_people";
+        assert_eq!(read(person), "3 1", "the choice about reminders stays");
     }
 
     fn database() -> Connection {

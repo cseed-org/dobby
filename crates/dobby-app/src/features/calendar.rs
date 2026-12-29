@@ -64,6 +64,10 @@ impl Feature for Calendar {
                 "Where your own meeting invitations go: see it, choose another address, or go back \
                  to your account's",
             ),
+            entry(
+                "@Dobby, or a DM",
+                "Create, change or delete a meeting and its guests, after you confirm it",
+            ),
         ]
     }
 

@@ -1,8 +1,8 @@
 //! Tasks: `/task`, offering one to someone, and answering. A task counts only once its owner accepted
-//! it, and that is also what allows reminders about it, see [`reminders`](super::reminders).
+//! it, and that is also what allows reminders about it, see [`reminders`](super::reminders). Nobody
+//! gets a DM because someone else offers them a task: it waits in their `/task list`.
 
 mod buttons;
-mod offers;
 mod propose;
 mod rules;
 pub(super) mod text;
@@ -31,7 +31,7 @@ use jiff::civil::{Date, time};
 use twilight_interactions::command::{CommandModel, CreateCommand};
 use twilight_model::id::{Id, marker::UserMarker};
 
-/// Who can have tasks. Nobody else gets a DM about one.
+/// Who can have tasks. Nobody else gets a reminder of one.
 pub(super) const ACCESS: AccessLevel = AccessLevel::Officer;
 /// Who can delete the task of someone who is no officer any more.
 const ADMIN: AccessLevel = AccessLevel::Leadership;
@@ -54,7 +54,10 @@ impl Feature for Tasks {
                 "/task new title due [owner] [event]",
                 "Take on a task, or propose one to someone",
             ),
-            entry("/task list", "Your tasks, and those you proposed"),
+            entry(
+                "/task list",
+                "Your tasks, those offered to you to take or decline, and those you proposed",
+            ),
             entry("/task reassign number owner", "Offer your task to someone else"),
             entry("/task remove number", "Delete a task"),
             entry("/task reminders on", "Turn Dobby's DMs about your tasks on or off"),
@@ -70,24 +73,14 @@ impl Feature for Tasks {
     }
 
     fn jobs(&self) -> Vec<JobSpec> {
-        let send = JobSpec {
-            name: offers::JOB,
-            when: When::OnDemand,
-            missed: MissedRun::RunOnce,
-            // Safe to repeat: each offer is claimed before it is sent.
-            max_attempts: 3,
-            runner: Runner::Everyday,
-            handler: Box::new(offers::SendOffers),
-        };
-        let tidy = JobSpec {
+        vec![JobSpec {
             name: "task_tidy",
             when: When::Every(Schedule::Day { zone: "UTC".into(), time: time(12, 0, 0, 0) }),
             missed: MissedRun::RunOnce,
             max_attempts: 3,
             runner: Runner::Everyday,
             handler: Box::new(Tidy),
-        };
-        vec![send, tidy]
+        }]
     }
 
     fn listener(&self) -> Option<Box<dyn EventListener>> {
@@ -126,7 +119,7 @@ struct New {
 }
 
 #[derive(CommandModel, CreateCommand)]
-#[command(name = "list", desc = "Your tasks, and those you proposed")]
+#[command(name = "list", desc = "Your tasks, those offered to you, and those you proposed")]
 struct List;
 
 #[derive(CommandModel, CreateCommand)]
@@ -164,30 +157,31 @@ impl CommandHandler for Handler {
     async fn run(&self, app: &App, call: CommandCall) -> Result<Message> {
         let caller = call.caller;
         let (me, tasks) = (caller.user, app.services.store.tasks());
-        match call.options()? {
-            TaskCommand::New(new) => create(app, me, place(app, &caller).await, new).await,
+        let done = match call.options()? {
+            TaskCommand::New(new) => create(app, me, place(app, &caller).await, new).await?,
             TaskCommand::List(List) => {
                 let list = text::overview(app, me, Message::default()).await?;
-                Ok(if caller.level >= ADMIN {
+                return Ok(if caller.level >= ADMIN {
                     list.then(text::left_behind(app).await?)
                 } else {
                     list
-                })
+                });
             }
             TaskCommand::Reassign(Reassign { number, owner }) => {
                 let task = tasks.own(TaskId::new(number), me).await?;
-                propose::hand_over(app, task.key, me, UserId::new(owner.get())).await
+                propose::hand_over(app, task.key, me, UserId::new(owner.get())).await?
             }
             TaskCommand::Remove(Remove { number }) => {
                 let title = remove(app, &caller, TaskId::new(number)).await?;
                 let title = text::plain(title.expose());
-                Ok(Message::new(format!("Task #{number} **{title}** is deleted.")))
+                Message::new(format!("Task #{number} **{title}** is deleted."))
             }
             TaskCommand::Reminders(Reminders { on }) => {
                 tasks.mute(me, !on, app.now()).await?;
-                text::reminders_set(app, me, on).await
+                return text::reminders_set(app, me, on).await;
             }
-        }
+        };
+        Ok(done.then(text::offers_wait(app, me).await))
     }
 }
 

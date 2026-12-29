@@ -34,7 +34,7 @@ A router sends each request down one of three lanes, so that no text from outsid
 | Lane | What the model does | Limit |
 | --- | --- | --- |
 | Selector | Picks a tool from the asker's own words | Code runs the tool and writes the reply |
-| Extractor | Turns a transcript, a DM from outside, or Notion or Drive text into typed fields | Has no tools |
+| Extractor | Turns a transcript, or Notion or Drive text into typed fields | Has no tools |
 | Chat | Answers in conversation | Has no tools that write |
 
 Before anything goes to the model, emails, phone numbers, Discord IDs and links become placeholders.
@@ -67,8 +67,8 @@ never becomes a link.
 ## Confirmations
 
 Calendar changes, Notion pages, public posts, and changes to a date, venue, owner or money wait for approval. The requester
-confirms. For an Instagram or LinkedIn post, **a different officer must then approve** the same content.
-Until it runs, any officer can reject it.
+confirms. **A different officer must then approve** the same content for an Instagram or LinkedIn post, for moving a file to Drive's
+trash, and for whatever opens a file in Drive to people who aren't active officers. Until it runs, any officer can reject it.
 
 A confirmation is tied to its approvers, tool, target and exact content. It expires, works once and survives a restart.
 
@@ -142,8 +142,8 @@ seconds. It doesn't limit how many connections there are. **Never open Dobby's p
 
 ## Jobs
 
-Reminders, the digest and the 90-day cleanup are stored in SQLite, so a restart neither loses nor repeats them. The
-digest uses only channels that everyone who can see its channel can also see. Times are
+Reminders, the digest and the 90-day cleanup are stored in SQLite, so a restart never repeats them. If Dobby stops
+at the moment it sends a reminder, [that one can be lost](decisions.md#fewer-quieter-dms). The digest uses only channels that everyone who can see its channel can also see. Times are
 stored in UTC. Schedules also keep their time zone and local time, so 9:00 stays 9:00 when the clocks change.
 
 ## Meetings
