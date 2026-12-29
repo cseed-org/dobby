@@ -40,11 +40,11 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | A receipt | Never on the machine. Dobby keeps the file's name and size and where it is in your DM, and reads it from Discord when you add it and when you approve the request |
 | Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the statuses Dobby told you about, and for requests your Discord ID. No text. [Stays](#what-an-admin-does) |
 | The email your calendar invitations go to | In the officer dashboard. Dobby reads and changes only your own, and only when you use `/email`. It answers you alone, and a change waits for approval like any other action |
-| An action that waits for approval, with its exact content, such as a post's text, an event's guests, the address that gets a file, or your new address for invitations | Until 30 days after it was done, skipped or expired. The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
+| An action that waits for approval, with its exact content, such as a post's text, an event's guests, the address that gets a file, or your new address for invitations | The content: until 30 days after it was done, skipped or expired. Who asked, approved or rejected, when, and the IDs of the card and of what it changed: [stays](#what-an-admin-does). The card in Discord stays until someone deletes it. A picture for a post is only on the card: Dobby keeps no copy |
 | For the Instagram DM relay, if an admin turns it on (it is off by default): which conversation belongs to which thread or waits to be passed on, how often that failed, the other person's ID and the times. The messages themselves are only in Discord and on Instagram | 90 days after the last message |
 | What people write in a meeting that `/meeting start` notes | In memory only, until the notes are made, or 24 hours if that fails. Dobby reads it in Discord when the meeting has ended |
 | How often the model was asked for meeting notes | Only the day and the number, until the first request of a later day |
-| That such a meeting was held | Who started it, where and when, the event or project it is about, and the IDs of Dobby's two messages around it. [Stays](#what-an-admin-does). While Dobby works on the notes, also the ID of their draft on the dashboard, whether not every officer can read the channel, and which of Dobby's DMs about the notes were sent |
+| That such a meeting was held | Who started it, where and when, the name and ID of the event or project it is about, and the IDs of Dobby's two messages around it. [Stays](#what-an-admin-does). While Dobby works on the notes, also the ID of their draft on the dashboard, whether not every officer can read the channel, and which of Dobby's DMs about the notes were sent |
 | Meeting audio | In memory only, until it is text. What Dobby hasn't received yet is in the memory of the recorder's browser tab, never in the browser's storage |
 | Meeting transcript, with the times when nothing was recorded | Until the notes are made, or at most 24 hours after the end of the recording if that fails. If Dobby is off at that time, it deletes it within minutes of running again. If the meeting is deleted or shared in the dashboard while the recording goes on, Dobby deletes it within about a minute, or five when the recorder's tab is closed or has no connection. After the end, Dobby asks the dashboard before it makes the notes and at least every hour after that. It deletes the transcript when it hears that the meeting was deleted or shared, or that whoever recorded it is no officer any more. Never in a backup |
 | Who recorded a meeting | Their Discord ID, the dashboard's ID of the meeting, the times, and a fingerprint (hash) of the cookie that may send its sound. Also what is missing in it, and whether its notes were made. About three days, or until the transcript is deleted because the meeting was. Never in a backup |
@@ -282,26 +282,34 @@ If Dobby shows something it shouldn't, tell an officer and follow [SECURITY.md](
 No single command removes everything about a person. An admin goes through these steps, in this order:
 
 1. **Messages:** delete the person's messages in Discord, which needs **Manage Messages** there. Dobby must be running and see the
-   channel. It removes its copy, and what its summaries and decisions took from them.
+   channel. It removes its copy, and the sentences and decisions that point to them. Other sentences of the same summary
+   [can stay](#when-you-edit-or-delete-a-message): step 2 removes those too.
 2. **What others wrote about them:** a summary or decision from other people's messages can still name them. On Dobby's page, turn
    that channel off, which removes all its summaries and decisions at once. If you turn it on again, Dobby reads the last 90 days
    anew, and can write the name again while those messages are in Discord. What it knew from before is gone.
 3. **Tasks:** they delete their own with `/task remove`. Once they are no officer any more, `/task list` shows an admin (the
-   leadership role) their open tasks, and `/task remove` deletes them. Finished and declined ones go after 30 days. Whoever has a task that the person proposed, or whose title names
-   the person deletes that one.
+   leadership role) their open tasks, and `/task remove` deletes them. Finished and declined ones go after 30 days.
+   A task that nobody accepted yet is deleted by whoever proposed it. If they left, whoever it is offered to declines it.
+   Whoever has a task that the person proposed or was once offered, or whose title names them, deletes that one.
 4. **What Dobby posted in Discord,** such as answers, cards and the relay's threads: delete it there.
 5. **On the officer dashboard:** meeting notes, requests, and the address for invitations. Dobby can't delete these there.
-6. **Waiting:** the content of what they asked Dobby to do goes 30 days after it ended. Nobody can make that faster.
+6. **Waiting:** the content of what they asked Dobby to do goes 30 days after it ended. For someone who
+   wrote to the club on Instagram, their ID goes 90 days after the last message. Nobody can make either faster.
 7. **Backups:** they don't end by age. Dobby keeps the last five, and deletes the oldest only when it makes a new one. So run
    `./dobby backup` five times, after step 6. That replaces all in Dobby's folder that it named itself. Delete copies
    that someone named or put elsewhere by hand. Restoring an old backup brings back what was in it.
 
-**What can't be removed alone.** It has no text that anyone wrote, but the person's Discord ID or the dashboard's:
+**What can't be removed alone.** It has the person's ID on Discord or the dashboard, and no text that anyone wrote except
+the names of events and projects:
 
 - the log of actions: what they asked for, approved, rejected or changed, and when;
-- which meetings in writing they started, where and when;
+- for each of these actions, the IDs of its card and of what it changed, such as a file or a meeting;
+- which meetings in writing they started, where and when, and the name of the event or project. That name stays also if
+  it names someone else;
+- which settings they changed last, until someone changes them again, and which channels they turned on, until those are
+  turned off;
 - which requests they sent, and that they were welcomed as an officer;
 - whether they turned reminders off, and when Dobby last sent them one.
 
-It goes only with all of Dobby's data, when someone [uninstalls](install.md#uninstall) it. What the model's provider keeps is
-[above](#what-the-models-provider-keeps).
+Everything else in this list goes only with all of Dobby's data, when someone [uninstalls](install.md#uninstall) it. What the
+model's provider keeps is [above](#what-the-models-provider-keeps).

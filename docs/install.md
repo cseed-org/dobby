@@ -23,6 +23,7 @@ Dobby still answers in Discord, but remembers no channel. [Give the page an addr
 
 **Memory:** Dobby gets at most 512 MB. If officers [record meetings](#record-meetings-in-person), it gets up to 2.5 GB, and uses
 about 1.3 GB while people speak. On a Raspberry Pi 5, Dobby with the speech model loaded took 617 MB before anyone spoke.
+Raspberry Pi OS doesn't enforce these limits.
 
 **Storage:** the image is a download of about 50 MB. The speech model takes 660 MB more, and 1.2 GB while it installs. Keep at
 least 1 GB free besides, because Dobby [warns](#disk-space) below that.
