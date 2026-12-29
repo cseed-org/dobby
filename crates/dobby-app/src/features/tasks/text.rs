@@ -18,9 +18,8 @@ const MAX_LINES: usize = 10;
 
 /// Also for someone whose DMs were closed once: Dobby doesn't try again by itself.
 const REMINDERS_OFF: &str = "Reminders are off. `/task reminders on:True` turns them on.";
-const IF_ACCEPTED: &str =
-    "\nIf you accept, Dobby reminds you by DM the day before and on the day. The weekly digest can \
-     list it.";
+const IF_ACCEPTED: &str = "\nIf you accept, Dobby reminds you by DM the day before and on the day. \
+     The weekly digest can list it.";
 const IF_ACCEPTED_WITHOUT_DMS: &str = "\nIf you accept, the weekly digest can list it.";
 /// For whoever offers a task: nobody else tells that person.
 const TELL_THEM: &str =
