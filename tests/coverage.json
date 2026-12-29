@@ -34,7 +34,6 @@
     "crates/dobby-app/src/features/confirmations.rs": 95,
     "crates/dobby-app/src/features/requests/submit.rs": 95,
     "crates/dobby-app/src/features/digest.rs": 95,
-    "crates/dobby-app/src/features/tasks/offers.rs": 90,
     "crates/dobby-app/src/features/tasks/propose.rs": 95,
     "crates/dobby-app/src/meetings/about.rs": 95,
     "crates/dobby-app/src/meetings/budget.rs": 95,

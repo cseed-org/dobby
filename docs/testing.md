@@ -117,8 +117,9 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | An officer's own address, told in chat, is neither sent to the model nor kept | `conversations.rs` |
 | The model gets a person's own exchanges with Dobby, and nobody else's messages | `conversations.rs` |
 | Finance and member contact records never reach the model | `dashboard.rs` for purchases. Dobby has no feature that looks up contacts: add a test with the first one |
-| Dobby sends no DM by itself from 21:00 to 9:00, and offers a task only once | `tasks.rs` in `tests/e2e` |
-| DMs that Dobby starts are only about the person's own tasks and those offered to them, their requests, approvals and meetings, and onboarding | `tasks.rs`, `dashboard.rs`, and `dashboard.rs` in `tests/e2e`. In `crates/dobby-app/tests`: `tasks/offers.rs`, `confirmations/main.rs`, `meetings/notes.rs`, `recording/filing.rs` |
+| Dobby sends no DM by itself from 21:00 to 9:00, and a reminder only once | `weekly.rs` in `tests/e2e`, `tasks/reminders.rs` in `crates/dobby-app/tests` |
+| Nobody gets a DM because someone else offers or reassigns a task | `tasks.rs` in `tests/e2e`, `tasks/offers.rs` in `crates/dobby-app/tests` |
+| DMs that Dobby starts are only about the person's own tasks, their requests, approvals and meetings, and onboarding | `tasks.rs`, `dashboard.rs`, and `dashboard.rs` in `tests/e2e`. In `crates/dobby-app/tests`: `tasks/offers.rs`, `confirmations/main.rs`, `meetings/notes.rs`, `recording/filing.rs` |
 | The digest uses only channels that all its readers can see | `tasks.rs`, `weekly.rs` in `tests/e2e`, `tasks/digest.rs` in `crates/dobby-app/tests` |
 | No audio or transcript is left after success, failure or a crash | For the audio in the speech process: the CI job `speech`, with `read_only.sh` and `no_dump.sh` in `crates/dobby-transcribe/tests`. For the rest: `crashes.rs`, `recordings.rs` in `tests/e2e`, and `recording/main.rs` and `recording/filing.rs` in `crates/dobby-app/tests` |
 | What is edited, deleted, turned off or missed in an outage is gone from the next answer and digest | `remembered.rs`, `memory.rs` for answers |
@@ -142,8 +143,8 @@ Every other test goes in its own crate, beside the code or in its `tests/`.
 | Only your own files go out as receipts | `dashboard/requests.rs` in `crates/dobby-app/tests` |
 | Pictures for a post lose place, device and time | `connectors/posts/jpeg/tests.rs` in `crates/dobby-app` |
 | On Dobby's page, only admins see the settings and the log | `web/tests.rs` in `crates/dobby` |
-| One person offers another at most 5 tasks a day, and nobody gets more than one such DM in 3 hours | `tasks/tests.rs` in `crates/dobby-store`, `tasks/offers.rs` in `crates/dobby-app/tests` |
-| The DM of an offer shows who proposed the task, its title, date and event, and nothing else | `tasks/offers.rs` in `crates/dobby-app/tests` |
+| One person offers another at most 5 tasks a day | `tasks/tests.rs` in `crates/dobby-store`, `tasks/offers.rs` in `crates/dobby-app/tests` |
+| An offer shows who proposed the task, its title, date and event, and nothing else | `tasks/offers.rs` in `crates/dobby-app/tests` |
 | A chat thread's name has no words of the question | `chat.rs` in `crates/dobby-app/tests` |
 | The dashboard's answers are used again for 30 seconds at most | `dashboard/shared/tests.rs` in `crates/dobby-app` |
 

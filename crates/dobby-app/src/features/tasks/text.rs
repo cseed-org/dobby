@@ -1,6 +1,6 @@
 //! What people read about tasks. Short and plain.
 
-use super::{ACCESS, offers, today};
+use super::{ACCESS, today};
 use crate::App;
 use dobby_core::{
     Error, Result,
@@ -18,6 +18,13 @@ const MAX_LINES: usize = 10;
 
 /// Also for someone whose DMs were closed once: Dobby doesn't try again by itself.
 const REMINDERS_OFF: &str = "Reminders are off. `/task reminders on:True` turns them on.";
+const IF_ACCEPTED: &str =
+    "\nIf you accept, Dobby reminds you by DM the day before and on the day. The weekly digest can \
+     list it.";
+const IF_ACCEPTED_WITHOUT_DMS: &str = "\nIf you accept, the weekly digest can list it.";
+/// For whoever offers a task: nobody else tells that person.
+const TELL_THEM: &str =
+    "Dobby doesn't notify them. It is in their `/task list`, so tell them yourself.";
 
 /// Someone's words in a line of Dobby's: what looks like formatting, a mention or a link stays text.
 pub(crate) fn plain(text: &str) -> String {
@@ -146,21 +153,14 @@ async fn offer_line(app: &App, names: &mut Names, task: &Task, today: Date) -> R
     Ok(format!("\n- {} ({how})", line(task, today)))
 }
 
-/// The DM that asks.
-pub(super) async fn offer_dm(app: &App, tasks: &[Task], today: Date) -> Result<Message> {
-    let mut names = Names::default();
-    let mut text =
-        if tasks.len() == 1 { "Will you take this task?" } else { "Will you take these tasks?" }
-            .to_owned();
-    for task in tasks {
-        text.push_str(&offer_line(app, &mut names, task, today).await?);
+/// Nothing if there are no lines, and how many more there are.
+fn section(title: &str, lines: &[String], all: usize) -> String {
+    if lines.is_empty() {
+        return String::new();
     }
-    text.push_str(
-        "\n\nIf you accept, Dobby reminds you by DM the day before and on the day. The weekly digest \
-         can list it.",
-    );
-    let message = tasks.iter().try_fold(Message::new(text), answer_buttons)?;
-    Ok(message.button(mute_button()?))
+    let more = all - lines.len();
+    let more = if more > 0 { format!("\nand {more} more") } else { String::new() };
+    format!("\n\n**{title}**{}{more}", lines.concat())
 }
 
 /// Everything about a person's tasks, after a line about what just happened.
@@ -169,21 +169,17 @@ pub(super) async fn overview(app: &App, person: UserId, news: Message) -> Result
     let list = tasks.list(person, app.now()).await?;
     let mut names = Names::or("someone");
     let mut text = String::new();
-    let mut section = |title: &str, lines: Vec<String>, all: usize| {
-        if lines.is_empty() {
-            return;
-        }
-        text.push_str(&format!("\n\n**{title}**{}", lines.concat()));
-        if all > lines.len() {
-            text.push_str(&format!("\nand {} more", all - lines.len()));
-        }
-    };
 
     let mut lines = vec![];
     for task in list.waiting.iter().take(MAX_LINES) {
         lines.push(offer_line(app, &mut names, task, today).await?);
     }
-    section("Waiting for your answer", lines, list.waiting.len());
+    text.push_str(&section("Waiting for your answer", &lines, list.waiting.len()));
+    // Accepting is what allows the reminders, so they are said before it.
+    let is_reminded = tasks.reachable(person).await?.by_dm();
+    if !list.waiting.is_empty() {
+        text.push_str(if is_reminded { IF_ACCEPTED } else { IF_ACCEPTED_WITHOUT_DMS });
+    }
 
     let mut lines = vec![];
     for task in list.own.iter().take(MAX_LINES) {
@@ -194,34 +190,31 @@ pub(super) async fn overview(app: &App, person: UserId, news: Message) -> Result
         if let Some(offer) = task.offer {
             let to = names.of(app, offer.to).await?;
             match offer.state {
-                OfferState::Waiting => {
-                    let unheard = unheard(app, offer.to).await?;
-                    line.push_str(&format!(" (you asked {to} to take it over{unheard})"));
-                }
+                OfferState::Waiting => line.push_str(&format!(" (you asked {to} to take it over)")),
                 OfferState::Declined => line.push_str(&format!(" ({to} said no)")),
                 OfferState::Accepted | OfferState::Withdrawn => {}
             }
         }
         lines.push(line);
     }
-    section("Your tasks", lines, list.own.len());
+    text.push_str(&section("Your tasks", &lines, list.own.len()));
 
     let mut lines = vec![];
     for task in list.proposed.iter().take(MAX_LINES) {
         let to = names.of(app, task.owner).await?;
         let state = match task.state {
-            TaskState::Offered => format!("hasn't answered yet{}", unheard(app, task.owner).await?),
-            TaskState::Accepted | TaskState::Done => "took it".to_owned(),
-            TaskState::Declined | TaskState::Cancelled => "said no".to_owned(),
+            TaskState::Offered => "hasn't answered yet",
+            TaskState::Accepted | TaskState::Done => "took it",
+            TaskState::Declined | TaskState::Cancelled => "said no",
         };
         lines.push(format!("\n- {} ({to} {state})", line(task, today)));
     }
-    section("You proposed", lines, list.proposed.len());
+    text.push_str(&section("You proposed", &lines, list.proposed.len()));
 
     if text.is_empty() && news == Message::default() {
         text.push_str("You have no open tasks. `/task new` adds one.");
     }
-    if !tasks.reachable(person).await?.by_dm() {
+    if !is_reminded {
         text.push_str(&format!("\n\n{REMINDERS_OFF}"));
     }
     let mut message = news.then(text);
@@ -248,33 +241,31 @@ pub(super) async fn added(app: &App, task: &Task, today: Date) -> Result<Message
         )));
     }
     let name = Names::or("them").of(app, task.owner).await?.to_owned();
-    let how = how_asked(app, task.owner).await?;
-    Ok(Message::new(format!("Proposed to {name}: {line}.\nIt counts once they accept. {how}")))
+    Ok(Message::new(format!(
+        "Proposed to {name}: {line}.\nIt counts once they accept. {TELL_THEM}"
+    )))
 }
 
 pub(super) async fn handed_over(app: &App, task: &Task, to: UserId) -> Result<Message> {
     let name = Names::or("them").of(app, to).await?.to_owned();
-    let (line, how) = (line(task, today(app).await?), how_asked(app, to).await?);
-    Ok(Message::new(format!("Offered to {name}: {line}.\nIt stays yours until they accept. {how}")))
+    let line = line(task, today(app).await?);
+    Ok(Message::new(format!(
+        "Offered to {name}: {line}.\nIt stays yours until they accept. {TELL_THEM}"
+    )))
 }
 
-/// Whether the person hears of an offer, and when.
-async fn how_asked(app: &App, person: UserId) -> Result<String> {
-    if !app.services.store.tasks().reachable(person).await?.by_dm() {
-        return Ok("Dobby can't DM them, so ask them to look in `/task list`.".into());
+/// A line for whoever has offers to answer, after what they did with a command. That is done by then, so
+/// trouble here is no error.
+pub(super) async fn offers_wait(app: &App, person: UserId) -> String {
+    match app.services.store.tasks().list(person, app.now()).await.map(|list| list.waiting.len()) {
+        Ok(0) => String::new(),
+        Ok(1) => "\n\n1 task is offered to you: `/task list`".to_owned(),
+        Ok(count) => format!("\n\n{count} tasks are offered to you: `/task list`"),
+        Err(error) => {
+            tracing::warn!(%error, "a reply leaves out the offers that wait");
+            String::new()
+        }
     }
-    let at = offers::next_dm(app, person).await?;
-    if at <= app.now() {
-        return Ok("Dobby asks them by DM now.".into());
-    }
-    let at = at.to_zoned_datetime(app.time_zone().await?);
-    Ok(format!("Dobby asks them by DM after {}.", at.strftime("%-H:%M")))
-}
-
-/// Tells whoever waits for an answer that the person didn't hear of it.
-async fn unheard(app: &App, person: UserId) -> Result<&'static str> {
-    let by_dm = app.services.store.tasks().reachable(person).await?.by_dm();
-    Ok(if by_dm { "" } else { "; Dobby can't DM them" })
 }
 
 async fn has_left(app: &App, known: &mut BTreeMap<UserId, bool>, person: UserId) -> bool {

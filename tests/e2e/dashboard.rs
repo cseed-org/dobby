@@ -3,7 +3,7 @@
 use dobby_core::ids::UserId;
 use dobby_testkit::{
     Simulation,
-    dashboard::{Failure, SimulatedDashboard},
+    dashboard::{Failure, Request, SimulatedDashboard},
     discord::Seen,
     purchase,
 };
@@ -149,9 +149,13 @@ fn a_request_that_was_edited_in_the_form_goes_out_as_the_new_card_says() {
 
     club.discord.press(sam, card.at.message, "Approve");
     club.discord.wait_for_message(dm, "The designers have your request!");
-    let [design] = dashboard.designs().try_into().unwrap();
-    let saved = dashboard.record(&design).unwrap();
-    assert_eq!((&saved["title"], &saved["brief"]), (&fields["title"], &fields["brief"]));
+    assert_eq!(dashboard.designs().len(), 1);
+    // The dashboard doesn't give the text back, so this is what Dobby sent.
+    let requests = dashboard.requests();
+    let is_design =
+        |request: &&Request| request.method == "POST" && request.path == "design-requests";
+    let sent = &requests.iter().find(is_design).unwrap().body;
+    assert_eq!((&sent["title"], &sent["brief"]), (&fields["title"], &fields["brief"]));
     assert_eq!(dashboard.unexpected(), [""; 0]);
     club.end();
 }

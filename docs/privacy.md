@@ -35,7 +35,7 @@ What Dobby reads, what it keeps, what leaves the machine, and how to have your d
 | Which messages held a decision that a later one replaced | Only their IDs and the time of their last edit, so that an outdated decision doesn't come back. Until their channel is turned off or deleted |
 | Tasks: a title of at most 80 characters, who proposed it, whom it was offered to and what they answered, its dates, event and channel | Until its owner deletes it with `/task remove`, or whoever proposed it does while nobody has it. Finished and declined ones: 30 days |
 | Who offered a deleted task to whom, without its title | About a day, for the daily limit |
-| Whether you turned Dobby's DMs about tasks off, or your DMs were closed, the day of your last reminder, and when you were last asked to take a task | [Stays](#what-an-admin-does) |
+| Whether you turned Dobby's DMs about tasks off, or your DMs were closed, and the day of your last reminder | [Stays](#what-an-admin-does) |
 | A purchase or design request that you are filling in: your answers, and the funds, cost accounts and events you can choose from | Until you send or cancel it, or a day after your last answer. Never in a backup |
 | A receipt | Never on the machine. Dobby keeps the file's name and size and where it is in your DM, and reads it from Discord when you add it and when you approve the request |
 | Requests you sent with Dobby, late events, and which officers were welcomed | The dashboard's ID, the statuses Dobby told you about, and for requests your Discord ID. No text. [Stays](#what-an-admin-does) |
@@ -157,15 +157,16 @@ that anyone wrote.
   for a file in Drive its title, the address that gets it, or the folders it moves between. Dobby checks that
   before each card. In a private thread it also checks the members. If it can't tell, it posts nothing.
 - Dobby starts a DM to you only for:
-  - reminders of your own tasks, and a task that another officer offers you;
+  - reminders of your own tasks;
   - your purchase and design requests;
   - what you asked Dobby to do: the card to confirm, what came of it, or who rejected it;
   - a meeting that you started or recorded;
   - one welcome, if you are a new officer.
-- Officers can propose a task to another officer. The DM shows who proposed it and the task's title, date and event, nothing
-  else they wrote. One person can offer another at most 5 tasks a day, also if they delete some. Nobody gets more than one
-  such DM in 3 hours, and nobody is asked again about a task they declined.
-- Whoever proposed a task sees whether you answered, what you said, and whether Dobby can DM you.
+- Officers can propose a task to another officer. Dobby sends no DM about it: it waits in that person's `/task list`, to take
+  or decline there, and answers to their other `/task` commands say how many wait. The list shows who proposed it and the task's
+  title, date and event, nothing else they wrote. One person can offer another at most 5 tasks a day, also if they delete
+  some. Nobody is asked again about a task they declined.
+- Whoever proposed a task sees in their own `/task list` whether you answered and what you said. They get no DM about it.
 - If you are no officer any more, an admin (the leadership role) sees your open tasks in `/task list` and can delete them.
 - The weekly digest uses only channels that everyone who can see the digest's channel can also see. The chat of a voice
   channel is left out, unless the digest is posted in that channel. It names the club's events only if everyone who can see

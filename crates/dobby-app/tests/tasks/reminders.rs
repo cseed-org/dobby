@@ -180,9 +180,8 @@ async fn nothing_is_sent_when_nothing_should_be() {
     for (title, due) in [("Not answered", "Dec 28"), ("Declined", "Dec 29")] {
         world.propose(SAM, ROBIN, title, due).await;
     }
-    world.work().await;
-    let dm = world.dms(ROBIN).remove(0);
-    message(world.press(ROBIN, &dm, "Decline #7").await);
+    let list = world.task(ROBIN, "list", &[]).await;
+    message(world.press(ROBIN, &list, "Decline #7").await);
     world.test.discord.edit(|state| {
         state.members.get_mut(&ADA).unwrap().roles.clear();
     });
@@ -214,14 +213,13 @@ async fn a_task_that_changed_hands_reminds_the_new_owner_only() {
     world.own(SAM, "Book the room", "Dec 28").await;
     let options = [("number", CommandOptionValue::Integer(1)), ("owner", person(ROBIN))];
     world.task(SAM, "reassign", &options).await;
-    world.work().await;
     // Not accepted yet, so it is still Sam's.
     world.set("2026-12-27T17:00:00Z");
     world.work().await;
-    assert_eq!((world.dms(SAM).len(), world.dms(ROBIN).len()), (1, 1));
-    let offer = world.dms(ROBIN).remove(0);
-    message(world.press(ROBIN, &offer, "Accept #1").await);
+    assert_eq!((world.dms(SAM).len(), world.dms(ROBIN).len()), (1, 0));
+    let list = world.task(ROBIN, "list", &[]).await;
+    message(world.press(ROBIN, &list, "Accept #1").await);
     world.set("2026-12-28T17:00:00Z");
     world.work().await;
-    assert_eq!((world.dms(SAM).len(), world.dms(ROBIN).len()), (1, 2));
+    assert_eq!((world.dms(SAM).len(), world.dms(ROBIN).len()), (1, 1));
 }

@@ -11,7 +11,7 @@ use dobby_core::{
         discord::{ChannelPlace, DiscordEvent},
     },
 };
-use dobby_store::{Fingerprint, Store, tasks::NewTask};
+use dobby_store::{Fingerprint, tasks::NewTask};
 use dobby_testkit::{TestApp, fakes::FakeDashboard};
 use twilight_model::application::interaction::application_command::CommandOptionValue;
 
@@ -30,38 +30,38 @@ async fn a_task_for_yourself_is_yours_at_once_and_sends_nothing() {
 }
 
 #[tokio::test]
-async fn a_proposed_task_is_asked_by_one_dm_and_counts_once_accepted() {
+async fn a_proposed_task_waits_in_the_list_and_counts_once_accepted() {
     let world = World::new().await;
     let reply = world.propose(SAM, ROBIN, "Book the room", "tomorrow").await;
     assert_eq!(
         reply,
         "Proposed to Robin: #1 **Book the room**, due tomorrow.\nIt counts once they accept. \
-         Dobby asks them by DM now."
+         Dobby doesn't notify them. It is in their `/task list`, so tell them yourself."
     );
     world.propose(SAM, ROBIN, "Order pizza", "Jan 9").await;
-    world.work().await;
-    world.work().await;
-    let [dm] = world.dms(ROBIN).try_into().unwrap();
+    let list = world.task(ROBIN, "list", &[]).await;
     assert_eq!(
-        dm.text(),
-        "Will you take these tasks?\n- #1 **Book the room**, due tomorrow (proposed by Sam <@1>)\n\
-         - #2 **Order pizza**, due Sat, Jan 9, 2027 (proposed by Sam <@1>)\n\n\
+        list.text(),
+        "**Waiting for your answer**\n\
+         - #1 **Book the room**, due tomorrow (proposed by Sam <@1>)\n\
+         - #2 **Order pizza**, due Sat, Jan 9, 2027 (proposed by Sam <@1>)\n\
          If you accept, Dobby reminds you by DM the day before and on the day. The weekly digest \
          can list it."
     );
-    assert_eq!(world.test.messages_sent(), 1);
 
     // Sam can't answer for Robin.
-    let other = refusal(world.press(SAM, &dm, "Accept #1").await);
+    let other = refusal(world.press(SAM, &list, "Accept #1").await);
     assert_eq!(other, "You don't have access to that.");
-    let after = message(world.press(ROBIN, &dm, "Accept #1").await);
+    let after = message(world.press(ROBIN, &list, "Accept #1").await);
     assert_eq!(
         after.text(),
         "You took **Book the room**.\n\n**Waiting for your answer**\n\
-         - #2 **Order pizza**, due Sat, Jan 9, 2027 (proposed by Sam <@1>)\n\n\
+         - #2 **Order pizza**, due Sat, Jan 9, 2027 (proposed by Sam <@1>)\n\
+         If you accept, Dobby reminds you by DM the day before and on the day. The weekly digest \
+         can list it.\n\n\
          **Your tasks**\n- #1 **Book the room**, due tomorrow"
     );
-    let again = refusal(world.press(ROBIN, &dm, "Accept #1").await);
+    let again = refusal(world.press(ROBIN, &list, "Accept #1").await);
     assert_eq!(again, "That was already handled.");
     message(world.press(ROBIN, &after, "Decline #2").await);
     let list = world.task(SAM, "list", &[]).await.text();
@@ -73,7 +73,53 @@ async fn a_proposed_task_is_asked_by_one_dm_and_counts_once_accepted() {
     let done = message(world.press(ROBIN, &after, "Done #1").await);
     assert_eq!(done.text(), "Done: **Book the room**.");
     world.work().await;
-    assert_eq!(world.test.messages_sent(), 1);
+    assert_eq!(world.test.messages_sent(), 0, "Sam hears of the answers in the list only");
+}
+
+#[tokio::test]
+async fn an_offer_sends_nobody_a_dm_also_later() {
+    let world = World::new().await;
+    world.propose(SAM, ROBIN, "Book the room", "2027-03-01").await;
+    let options = [("title", text("Order pizza")), ("due", text("2027-03-01"))];
+    world.task(SAM, "new", &options).await;
+    let number = ("number", CommandOptionValue::Integer(2));
+    let reply = world.task(SAM, "reassign", &[number, ("owner", person(ADA))]).await.text();
+    assert_eq!(
+        reply,
+        "Offered to Ada: #2 **Order pizza**, due Mon, Mar 1, 2027.\nIt stays yours until they \
+         accept. Dobby doesn't notify them. It is in their `/task list`, so tell them yourself."
+    );
+    // At night, in the morning, and days after.
+    for time in ["2026-12-27T06:00:00Z", "2026-12-27T17:00:00Z", "2026-12-30T20:00:00Z"] {
+        world.work().await;
+        world.set(time);
+        world.work().await;
+        assert_eq!(world.test.messages_sent(), 0, "{time}");
+    }
+    for (who, title) in [(ROBIN, "Book the room"), (ADA, "Order pizza")] {
+        assert!(world.task(who, "list", &[]).await.text().contains(title));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_to_a_command_says_that_offers_wait() {
+    let world = World::new().await;
+    let add = async |title: &str| {
+        let options = [("title", text(title)), ("due", text("Jan 9"))];
+        world.task(ROBIN, "new", &options).await.text()
+    };
+    assert!(!add("Buy tape").await.contains("offered to you"));
+    world.propose(SAM, ROBIN, "Book the room", "Jan 9").await;
+    let one = add("Call the caterer").await;
+    assert!(one.ends_with("\n\n1 task is offered to you: `/task list`"), "{one}");
+    world.propose(ADA, ROBIN, "Order pizza", "Jan 9").await;
+    let number = ("number", CommandOptionValue::Integer(1));
+    let two = world.task(ROBIN, "remove", &[number]).await.text();
+    let expected = "Task #1 **Buy tape** is deleted.\n\n2 tasks are offered to you: `/task list`";
+    assert_eq!(two, expected);
+    // Nobody else reads of them.
+    let sam = world.propose(SAM, ADA, "Print posters", "Jan 9").await;
+    assert!(!sam.contains("offered to you"), "{sam}");
 }
 
 #[tokio::test]
@@ -101,163 +147,57 @@ async fn nobody_can_use_a_task_to_write_to_someone() {
 
     // What looks like a mention or formatting is shown as typed.
     world.propose(SAM, ROBIN, "**Pay** <@4> `now`", "tomorrow").await;
-    world.work().await;
-    let dm = world.dms(ROBIN)[0].text();
+    let list = world.task(ROBIN, "list", &[]).await.text();
     assert!(
-        dm.contains(r"#1 **\*\*Pay\*\* \<@4\> \`now\`**, due tomorrow (proposed by Sam <@1>)"),
-        "{dm}"
+        list.contains(r"#1 **\*\*Pay\*\* \<@4\> \`now\`**, due tomorrow (proposed by Sam <@1>)"),
+        "{list}"
     );
 }
 
 #[tokio::test]
-async fn offers_wait_for_the_morning() {
-    let world = World::new().await;
-    world.set("2026-12-27T05:00:00Z");
-    let reply = world.propose(SAM, ROBIN, "Book the room", "Dec 30").await;
-    assert!(reply.ends_with("Dobby asks them by DM after 9:00."), "{reply}");
-    world.work().await;
-    world.set("2026-12-27T16:59:00Z");
-    world.work().await;
-    assert_eq!(world.test.messages_sent(), 0);
-    // Off all day, and back at night: it waits for the next morning.
-    world.set("2026-12-28T06:00:00Z");
-    world.work().await;
-    assert_eq!(world.test.messages_sent(), 0);
-    world.set("2026-12-28T17:00:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 1);
-}
-
-#[tokio::test]
-async fn someone_who_wants_no_dms_or_closed_them_gets_none() {
+async fn someone_who_wants_no_dms_can_still_take_a_task() {
     let world = World::new().await;
     let off = world.task(ROBIN, "reminders", &[("on", CommandOptionValue::Boolean(false))]).await;
     assert!(off.text().starts_with("Dobby sends you no more DMs about tasks."));
     let reply = world.propose(SAM, ROBIN, "Book the room", "tomorrow").await;
-    assert!(
-        reply.ends_with("Dobby can't DM them, so ask them to look in `/task list`."),
-        "{reply}"
-    );
-    world.test.discord.edit(|state| state.closed_dms.insert(ADA));
-    world.propose(SAM, ADA, "Order pizza", "tomorrow").await;
-    world.work().await;
-    assert_eq!(world.test.messages_sent(), 0);
-    // Whoever waits for an answer sees that they haven't heard of it.
-    let waiting = world.task(SAM, "list", &[]).await.text();
-    for name in ["Robin", "Ada"] {
-        let line = format!("({name} hasn't answered yet; Dobby can't DM them)");
-        assert!(waiting.contains(&line), "{waiting}");
-    }
-
-    // They can still answer in the server. Closed DMs are not tried again, even once they are open.
+    assert!(reply.ends_with("so tell them yourself."), "{reply}");
     let list = world.task(ROBIN, "list", &[]).await;
+    let expected = "\nIf you accept, the weekly digest can list it.\n\nReminders are off. ";
+    assert!(list.text().contains(expected), "{}", list.text());
     message(world.press(ROBIN, &list, "Accept #1").await);
-    world.test.discord.edit(|state| state.closed_dms.clear());
-    world.set("2026-12-26T19:00:00Z");
-    let reply = world.propose(SAM, ADA, "Print posters", "tomorrow").await;
-    assert!(reply.ends_with("`/task list`."), "{reply}");
-    world.work().await;
-    assert_eq!(world.test.messages_sent(), 0);
-    world.task(ADA, "reminders", &[("on", CommandOptionValue::Boolean(true))]).await;
-    world.set("2026-12-26T19:01:00Z");
-    world.propose(SAM, ADA, "Call the caterer", "tomorrow").await;
-    world.work().await;
-    let [dm] = world.dms(ADA).try_into().unwrap();
-    // The one that was tried counts as sent. It is in her list.
-    assert!(dm.text().contains("Print posters") && !dm.text().contains("Order pizza"));
-    message(world.press(ADA, &dm, "Stop these DMs").await);
-    world.set("2026-12-26T19:02:00Z");
-    world.propose(SAM, ADA, "Buy tape", "tomorrow").await;
-    world.work().await;
-    assert_eq!(world.dms(ADA).len(), 1);
+    assert!(world.task(SAM, "list", &[]).await.text().ends_with("(Robin took it)"));
+    let mute = world.task(ADA, "reminders", &[("on", CommandOptionValue::Boolean(true))]).await;
+    assert!(mute.text().starts_with("Dobby sends you DMs about your tasks again"));
 }
 
 #[tokio::test]
-async fn an_offer_is_sent_again_only_if_it_certainly_was_not_sent() {
+async fn more_offers_than_have_buttons_can_all_be_taken() {
     let world = World::new().await;
-    world.propose(SAM, ROBIN, "Book the room", "tomorrow").await;
-    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::RateLimited));
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 0);
-    world.set("2026-12-26T18:01:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 1);
-
-    world.set("2026-12-26T21:01:00Z");
-    world.propose(SAM, ROBIN, "Order pizza", "tomorrow").await;
-    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::Timeout));
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 1);
-    world.set("2026-12-27T18:00:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 1, "it may have arrived");
-    let list = world.task(ROBIN, "list", &[]).await.text();
-    assert!(list.contains("Order pizza"));
-}
-
-#[tokio::test]
-async fn a_long_offer_is_not_repeated_when_a_part_of_it_may_have_arrived() {
-    let world = World::new().await;
-    for person in [SAM, ADA] {
+    for from in [SAM, ADA] {
         for _ in 0..5 {
-            let reply = world.propose(person, ROBIN, &"*".repeat(80), "tomorrow").await;
-            assert!(reply.contains("Robin"), "{reply}");
+            let reply = world.propose(from, ROBIN, &"*".repeat(80), "Jan 9").await;
+            assert!(reply.starts_with("Proposed to Robin"), "{reply}");
         }
     }
-    world.test.discord.edit(|state| state.fail_next_send = Some(ErrorKind::RateLimited));
-    world.work().await;
-    world.set("2026-12-27T18:00:00Z");
-    world.work().await;
-    assert!(world.dms(ROBIN).is_empty(), "the first part may be there already");
-    let list = world.task(ROBIN, "list", &[]).await;
+    let mut list = world.task(ROBIN, "list", &[]).await;
     assert!(list.split().len() > 1 && list.text().contains("#10"), "{}", list.text());
+    for number in 1..=10 {
+        list = message(world.press(ROBIN, &list, &format!("Accept #{number}")).await);
+    }
+    assert!(!list.text().contains("Waiting for your answer"), "{}", list.text());
 }
 
 #[tokio::test]
-async fn a_person_gets_one_dm_with_offers_in_three_hours_whoever_they_are_from() {
-    let world = World::new().await;
-    world.propose(SAM, ROBIN, "Book the room", "Jan 9").await;
-    world.work().await;
-    world.set("2026-12-26T18:10:00Z");
-    let reply = world.propose(SAM, ROBIN, "Order pizza", "Jan 9").await;
-    assert!(reply.ends_with("Dobby asks them by DM after 13:00."), "{reply}");
-    world.propose(ADA, ROBIN, "Print posters", "Jan 9").await;
-    world.set("2026-12-26T20:59:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 1);
-    world.set("2026-12-26T21:00:00Z");
-    world.work().await;
-    let [_, second] = world.dms(ROBIN).try_into().unwrap();
-    assert!(second.text().contains("Order pizza") && second.text().contains("Print posters"));
-
-    // 20:30 and three hours is at night.
-    world.set("2026-12-27T04:30:00Z");
-    world.propose(SAM, ROBIN, "Buy tape", "Jan 9").await;
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 3);
-    let reply = world.propose(ADA, ROBIN, "Call the caterer", "Jan 9").await;
-    assert!(reply.ends_with("after 9:00."), "{reply}");
-    world.set("2026-12-27T07:30:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 3);
-    world.set("2026-12-27T17:00:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 4);
-}
-
-#[tokio::test]
-async fn deleting_tasks_or_asking_again_sends_no_more_dms() {
+async fn deleting_tasks_or_asking_again_gets_around_no_limit() {
     let world = World::new().await;
     let number = ("number", CommandOptionValue::Integer(1));
     for _ in 0..5 {
         world.propose(SAM, ROBIN, "Call me now", "Jan 9").await;
-        world.work().await;
         let reply = world.task(SAM, "remove", std::slice::from_ref(&number)).await.text();
         assert_eq!(reply, "Task #1 **Call me now** is deleted.");
     }
     let refused = world.propose(SAM, ROBIN, "Call me now", "Jan 9").await;
     assert!(refused.contains("as many tasks as you can in a day"), "{refused}");
-    assert_eq!(world.dms(ROBIN).len(), 1);
 
     let options = [("title", text("Book the room")), ("due", text("Jan 9"))];
     world.task(SAM, "new", &options).await;
@@ -266,31 +206,9 @@ async fn deleting_tasks_or_asking_again_sends_no_more_dms() {
     };
     assert!(again().await.starts_with("Offered to Ada"));
     assert_eq!(again().await, "You already asked them.");
-    world.work().await;
-    let dm = world.dms(ADA).remove(0);
-    message(world.press(ADA, &dm, "Decline #1").await);
+    let list = world.task(ADA, "list", &[]).await;
+    message(world.press(ADA, &list, "Decline #1").await);
     assert_eq!(again().await, "They said no to this task.");
-    world.set("2026-12-27T18:00:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ADA).len(), 1);
-}
-
-#[tokio::test]
-async fn an_offer_waits_out_a_long_trouble_at_discord() {
-    let world = World::new().await;
-    world.propose(SAM, ROBIN, "Book the room", "Jan 9").await;
-    // The job's own three tries.
-    for time in ["18:00", "18:01", "18:05"] {
-        world.set(&format!("2026-12-26T{time}:00Z"));
-        world.test.discord.fail_next(ErrorKind::Unavailable);
-        world.work().await;
-    }
-    world.set("2026-12-26T19:04:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 0);
-    world.set("2026-12-26T19:05:00Z");
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 1);
 }
 
 #[tokio::test]
@@ -303,14 +221,9 @@ async fn a_missing_name_does_not_hide_that_a_task_was_saved() {
     world.test.discord.edit(|state| state.member_lookups_left = Some(1));
     let list = world.task(SAM, "list", &[]).await.text();
     assert!(list.contains("(someone hasn't answered yet)"), "{list}");
-    // The DM has to name who asks, so it waits.
     world.test.discord.edit(|state| state.member_lookups_left = Some(1));
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 0);
-    world.test.discord.edit(|state| state.member_lookups_left = None);
-    world.set("2026-12-26T18:01:00Z");
-    world.work().await;
-    assert!(world.dms(ROBIN)[0].text().contains("(proposed by Sam <@1>)"));
+    let list = world.task(ROBIN, "list", &[]).await.text();
+    assert!(list.contains("(proposed by someone <@1>)"), "{list}");
 }
 
 #[tokio::test]
@@ -372,29 +285,6 @@ async fn a_finished_task_is_deleted_after_30_days() {
 }
 
 #[tokio::test]
-async fn an_offer_from_before_a_restore_is_not_sent_again() {
-    let world = World::new().await;
-    world.propose(SAM, ROBIN, "Book the room", "tomorrow").await;
-    let folder = tempfile::tempdir().unwrap();
-    let copy = folder.path().join("copy.sqlite3");
-    world.app.services.store.backup(&copy).await.unwrap();
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 1);
-
-    world.set("2026-12-26T18:30:00Z");
-    let store = Store::open(&copy).unwrap();
-    store.finish_restore(world.app.now()).await.unwrap();
-    let world = world.restart(store);
-    world.work().await;
-    assert_eq!(world.dms(ROBIN).len(), 1, "it was sent before the restore");
-    world.set("2026-12-26T18:31:00Z");
-    world.propose(SAM, ROBIN, "Order pizza", "tomorrow").await;
-    world.work().await;
-    let dms = world.dms(ROBIN);
-    assert!(dms.len() == 2 && !dms[1].text().contains("Book the room"));
-}
-
-#[tokio::test]
 async fn a_task_is_handed_over_from_the_list_and_stays_until_accepted() {
     let world = World::new().await;
     let officer = |id: u64, name: &str| Officer {
@@ -422,12 +312,13 @@ async fn a_task_is_handed_over_from_the_list_and_stays_until_accepted() {
     assert!(choice.text().contains("/task reassign number:1"));
     let after = message(world.press(SAM, &choice, "Robin").await).text();
     assert!(after.contains("Offered to Robin") && after.contains("you asked Robin"), "{after}");
-    world.work().await;
-    let dm = world.dms(ROBIN).remove(0);
-    assert!(dm.text().contains("(Sam <@1> asks you to take it over)"), "{}", dm.text());
+    assert!(after.contains("Dobby doesn't notify them.") && choice.text().contains("notify them"));
+    let offered = world.task(ROBIN, "list", &[]).await;
+    let asks = "(Sam <@1> asks you to take it over)";
+    assert!(offered.text().contains(asks), "{}", offered.text());
     let stolen = refusal(world.press(ROBIN, &list, "Done #1").await);
     assert_eq!(stolen, "You don't have access to that.");
-    message(world.press(ROBIN, &dm, "Decline #1").await);
+    message(world.press(ROBIN, &offered, "Decline #1").await);
     assert!(world.task(SAM, "list", &[]).await.text().contains("(Robin said no)"));
 
     world.set("2026-12-26T18:05:00Z");
@@ -438,9 +329,10 @@ async fn a_task_is_handed_over_from_the_list_and_stays_until_accepted() {
         let reply = world.task(who, "reassign", &[number.clone(), ("owner", person(to))]).await;
         assert!(!reply.text().contains("Offered"), "{}", reply.text());
     }
+    let offered = world.task(ADA, "list", &[]).await;
+    message(world.press(ADA, &offered, "Accept #1").await);
     world.work().await;
-    let dm = world.dms(ADA).remove(0);
-    message(world.press(ADA, &dm, "Accept #1").await);
+    assert_eq!(world.test.messages_sent(), 0);
     assert_eq!(
         world.task(SAM, "list", &[]).await.text(),
         "**You proposed**\n- #1 **Book the room**, due Wed, Dec 30 (Ada took it)"

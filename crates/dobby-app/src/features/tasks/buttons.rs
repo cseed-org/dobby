@@ -104,8 +104,9 @@ async fn ask_whom(app: &App, task: &Task) -> Result<Message> {
     }
     let title = text::plain(task.title.expose());
     let mut message = Message::new(format!(
-        "Who should take over **{title}**? It stays yours until they accept.\nFor anyone who isn't \
-         here, use `/task reassign number:{} owner:`.",
+        "Who should take over **{title}**? It stays yours until they accept. Dobby doesn't notify \
+         them, so tell them yourself.\nFor anyone who isn't here, use \
+         `/task reassign number:{} owner:`.",
         task.key.id
     ));
     for (id, name) in choices.iter().take(MAX_PEOPLE) {

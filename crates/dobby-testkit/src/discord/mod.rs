@@ -470,6 +470,19 @@ impl SimulatedDiscord {
         })
     }
 
+    /// Waits for an answer with a button that begins like this, and returns it with the whole label. A
+    /// long answer comes in several messages, and has its buttons on the last.
+    pub fn wait_for_button(&self, asked: Asked, start: &str) -> (MessageId, String) {
+        self.wait_for(&format!("an answer with a button {start:?}"), |world| {
+            let answers = world.interactions[&asked.0].answers.iter();
+            let mut answers = answers.filter_map(|id| world.messages.get(id)).map(seen);
+            answers.find_map(|answer| {
+                let label = answer.buttons.into_iter().find(|label| label.starts_with(start))?;
+                Some((answer.at.message, label))
+            })
+        })
+    }
+
     /// Waits for the form that Dobby opens as an answer.
     pub fn wait_for_form(&self, asked: Asked) -> Value {
         self.wait_for("a form", |world| world.interactions[&asked.0].form.clone())

@@ -1,6 +1,6 @@
-//! Adding tasks and offering them, with the checks that keep Dobby from being used to write to people.
+//! Adding tasks and offering them. Dobby tells nobody of an offer: it waits in their `/task list`.
 
-use super::{ACCESS, offers, rules, text, today};
+use super::{ACCESS, rules, text, today};
 use crate::App;
 use dobby_core::{
     Error, ErrorKind, Result,
@@ -21,20 +21,15 @@ pub(super) async fn is_whole(app: &App, place: ChannelPlace) -> Result<bool> {
     Ok(channels.iter().any(|known| known.id == channel))
 }
 
-/// Adds the task, and plans the DM if it is for someone else.
+/// Adds the task. For someone else, it is an offer.
 pub(super) async fn add(app: &App, mut task: NewTask) -> Result<()> {
     if let Some(event) = &mut task.event {
         event.title = rules::event_title(event.title.expose())?;
     }
-    let (by, owner) = (task.by, task.owner);
-    if by != owner {
-        check_recipient(app, owner).await?;
+    if task.by != task.owner {
+        check_recipient(app, task.owner).await?;
     }
-    app.services.store.tasks().add(task, today(app).await?, app.now()).await?;
-    if by != owner {
-        offers::plan(app, owner).await?;
-    }
-    Ok(())
+    app.services.store.tasks().add(task, today(app).await?, app.now()).await.map(drop)
 }
 
 pub(super) async fn hand_over(
@@ -47,11 +42,10 @@ pub(super) async fn hand_over(
         check_recipient(app, to).await?;
     }
     let task = app.services.store.tasks().hand_over(key, owner, to, app.now()).await?;
-    offers::plan(app, to).await?;
     text::handed_over(app, &task, to).await
 }
 
-/// Only people who may use tasks get them, so nobody can send anyone else a DM through Dobby.
+/// Only people who may use tasks get them. Nobody else could see or answer the offer.
 async fn check_recipient(app: &App, person: UserId) -> Result<()> {
     if app.access_level(person, None).await? >= ACCESS {
         return Ok(());
